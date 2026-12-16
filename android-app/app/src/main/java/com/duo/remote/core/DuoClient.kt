@@ -158,6 +158,7 @@ class DuoClient(private val context: Context) {
 
     var onRequestMediaProjection: ((onGranted: () -> Unit) -> Unit)? = null
     var onRotateScreenRequested: ((rotation: String) -> Unit)? = null
+    var onOpenAccessibilityRequested: (() -> Unit)? = null
 
     val decoder = H264HardwareDecoder(
         onStats = { w, h, fps, mbps ->
@@ -181,6 +182,13 @@ class DuoClient(private val context: Context) {
         refreshAndroidMusic()
         startMusicTicker()
         refreshNetTelemetry()
+        scope.launch {
+            DuoAccessibilityService.isServiceEnabled.collect { enabled ->
+                if (_state.value.connected) {
+                    sendControl(JSONObject().put("type", "accessibility_status").put("enabled", enabled))
+                }
+            }
+        }
     }
 
     fun refreshNetTelemetry() {
@@ -347,7 +355,8 @@ class DuoClient(private val context: Context) {
                             put("meshProxyPort", NetMeshEngine.PROXY_PORT)
                             put("netInterfaces", JSONArray(netTel.interfaces))
                             put("estimatedMbps", netTel.estimatedMbps)
-                            put("version", "2.0")
+                            put("accessibilityEnabled", DuoAccessibilityService.isServiceEnabled.value)
+                            put("version", "2.0.1")
                         }
                     )
                     syncAndroidMusicToHost()
@@ -1002,8 +1011,9 @@ class DuoClient(private val context: Context) {
             "stream_stop" -> stopAllStreams(notifyHost = false)
             "request_keyframe" -> DuoCaptureService.instance?.requestKeyframe()
             "touch" -> DuoAccessibilityService.instance?.handleTouch(json.optString("action", "up"), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
-            "mouse_scroll" -> DuoAccessibilityService.instance?.handleScroll(json.optDouble("dy", 0.0).toFloat(), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
+            "mouse_scroll" -> DuoAccessibilityService.instance?.handleScroll(json.optDouble("dx", 0.0).toFloat(), json.optDouble("dy", 0.0).toFloat(), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
             "android_action" -> DuoAccessibilityService.instance?.handleSystemAction(json.optString("action"))
+            "open_accessibility_settings" -> onOpenAccessibilityRequested?.invoke()
             "text" -> DuoAccessibilityService.instance?.handleTextInput(json.optString("text"))
             "key" -> DuoAccessibilityService.instance?.handleSpecialKey(json.optString("key"))
             "file_offer" -> downloadIncomingFile(json.optString("id"), json.optString("name", "file"), json.optLong("size", 0L), json.optString("downloadPath"))

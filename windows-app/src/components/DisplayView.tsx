@@ -69,6 +69,11 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const pointerDownRef = useRef(false);
   const lastMoveTsRef = useRef(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [touchRipple, setTouchRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
+
+  const sendToPeer = (msg: Record<string, unknown>) => {
+    onSendControl(peer?.peerId ? { ...msg, targetPeerId: peer.peerId } : msg);
+  };
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -89,9 +94,34 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     const el = canvasRef.current;
     if (!el) return { x: 0.5, y: 0.5 };
     const rect = el.getBoundingClientRect();
-    const x = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
-    const y = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+    let contentLeft = rect.left;
+    let contentTop = rect.top;
+    let contentW = Math.max(1, rect.width);
+    let contentH = Math.max(1, rect.height);
+
+    // Account for `object-fit: contain` letterboxing inside <canvas> so clicks are always pixel-exact
+    if (el.width > 0 && el.height > 0 && rect.width > 0 && rect.height > 0) {
+      const srcAspect = el.width / el.height;
+      const boxAspect = rect.width / rect.height;
+      if (boxAspect > srcAspect) {
+        contentW = rect.height * srcAspect;
+        contentLeft = rect.left + (rect.width - contentW) / 2;
+      } else {
+        contentH = rect.width / srcAspect;
+        contentTop = rect.top + (rect.height - contentH) / 2;
+      }
+    }
+
+    const x = Math.max(0, Math.min(1, (ev.clientX - contentLeft) / Math.max(1, contentW)));
+    const y = Math.max(0, Math.min(1, (ev.clientY - contentTop) / Math.max(1, contentH)));
     return { x, y };
+  };
+
+  const updateRipple = (ev: React.PointerEvent<HTMLCanvasElement>, dragging: boolean) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const sr = stage.getBoundingClientRect();
+    setTouchRipple({ left: ev.clientX - sr.left, top: ev.clientY - sr.top, dragging });
   };
 
   const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
@@ -99,22 +129,24 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     ev.currentTarget.focus();
     if (ev.button === 2) {
       ev.preventDefault();
-      onSendControl({ type: 'android_action', action: 'back' });
+      sendToPeer({ type: 'android_action', action: 'back' });
       return;
     }
     ev.currentTarget.setPointerCapture(ev.pointerId);
     pointerDownRef.current = true;
     const { x, y } = getNormalizedCoords(ev);
-    onSendControl({ type: 'touch', action: 'down', pointerId: 0, x, y });
+    updateRipple(ev, true);
+    sendToPeer({ type: 'touch', action: 'down', pointerId: 0, x, y });
   };
 
   const handlePointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     if (!pointerDownRef.current || !telemetry.active || telemetry.direction !== 'android_to_win') return;
     const now = performance.now();
-    if (now - lastMoveTsRef.current < 12) return; // ~80Hz smooth drag
+    if (now - lastMoveTsRef.current < 16) return; // ~60Hz smooth live drag
     lastMoveTsRef.current = now;
     const { x, y } = getNormalizedCoords(ev);
-    onSendControl({ type: 'touch', action: 'move', pointerId: 0, x, y });
+    updateRipple(ev, true);
+    sendToPeer({ type: 'touch', action: 'move', pointerId: 0, x, y });
   };
 
   const handlePointerUp = (ev: React.PointerEvent<HTMLCanvasElement>) => {
@@ -126,7 +158,9 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
       // ignore
     }
     const { x, y } = getNormalizedCoords(ev);
-    onSendControl({ type: 'touch', action: 'up', pointerId: 0, x, y });
+    updateRipple(ev, false);
+    setTimeout(() => setTouchRipple((prev) => (prev && !prev.dragging ? null : prev)), 220);
+    sendToPeer({ type: 'touch', action: 'up', pointerId: 0, x, y });
   };
 
   const handleWheel = (ev: React.WheelEvent<HTMLCanvasElement>) => {
@@ -135,24 +169,24 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     const { x, y } = getNormalizedCoords(ev);
     const dx = Math.abs(ev.deltaX) > 2 ? (ev.deltaX > 0 ? -1 : 1) : 0;
     const dy = Math.abs(ev.deltaY) > 2 ? (ev.deltaY > 0 ? -1 : 1) : 0;
-    onSendControl({ type: 'mouse_scroll', dx, dy, x, y });
+    sendToPeer({ type: 'mouse_scroll', dx, dy, x, y });
   };
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!telemetry.active || telemetry.direction !== 'android_to_win') return;
     if (ev.key === 'Escape') {
       ev.preventDefault();
-      onSendControl({ type: 'android_action', action: 'back' });
+      sendToPeer({ type: 'android_action', action: 'back' });
       return;
     }
     if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
       ev.preventDefault();
-      onSendControl({ type: 'text', text: ev.key });
+      sendToPeer({ type: 'text', text: ev.key });
       return;
     }
     if (['Backspace', 'Enter', 'Tab', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(ev.key)) {
       ev.preventDefault();
-      onSendControl({ type: 'key', action: 'press', code: ev.code, key: ev.key });
+      sendToPeer({ type: 'key', action: 'press', code: ev.code, key: ev.key });
     }
   };
 
@@ -460,19 +494,58 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           </div>
         )}
 
+        {/* Live subtle click / drag ripple indicator */}
+        {touchRipple && telemetry.active && telemetry.direction === 'android_to_win' && (
+          <div
+            style={{
+              position: 'absolute',
+              left: touchRipple.left - 13,
+              top: touchRipple.top - 13,
+              width: 26,
+              height: 26,
+              borderRadius: '50%',
+              border: '2px solid var(--accent)',
+              background: touchRipple.dragging ? 'rgba(217, 93, 36, 0.28)' : 'rgba(217, 93, 36, 0.12)',
+              pointerEvents: 'none',
+              zIndex: 11,
+              transition: 'transform 0.12s ease',
+              transform: touchRipple.dragging ? 'scale(1.05)' : 'scale(1.35)',
+            }}
+          />
+        )}
+
         {/* Top Telemetry HUD */}
         <div className="stage-hud-top">
-          <div className="hud-pill">
-            <span
-              className={`status-dot ${telemetry.active ? 'online' : ''}`}
-              style={{ width: 6, height: 6 }}
-            />
-            <span>
-              {telemetry.active
-                ? `${telemetry.width}×${telemetry.height} · ${telemetry.fps} fps · ${telemetry.bitrateMbps} Mbps · ${telemetry.encoderLabel}`
-                : 'Standby'}
-            </span>
-            {telemetry.rttMs > 0 && <span style={{ color: 'var(--accent)' }}>{telemetry.rttMs} ms</span>}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'none' }}>
+            <div className="hud-pill">
+              <span
+                className={`status-dot ${telemetry.active ? 'online' : ''}`}
+                style={{ width: 6, height: 6 }}
+              />
+              <span>
+                {telemetry.active
+                  ? `${telemetry.width}×${telemetry.height} · ${telemetry.fps} fps · ${telemetry.bitrateMbps} Mbps · ${telemetry.encoderLabel}`
+                  : 'Standby'}
+              </span>
+              {telemetry.rttMs > 0 && <span style={{ color: 'var(--accent)' }}>{telemetry.rttMs} ms</span>}
+            </div>
+
+            {telemetry.active && telemetry.direction === 'android_to_win' && peer && peer.accessibilityEnabled === false && (
+              <button
+                className="hud-pill"
+                style={{
+                  cursor: 'pointer',
+                  background: 'rgba(217, 93, 36, 0.92)',
+                  borderColor: 'rgba(255,255,255,0.28)',
+                  color: '#FFFFFF',
+                  fontWeight: 600,
+                }}
+                onClick={() => sendToPeer({ type: 'enable_accessibility' })}
+                title="Enable Android Accessibility Service for zero-latency touch & navigation control"
+              >
+                <span>Touch Control OFF · Click to Enable</span>
+              </button>
+            )}
           </div>
 
           <button className="hud-pill" style={{ cursor: 'pointer' }} onClick={toggleFullscreen}>
@@ -486,28 +559,28 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           <div className="stage-hud-bottom">
             <button
               className="nav-key-btn"
-              onClick={() => onSendControl({ type: 'android_action', action: 'back' })}
+              onClick={() => sendToPeer({ type: 'android_action', action: 'back' })}
             >
               <ArrowLeft size={13} />
               <span>Back</span>
             </button>
             <button
               className="nav-key-btn"
-              onClick={() => onSendControl({ type: 'android_action', action: 'home' })}
+              onClick={() => sendToPeer({ type: 'android_action', action: 'home' })}
             >
               <Circle size={12} />
               <span>Home</span>
             </button>
             <button
               className="nav-key-btn"
-              onClick={() => onSendControl({ type: 'android_action', action: 'recents' })}
+              onClick={() => sendToPeer({ type: 'android_action', action: 'recents' })}
             >
               <Square size={11} />
               <span>Recents</span>
             </button>
             <button
               className="nav-key-btn"
-              onClick={() => onSendControl({ type: 'android_action', action: 'notifications' })}
+              onClick={() => sendToPeer({ type: 'android_action', action: 'notifications' })}
             >
               <Bell size={13} />
               <span>Shade</span>
@@ -522,14 +595,14 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
             </button>
             <button
               className="nav-key-btn"
-              onClick={() => onSendControl({ type: 'android_action', action: 'volume_down' })}
+              onClick={() => sendToPeer({ type: 'android_action', action: 'volume_down' })}
               title="Volume Down"
             >
               <Volume1 size={13} />
             </button>
             <button
               className="nav-key-btn"
-              onClick={() => onSendControl({ type: 'android_action', action: 'volume_up' })}
+              onClick={() => sendToPeer({ type: 'android_action', action: 'volume_up' })}
               title="Volume Up"
             >
               <Volume2 size={13} />

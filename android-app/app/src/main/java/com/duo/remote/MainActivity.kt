@@ -116,6 +116,13 @@ class MainActivity : ComponentActivity() {
             onRotateScreenRequested = { rotation ->
                 runOnUiThread { applyScreenRotation(rotation) }
             }
+            onOpenAccessibilityRequested = {
+                runOnUiThread {
+                    runCatching {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }
+            }
         }
 
         requestAppPermissions()

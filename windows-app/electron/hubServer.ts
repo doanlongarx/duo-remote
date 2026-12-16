@@ -6,7 +6,11 @@ import os from 'os';
 import path from 'path';
 import { URL } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
-import { rotateAndroidScreenViaAdb } from './adbBridge';
+import {
+  ensureAndroidAccessibilityViaAdb,
+  injectAndroidInputViaAdb,
+  rotateAndroidScreenViaAdb,
+} from './adbBridge';
 import { AuthChannel, WindowsAuthStore } from './authStore';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavBuffer } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshSnapshot } from './netMesh';
@@ -47,6 +51,7 @@ export interface PeerInfo {
   rttMs: number;
   netInterfaces: string[];
   estimatedMbps: number;
+  accessibilityEnabled: boolean;
   connectedAt: number;
 }
 
@@ -571,6 +576,7 @@ export class DuoHubServer {
       rttMs: 0,
       netInterfaces: existing?.info.netInterfaces || [],
       estimatedMbps: existing?.info.estimatedMbps || 300,
+      accessibilityEnabled: existing?.info.accessibilityEnabled || false,
       connectedAt: Date.now(),
     };
 
@@ -702,6 +708,20 @@ export class DuoHubServer {
             return;
           }
 
+          // 1-click enable Android remote touch control (ADB auto-enable + fallback to Settings page on Android)
+          if (type === 'enable_accessibility') {
+            const targetId = String(msg.targetPeerId || this.activePeerId || '');
+            const peer = this.peers.get(targetId);
+            if (peer) {
+              void ensureAndroidAccessibilityViaAdb(peer.info.remoteIp).then((res) => {
+                if (!res.ok) {
+                  this.sendToSpecificPeer(peer, { type: 'open_accessibility_settings' });
+                }
+              });
+            }
+            return;
+          }
+
           if (type === 'music_precache' && Array.isArray(msg.trackIds)) {
             this.broadcastMusicPrecache(msg.trackIds as string[]);
             return;
@@ -726,7 +746,25 @@ export class DuoHubServer {
 
           const targetId = msg.targetPeerId ? String(msg.targetPeerId) : this.activePeerId;
           if (targetId && this.peers.has(targetId)) {
-            this.sendToSpecificPeer(this.peers.get(targetId)!, msg);
+            const peer = this.peers.get(targetId)!;
+            this.sendToSpecificPeer(peer, msg);
+            // Seamless ADB fallback if Accessibility Service is not yet active on a local/USB Android peer
+            if (
+              !peer.info.accessibilityEnabled &&
+              peer.info.transport !== 'cloud' &&
+              (type === 'touch' ||
+                type === 'mouse_scroll' ||
+                type === 'android_action' ||
+                type === 'key' ||
+                type === 'text')
+            ) {
+              void injectAndroidInputViaAdb(
+                peer.info.remoteIp,
+                msg,
+                peer.info.screenWidth,
+                peer.info.screenHeight
+              );
+            }
           }
         } catch {
           // ignore
@@ -801,6 +839,13 @@ export class DuoHubServer {
         if (typeof msg.estimatedMbps === 'number' && msg.estimatedMbps > 0) {
           peer.info.estimatedMbps = Math.round(msg.estimatedMbps);
         }
+        if (typeof msg.accessibilityEnabled === 'boolean') {
+          peer.info.accessibilityEnabled = msg.accessibilityEnabled;
+        }
+        // Automatically enable DUO Accessibility Service via ADB if connected locally/USB and currently OFF!
+        if (!peer.info.accessibilityEnabled && peer.info.transport !== 'cloud') {
+          void ensureAndroidAccessibilityViaAdb(peer.info.remoteIp);
+        }
         this.netMesh.upsertPeerNode({
           peerId: peer.info.peerId,
           name: peer.info.deviceName,
@@ -849,6 +894,11 @@ export class DuoHubServer {
         }
         return;
       }
+
+      case 'accessibility_status':
+        peer.info.accessibilityEnabled = Boolean(msg.enabled);
+        this.emitPeersState();
+        return;
 
       case 'device_orientation':
         peer.info.screenWidth = Number(msg.width || peer.info.screenWidth);
@@ -959,8 +1009,14 @@ export class DuoHubServer {
   }
 
   private forwardPeerVideoToLocal(peerId: string, data: unknown): void {
-    const target = this.localVideoSockets.get(peerId) || this.localVideoSockets.get('default');
+    const dedicated = this.localVideoSockets.get(peerId);
+    const target = dedicated || this.localVideoSockets.get('default');
     if (!target || target.readyState !== WebSocket.OPEN) return;
+    // If an Android peer starts streaming to the main viewer, keep activePeerId locked to that exact screen!
+    if (!dedicated && this.activePeerId !== peerId && this.peers.has(peerId)) {
+      this.activePeerId = peerId;
+      this.emitPeersState();
+    }
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
     const flags = buf.length > 5 ? buf[4] : 0;
     const isCritical = (flags & 0x03) !== 0;

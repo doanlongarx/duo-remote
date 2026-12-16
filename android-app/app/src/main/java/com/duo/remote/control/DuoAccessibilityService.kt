@@ -5,19 +5,34 @@ import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.graphics.Path
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 import kotlin.math.hypot
 
+/**
+ * Ultra-responsive Android Remote Touch, Live Drag/Swipe, Scroll, Key & Navigation Service.
+ *
+ * - Runs all Accessibility API calls safely on the Main Looper.
+ * - Uses API 26+ continuous GestureDescription strokes (`willContinue` / `continueStroke`)
+ *   so mouse drags, scrolling, and long-presses happen LIVE under the cursor.
+ * - Uses non-zero segment paths (`moveTo` + `lineTo`) for rock-solid Android 8/9+ taps.
+ */
 class DuoAccessibilityService : AccessibilityService() {
 
     companion object {
+        private const val TAG = "DuoAccessibility"
+
         @Volatile
         var instance: DuoAccessibilityService? = null
             private set
@@ -26,32 +41,52 @@ class DuoAccessibilityService : AccessibilityService() {
         val isServiceEnabled: StateFlow<Boolean> = _enabled.asStateFlow()
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Active pointer & continuous-stroke state (accessed exclusively on Main Looper)
+    private var pointerDown = false
     private var downX = 0f
     private var downY = 0f
     private var downTimeMs = 0L
+    private var latestX = 0f
+    private var latestY = 0f
+    private var strokeLastX = 0f
+    private var strokeLastY = 0f
+    private var activeStroke: GestureDescription.StrokeDescription? = null
+    private var strokeInFlight = false
+    private var pendingRelease = false
     private val activePoints = mutableListOf<Pair<Float, Float>>()
+
+    private val longPressStartRunnable = Runnable {
+        if (pointerDown && activeStroke == null && !strokeInFlight) {
+            beginContinuousStroke(downX, downY, latestX, latestY, 60L)
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         _enabled.value = true
+        Log.i(TAG, "DuoAccessibilityService connected and ready")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Event-driven updates not needed; commands arrive over low-latency WebSocket
+        // Commands arrive over low-latency WebSocket
     }
 
     override fun onInterrupt() {}
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         _enabled.value = false
+        Log.i(TAG, "DuoAccessibilityService destroyed")
     }
 
     private fun screenSize(): Pair<Float, Float> {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val b = wm.currentWindowMetrics.bounds
             b.width().toFloat() to b.height().toFloat()
         } else {
@@ -63,128 +98,291 @@ class DuoAccessibilityService : AccessibilityService() {
     }
 
     fun handleTouch(action: String, nx: Float, ny: Float) {
-        val (w, h) = screenSize()
-        val px = (nx.coerceIn(0f, 1f) * (w - 1f)).coerceIn(0f, w - 1f)
-        val py = (ny.coerceIn(0f, 1f) * (h - 1f)).coerceIn(0f, h - 1f)
+        mainHandler.post {
+            val (w, h) = screenSize()
+            val px = (nx.coerceIn(0f, 1f) * (w - 1f)).coerceIn(1f, (w - 2f).coerceAtLeast(1f))
+            val py = (ny.coerceIn(0f, 1f) * (h - 1f)).coerceIn(1f, (h - 2f).coerceAtLeast(1f))
 
-        when (action) {
-            "down" -> {
-                downX = px
-                downY = py
-                downTimeMs = System.currentTimeMillis()
-                synchronized(activePoints) {
+            when (action) {
+                "down" -> {
+                    mainHandler.removeCallbacks(longPressStartRunnable)
+                    // Clean up any dangling stroke from an interrupted drag
+                    if (activeStroke != null && !strokeInFlight) {
+                        finishContinuousStroke(strokeLastX, strokeLastY)
+                    }
+                    pointerDown = true
+                    pendingRelease = false
+                    downX = px
+                    downY = py
+                    latestX = px
+                    latestY = py
+                    downTimeMs = System.currentTimeMillis()
                     activePoints.clear()
                     activePoints.add(px to py)
+                    // If user holds mouse down >= 180ms without dragging, begin live hold/long-press stroke
+                    mainHandler.postDelayed(longPressStartRunnable, 180L)
                 }
-            }
-            "move" -> {
-                synchronized(activePoints) {
+
+                "move" -> {
+                    if (!pointerDown) return@post
+                    latestX = px
+                    latestY = py
                     val last = activePoints.lastOrNull()
                     if (last == null || hypot((px - last.first).toDouble(), (py - last.second).toDouble()) >= 4.0) {
                         activePoints.add(px to py)
                     }
-                }
-            }
-            "up", "cancel" -> {
-                val pointsCopy = synchronized(activePoints) {
-                    activePoints.add(px to py)
-                    activePoints.toList().also { activePoints.clear() }
-                }
-                val elapsed = (System.currentTimeMillis() - downTimeMs).coerceIn(35L, 900L)
-                val dist = hypot((px - downX).toDouble(), (py - downY).toDouble())
 
-                val path = Path()
-                if (dist < 14.0 || pointsCopy.size <= 1) {
-                    path.moveTo(downX, downY)
-                    val tapDuration = if (elapsed > 380L) elapsed else 45L
-                    dispatchPath(path, tapDuration)
-                } else {
-                    path.moveTo(pointsCopy.first().first, pointsCopy.first().second)
-                    // Downsample cleanly if path has many points
-                    val step = (pointsCopy.size / 24).coerceAtLeast(1)
-                    var i = step
-                    while (i < pointsCopy.size - 1) {
-                        path.lineTo(pointsCopy[i].first, pointsCopy[i].second)
-                        i += step
+                    val distFromDown = hypot((px - downX).toDouble(), (py - downY).toDouble())
+                    if (activeStroke == null && !strokeInFlight && distFromDown >= 10.0) {
+                        mainHandler.removeCallbacks(longPressStartRunnable)
+                        beginContinuousStroke(downX, downY, px, py, 45L)
                     }
-                    path.lineTo(pointsCopy.last().first, pointsCopy.last().second)
-                    dispatchPath(path, elapsed.coerceIn(60L, 600L))
+                }
+
+                "up", "cancel" -> {
+                    mainHandler.removeCallbacks(longPressStartRunnable)
+                    latestX = px
+                    latestY = py
+                    if (!pointerDown && activeStroke == null) return@post
+                    pointerDown = false
+                    activePoints.add(px to py)
+
+                    if (activeStroke != null || strokeInFlight) {
+                        pendingRelease = true
+                        if (!strokeInFlight && activeStroke != null) {
+                            finishContinuousStroke(px, py)
+                        }
+                        activePoints.clear()
+                        return@post
+                    }
+
+                    // Fast click or fast flick that finished before continuous stroke kicked in
+                    val pointsCopy = activePoints.toList()
+                    activePoints.clear()
+                    val elapsed = (System.currentTimeMillis() - downTimeMs).coerceIn(40L, 900L)
+                    val dist = hypot((px - downX).toDouble(), (py - downY).toDouble())
+
+                    val path = Path()
+                    if (dist < 14.0 || pointsCopy.size <= 1) {
+                        // Explicit tiny segment prevents Android 9 zero-length Path drop
+                        path.moveTo(downX, downY)
+                        path.lineTo((downX + 0.5f).coerceAtMost(w - 1f), (downY + 0.5f).coerceAtMost(h - 1f))
+                        val tapDuration = if (elapsed > 350L) elapsed else 50L
+                        dispatchOneShotPath(path, tapDuration)
+                    } else {
+                        path.moveTo(pointsCopy.first().first, pointsCopy.first().second)
+                        val step = (pointsCopy.size / 24).coerceAtLeast(1)
+                        var i = step
+                        while (i < pointsCopy.size - 1) {
+                            path.lineTo(pointsCopy[i].first, pointsCopy[i].second)
+                            i += step
+                        }
+                        path.lineTo(pointsCopy.last().first, pointsCopy.last().second)
+                        dispatchOneShotPath(path, elapsed.coerceIn(70L, 480L))
+                    }
                 }
             }
         }
     }
 
-    fun handleScroll(dy: Float, nx: Float, ny: Float) {
-        val (w, h) = screenSize()
-        val cx = (nx.coerceIn(0.1f, 0.9f) * w)
-        val cy = (ny.coerceIn(0.15f, 0.85f) * h)
-        val deltaPx = (h * 0.18f) * if (dy >= 0) 1f else -1f
-        val endY = (cy + deltaPx).coerceIn(20f, h - 20f)
+    private fun beginContinuousStroke(x0: Float, y0: Float, x1: Float, y1: Float, durationMs: Long) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val path = Path().apply {
-            moveTo(cx, cy)
-            lineTo(cx, endY)
+            moveTo(x0, y0)
+            if (hypot((x1 - x0).toDouble(), (y1 - y0).toDouble()) < 0.5) {
+                lineTo(x0 + 0.5f, y0 + 0.5f)
+            } else {
+                lineTo(x1, y1)
+            }
         }
-        dispatchPath(path, 120L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(25L), true)
+        activeStroke = stroke
+        strokeLastX = x1
+        strokeLastY = y1
+        strokeInFlight = true
+        dispatchContinuousSegment(stroke, isFinal = false)
+    }
+
+    private fun continueActiveStroke() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val prev = activeStroke ?: return
+        val targetX = latestX
+        val targetY = latestY
+        val isFinal = !pointerDown || pendingRelease
+
+        val path = Path().apply {
+            moveTo(strokeLastX, strokeLastY)
+            if (hypot((targetX - strokeLastX).toDouble(), (targetY - strokeLastY).toDouble()) < 0.5) {
+                lineTo(strokeLastX + 0.2f, strokeLastY + 0.2f)
+            } else {
+                lineTo(targetX, targetY)
+            }
+        }
+        val segDur = if (isFinal) 30L else 40L
+        val next = runCatching { prev.continueStroke(path, 0L, segDur, !isFinal) }.getOrNull()
+        if (next == null) {
+            resetStrokeState()
+            return
+        }
+        activeStroke = if (isFinal) null else next
+        strokeLastX = targetX
+        strokeLastY = targetY
+        strokeInFlight = true
+        dispatchContinuousSegment(next, isFinal)
+    }
+
+    private fun finishContinuousStroke(endX: Float, endY: Float) {
+        latestX = endX
+        latestY = endY
+        pendingRelease = true
+        continueActiveStroke()
+    }
+
+    private fun dispatchContinuousSegment(stroke: GestureDescription.StrokeDescription, isFinal: Boolean) {
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val ok = runCatching {
+            dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        mainHandler.post {
+                            strokeInFlight = false
+                            if (isFinal) {
+                                resetStrokeState()
+                            } else if (activeStroke != null) {
+                                continueActiveStroke()
+                            }
+                        }
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        mainHandler.post {
+                            Log.w(TAG, "Continuous gesture cancelled")
+                            resetStrokeState()
+                        }
+                    }
+                },
+                mainHandler
+            )
+        }.getOrDefault(false)
+
+        if (!ok) {
+            Log.w(TAG, "dispatchGesture returned false for continuous segment")
+            resetStrokeState()
+        }
+    }
+
+    private fun resetStrokeState() {
+        activeStroke = null
+        strokeInFlight = false
+        pendingRelease = false
+    }
+
+    fun handleScroll(dx: Float, dy: Float, nx: Float, ny: Float) {
+        mainHandler.post {
+            val (w, h) = screenSize()
+            val cx = (nx.coerceIn(0.12f, 0.88f) * w)
+            val cy = (ny.coerceIn(0.15f, 0.85f) * h)
+            val deltaX = if (abs(dx) > 0.01f) (w * 0.20f) * if (dx >= 0) 1f else -1f else 0f
+            val deltaY = if (abs(dy) > 0.01f) (h * 0.22f) * if (dy >= 0) 1f else -1f else 0f
+            if (deltaX == 0f && deltaY == 0f) return@post
+            val endX = (cx + deltaX).coerceIn(20f, w - 20f)
+            val endY = (cy + deltaY).coerceIn(20f, h - 20f)
+            val path = Path().apply {
+                moveTo(cx, cy)
+                lineTo(endX, endY)
+            }
+            dispatchOneShotPath(path, 140L)
+        }
     }
 
     fun handleSystemAction(action: String) {
-        when (action) {
-            "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
-            "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
-            "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
-            "notifications" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-            "power" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
-            "volume_up" -> {
-                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                am.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+        mainHandler.post {
+            val ok = when (action) {
+                "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+                "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+                "notifications" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                "quick_settings" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+                "power" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+                "volume_up" -> {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                    true
+                }
+                "volume_down" -> {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                    true
+                }
+                else -> false
             }
-            "volume_down" -> {
-                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                am.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-            }
+            Log.d(TAG, "System action '$action' -> $ok")
         }
     }
 
     fun handleTextInput(text: String) {
         if (text.isEmpty()) return
-        val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return
-        val current = focused.text?.toString() ?: ""
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, current + text)
+        mainHandler.post {
+            val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
+            val current = focused.text?.toString() ?: ""
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, current + text)
+            }
+            focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         }
-        focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     fun handleSpecialKey(key: String) {
-        when (key) {
-            "Backspace" -> {
-                val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return
-                val current = focused.text?.toString() ?: ""
-                if (current.isNotEmpty()) {
-                    val args = Bundle().apply {
-                        putCharSequence(
-                            AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                            current.dropLast(1)
-                        )
+        mainHandler.post {
+            when (key) {
+                "Backspace" -> {
+                    val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
+                    val current = focused.text?.toString() ?: ""
+                    if (current.isNotEmpty()) {
+                        val args = Bundle().apply {
+                            putCharSequence(
+                                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                                current.dropLast(1)
+                            )
+                        }
+                        focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
                     }
-                    focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
                 }
-            }
-            "Enter" -> {
-                val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                if (focused != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                "Enter" -> {
+                    val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    if (focused != null) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                        } else {
+                            focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        }
+                    }
                 }
+                "Escape" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                "Home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+                "ArrowUp" -> handleScroll(0f, 1f, 0.5f, 0.5f)
+                "ArrowDown" -> handleScroll(0f, -1f, 0.5f, 0.5f)
+                "ArrowLeft" -> handleScroll(1f, 0f, 0.5f, 0.5f)
+                "ArrowRight" -> handleScroll(-1f, 0f, 0.5f, 0.5f)
             }
-            "Escape" -> performGlobalAction(GLOBAL_ACTION_BACK)
         }
     }
 
-    private fun dispatchPath(path: Path, durationMs: Long) {
-        runCatching {
-            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(25L))
+    private fun dispatchOneShotPath(path: Path, durationMs: Long) {
+        val ok = runCatching {
+            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(30L))
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            dispatchGesture(gesture, null, null)
-        }
+            dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        Log.w(TAG, "One-shot gesture cancelled")
+                    }
+                },
+                mainHandler
+            )
+        }.getOrDefault(false)
+        if (!ok) Log.w(TAG, "dispatchOneShotPath returned false")
     }
 }

@@ -618,6 +618,7 @@ select {
   top: 14px;
   left: 16px;
   right: 16px;
+  z-index: 12;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -643,6 +644,7 @@ select {
   bottom: 16px;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 12;
   display: inline-flex;
   align-items: center;
   gap: 6px;

@@ -9,6 +9,8 @@ export interface AdbDevice {
   usbBridged: boolean;
 }
 
+const DUO_ACCESSIBILITY_COMPONENT = 'com.duo.remote/com.duo.remote.control.DuoAccessibilityService';
+
 const CANDIDATE_ADB_PATHS = [
   process.env.ANDROID_HOME ? path.join(process.env.ANDROID_HOME, 'platform-tools', 'adb.exe') : '',
   process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk', 'platform-tools', 'adb.exe') : '',
@@ -18,6 +20,8 @@ const CANDIDATE_ADB_PATHS = [
 
 let resolvedAdbPath: string | null = null;
 const bridgedSerials = new Set<string>();
+const serialCache = new Map<string, { serial: string; ts: number }>();
+const adbTouchState = new Map<string, { downX: number; downY: number; downTs: number }>();
 
 function getAdbBinary(): string {
   if (resolvedAdbPath) return resolvedAdbPath;
@@ -69,6 +73,26 @@ export async function listAdbDevices(): Promise<AdbDevice[]> {
   }
 }
 
+async function resolveSerialForPeer(remoteIpOrSerial: string): Promise<string | null> {
+  if (!remoteIpOrSerial || remoteIpOrSerial === 'global-relay') return null;
+  const cached = serialCache.get(remoteIpOrSerial);
+  if (cached && Date.now() - cached.ts < 20_000) return cached.serial;
+
+  const devices = await listAdbDevices();
+  const online = devices.filter((d) => d.state === 'device');
+  if (online.length === 0) return null;
+
+  let match = online.find(
+    (d) => d.serial === remoteIpOrSerial || d.serial.startsWith(`${remoteIpOrSerial}:`)
+  );
+  if (!match && (remoteIpOrSerial === '127.0.0.1' || remoteIpOrSerial === 'localhost')) {
+    match = online.find((d) => !d.serial.includes(':')) || online[0];
+  }
+  if (!match) return null;
+  serialCache.set(remoteIpOrSerial, { serial: match.serial, ts: Date.now() });
+  return match.serial;
+}
+
 export async function enableUsbBridge(
   serial?: string,
   hubPort = 19840,
@@ -84,6 +108,8 @@ export async function enableUsbBridge(
     await runAdb(['-s', target.serial, 'reverse', `tcp:${hubPort}`, `tcp:${hubPort}`]);
     await runAdb(['-s', target.serial, 'forward', `tcp:${androidMediaPort}`, `tcp:${androidMediaPort}`]);
     bridgedSerials.add(target.serial);
+    // Also auto-enable DUO Accessibility Service so remote touch/nav works immediately!
+    void ensureAndroidAccessibilityViaAdb(target.serial);
     return { ok: true, serial: target.serial };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -101,28 +127,164 @@ export async function disableUsbBridge(serial?: string): Promise<void> {
   }
 }
 
+/**
+ * Safely enables DUO Accessibility Service on Android via ADB without removing
+ * any existing accessibility services configured by the user.
+ */
+export async function ensureAndroidAccessibilityViaAdb(
+  remoteIpOrSerial: string
+): Promise<{ ok: boolean; serial?: string }> {
+  try {
+    const serial = await resolveSerialForPeer(remoteIpOrSerial);
+    if (!serial) return { ok: false };
+    const cur = (
+      await runAdb(['-s', serial, 'shell', 'settings', 'get', 'secure', 'enabled_accessibility_services'])
+    ).trim();
+    const cleaned = cur && cur !== 'null' ? cur : '';
+    const parts = cleaned ? cleaned.split(':').filter(Boolean) : [];
+    const alreadyEnabled = parts.some(
+      (p) =>
+        p === DUO_ACCESSIBILITY_COMPONENT ||
+        p === 'com.duo.remote/.control.DuoAccessibilityService'
+    );
+    if (!alreadyEnabled) {
+      const next = [...parts, DUO_ACCESSIBILITY_COMPONENT].join(':');
+      await runAdb(['-s', serial, 'shell', 'settings', 'put', 'secure', 'enabled_accessibility_services', next]);
+    }
+    await runAdb(['-s', serial, 'shell', 'settings', 'put', 'secure', 'accessibility_enabled', '1']);
+    return { ok: true, serial };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Seamless ADB Input fallback if DuoAccessibilityService is temporarily off
+ * on a LAN/USB-connected Android device.
+ */
+export async function injectAndroidInputViaAdb(
+  remoteIpOrSerial: string,
+  msg: Record<string, unknown>,
+  screenWidth: number,
+  screenHeight: number
+): Promise<boolean> {
+  try {
+    const serial = await resolveSerialForPeer(remoteIpOrSerial);
+    if (!serial) return false;
+
+    const w = Math.max(320, screenWidth || 1280);
+    const h = Math.max(320, screenHeight || 720);
+    const type = String(msg.type || '');
+
+    if (type === 'touch') {
+      const action = String(msg.action || '');
+      const px = Math.round(Math.max(0, Math.min(1, Number(msg.x ?? 0.5))) * (w - 1));
+      const py = Math.round(Math.max(0, Math.min(1, Number(msg.y ?? 0.5))) * (h - 1));
+      if (action === 'down') {
+        adbTouchState.set(serial, { downX: px, downY: py, downTs: Date.now() });
+        return true;
+      }
+      if (action === 'up' || action === 'cancel') {
+        const st = adbTouchState.get(serial) || { downX: px, downY: py, downTs: Date.now() - 40 };
+        adbTouchState.delete(serial);
+        const dist = Math.hypot(px - st.downX, py - st.downY);
+        const dur = Math.max(60, Math.min(700, Date.now() - st.downTs));
+        if (dist < 14 && dur < 380) {
+          await runAdb(['-s', serial, 'shell', 'input', 'tap', String(px), String(py)], 3000);
+        } else {
+          await runAdb(
+            ['-s', serial, 'shell', 'input', 'swipe', String(st.downX), String(st.downY), String(px), String(py), String(dur)],
+            3000
+          );
+        }
+        return true;
+      }
+      return true;
+    }
+
+    if (type === 'mouse_scroll') {
+      const cx = Math.round(Math.max(0.12, Math.min(0.88, Number(msg.x ?? 0.5))) * w);
+      const cy = Math.round(Math.max(0.15, Math.min(0.85, Number(msg.y ?? 0.5))) * h);
+      const dx = Number(msg.dx || 0);
+      const dy = Number(msg.dy || 0);
+      const ex = Math.max(20, Math.min(w - 20, Math.round(cx + (dx ? (dx > 0 ? 1 : -1) * w * 0.2 : 0))));
+      const ey = Math.max(20, Math.min(h - 20, Math.round(cy + (dy ? (dy > 0 ? 1 : -1) * h * 0.22 : 0))));
+      await runAdb(['-s', serial, 'shell', 'input', 'swipe', String(cx), String(cy), String(ex), String(ey), '140'], 3000);
+      return true;
+    }
+
+    if (type === 'android_action') {
+      const act = String(msg.action || '');
+      const keyMap: Record<string, string> = {
+        back: '4',
+        home: '3',
+        recents: '187',
+        volume_up: '24',
+        volume_down: '25',
+        power: '26',
+      };
+      if (act === 'notifications') {
+        await runAdb(['-s', serial, 'shell', 'cmd', 'statusbar', 'expand-notifications'], 3000);
+        return true;
+      }
+      if (keyMap[act]) {
+        await runAdb(['-s', serial, 'shell', 'input', 'keyevent', keyMap[act]], 3000);
+        return true;
+      }
+      return false;
+    }
+
+    if (type === 'key') {
+      const k = String(msg.key || '');
+      const map: Record<string, string> = {
+        Backspace: '67',
+        Enter: '66',
+        Escape: '4',
+        Tab: '61',
+        Delete: '112',
+        ArrowUp: '19',
+        ArrowDown: '20',
+        ArrowLeft: '21',
+        ArrowRight: '22',
+      };
+      if (map[k]) {
+        await runAdb(['-s', serial, 'shell', 'input', 'keyevent', map[k]], 3000);
+        return true;
+      }
+      return false;
+    }
+
+    if (type === 'text') {
+      const raw = String(msg.text || '');
+      if (!raw) return false;
+      const escaped = raw.replace(/\s/g, '%s').replace(/([\\'"`$&|;<>()*?[\]#~])/g, '\\$1');
+      await runAdb(['-s', serial, 'shell', 'input', 'text', escaped], 3000);
+      return true;
+    }
+
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function rotateAndroidScreenViaAdb(
   remoteIpOrSerial: string,
   rotation: number | 'next'
 ): Promise<{ ok: boolean; rotation?: number }> {
   try {
-    const devices = await listAdbDevices();
-    const match = devices.find(
-      (d) =>
-        d.state === 'device' &&
-        (d.serial === remoteIpOrSerial || d.serial.startsWith(`${remoteIpOrSerial}:`))
-    );
-    if (!match) return { ok: false };
+    const serial = await resolveSerialForPeer(remoteIpOrSerial);
+    if (!serial) return { ok: false };
     let nextRot = 0;
     if (rotation === 'next') {
-      const curStr = (await runAdb(['-s', match.serial, 'shell', 'settings', 'get', 'system', 'user_rotation'])).trim();
+      const curStr = (await runAdb(['-s', serial, 'shell', 'settings', 'get', 'system', 'user_rotation'])).trim();
       const cur = parseInt(curStr, 10);
       nextRot = Number.isFinite(cur) ? (cur + 1) % 4 : 1;
     } else {
       nextRot = ((Number(rotation) % 4) + 4) % 4;
     }
-    await runAdb(['-s', match.serial, 'shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0']);
-    await runAdb(['-s', match.serial, 'shell', 'settings', 'put', 'system', 'user_rotation', String(nextRot)]);
+    await runAdb(['-s', serial, 'shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0']);
+    await runAdb(['-s', serial, 'shell', 'settings', 'put', 'system', 'user_rotation', String(nextRot)]);
     return { ok: true, rotation: nextRot };
   } catch {
     return { ok: false };

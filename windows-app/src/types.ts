@@ -93,6 +93,7 @@ export interface PeerInfo {
   rttMs: number;
   netInterfaces: string[];
   estimatedMbps: number;
+  accessibilityEnabled?: boolean;
   connectedAt: number;
 }
 
