@@ -202,13 +202,24 @@ function sendKey(wVk: number, wScan: number, dwFlags: number): void {
   );
 }
 
-export function moveMouseNormalized(nx: number, ny: number): void {
+export interface InputTargetRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function moveMouseNormalized(nx: number, ny: number, targetRect?: InputTargetRect): void {
   if (!initWin32()) return;
   const clampedX = Math.max(0, Math.min(1, nx));
   const clampedY = Math.max(0, Math.min(1, ny));
   const bounds = getScreenBounds();
-  const px = Math.round(clampedX * (bounds.width - 1));
-  const py = Math.round(clampedY * (bounds.height - 1));
+  const originX = targetRect ? targetRect.x : 0;
+  const originY = targetRect ? targetRect.y : 0;
+  const width = targetRect ? Math.max(1, targetRect.width) : bounds.width;
+  const height = targetRect ? Math.max(1, targetRect.height) : bounds.height;
+  const px = Math.round(originX + clampedX * (width - 1));
+  const py = Math.round(originY + clampedY * (height - 1));
   if (SetCursorPosFn) {
     SetCursorPosFn(px, py);
   } else {
@@ -228,11 +239,12 @@ export function mouseButton(
   button: 'left' | 'right' | 'middle',
   action: 'down' | 'up' | 'click' | 'dblclick',
   nx?: number,
-  ny?: number
+  ny?: number,
+  targetRect?: InputTargetRect
 ): void {
   if (!initWin32()) return;
   if (typeof nx === 'number' && typeof ny === 'number' && nx >= 0 && ny >= 0) {
-    moveMouseNormalized(nx, ny);
+    moveMouseNormalized(nx, ny, targetRect);
   }
   const downFlag =
     button === 'right' ? MOUSEEVENTF_RIGHTDOWN : button === 'middle' ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_LEFTDOWN;
@@ -254,10 +266,16 @@ export function mouseButton(
   }
 }
 
-export function mouseScroll(dx: number, dy: number, nx?: number, ny?: number): void {
+export function mouseScroll(
+  dx: number,
+  dy: number,
+  nx?: number,
+  ny?: number,
+  targetRect?: InputTargetRect
+): void {
   if (!initWin32()) return;
   if (typeof nx === 'number' && typeof ny === 'number' && nx >= 0 && ny >= 0) {
-    moveMouseNormalized(nx, ny);
+    moveMouseNormalized(nx, ny, targetRect);
   }
   if (dy !== 0) {
     const wheelDelta = Math.round(dy * 120);

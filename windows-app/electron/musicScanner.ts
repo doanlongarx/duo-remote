@@ -395,6 +395,180 @@ export function transcodeDsdToWavBuffer(filePath: string, targetRateHz = 88200, 
   return wav.subarray(0, outOff);
 }
 
+const activeDsdTranscodes = new Map<string, Promise<boolean>>();
+
+/**
+ * Async, chunked, non-blocking DSD (.dsf/.dff) -> Hi-Res WAV file transcoder.
+ * Streams in 1 MB chunks and yields via setImmediate() so even 500 MB DSD256/DSD512
+ * tracks never freeze Electron's main thread or exhaust RAM!
+ */
+export async function transcodeDsdToWavFileAsync(
+  filePath: string,
+  outWavPath: string,
+  targetRateHz = 88200,
+  maxSeconds = 900
+): Promise<boolean> {
+  if (fs.existsSync(outWavPath) && fs.statSync(outWavPath).size > 44) return true;
+  const inflight = activeDsdTranscodes.get(outWavPath);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    const tmpPath = `${outWavPath}.${process.pid}.part`;
+    let inFd = -1;
+    let outFd = -1;
+    try {
+      const info = parseDsdHeader(filePath);
+      if (!info || info.channels <= 0) return false;
+      const stat = fs.statSync(filePath);
+      const channels = Math.min(2, info.channels);
+      const decimation = Math.max(8, Math.floor(info.dsdRateHz / targetRateHz));
+      const actualRate = Math.floor(info.dsdRateHz / decimation);
+      const dataEnd = Math.min(stat.size, info.dataOffset + info.dataSizeBytes);
+      const maxFrames = Math.min(
+        actualRate * maxSeconds,
+        Math.floor((info.sampleCountPerChannel || ((dataEnd - info.dataOffset) * 8) / info.channels) / decimation)
+      );
+
+      inFd = fs.openSync(filePath, 'r');
+      outFd = fs.openSync(tmpPath, 'w');
+      const header = Buffer.alloc(44);
+      fs.writeSync(outFd, header, 0, 44, 0);
+
+      const int1 = new Float64Array(channels);
+      const int2 = new Float64Array(channels);
+      const int3 = new Float64Array(channels);
+      const c1d = new Float64Array(channels);
+      const c2d = new Float64Array(channels);
+      const c3d = new Float64Array(channels);
+      const scale = (0.5 * 32767.0) / (decimation * decimation * decimation);
+
+      const outChunk = Buffer.alloc(65536);
+      let outOff = 0;
+      let outFrames = 0;
+      let bitCounter = 0;
+
+      const flushOut = () => {
+        if (outOff > 0) {
+          fs.writeSync(outFd, outChunk, 0, outOff);
+          outOff = 0;
+        }
+      };
+
+      const frameStride = info.container === 'DSF' ? info.blockSizePerChannel * info.channels : 4096 * info.channels;
+      const unitsPerRead = Math.max(1, Math.floor((1024 * 1024) / Math.max(1, frameStride)));
+      const readBuf = Buffer.alloc(unitsPerRead * frameStride);
+      let filePos = info.dataOffset;
+      let yields = 0;
+
+      while (filePos < dataEnd && outFrames < maxFrames) {
+        const toRead = Math.min(readBuf.length, dataEnd - filePos);
+        const bytesRead = fs.readSync(inFd, readBuf, 0, toRead, filePos);
+        if (bytesRead <= 0) break;
+        filePos += bytesRead;
+
+        if (info.container === 'DSF') {
+          const blk = info.blockSizePerChannel;
+          const stride = blk * info.channels;
+          for (let pos = 0; pos + stride <= bytesRead && outFrames < maxFrames; pos += stride) {
+            for (let bIdx = 0; bIdx < blk && outFrames < maxFrames; bIdx++) {
+              for (let bit = 7; bit >= 0; bit--) {
+                for (let ch = 0; ch < channels; ch++) {
+                  const rawByte = readBuf[pos + ch * blk + bIdx];
+                  const byteVal = info.isLsbFirst ? BIT_REV[rawByte] : rawByte;
+                  const s = ((byteVal >>> bit) & 1) !== 0 ? 1.0 : -1.0;
+                  const i1 = int1[ch] + s;
+                  const i2 = int2[ch] + i1;
+                  const i3 = int3[ch] + i2;
+                  int1[ch] = i1; int2[ch] = i2; int3[ch] = i3;
+                }
+                bitCounter++;
+                if (bitCounter >= decimation) {
+                  bitCounter = 0;
+                  for (let ch = 0; ch < channels; ch++) {
+                    const s0 = int3[ch];
+                    const c1 = s0 - c1d[ch]; c1d[ch] = s0;
+                    const c2 = c1 - c2d[ch]; c2d[ch] = c1;
+                    const c3 = c2 - c3d[ch]; c3d[ch] = c2;
+                    const v = Math.max(-32768, Math.min(32767, Math.round(c3 * scale)));
+                    outChunk.writeInt16LE(v, outOff);
+                    outOff += 2;
+                  }
+                  outFrames++;
+                  if (outOff + 8 >= outChunk.length) flushOut();
+                }
+              }
+            }
+            if (++yields % 16 === 0) {
+              await new Promise<void>((r) => setImmediate(r));
+            }
+          }
+        } else {
+          for (let pos = 0; pos + info.channels <= bytesRead && outFrames < maxFrames; pos += info.channels) {
+            for (let bit = 7; bit >= 0; bit--) {
+              for (let ch = 0; ch < channels; ch++) {
+                const byteVal = readBuf[pos + ch];
+                const s = ((byteVal >>> bit) & 1) !== 0 ? 1.0 : -1.0;
+                const i1 = int1[ch] + s;
+                const i2 = int2[ch] + i1;
+                const i3 = int3[ch] + i2;
+                int1[ch] = i1; int2[ch] = i2; int3[ch] = i3;
+              }
+              bitCounter++;
+              if (bitCounter >= decimation) {
+                bitCounter = 0;
+                for (let ch = 0; ch < channels; ch++) {
+                  const s0 = int3[ch];
+                  const c1 = s0 - c1d[ch]; c1d[ch] = s0;
+                  const c2 = c1 - c2d[ch]; c2d[ch] = c1;
+                  const c3 = c2 - c3d[ch]; c3d[ch] = c2;
+                  const v = Math.max(-32768, Math.min(32767, Math.round(c3 * scale)));
+                  outChunk.writeInt16LE(v, outOff);
+                  outOff += 2;
+                }
+                outFrames++;
+                if (outOff + 8 >= outChunk.length) flushOut();
+              }
+            }
+          }
+          await new Promise<void>((r) => setImmediate(r));
+        }
+      }
+
+      flushOut();
+      const pcmDataBytes = outFrames * channels * 2;
+      header.write('RIFF', 0, 'ascii');
+      header.writeUInt32LE(36 + pcmDataBytes, 4);
+      header.write('WAVE', 8, 'ascii');
+      header.write('fmt ', 12, 'ascii');
+      header.writeUInt32LE(16, 16);
+      header.writeUInt16LE(1, 20);
+      header.writeUInt16LE(channels, 22);
+      header.writeUInt32LE(actualRate, 24);
+      header.writeUInt32LE(actualRate * channels * 2, 28);
+      header.writeUInt16LE(channels * 2, 32);
+      header.writeUInt16LE(16, 34);
+      header.write('data', 36, 'ascii');
+      header.writeUInt32LE(pcmDataBytes, 40);
+      fs.writeSync(outFd, header, 0, 44, 0);
+
+      fs.closeSync(outFd); outFd = -1;
+      fs.closeSync(inFd); inFd = -1;
+      fs.renameSync(tmpPath, outWavPath);
+      return true;
+    } catch {
+      try { if (outFd >= 0) fs.closeSync(outFd); } catch { /* ignore */ }
+      try { if (inFd >= 0) fs.closeSync(inFd); } catch { /* ignore */ }
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+      return false;
+    } finally {
+      activeDsdTranscodes.delete(outWavPath);
+    }
+  })();
+
+  activeDsdTranscodes.set(outWavPath, task);
+  return task;
+}
+
 export class MusicLibrary {
   private folders = new Set<string>();
   private extraFiles = new Set<string>();

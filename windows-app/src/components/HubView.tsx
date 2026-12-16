@@ -309,6 +309,9 @@ export const HubView: React.FC<HubViewProps> = ({
                   >
                     <div>
                       <strong>{node.name}</strong>{' '}
+                      <span style={{ color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)', fontSize: 10.5 }}>
+                        {node.ip}
+                      </span>{' '}
                       <span style={{ color: 'var(--ink-muted)' }}>
                         ({node.interfaces.join(' + ')})
                       </span>

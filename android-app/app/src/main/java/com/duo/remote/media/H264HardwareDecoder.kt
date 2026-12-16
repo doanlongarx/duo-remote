@@ -116,6 +116,7 @@ class H264HardwareDecoder(
             configuredHeight = height
             waitingForKeyframe = true
             running = true
+            onStats(width, height, 0, 0f)
 
             drainThread = Thread({
                 val info = MediaCodec.BufferInfo()

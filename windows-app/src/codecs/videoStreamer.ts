@@ -50,7 +50,7 @@ export class WindowsScreenSender {
     this.forceNextKeyframe = true;
 
     const targetW = alignEven(config.width, 320, 3840);
-    const targetH = alignEven(config.height, 240, 2160);
+    const targetH = alignEven(config.height, 240, 3840);
     const fps = Math.max(15, Math.min(120, Math.round(config.fps)));
     const bitrate = Math.max(1_000_000, Math.round(config.bitrateMbps * 1_000_000));
 
@@ -75,7 +75,7 @@ export class WindowsScreenSender {
 
     const trackSettings = videoTrack.getSettings();
     const encW = alignEven(targetW || trackSettings.width || 1920, 320, 3840);
-    const encH = alignEven(targetH || trackSettings.height || 1080, 240, 2160);
+    const encH = alignEven(targetH || trackSettings.height || 1080, 240, 3840);
     this.currentWidth = encW;
     this.currentHeight = encH;
 
@@ -200,7 +200,42 @@ export class WindowsScreenSender {
     framerate: number,
     bitrate: number
   ): Promise<VideoEncoderConfig> {
-    const candidates: VideoEncoderConfig[] = [
+    const highRes = width > 1920 || height > 1080;
+    const baseCandidates: VideoEncoderConfig[] = [
+      ...(highRes
+        ? [
+            {
+              codec: 'avc1.4d0033', // Main Level 5.1 (1440p / 4K60 HW GPU)
+              width,
+              height,
+              bitrate,
+              framerate,
+              latencyMode: 'realtime' as const,
+              hardwareAcceleration: 'prefer-hardware' as const,
+              avc: { format: 'annexb' as const },
+            },
+            {
+              codec: 'avc1.640033', // High Level 5.1
+              width,
+              height,
+              bitrate,
+              framerate,
+              latencyMode: 'realtime' as const,
+              hardwareAcceleration: 'prefer-hardware' as const,
+              avc: { format: 'annexb' as const },
+            },
+            {
+              codec: 'avc1.42e033', // Constrained Baseline Level 5.1
+              width,
+              height,
+              bitrate,
+              framerate,
+              latencyMode: 'realtime' as const,
+              hardwareAcceleration: 'prefer-hardware' as const,
+              avc: { format: 'annexb' as const },
+            },
+          ]
+        : []),
       {
         codec: 'avc1.42e02a',
         width,
@@ -232,7 +267,7 @@ export class WindowsScreenSender {
         avc: { format: 'annexb' },
       },
       {
-        codec: 'avc1.42001f',
+        codec: highRes ? 'avc1.4d0033' : 'avc1.42001f',
         width,
         height,
         bitrate,
@@ -243,7 +278,7 @@ export class WindowsScreenSender {
       },
     ];
 
-    for (const cfg of candidates) {
+    for (const cfg of baseCandidates) {
       try {
         const support = await VideoEncoder.isConfigSupported(cfg);
         if (support.supported) return cfg;
@@ -251,7 +286,7 @@ export class WindowsScreenSender {
         // try next
       }
     }
-    return candidates[candidates.length - 1];
+    return baseCandidates[baseCandidates.length - 1];
   }
 }
 
@@ -426,6 +461,16 @@ export class AndroidVideoReceiver {
       if (this.canvas.width !== w || this.canvas.height !== h) {
         this.canvas.width = w;
         this.canvas.height = h;
+        this.activeWidth = w;
+        this.activeHeight = h;
+        // Snap canvas aspect ratio immediately on frame 1 (especially after remote rotation!)
+        this.onStats?.({
+          width: w,
+          height: h,
+          fps: Math.max(1, this.frameCount),
+          bitrateMbps: Number(((this.byteCount * 8) / 1_000_000).toFixed(1)),
+          encoderLabel: 'HW H.264 Decode',
+        });
       }
       this.ctx.drawImage(frame, 0, 0, w, h);
     }

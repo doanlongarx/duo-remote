@@ -90,8 +90,10 @@ export const FilesView: React.FC<FilesViewProps> = ({
             <Upload size={24} strokeWidth={1.6} />
           </div>
           <div style={{ fontSize: 17, fontWeight: 600 }}>Drop files here</div>
-          <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', maxWidth: 260, lineHeight: 1.5 }}>
-            Direct LAN &amp; USB binary streaming. No compression, no cloud intermediary, full gigabit speed.
+          <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', maxWidth: 280, lineHeight: 1.5 }}>
+            {peer
+              ? `Direct binary streaming to Monitor #${peer.displaySlot} (${peer.deviceName} · ${peer.remoteIp}). No compression, full speed.`
+              : 'Direct LAN, USB & Global WAN binary streaming. Connect an Android device to transfer files.'}
           </div>
 
           <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>

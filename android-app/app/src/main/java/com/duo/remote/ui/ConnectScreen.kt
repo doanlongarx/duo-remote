@@ -310,7 +310,7 @@ private fun ConnectedActionsRow(
             modifier = Modifier
                 .weight(1f)
                 .height(42.dp)
-                .duoInteractive(CircleShape) { onGoToDisplayControlWin() },
+                .duoFocusRing(CircleShape),
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
         ) {
@@ -322,7 +322,7 @@ private fun ConnectedActionsRow(
             onClick = onDisconnect,
             modifier = Modifier
                 .height(42.dp)
-                .duoInteractive(CircleShape) { onDisconnect() },
+                .duoFocusRing(CircleShape),
             shape = CircleShape
         ) {
             Text("Disconnect", fontSize = 13.sp, color = DuoColors.InkPrimary)
@@ -454,7 +454,7 @@ private fun QuickConnectCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(40.dp)
-                    .duoInteractive(CircleShape) { onConnect("127.0.0.1", DuoProtocol.HUB_PORT) },
+                    .duoFocusRing(CircleShape),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent)
             ) {

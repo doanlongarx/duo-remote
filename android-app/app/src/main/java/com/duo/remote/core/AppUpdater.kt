@@ -29,7 +29,7 @@ data class AppUpdateInfo(
  */
 class AppUpdater(private val context: Context) {
     companion object {
-        const val CURRENT_VERSION = "2.0.1"
+        const val CURRENT_VERSION = "2.1.0"
         const val GITHUB_REPO = "doanlongarx/duo-remote"
     }
 

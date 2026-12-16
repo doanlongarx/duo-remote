@@ -5,12 +5,16 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Disk-backed LRU Stream Pre-Cache Manager (ported from Hires-DACV2).
  * Pre-caches full Hi-Res / DSD / FLAC tracks sent ahead of playback so playback on receiving
  * devices is ALWAYS 100% stutter-free with instant sample-accurate synchronized start.
+ *
+ * Uses CompletableFuture coalescing so simultaneous precache + play requests for the same
+ * track cleanly share and await a single in-flight download without ever racing or returning null.
  */
 class StreamCacheManager(
     context: Context,
@@ -20,7 +24,7 @@ class StreamCacheManager(
     private val cacheRoot = File(context.applicationContext.cacheDir, "duo_hires_cache").apply { mkdirs() }
     private val maxBytes: Long = maxMb.coerceIn(64, 4096) * 1024L * 1024L
     private val entries = LinkedHashMap<String, Long>()
-    private val activeDownloads = ConcurrentHashMap<String, Boolean>()
+    private val activeDownloads = ConcurrentHashMap<String, CompletableFuture<File?>>()
     private var totalBytes = 0L
 
     init {
@@ -52,11 +56,19 @@ class StreamCacheManager(
             return it
         }
         val key = fileNameFor(trackId, ext)
-        if (activeDownloads.putIfAbsent(key, true) != null) return null
+        val newFuture = CompletableFuture<File?>()
+        val existing = activeDownloads.putIfAbsent(key, newFuture)
+        if (existing != null) {
+            // Another coroutine is already pre-caching this exact track — await it cleanly!
+            val awaited = runCatching { existing.get() }.getOrNull()
+            if (awaited != null) onProgress(100)
+            return awaited
+        }
 
         val tmpFile = File(cacheRoot, "$key.part")
         val finalFile = File(cacheRoot, key)
-        return try {
+        var result: File? = null
+        try {
             val req = Request.Builder().url(url).get().build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
@@ -85,16 +97,21 @@ class StreamCacheManager(
                 }
 
                 if (finalFile.exists()) finalFile.delete()
-                tmpFile.renameTo(finalFile)
+                if (!tmpFile.renameTo(finalFile)) {
+                    tmpFile.copyTo(finalFile, overwrite = true)
+                    tmpFile.delete()
+                }
                 registerEntry(key, finalFile.length())
                 onProgress(100)
-                finalFile
+                result = finalFile
+                return finalFile
             }
         } catch (_: Exception) {
             runCatching { tmpFile.delete() }
-            null
+            return null
         } finally {
-            activeDownloads.remove(key)
+            newFuture.complete(result)
+            activeDownloads.remove(key, newFuture)
         }
     }
 

@@ -26,11 +26,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
@@ -239,7 +239,7 @@ fun DisplayScreen(
                             .duoInteractive(CircleShape) { client.sendRotateWindows("next") },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.RotateRight, contentDescription = "Rotate Controlled PC Screen 90°", modifier = Modifier.size(17.dp))
+                        Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate Controlled PC Screen 90°", modifier = Modifier.size(17.dp))
                     }
 
                     Box(
@@ -366,6 +366,8 @@ fun DisplayScreen(
                                     }
                                 })
 
+                                val activeMouseButtons = mutableSetOf<String>()
+
                                 // ===== PHYSICAL USB/BLUETOOTH MOUSE HOVER & SCROLL WHEEL =====
                                 setOnGenericMotionListener { v, ev ->
                                     if (!latestStreamActive || latestStreamDirection != "win_to_android") return@setOnGenericMotionListener false
@@ -391,7 +393,9 @@ fun DisplayScreen(
                                                 MotionEvent.BUTTON_TERTIARY -> "middle"
                                                 else -> "left"
                                             }
-                                            client.sendMouseButton(btn, "down", nx, ny)
+                                            if (activeMouseButtons.add(btn)) {
+                                                client.sendMouseButton(btn, "down", nx, ny)
+                                            }
                                             true
                                         }
                                         MotionEvent.ACTION_BUTTON_RELEASE -> {
@@ -400,7 +404,9 @@ fun DisplayScreen(
                                                 MotionEvent.BUTTON_TERTIARY -> "middle"
                                                 else -> "left"
                                             }
-                                            client.sendMouseButton(btn, "up", nx, ny)
+                                            if (activeMouseButtons.remove(btn)) {
+                                                client.sendMouseButton(btn, "up", nx, ny)
+                                            }
                                             true
                                         }
                                         else -> false
@@ -417,6 +423,8 @@ fun DisplayScreen(
                                 var lastTapTs = 0L
                                 var maxPointers = 1
                                 var activeMouseBtn = "left"
+                                var trackpadDragging = false
+                                var directRightClicked = false
 
                                 setOnTouchListener { v, ev ->
                                     if (!latestStreamActive || latestStreamDirection != "win_to_android") return@setOnTouchListener false
@@ -436,13 +444,17 @@ fun DisplayScreen(
                                                     (ev.buttonState and MotionEvent.BUTTON_TERTIARY) != 0 -> "middle"
                                                     else -> "left"
                                                 }
-                                                client.sendMouseButton(activeMouseBtn, "down", nx, ny)
+                                                if (activeMouseButtons.add(activeMouseBtn)) {
+                                                    client.sendMouseButton(activeMouseBtn, "down", nx, ny)
+                                                }
                                             }
                                             MotionEvent.ACTION_MOVE -> {
                                                 client.sendMouseMoveAbsolute(nx, ny)
                                             }
                                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                                client.sendMouseButton(activeMouseBtn, "up", nx, ny)
+                                                if (activeMouseButtons.remove(activeMouseBtn)) {
+                                                    client.sendMouseButton(activeMouseBtn, "up", nx, ny)
+                                                }
                                             }
                                         }
                                         return@setOnTouchListener true
@@ -461,9 +473,15 @@ fun DisplayScreen(
                                             prevY = ev.y
                                             movedDist = 0f
                                             maxPointers = 1
-                                            downTs = System.currentTimeMillis()
+                                            directRightClicked = false
+                                            val now = System.currentTimeMillis()
+                                            // Double-tap-and-hold in Trackpad mode starts left-button drag!
+                                            trackpadDragging = !isDirectTouch && (now - lastTapTs < 280L)
+                                            downTs = now
                                             if (isDirectTouch) {
                                                 client.sendMouseButton("left", "down", nx, ny)
+                                            } else if (trackpadDragging) {
+                                                client.sendMouseButton("left", "down")
                                             }
                                         }
                                         MotionEvent.ACTION_POINTER_DOWN -> {
@@ -474,9 +492,16 @@ fun DisplayScreen(
                                             val dy = ev.y - prevY
                                             movedDist += hypot(dx.toDouble(), dy.toDouble()).toFloat()
                                             if (isDirectTouch) {
-                                                client.sendMouseMoveAbsolute(nx, ny)
+                                                val heldMs = System.currentTimeMillis() - downTs
+                                                if (!directRightClicked && movedDist < 16f && heldMs >= 520L) {
+                                                    directRightClicked = true
+                                                    client.sendMouseButton("left", "up", nx, ny)
+                                                    client.sendMouseButton("right", "click", nx, ny)
+                                                } else if (!directRightClicked) {
+                                                    client.sendMouseMoveAbsolute(nx, ny)
+                                                }
                                             } else {
-                                                if (ev.pointerCount >= 2) {
+                                                if (ev.pointerCount >= 2 && !trackpadDragging) {
                                                     if (abs(dy) > 3f || abs(dx) > 3f) {
                                                         client.sendMouseScroll(
                                                             (dx / 24f).coerceIn(-3f, 3f),
@@ -492,7 +517,13 @@ fun DisplayScreen(
                                         }
                                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                             if (isDirectTouch) {
-                                                client.sendMouseButton("left", "up", nx, ny)
+                                                if (!directRightClicked) {
+                                                    client.sendMouseButton("left", "up", nx, ny)
+                                                }
+                                            } else if (trackpadDragging) {
+                                                client.sendMouseButton("left", "up")
+                                                trackpadDragging = false
+                                                lastTapTs = 0L
                                             } else {
                                                 val elapsed = System.currentTimeMillis() - downTs
                                                 if (movedDist < 20f && elapsed < 320L) {

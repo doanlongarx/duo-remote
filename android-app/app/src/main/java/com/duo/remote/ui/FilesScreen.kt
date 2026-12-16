@@ -115,7 +115,7 @@ fun FilesScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary),
                         modifier = Modifier
                             .height(42.dp)
-                            .duoInteractive(CircleShape, enabled = state.connected) { onPickFilesToSend() }
+                            .duoFocusRing(CircleShape)
                     ) {
                         Text("Select Files to Send", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }

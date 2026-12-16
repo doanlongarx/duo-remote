@@ -161,6 +161,7 @@ export const App: React.FC = () => {
   const audioElRef = useRef<HTMLAudioElement | null>(null);
 
   const screenSenderRef = useRef<WindowsScreenSender | null>(null);
+  const extendedSendersRef = useRef<Map<string, { sender: WindowsScreenSender; ws: WebSocket }>>(new Map());
   const videoReceiverRef = useRef<AndroidVideoReceiver | null>(null);
   const audioBridgeRef = useRef<WindowsAudioBridge | null>(null);
 
@@ -306,9 +307,25 @@ export const App: React.FC = () => {
     [sendControl]
   );
 
+  const stopExtendedSender = useCallback((peerId: string) => {
+    const entry = extendedSendersRef.current.get(peerId);
+    if (entry) {
+      entry.sender.stop();
+      try { entry.ws.close(); } catch { /* ignore */ }
+      extendedSendersRef.current.delete(peerId);
+    }
+  }, []);
+
+  const stopAllExtendedSenders = useCallback(() => {
+    for (const id of Array.from(extendedSendersRef.current.keys())) {
+      stopExtendedSender(id);
+    }
+  }, [stopExtendedSender]);
+
   const stopStream = useCallback(
     (notifyPeer = true) => {
       screenSenderRef.current?.stop();
+      stopAllExtendedSenders();
       videoReceiverRef.current?.reset();
       if (liveBridgeDirection === 'off') {
         audioBridgeRef.current?.stopCapture();
@@ -316,7 +333,7 @@ export const App: React.FC = () => {
       setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
       if (notifyPeer) sendControl({ type: 'stream_stop', broadcast: true });
     },
-    [liveBridgeDirection, sendControl]
+    [liveBridgeDirection, sendControl, stopAllExtendedSenders]
   );
 
   const handleStartStream = useCallback(
@@ -513,9 +530,13 @@ export const App: React.FC = () => {
               setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
               break;
 
-            case 'request_keyframe':
+            case 'request_keyframe': {
               screenSenderRef.current?.requestKeyframe();
+              for (const entry of extendedSendersRef.current.values()) {
+                entry.sender.requestKeyframe();
+              }
               break;
+            }
 
             case 'audio_bridge_start':
               if (msg.direction === 'win_to_android') {
@@ -620,6 +641,11 @@ export const App: React.FC = () => {
       clearInterval(syncInterval);
       clearInterval(adbInterval);
       screenSenderRef.current?.stop();
+      for (const entry of extendedSendersRef.current.values()) {
+        entry.sender.stop();
+        try { entry.ws.close(); } catch { /* ignore */ }
+      }
+      extendedSendersRef.current.clear();
       receiver.destroy();
       bridge.stopCapture();
       bridge.stopPlayback();
@@ -806,12 +832,83 @@ export const App: React.FC = () => {
     });
     const refreshed = await window.duo.getDisplays();
     setDisplays(refreshed);
-    if (slot?.sourceId) {
-      setSelectedDisplayId(slot.sourceId);
-      await window.duo.selectDisplay(slot.sourceId);
+
+    if (mode === 'mirror') {
+      stopExtendedSender(targetPeer.peerId);
+      if (slot?.sourceId) {
+        setSelectedDisplayId(slot.sourceId);
+        await window.duo.selectDisplay(slot.sourceId);
+      }
+      if (telemetry.active && telemetry.direction === 'win_to_android') {
+        void startWindowsToAndroid();
+      }
+      return;
     }
-    if (telemetry.active && telemetry.direction === 'win_to_android') {
-      void startWindowsToAndroid();
+
+    // TRUE INDEPENDENT MULTI-MONITOR (#2, #3, ..., #N):
+    // Dedicated WindowsScreenSender + dedicated /ws/video?role=local&peerId=<peerId> per Extended Monitor!
+    if (slot?.sourceId) {
+      stopExtendedSender(targetPeer.peerId);
+      await window.duo.selectDisplay(slot.sourceId);
+      const extWs = new WebSocket(`${HUB_WS}/ws/video?role=local&peerId=${encodeURIComponent(targetPeer.peerId)}`);
+      extWs.binaryType = 'arraybuffer';
+      await new Promise<void>((resolve) => {
+        extWs.onopen = () => resolve();
+        extWs.onerror = () => resolve();
+        setTimeout(() => resolve(), 1500);
+      });
+      const extSender = new WindowsScreenSender();
+      const cfg = settingsRef.current;
+      const targetW = alignEven(Math.min(1920, Math.max(640, targetPeer.screenWidth || 1280)), 320, 3840);
+      const targetH = alignEven(Math.min(1920, Math.max(480, targetPeer.screenHeight || 720)), 240, 3840);
+      extendedSendersRef.current.set(targetPeer.peerId, { sender: extSender, ws: extWs });
+      try {
+        await extSender.start(
+          {
+            width: targetW,
+            height: targetH,
+            fps: cfg.fps,
+            bitrateMbps: cfg.bitrateMbps,
+            includeAudio: false,
+          },
+          (buf) => {
+            if (extWs.readyState === WebSocket.OPEN) extWs.send(buf);
+          },
+          (stats) => {
+            if (peerRef.current?.peerId === targetPeer.peerId) {
+              setTelemetry((prev) => ({
+                ...prev,
+                active: true,
+                direction: 'win_to_android',
+                width: stats.width,
+                height: stats.height,
+                fps: stats.fps,
+                bitrateMbps: stats.bitrateMbps,
+                encoderLabel: `Extended #${slot.slotIndex} · ${stats.encoderLabel}`,
+              }));
+            }
+          }
+        );
+        sendControl({
+          type: 'stream_status',
+          targetPeerId: targetPeer.peerId,
+          active: true,
+          direction: 'win_to_android',
+          width: targetW,
+          height: targetH,
+          fps: cfg.fps,
+          bitrateMbps: cfg.bitrateMbps,
+          displayMode: 'extend',
+          displaySlot: slot.slotIndex,
+        });
+      } catch (err) {
+        console.error('[DUO] Extended monitor stream error:', err);
+        stopExtendedSender(targetPeer.peerId);
+      }
+      // Restore primary display selection for main Mirror stream
+      if (refreshed[0]?.id) {
+        await window.duo.selectDisplay(refreshed[0].id);
+      }
     }
   };
 

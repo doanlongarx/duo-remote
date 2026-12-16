@@ -12,11 +12,12 @@ import {
   rotateAndroidScreenViaAdb,
 } from './adbBridge';
 import { AuthChannel, WindowsAuthStore } from './authStore';
-import { MusicLibrary, MusicTrack, transcodeDsdToWavBuffer } from './musicScanner';
+import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshSnapshot } from './netMesh';
 import {
   getDisplayOrientation,
   getScreenBounds,
+  InputTargetRect,
   keyEvent,
   mouseButton,
   mouseScroll,
@@ -138,7 +139,7 @@ export class DuoHubServer {
   private udpSocket: dgram.Socket | null = null;
   private beaconTimer: NodeJS.Timeout | null = null;
 
-  private localControl: WebSocket | null = null;
+  private localControls = new Set<WebSocket>();
   private localVideoSockets = new Map<string, WebSocket>(); // 'default' or peerId
   private localAudio: WebSocket | null = null;
 
@@ -161,6 +162,11 @@ export class DuoHubServer {
   private androidTracks = new Map<string, MusicTrack[]>(); // peerId -> tracks
   private droppedVideoFrames = 0;
   private onStateChanged?: () => void;
+  private extendedRectResolver?: (peerId: string) => InputTargetRect | undefined;
+
+  public setExtendedRectResolver(resolver: (peerId: string) => InputTargetRect | undefined): void {
+    this.extendedRectResolver = resolver;
+  }
 
   constructor(onStateChanged?: () => void, authStore?: WindowsAuthStore) {
     this.onStateChanged = onStateChanged;
@@ -647,8 +653,11 @@ export class DuoHubServer {
   }
 
   private sendToLocal(payload: unknown): void {
-    if (this.localControl && this.localControl.readyState === WebSocket.OPEN) {
-      this.localControl.send(JSON.stringify(payload));
+    const raw = JSON.stringify(payload);
+    for (const ws of this.localControls) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(raw);
+      }
     }
   }
 
@@ -674,21 +683,22 @@ export class DuoHubServer {
 
   private handleControlSocket(ws: WebSocket, role: 'local' | 'peer', remoteIp: string, paramPeerId: string): void {
     if (role === 'local') {
-      if (this.localControl && this.localControl !== ws) {
-        try { this.localControl.close(); } catch { /* ignore */ }
-      }
-      this.localControl = ws;
+      this.localControls.add(ws);
 
-      this.sendToLocal({
-        type: 'hub_snapshot',
-        host: this.getHostInfo(),
-        peer: this.getActivePeer(),
-        peers: this.getPeers(),
-        activePeerId: this.activePeerId,
-        mesh: this.netMesh.getSnapshot(),
-        transfers: this.getTransfers(),
-        androidTracks: this.getAndroidTracks(),
-      });
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'hub_snapshot',
+            host: this.getHostInfo(),
+            peer: this.getActivePeer(),
+            peers: this.getPeers(),
+            activePeerId: this.activePeerId,
+            mesh: this.netMesh.getSnapshot(),
+            transfers: this.getTransfers(),
+            androidTracks: this.getAndroidTracks(),
+          })
+        );
+      }
 
       ws.on('message', (data) => {
         const text = data.toString();
@@ -772,7 +782,7 @@ export class DuoHubServer {
       });
 
       ws.on('close', () => {
-        if (this.localControl === ws) this.localControl = null;
+        this.localControls.delete(ws);
       });
       return;
     }
@@ -922,37 +932,46 @@ export class DuoHubServer {
         return;
       }
 
-      // Direct Win32 input injection (<0.1ms!)
-      case 'mouse_move':
+      // Direct Win32 input injection (<0.1ms!) — maps Extended Monitor #2..#N touches directly to their monitor rect!
+      case 'mouse_move': {
+        const targetRect = this.extendedRectResolver?.(peer.info.peerId);
         if (msg.relative) moveMouseRelative(Number(msg.dx || 0), Number(msg.dy || 0));
-        else moveMouseNormalized(Number(msg.x || 0), Number(msg.y || 0));
+        else moveMouseNormalized(Number(msg.x || 0), Number(msg.y || 0), targetRect);
         return;
+      }
 
-      case 'mouse_button':
+      case 'mouse_button': {
+        const targetRect = this.extendedRectResolver?.(peer.info.peerId);
         mouseButton(
           (msg.button as 'left' | 'right' | 'middle') || 'left',
           (msg.action as 'down' | 'up' | 'click' | 'dblclick') || 'click',
           typeof msg.x === 'number' ? msg.x : undefined,
-          typeof msg.y === 'number' ? msg.y : undefined
+          typeof msg.y === 'number' ? msg.y : undefined,
+          targetRect
         );
         return;
+      }
 
-      case 'mouse_scroll':
+      case 'mouse_scroll': {
+        const targetRect = this.extendedRectResolver?.(peer.info.peerId);
         mouseScroll(
           Number(msg.dx || 0),
           Number(msg.dy || 0),
           typeof msg.x === 'number' ? msg.x : undefined,
-          typeof msg.y === 'number' ? msg.y : undefined
+          typeof msg.y === 'number' ? msg.y : undefined,
+          targetRect
         );
         return;
+      }
 
       case 'touch': {
+        const targetRect = this.extendedRectResolver?.(peer.info.peerId);
         const act = String(msg.action || '');
         const tx = Number(msg.x || 0);
         const ty = Number(msg.y || 0);
-        if (act === 'down') mouseButton('left', 'down', tx, ty);
-        else if (act === 'move') moveMouseNormalized(tx, ty);
-        else if (act === 'up' || act === 'cancel') mouseButton('left', 'up', tx, ty);
+        if (act === 'down') mouseButton('left', 'down', tx, ty, targetRect);
+        else if (act === 'move') moveMouseNormalized(tx, ty, targetRect);
+        else if (act === 'up' || act === 'cancel') mouseButton('left', 'up', tx, ty, targetRect);
         return;
       }
 
@@ -1212,7 +1231,7 @@ export class DuoHubServer {
       return;
     }
 
-    // DSD (.dsf/.dff) -> Hi-Res 88.2kHz WAV PCM transcoded stream (cached on disk for instant playback!)
+    // DSD (.dsf/.dff) -> Hi-Res 88.2kHz WAV PCM transcoded stream (async chunked & disk-cached!)
     if (req.method === 'GET' && pathname.startsWith('/api/music/pcm-stream/')) {
       const id = decodeURIComponent(pathname.slice('/api/music/pcm-stream/'.length));
       const track = this.musicLibrary.getTrackById(id);
@@ -1226,16 +1245,16 @@ export class DuoHubServer {
         return;
       }
       const cachedWav = path.join(this.dsdCacheDir, `${id}.wav`);
-      if (!fs.existsSync(cachedWav)) {
-        const wavBuf = transcodeDsdToWavBuffer(track.filePath, 88200);
-        if (!wavBuf) {
-          res.writeHead(500);
-          res.end('DSD decode failed');
+      void transcodeDsdToWavFileAsync(track.filePath, cachedWav, 88200).then((ok) => {
+        if (!ok || !fs.existsSync(cachedWav)) {
+          if (!res.headersSent) {
+            res.writeHead(500);
+            res.end('DSD decode failed');
+          }
           return;
         }
-        fs.writeFileSync(cachedWav, wavBuf);
-      }
-      this.streamFileWithRange(req, res, cachedWav, 'audio/wav');
+        this.streamFileWithRange(req, res, cachedWav, 'audio/wav');
+      });
       return;
     }
 

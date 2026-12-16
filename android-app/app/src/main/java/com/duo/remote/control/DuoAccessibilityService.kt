@@ -21,17 +21,19 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * Ultra-responsive Android Remote Touch, Live Drag/Swipe, Scroll, Key & Navigation Service.
+ * Rock-Solid Android Remote Touch, Live Continuous Drag/Swipe, Long-Press, Scroll, Key & Nav Service.
  *
  * - Runs all Accessibility API calls safely on the Main Looper.
- * - Uses API 26+ continuous GestureDescription strokes (`willContinue` / `continueStroke`)
- *   so mouse drags, scrolling, and long-presses happen LIVE under the cursor.
- * - Uses non-zero segment paths (`moveTo` + `lineTo`) for rock-solid Android 8/9+ taps.
+ * - Normal clicks (< 420ms) always dispatch as crisp one-shot taps with explicit non-zero segment.
+ * - Live mouse drags use API 26+ continuous strokes (`willContinue` / `continueStroke`) with exact
+ *   endpoint tracking (`strokeLastX/Y == exact Path end`) so Android 9 never rejects continuations.
+ * - Automatic one-shot fallback if a continuous stroke is ever cancelled mid-gesture.
  */
 class DuoAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "DuoAccessibility"
+        private const val LONG_PRESS_START_MS = 420L
 
         @Volatile
         var instance: DuoAccessibilityService? = null
@@ -43,7 +45,7 @@ class DuoAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Active pointer & continuous-stroke state (accessed exclusively on Main Looper)
+    // Active pointer & continuous-stroke state (Main Looper thread only)
     private var pointerDown = false
     private var downX = 0f
     private var downY = 0f
@@ -52,9 +54,12 @@ class DuoAccessibilityService : AccessibilityService() {
     private var latestY = 0f
     private var strokeLastX = 0f
     private var strokeLastY = 0f
+    private var screenW = 1920f
+    private var screenH = 1080f
     private var activeStroke: GestureDescription.StrokeDescription? = null
     private var strokeInFlight = false
     private var pendingRelease = false
+    private var continuousWasCancelled = false
     private val activePoints = mutableListOf<Pair<Float, Float>>()
 
     private val longPressStartRunnable = Runnable {
@@ -100,18 +105,20 @@ class DuoAccessibilityService : AccessibilityService() {
     fun handleTouch(action: String, nx: Float, ny: Float) {
         mainHandler.post {
             val (w, h) = screenSize()
-            val px = (nx.coerceIn(0f, 1f) * (w - 1f)).coerceIn(1f, (w - 2f).coerceAtLeast(1f))
-            val py = (ny.coerceIn(0f, 1f) * (h - 1f)).coerceIn(1f, (h - 2f).coerceAtLeast(1f))
+            screenW = w
+            screenH = h
+            val px = (nx.coerceIn(0f, 1f) * (w - 1f)).coerceIn(2f, (w - 3f).coerceAtLeast(2f))
+            val py = (ny.coerceIn(0f, 1f) * (h - 1f)).coerceIn(2f, (h - 3f).coerceAtLeast(2f))
 
             when (action) {
                 "down" -> {
                     mainHandler.removeCallbacks(longPressStartRunnable)
-                    // Clean up any dangling stroke from an interrupted drag
                     if (activeStroke != null && !strokeInFlight) {
                         finishContinuousStroke(strokeLastX, strokeLastY)
                     }
                     pointerDown = true
                     pendingRelease = false
+                    continuousWasCancelled = false
                     downX = px
                     downY = py
                     latestX = px
@@ -119,8 +126,7 @@ class DuoAccessibilityService : AccessibilityService() {
                     downTimeMs = System.currentTimeMillis()
                     activePoints.clear()
                     activePoints.add(px to py)
-                    // If user holds mouse down >= 180ms without dragging, begin live hold/long-press stroke
-                    mainHandler.postDelayed(longPressStartRunnable, 180L)
+                    mainHandler.postDelayed(longPressStartRunnable, LONG_PRESS_START_MS)
                 }
 
                 "move" -> {
@@ -133,7 +139,7 @@ class DuoAccessibilityService : AccessibilityService() {
                     }
 
                     val distFromDown = hypot((px - downX).toDouble(), (py - downY).toDouble())
-                    if (activeStroke == null && !strokeInFlight && distFromDown >= 10.0) {
+                    if (activeStroke == null && !strokeInFlight && !continuousWasCancelled && distFromDown >= 12.0) {
                         mainHandler.removeCallbacks(longPressStartRunnable)
                         beginContinuousStroke(downX, downY, px, py, 45L)
                     }
@@ -152,53 +158,64 @@ class DuoAccessibilityService : AccessibilityService() {
                         if (!strokeInFlight && activeStroke != null) {
                             finishContinuousStroke(px, py)
                         }
-                        activePoints.clear()
                         return@post
                     }
 
-                    // Fast click or fast flick that finished before continuous stroke kicked in
-                    val pointsCopy = activePoints.toList()
-                    activePoints.clear()
-                    val elapsed = (System.currentTimeMillis() - downTimeMs).coerceIn(40L, 900L)
-                    val dist = hypot((px - downX).toDouble(), (py - downY).toDouble())
-
-                    val path = Path()
-                    if (dist < 14.0 || pointsCopy.size <= 1) {
-                        // Explicit tiny segment prevents Android 9 zero-length Path drop
-                        path.moveTo(downX, downY)
-                        path.lineTo((downX + 0.5f).coerceAtMost(w - 1f), (downY + 0.5f).coerceAtMost(h - 1f))
-                        val tapDuration = if (elapsed > 350L) elapsed else 50L
-                        dispatchOneShotPath(path, tapDuration)
-                    } else {
-                        path.moveTo(pointsCopy.first().first, pointsCopy.first().second)
-                        val step = (pointsCopy.size / 24).coerceAtLeast(1)
-                        var i = step
-                        while (i < pointsCopy.size - 1) {
-                            path.lineTo(pointsCopy[i].first, pointsCopy[i].second)
-                            i += step
-                        }
-                        path.lineTo(pointsCopy.last().first, pointsCopy.last().second)
-                        dispatchOneShotPath(path, elapsed.coerceIn(70L, 480L))
-                    }
+                    // Either a crisp click/fast flick OR fallback after a cancelled continuous stroke
+                    dispatchOneShotFromActivePoints(px, py)
                 }
             }
         }
     }
 
+    private fun dispatchOneShotFromActivePoints(endX: Float, endY: Float) {
+        val pointsCopy = activePoints.toList()
+        activePoints.clear()
+        val elapsed = (System.currentTimeMillis() - downTimeMs).coerceIn(45L, 900L)
+        val dist = hypot((endX - downX).toDouble(), (endY - downY).toDouble())
+
+        val path = Path()
+        if (dist < 14.0 || pointsCopy.size <= 1) {
+            val tx = (downX + 1f).coerceAtMost(screenW - 2f)
+            val ty = (downY + 1f).coerceAtMost(screenH - 2f)
+            path.moveTo(downX, downY)
+            path.lineTo(tx, ty)
+            val tapDuration = if (elapsed > 380L) elapsed else 55L
+            dispatchOneShotPath(path, tapDuration)
+        } else {
+            path.moveTo(pointsCopy.first().first, pointsCopy.first().second)
+            val step = (pointsCopy.size / 24).coerceAtLeast(1)
+            var i = step
+            while (i < pointsCopy.size - 1) {
+                path.lineTo(pointsCopy[i].first, pointsCopy[i].second)
+                i += step
+            }
+            path.lineTo(pointsCopy.last().first, pointsCopy.last().second)
+            dispatchOneShotPath(path, elapsed.coerceIn(75L, 480L))
+        }
+    }
+
     private fun beginContinuousStroke(x0: Float, y0: Float, x1: Float, y1: Float, durationMs: Long) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val endX: Float
+        val endY: Float
         val path = Path().apply {
             moveTo(x0, y0)
             if (hypot((x1 - x0).toDouble(), (y1 - y0).toDouble()) < 0.5) {
-                lineTo(x0 + 0.5f, y0 + 0.5f)
+                // Stationary hold: keep exact endpoint identical to start!
+                endX = x0
+                endY = y0
             } else {
                 lineTo(x1, y1)
+                endX = x1
+                endY = y1
             }
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(25L), true)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(30L), true)
         activeStroke = stroke
-        strokeLastX = x1
-        strokeLastY = y1
+        // CRITICAL: store exact path end coordinates so continueStroke() matches to 0.0px!
+        strokeLastX = endX
+        strokeLastY = endY
         strokeInFlight = true
         dispatchContinuousSegment(stroke, isFinal = false)
     }
@@ -206,16 +223,22 @@ class DuoAccessibilityService : AccessibilityService() {
     private fun continueActiveStroke() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val prev = activeStroke ?: return
+        val isFinal = !pointerDown || pendingRelease
         val targetX = latestX
         val targetY = latestY
-        val isFinal = !pointerDown || pendingRelease
+        val endX: Float
+        val endY: Float
 
         val path = Path().apply {
             moveTo(strokeLastX, strokeLastY)
-            if (hypot((targetX - strokeLastX).toDouble(), (targetY - strokeLastY).toDouble()) < 0.5) {
-                lineTo(strokeLastX + 0.2f, strokeLastY + 0.2f)
-            } else {
+            if (hypot((targetX - strokeLastX).toDouble(), (targetY - strokeLastY).toDouble()) >= 0.5) {
                 lineTo(targetX, targetY)
+                endX = targetX
+                endY = targetY
+            } else {
+                // Stationary hold continuation: exact same point, zero drift!
+                endX = strokeLastX
+                endY = strokeLastY
             }
         }
         val segDur = if (isFinal) 30L else 40L
@@ -225,8 +248,8 @@ class DuoAccessibilityService : AccessibilityService() {
             return
         }
         activeStroke = if (isFinal) null else next
-        strokeLastX = targetX
-        strokeLastY = targetY
+        strokeLastX = endX
+        strokeLastY = endY
         strokeInFlight = true
         dispatchContinuousSegment(next, isFinal)
     }
@@ -249,6 +272,7 @@ class DuoAccessibilityService : AccessibilityService() {
                             strokeInFlight = false
                             if (isFinal) {
                                 resetStrokeState()
+                                activePoints.clear()
                             } else if (activeStroke != null) {
                                 continueActiveStroke()
                             }
@@ -257,8 +281,13 @@ class DuoAccessibilityService : AccessibilityService() {
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
                         mainHandler.post {
-                            Log.w(TAG, "Continuous gesture cancelled")
+                            Log.w(TAG, "Continuous gesture cancelled (fallback armed)")
+                            continuousWasCancelled = true
+                            val shouldFallbackNow = !pointerDown && activePoints.isNotEmpty()
                             resetStrokeState()
+                            if (shouldFallbackNow) {
+                                dispatchOneShotFromActivePoints(latestX, latestY)
+                            }
                         }
                     }
                 },
@@ -268,6 +297,7 @@ class DuoAccessibilityService : AccessibilityService() {
 
         if (!ok) {
             Log.w(TAG, "dispatchGesture returned false for continuous segment")
+            continuousWasCancelled = true
             resetStrokeState()
         }
     }
@@ -371,11 +401,15 @@ class DuoAccessibilityService : AccessibilityService() {
 
     private fun dispatchOneShotPath(path: Path, durationMs: Long) {
         val ok = runCatching {
-            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(30L))
+            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(35L))
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             dispatchGesture(
                 gesture,
                 object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        Log.d(TAG, "One-shot gesture completed")
+                    }
+
                     override fun onCancelled(gestureDescription: GestureDescription?) {
                         Log.w(TAG, "One-shot gesture cancelled")
                     }

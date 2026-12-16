@@ -20,7 +20,13 @@ enum class DsdRate(val bitRateHz: Int, val targetPcmHz: Int, val label: String) 
     DSD512(22_579_200, 176_400, "DSD512");
 
     companion object {
-        fun fromBitRateHz(hz: Int): DsdRate? = entries.firstOrNull { it.bitRateHz == hz }
+        fun fromBitRateHz(hz: Int): DsdRate? = when {
+            hz >= 20_000_000 -> DSD512
+            hz >= 10_000_000 -> DSD256
+            hz >= 5_000_000 -> DSD128
+            hz >= 2_400_000 -> DSD64
+            else -> null
+        }
     }
 }
 
@@ -226,34 +232,54 @@ class DsdHiResPlayer {
     fun startFile(file: File, startPositionMs: Int = 0, onComplete: () -> Unit = {}): Boolean {
         stop()
         val header = DsdHeaderParser.parseFile(file).getOrNull() ?: return false
-        val targetPcmHz = header.dsdRate.targetPcmHz
-        val decimation = (header.dsdRate.bitRateHz / targetPcmHz).coerceAtLeast(8)
-        val actualPcmHz = header.dsdRate.bitRateHz / decimation
         val channels = header.channelCount.coerceIn(1, 2)
         val chMask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
         totalDurationMs = header.durationMs
         currentPosMs = startPositionMs.toLong()
 
-        val minBuf = AudioTrack.getMinBufferSize(actualPcmHz, chMask, AudioFormat.ENCODING_PCM_FLOAT)
-            .coerceAtLeast(16384)
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        // Negotiate highest Hi-Res DAC PCM rate supported by this Android device (176.4k -> 88.2k -> 48k/44.1k)
+        val candidateRates = listOf(header.dsdRate.targetPcmHz, 88_200, 48_000, 44_100).distinct()
+        var chosenTrack: AudioTrack? = null
+        var chosenPcmHz = 88_200
+        var chosenDecimation = (header.dsdRate.bitRateHz / 88_200).coerceAtLeast(8)
+
+        for (targetHz in candidateRates) {
+            val dec = (header.dsdRate.bitRateHz / targetHz).coerceAtLeast(8)
+            val actualHz = (header.dsdRate.bitRateHz / dec).coerceIn(44_100, 192_000)
+            val built = runCatching {
+                val minBuf = AudioTrack.getMinBufferSize(actualHz, chMask, AudioFormat.ENCODING_PCM_FLOAT)
+                if (minBuf <= 0) return@runCatching null
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                            .setSampleRate(actualHz)
+                            .setChannelMask(chMask)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf.coerceAtLeast(16384) * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
                     .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setSampleRate(actualPcmHz)
-                    .setChannelMask(chMask)
-                    .build()
-            )
-            .setBufferSizeInBytes(minBuf * 2)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            .build()
+            }.getOrNull()
+            if (built != null && built.state == AudioTrack.STATE_INITIALIZED) {
+                chosenTrack = built
+                chosenPcmHz = actualHz
+                chosenDecimation = dec
+                break
+            } else {
+                runCatching { built?.release() }
+            }
+        }
+        val track = chosenTrack ?: return false
+        val actualPcmHz = chosenPcmHz
+        val decimation = chosenDecimation
 
         track.setVolume(volume)
         track.play()

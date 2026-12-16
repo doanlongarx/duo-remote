@@ -75,7 +75,21 @@ fun DuoTheme(content: @Composable () -> Unit) {
 }
 
 /**
- * First-class D-Pad, Keyboard, Mouse, and Touch interactive modifier.
+ * D-Pad focus highlight ring ONLY (no extra clickable modifier) — safe to attach to
+ * Material Button / OutlinedButton which already handle Touch, Mouse, and D-Pad clicks natively!
+ */
+fun Modifier.duoFocusRing(shape: Shape = CircleShape): Modifier = composed {
+    var focused by remember { mutableStateOf(false) }
+    this
+        .onFocusChanged { focused = it.isFocused }
+        .then(
+            if (focused) Modifier.border(2.5.dp, DuoColors.Accent, shape)
+            else Modifier
+        )
+}
+
+/**
+ * First-class D-Pad, Keyboard, Mouse, and Touch interactive modifier for custom Box/Row elements.
  * Draws a crisp burnt-terracotta focus outline whenever focused via D-Pad / TV Remote / Arrow Keys.
  */
 fun Modifier.duoInteractive(
@@ -120,9 +134,9 @@ fun computeLayoutMetrics(maxWidth: Dp, maxHeight: Dp): DuoLayoutMetrics {
     val isWide = maxWidth >= 640.dp && (isLandscape || maxWidth >= 720.dp)
     val minSide = if (maxWidth < maxHeight) maxWidth else maxHeight
     val circle = if (isWide) {
-        (minSide * 0.42f).coerceIn(150.dp, 224.dp)
+        (minSide * 0.35f).coerceIn(144.dp, 192.dp)
     } else {
-        (minSide * 0.48f).coerceIn(144.dp, 208.dp)
+        (minSide * 0.48f).coerceIn(144.dp, 206.dp)
     }
     return DuoLayoutMetrics(
         isLandscape = isLandscape,

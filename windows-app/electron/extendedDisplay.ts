@@ -25,6 +25,39 @@ export class ExtendedDisplayManager {
     return Array.from(this.slots.values()).sort((a, b) => a.slotIndex - b.slotIndex);
   }
 
+  /**
+   * Resolves the real Windows desktop rectangle (in physical pixels) of an Extended Monitor
+   * so touches/mouse clicks from Android Monitor #2, #3, ..., #N land inside that exact monitor!
+   */
+  public getTargetRectForPeer(peerId: string): { x: number; y: number; width: number; height: number } | undefined {
+    const slot = this.slots.get(peerId);
+    if (!slot || slot.mode !== 'extend') return undefined;
+    const win = this.virtualWindows.get(peerId);
+    if (win && !win.isDestroyed()) {
+      const dipBounds = win.getBounds();
+      const disp = screen.getDisplayMatching(dipBounds);
+      const sf = disp.scaleFactor || 1;
+      return {
+        x: Math.round(dipBounds.x * sf),
+        y: Math.round(dipBounds.y * sf),
+        width: Math.max(1, Math.round(dipBounds.width * sf)),
+        height: Math.max(1, Math.round(dipBounds.height * sf)),
+      };
+    }
+    const allDisplays = screen.getAllDisplays();
+    const targetDisplay = allDisplays[slot.slotIndex - 1];
+    if (targetDisplay) {
+      const sf = targetDisplay.scaleFactor || 1;
+      return {
+        x: Math.round(targetDisplay.bounds.x * sf),
+        y: Math.round(targetDisplay.bounds.y * sf),
+        width: Math.max(1, Math.round(targetDisplay.bounds.width * sf)),
+        height: Math.max(1, Math.round(targetDisplay.bounds.height * sf)),
+      };
+    }
+    return undefined;
+  }
+
   public async assignDisplayToPeer(opts: {
     peerId: string;
     peerName: string;
@@ -117,6 +150,7 @@ export class ExtendedDisplayManager {
         <textarea placeholder="Quick Extended Monitor #${slotIndex} Scratchpad (test typing/touch/mouse/D-Pad right here)..."></textarea>
       </main></body></html>`;
       await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      await new Promise((r) => setTimeout(r, 180));
       win.on('closed', () => {
         this.virtualWindows.delete(peerId);
         this.slots.delete(peerId);
@@ -125,7 +159,10 @@ export class ExtendedDisplayManager {
     }
 
     const winSources = await desktopCapturer.getSources({ types: ['window'] });
-    const found = winSources.find((s) => s.name.includes(`Monitor #${slotIndex}`)) || winSources[0];
+    const found =
+      winSources.find((s) => s.name.includes(`Monitor #${slotIndex}`)) ||
+      winSources.find((s) => s.name.includes('DUO Extended')) ||
+      winSources[0];
     return found?.id || '';
   }
 

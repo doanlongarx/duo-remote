@@ -356,7 +356,7 @@ class DuoClient(private val context: Context) {
                             put("netInterfaces", JSONArray(netTel.interfaces))
                             put("estimatedMbps", netTel.estimatedMbps)
                             put("accessibilityEnabled", DuoAccessibilityService.isServiceEnabled.value)
-                            put("version", "2.0.1")
+                            put("version", "2.1.0")
                         }
                     )
                     syncAndroidMusicToHost()
@@ -434,6 +434,29 @@ class DuoClient(private val context: Context) {
                 put("rotation", rotation)
             }
         )
+        // If actively mirroring Android -> Windows, seamlessly re-encode with the rotated aspect ratio!
+        val st = _state.value
+        val svc = DuoCaptureService.instance
+        if (st.streamActive && st.streamDirection == "android_to_win" && svc != null && svc.hasProjection()) {
+            val aspect = sw.toFloat() / sh.coerceAtLeast(1).toFloat()
+            val maxLong = maxOf(st.streamWidth, st.streamHeight).coerceIn(720, 1920)
+            val (tw, th) = if (sw >= sh) {
+                val w = sw.coerceAtMost(maxLong)
+                w to (w / aspect).toInt()
+            } else {
+                val h = sh.coerceAtMost(maxLong)
+                (h * aspect).toInt() to h
+            }
+            startShareAndroidToWindows(
+                PendingAndroidStreamReq(
+                    width = tw,
+                    height = th,
+                    fps = st.streamFps.coerceIn(30, 120),
+                    bitrateMbps = st.streamBitrateMbps.coerceIn(4f, 30f),
+                    includeAudio = true
+                )
+            )
+        }
     }
 
     fun sendRotateWindows(rotation: String = "next") {
@@ -1239,7 +1262,8 @@ class DuoClient(private val context: Context) {
         disconnect()
         discovery.stop()
         androidMusicServer.stop()
-        wifiDirect.stopGroup()
+        wifiDirect.release()
+        netMesh.release()
         dsdPlayer.stop()
         decoder.release()
         audioEngine.release()

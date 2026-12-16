@@ -341,6 +341,7 @@ app.whenReady().then(async () => {
   hubServer = new DuoHubServer(undefined, authStore);
   relayClient = new DuoRelayClient(hubServer);
   extendedDisplays = new ExtendedDisplayManager();
+  hubServer.setExtendedRectResolver((peerId) => extendedDisplays?.getTargetRectForPeer(peerId));
 
   try {
     await hubServer.start();

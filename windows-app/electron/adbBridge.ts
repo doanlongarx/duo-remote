@@ -22,6 +22,25 @@ let resolvedAdbPath: string | null = null;
 const bridgedSerials = new Set<string>();
 const serialCache = new Map<string, { serial: string; ts: number }>();
 const adbTouchState = new Map<string, { downX: number; downY: number; downTs: number }>();
+const adbInputQueues = new Map<string, Promise<unknown>>();
+const adbInputPendingCount = new Map<string, number>();
+
+function enqueueAdbInput(serial: string, fn: () => Promise<boolean>): Promise<boolean> {
+  const depth = adbInputPendingCount.get(serial) || 0;
+  if (depth >= 2) return Promise.resolve(false); // drop stale overflow to prevent lag
+  adbInputPendingCount.set(serial, depth + 1);
+  const prev = adbInputQueues.get(serial) || Promise.resolve();
+  const next = prev
+    .catch(() => undefined)
+    .then(fn)
+    .finally(() => {
+      const cur = (adbInputPendingCount.get(serial) || 1) - 1;
+      if (cur <= 0) adbInputPendingCount.delete(serial);
+      else adbInputPendingCount.set(serial, cur);
+    });
+  adbInputQueues.set(serial, next);
+  return next;
+}
 
 function getAdbBinary(): string {
   if (resolvedAdbPath) return resolvedAdbPath;
@@ -107,6 +126,7 @@ export async function enableUsbBridge(
     }
     await runAdb(['-s', target.serial, 'reverse', `tcp:${hubPort}`, `tcp:${hubPort}`]);
     await runAdb(['-s', target.serial, 'forward', `tcp:${androidMediaPort}`, `tcp:${androidMediaPort}`]);
+    await runAdb(['-s', target.serial, 'forward', 'tcp:19843', 'tcp:19843']); // Android NetMesh Proxy over USB!
     bridgedSerials.add(target.serial);
     // Also auto-enable DUO Accessibility Service so remote touch/nav works immediately!
     void ensureAndroidAccessibilityViaAdb(target.serial);
@@ -189,15 +209,17 @@ export async function injectAndroidInputViaAdb(
         adbTouchState.delete(serial);
         const dist = Math.hypot(px - st.downX, py - st.downY);
         const dur = Math.max(60, Math.min(700, Date.now() - st.downTs));
-        if (dist < 14 && dur < 380) {
-          await runAdb(['-s', serial, 'shell', 'input', 'tap', String(px), String(py)], 3000);
-        } else {
-          await runAdb(
-            ['-s', serial, 'shell', 'input', 'swipe', String(st.downX), String(st.downY), String(px), String(py), String(dur)],
-            3000
-          );
-        }
-        return true;
+        return enqueueAdbInput(serial, async () => {
+          if (dist < 14 && dur < 380) {
+            await runAdb(['-s', serial, 'shell', 'input', 'tap', String(px), String(py)], 3000);
+          } else {
+            await runAdb(
+              ['-s', serial, 'shell', 'input', 'swipe', String(st.downX), String(st.downY), String(px), String(py), String(dur)],
+              3000
+            );
+          }
+          return true;
+        });
       }
       return true;
     }
@@ -209,8 +231,10 @@ export async function injectAndroidInputViaAdb(
       const dy = Number(msg.dy || 0);
       const ex = Math.max(20, Math.min(w - 20, Math.round(cx + (dx ? (dx > 0 ? 1 : -1) * w * 0.2 : 0))));
       const ey = Math.max(20, Math.min(h - 20, Math.round(cy + (dy ? (dy > 0 ? 1 : -1) * h * 0.22 : 0))));
-      await runAdb(['-s', serial, 'shell', 'input', 'swipe', String(cx), String(cy), String(ex), String(ey), '140'], 3000);
-      return true;
+      return enqueueAdbInput(serial, async () => {
+        await runAdb(['-s', serial, 'shell', 'input', 'swipe', String(cx), String(cy), String(ex), String(ey), '140'], 3000);
+        return true;
+      });
     }
 
     if (type === 'android_action') {
@@ -224,12 +248,16 @@ export async function injectAndroidInputViaAdb(
         power: '26',
       };
       if (act === 'notifications') {
-        await runAdb(['-s', serial, 'shell', 'cmd', 'statusbar', 'expand-notifications'], 3000);
-        return true;
+        return enqueueAdbInput(serial, async () => {
+          await runAdb(['-s', serial, 'shell', 'cmd', 'statusbar', 'expand-notifications'], 3000);
+          return true;
+        });
       }
       if (keyMap[act]) {
-        await runAdb(['-s', serial, 'shell', 'input', 'keyevent', keyMap[act]], 3000);
-        return true;
+        return enqueueAdbInput(serial, async () => {
+          await runAdb(['-s', serial, 'shell', 'input', 'keyevent', keyMap[act]], 3000);
+          return true;
+        });
       }
       return false;
     }
@@ -248,8 +276,10 @@ export async function injectAndroidInputViaAdb(
         ArrowRight: '22',
       };
       if (map[k]) {
-        await runAdb(['-s', serial, 'shell', 'input', 'keyevent', map[k]], 3000);
-        return true;
+        return enqueueAdbInput(serial, async () => {
+          await runAdb(['-s', serial, 'shell', 'input', 'keyevent', map[k]], 3000);
+          return true;
+        });
       }
       return false;
     }
@@ -258,8 +288,10 @@ export async function injectAndroidInputViaAdb(
       const raw = String(msg.text || '');
       if (!raw) return false;
       const escaped = raw.replace(/\s/g, '%s').replace(/([\\'"`$&|;<>()*?[\]#~])/g, '\\$1');
-      await runAdb(['-s', serial, 'shell', 'input', 'text', escaped], 3000);
-      return true;
+      return enqueueAdbInput(serial, async () => {
+        await runAdb(['-s', serial, 'shell', 'input', 'text', escaped], 3000);
+        return true;
+      });
     }
 
     return false;

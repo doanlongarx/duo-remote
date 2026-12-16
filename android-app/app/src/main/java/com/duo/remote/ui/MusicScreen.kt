@@ -120,9 +120,7 @@ fun MusicScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(38.dp)
-                                    .duoInteractive(CircleShape, enabled = state.connected) {
-                                        client.toggleLiveAudioBridge("win_to_android")
-                                    },
+                                    .duoFocusRing(CircleShape),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (state.liveAudioDirection == "win_to_android") DuoColors.Accent else Color.White,
@@ -142,9 +140,7 @@ fun MusicScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(38.dp)
-                                    .duoInteractive(CircleShape, enabled = state.connected) {
-                                        client.toggleLiveAudioBridge("android_to_win")
-                                    },
+                                    .duoFocusRing(CircleShape),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (state.liveAudioDirection == "android_to_win") DuoColors.Accent else Color(0xFF232323),
@@ -194,7 +190,7 @@ fun MusicScreen(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = "Cache: ${String.format("%.1f", state.musicCachedMb)} MB · Sync Drift: ${state.musicSyncDriftMs}ms · Clock Δ ${state.clockOffsetMs}ms",
+                                    text = "Cache: ${String.format("%.1f", state.musicCachedMb)} MB · Sync Drift: ${state.musicSyncDriftMs}ms · RTT ${state.rttMs}ms",
                                     fontSize = 10.sp,
                                     color = DuoColors.Accent,
                                     maxLines = 1

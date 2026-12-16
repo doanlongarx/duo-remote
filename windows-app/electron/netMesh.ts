@@ -199,11 +199,14 @@ export class DuoNetMesh {
 
   /**
    * Weighted Multi-Path uplink selector:
-   * Combines Windows direct NIC + all connected Helper Android devices (Monitor #2, #3, ..., #N)
-   * proportionally to their measured hardware link bandwidth!
+   * - Pools Windows direct NIC + all connected Helper Android devices (Monitor #2, #3, ..., #N)
+   *   proportionally to their measured hardware link bandwidth.
+   * - Never loops a request back to the originating `clientIp` (so a weaker Android device
+   *   pointing to Windows :19845 gets accelerated by Windows + ALL OTHER devices!).
    */
-  private pickUplink(): { kind: 'direct' } | { kind: 'helper'; node: MeshNodeInfo } {
+  private pickUplink(clientIp?: string): { kind: 'direct' } | { kind: 'helper'; node: MeshNodeInfo } {
     if (!this.enabled) return { kind: 'direct' };
+    const cleanClientIp = clientIp?.startsWith('::ffff:') ? clientIp.slice(7) : clientIp;
     const winNode = this.nodes.get('windows-host');
     const helpers = Array.from(this.nodes.values()).filter(
       (n) =>
@@ -212,6 +215,7 @@ export class DuoNetMesh {
         n.transport !== 'cloud' &&
         n.ip &&
         n.ip !== 'global-relay' &&
+        n.ip !== cleanClientIp &&
         n.proxyPort > 0
     );
     if (helpers.length === 0) return { kind: 'direct' };
@@ -242,7 +246,9 @@ export class DuoNetMesh {
     const connectDirect = () => {
       const upstream = net.connect(port, host, () => {
         upstream.setNoDelay(true);
+        upstream.setTimeout(60_000);
         clientSocket.setNoDelay(true);
+        clientSocket.setTimeout(60_000);
         clientSocket.write('HTTP/1.1 200 Connection Established\r\nProxy-Agent: DUO-Mesh\r\n\r\n');
         if (head.length > 0) upstream.write(head);
         upstream.on('data', (c) => {
@@ -254,11 +260,16 @@ export class DuoNetMesh {
         upstream.pipe(clientSocket);
         clientSocket.pipe(upstream);
       });
+      upstream.on('timeout', () => upstream.destroy());
       upstream.on('error', () => clientSocket.destroy());
       clientSocket.on('error', () => upstream.destroy());
+      clientSocket.on('timeout', () => {
+        clientSocket.destroy();
+        upstream.destroy();
+      });
     };
 
-    const uplink = this.pickUplink();
+    const uplink = this.pickUplink(req.socket.remoteAddress);
     if (uplink.kind === 'direct') {
       connectDirect();
       return;
@@ -318,6 +329,7 @@ export class DuoNetMesh {
       helper.activeStreams = Math.max(0, helper.activeStreams - 1);
       if (established) clientSocket.destroy();
     });
+    clientSocket.on('end', () => proxySock.end());
     clientSocket.on('error', () => proxySock.destroy());
   }
 
@@ -329,7 +341,7 @@ export class DuoNetMesh {
       return;
     }
     const targetUrl = new URL(urlStr);
-    const uplink = this.pickUplink();
+    const uplink = this.pickUplink(req.socket.remoteAddress);
 
     const forwardDirect = () => {
       const pReq = http.request(

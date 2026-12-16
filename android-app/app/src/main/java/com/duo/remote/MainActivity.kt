@@ -159,18 +159,38 @@ class MainActivity : ComponentActivity() {
             ((rotation.toIntOrNull() ?: 0) % 4 + 4) % 4
         }
 
-        requestedOrientation = when (currentRotationIndex) {
-            1 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            2 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-            3 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        }
-
-        // Also update system-wide rotation if WRITE_SETTINGS permission is granted
+        // System-wide rotation (works identically for BOTH natural-portrait phones & natural-landscape hubs/tablets!)
         if (Settings.System.canWrite(this)) {
             runCatching {
                 Settings.System.putInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0)
                 Settings.System.putInt(contentResolver, Settings.System.USER_ROTATION, currentRotationIndex)
+            }
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            // Fallback in-app rotation respecting device natural orientation
+            val dm = resources.displayMetrics
+            @Suppress("DEPRECATION")
+            val curSurfaceRot = windowManager.defaultDisplay.rotation
+            val isCurrentlyLand = dm.widthPixels > dm.heightPixels
+            val naturalLandscape = if (curSurfaceRot == android.view.Surface.ROTATION_0 || curSurfaceRot == android.view.Surface.ROTATION_180) {
+                isCurrentlyLand
+            } else {
+                !isCurrentlyLand
+            }
+            requestedOrientation = if (naturalLandscape) {
+                when (currentRotationIndex) {
+                    1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    2 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                    3 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                    else -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                }
+            } else {
+                when (currentRotationIndex) {
+                    1 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    2 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                    3 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                    else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
             }
         }
         client.notifyOrientationChanged(currentRotationIndex)

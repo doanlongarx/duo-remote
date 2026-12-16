@@ -32,36 +32,65 @@ class H264HardwareEncoder(
     @Synchronized
     fun start(width: Int, height: Int, fps: Int, bitrateMbps: Float) {
         stop()
-        val w = DuoProtocol.alignEven(width, 320, 2560)
-        val h = DuoProtocol.alignEven(height, 320, 2560)
+        val reqW = DuoProtocol.alignEven(width, 320, 2560)
+        val reqH = DuoProtocol.alignEven(height, 320, 2560)
         val targetFps = fps.coerceIn(15, 120)
         val bitrate = (bitrateMbps * 1_000_000f).toInt().coerceIn(1_500_000, 35_000_000)
 
-        currentWidth = w
-        currentHeight = h
+        fun buildFormat(w: Int, h: Int, f: Int, br: Int, withLatencyKey: Boolean): MediaFormat =
+            MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, br)
+                setInteger(MediaFormat.KEY_FRAME_RATE, f)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (withLatencyKey) setInteger(MediaFormat.KEY_LATENCY, 0)
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                }
+            }
 
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            setInteger(MediaFormat.KEY_PRIORITY, 0)
-            setInteger(MediaFormat.KEY_LATENCY, 0)
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L) // 100ms keepalive frame
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+        // Graceful Qualcomm/Android 9+ configuration fallback ladder preserving exact aspect ratio
+        val aspect = reqW.toFloat() / reqH.coerceAtLeast(1).toFloat()
+        val safeW = if (reqW >= reqH) minOf(reqW, 1920) else DuoProtocol.alignEven((minOf(reqH, 1920) * aspect).toInt(), 320, 1920)
+        val safeH = if (reqH >= reqW) minOf(reqH, 1920) else DuoProtocol.alignEven((minOf(reqW, 1920) / aspect).toInt(), 320, 1920)
+        val attempts = listOf(
+            Triple(reqW, reqH, buildFormat(reqW, reqH, targetFps, bitrate, true)),
+            Triple(reqW, reqH, buildFormat(reqW, reqH, targetFps.coerceAtMost(60), bitrate, false)),
+            Triple(safeW, safeH, buildFormat(safeW, safeH, targetFps.coerceAtMost(60), bitrate.coerceAtMost(14_000_000), false))
+        )
+
+        var mc: MediaCodec? = null
+        var chosenW = reqW
+        var chosenH = reqH
+        for ((w, h, fmt) in attempts) {
+            val candidate = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }.getOrNull() ?: continue
+            val ok = runCatching {
+                candidate.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                mc = candidate
+                chosenW = w
+                chosenH = h
+                break
+            } else {
+                runCatching { candidate.release() }
             }
         }
+        val activeCodec = mc ?: return
 
-        val mc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        mc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        val surface = mc.createInputSurface()
-        mc.start()
+        currentWidth = chosenW
+        currentHeight = chosenH
+
+        val surface = activeCodec.createInputSurface()
+        activeCodec.start()
 
         val vd = mediaProjection.createVirtualDisplay(
             "DUO-Mirror",
-            w,
-            h,
+            chosenW,
+            chosenH,
             densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             surface,
@@ -69,7 +98,7 @@ class H264HardwareEncoder(
             null
         )
 
-        codec = mc
+        codec = activeCodec
         inputSurface = surface
         virtualDisplay = vd
         running = true
