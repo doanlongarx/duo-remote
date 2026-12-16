@@ -1,0 +1,475 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Disc3,
+  FolderPlus,
+  HardDriveDownload,
+  Music,
+  Pause,
+  Play,
+  Plus,
+  Radio,
+  RefreshCw,
+  SkipBack,
+  SkipForward,
+  Volume2,
+} from 'lucide-react';
+import { AudioOutputTarget, AudioQualityMode, MusicTrack, PeerInfo } from '../types';
+
+interface MusicViewProps {
+  peer: PeerInfo | null;
+  peers: PeerInfo[];
+  windowsTracks: MusicTrack[];
+  androidTracks: MusicTrack[];
+  currentTrack: MusicTrack | null;
+  isPlaying: boolean;
+  positionSec: number;
+  durationSec: number;
+  volume: number;
+  outputTarget: AudioOutputTarget;
+  qualityMode: AudioQualityMode;
+  liveBridgeDirection: 'off' | 'win_to_android' | 'android_to_win';
+  audioLevel: number;
+  onPlayTrack: (track: MusicTrack) => void;
+  onTogglePlay: () => void;
+  onNext: () => void;
+  onPrev: () => void;
+  onSeek: (sec: number) => void;
+  onVolumeChange: (v: number) => void;
+  onOutputChange: (target: AudioOutputTarget) => void;
+  onQualityModeChange: (mode: AudioQualityMode) => void;
+  onTogglePeerAudioSync: (peerId: string, enabled: boolean) => void;
+  onPrecacheCurrentQueue: () => void;
+  onToggleLiveBridge: (dir: 'win_to_android' | 'android_to_win') => void;
+  onAddMusicFolder: () => void;
+  onAddMusicFiles: () => void;
+  onRescanMusic: () => void;
+}
+
+function fmtTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+export const MusicView: React.FC<MusicViewProps> = ({
+  peer,
+  peers,
+  windowsTracks,
+  androidTracks,
+  currentTrack,
+  isPlaying,
+  positionSec,
+  durationSec,
+  volume,
+  outputTarget,
+  qualityMode,
+  liveBridgeDirection,
+  audioLevel,
+  onPlayTrack,
+  onTogglePlay,
+  onNext,
+  onPrev,
+  onSeek,
+  onVolumeChange,
+  onOutputChange,
+  onQualityModeChange,
+  onTogglePeerAudioSync,
+  onPrecacheCurrentQueue,
+  onToggleLiveBridge,
+  onAddMusicFolder,
+  onAddMusicFiles,
+  onRescanMusic,
+}) => {
+  const [tab, setTab] = useState<'windows' | 'android'>('windows');
+  const [query, setQuery] = useState('');
+
+  const list = tab === 'windows' ? windowsTracks : androidTracks;
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q) ||
+        t.album.toLowerCase().includes(q) ||
+        (t.formatBadge || '').toLowerCase().includes(q)
+    );
+  }, [list, query]);
+
+  const pulseScale = 1 + Math.min(0.12, audioLevel * 0.16);
+  const syncedPeersCount = peers.filter((p) => p.audioSyncEnabled).length;
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      <div className="section-header-row" style={{ marginBottom: 16 }}>
+        <div>
+          <div className="editorial-kicker" style={{ marginBottom: 10 }}>
+            <span className="tri-left" />
+            <span>Hi-Res DSD · FLAC · Multi-Room Sync</span>
+            <span className="tri-right" />
+          </div>
+          <h1 className="editorial-headline">
+            Lossless <strong>Audio</strong> Every <strong>Room</strong>
+          </h1>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
+          <div className="editorial-index">
+            <span>04</span>
+            <span className="rule" />
+            <span className="total">04</span>
+          </div>
+          <select
+            className="minimal-select"
+            style={{ height: 30, fontSize: 11.5 }}
+            value={qualityMode}
+            onChange={(e) => onQualityModeChange(e.target.value as AudioQualityMode)}
+            title="Hi-Res Stream Resolution"
+          >
+            <option value="bit_perfect">Quality: Bit-Perfect (DSD / FLAC / Lossless)</option>
+            <option value="hires_192">Quality: Hi-Res 24-bit / 192 kHz</option>
+            <option value="studio_96">Quality: Studio 24-bit / 96 kHz</option>
+            <option value="cd_48">Quality: CD 16-bit / 48 kHz</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="music-layout">
+        {/* Left: Overlapping Circular Deck + Multi-Room Pre-Cache Sync + Live System Audio Bridge */}
+        <div className="music-deck-col" style={{ overflow: 'auto' }}>
+          <div className="music-circles-deck" style={{ height: 266 }}>
+            <div className="vinyl-circle-dark" style={{ width: 210, height: 210, padding: 24 }}>
+              <div className="vinyl-ring" style={{ transform: `scale(${pulseScale})` }} />
+              <div className="circle-tag" style={{ color: currentTrack?.isDsd || currentTrack?.isLossless ? 'var(--accent)' : undefined, opacity: 1 }}>
+                {currentTrack?.formatBadge || 'HI-RES DECK'}
+              </div>
+              <div
+                style={{
+                  fontSize: 17,
+                  fontWeight: 600,
+                  lineHeight: 1.25,
+                  marginBottom: 5,
+                  overflow: 'hidden',
+                  display: '-webkit-box',
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: 'vertical',
+                }}
+              >
+                {currentTrack ? currentTrack.title : 'Select DSD / FLAC'}
+              </div>
+              <div style={{ fontSize: 12, color: '#A3A09A' }}>
+                {currentTrack ? currentTrack.artist : 'Multi-Room Pre-Cached Sync'}
+              </div>
+            </div>
+
+            <div className="deck-circle-light" style={{ width: 226, height: 226, padding: 22 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <button className="win-btn" onClick={onPrev} title="Previous">
+                  <SkipBack size={17} />
+                </button>
+                <button
+                  className="btn-pill btn-dark"
+                  style={{ width: 48, height: 48, padding: 0 }}
+                  onClick={onTogglePlay}
+                  disabled={!currentTrack}
+                  title={isPlaying ? 'Pause' : 'Play'}
+                >
+                  {isPlaying ? <Pause size={18} fill="#FFFFFF" /> : <Play size={18} fill="#FFFFFF" />}
+                </button>
+                <button className="win-btn" onClick={onNext} title="Next">
+                  <SkipForward size={17} />
+                </button>
+              </div>
+
+              <div style={{ width: '84%', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <input
+                  type="range"
+                  className="duo-slider"
+                  min={0}
+                  max={Math.max(1, durationSec)}
+                  step={0.5}
+                  value={Math.min(positionSec, Math.max(1, durationSec))}
+                  onChange={(e) => onSeek(Number(e.target.value))}
+                />
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: 10.5,
+                    color: 'var(--ink-secondary)',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  <span>{fmtTime(positionSec)}</span>
+                  <span>{fmtTime(durationSec)}</span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '78%' }}>
+                <Volume2 size={13} color="var(--ink-secondary)" />
+                <input
+                  type="range"
+                  className="duo-slider"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={volume}
+                  onChange={(e) => onVolumeChange(Number(e.target.value))}
+                />
+              </div>
+
+              <div className="segmented" style={{ transform: 'scale(0.88)' }}>
+                {(['windows', 'android', 'both'] as AudioOutputTarget[]).map((target) => (
+                  <button
+                    key={target}
+                    className={outputTarget === target ? 'active' : ''}
+                    onClick={() => onOutputChange(target)}
+                    disabled={target !== 'windows' && peers.length === 0}
+                  >
+                    {target === 'windows' ? 'PC' : target === 'android' ? `Peers (${syncedPeersCount})` : `All Sync`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Multi-Room Pre-Cache & Full-Time Sync Fleet Card */}
+          <div className="bridge-card" style={{ gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
+                <HardDriveDownload size={14} color="var(--accent)" />
+                <span>Multi-Room Pre-Cache &amp; Clock Sync ({syncedPeersCount})</span>
+              </div>
+              <button
+                className="btn-pill btn-light"
+                style={{ height: 26, padding: '0 10px', fontSize: 11 }}
+                disabled={peers.length === 0 || windowsTracks.length === 0}
+                onClick={onPrecacheCurrentQueue}
+              >
+                Pre-Cache Queue
+              </button>
+            </div>
+            {peers.length === 0 ? (
+              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                Connect Android devices to pre-cache DSD/FLAC locally on every receiver for zero-stutter synchronized multi-room playback.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {peers.map((p) => {
+                  const pct = currentTrack ? p.cachedTracks[currentTrack.id] ?? 0 : 0;
+                  return (
+                    <div
+                      key={p.peerId}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '7px 10px',
+                        borderRadius: 10,
+                        background: 'var(--bg-canvas)',
+                        border: '1px solid var(--border-hairline)',
+                        fontSize: 11.5,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                        <input
+                          type="checkbox"
+                          checked={p.audioSyncEnabled}
+                          onChange={(e) => onTogglePeerAudioSync(p.peerId, e.target.checked)}
+                        />
+                        <span>
+                          <strong>{p.deviceName}</strong>{' '}
+                          <span style={{ color: 'var(--ink-muted)' }}>#{p.displaySlot}</span>
+                        </span>
+                      </div>
+                      <span
+                        style={{
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: 11,
+                          color: pct >= 100 ? 'var(--accent)' : 'var(--ink-secondary)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        {pct >= 100 && <CheckCircle2 size={12} />}
+                        {currentTrack ? (pct >= 100 ? 'Cached 100% · Synced' : `Cache ${pct}%`) : 'Ready'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Live System Audio Bridge */}
+          <div className="bridge-card" style={{ gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600 }}>
+                <Radio size={14} color="var(--accent)" />
+                <span>Live System Audio Bridge (48kHz PCM)</span>
+              </div>
+              <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Multi-Peer</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <button
+                className={`btn-pill ${liveBridgeDirection === 'win_to_android' ? 'btn-accent' : 'btn-dark'}`}
+                style={{ height: 34, fontSize: 11.5 }}
+                disabled={!peer}
+                onClick={() => onToggleLiveBridge('win_to_android')}
+              >
+                {liveBridgeDirection === 'win_to_android' ? 'Stop PC → All Peers' : 'PC Audio → All Peers'}
+              </button>
+              <button
+                className={`btn-pill ${liveBridgeDirection === 'android_to_win' ? 'btn-accent' : 'btn-light'}`}
+                style={{ height: 34, fontSize: 11.5 }}
+                disabled={!peer}
+                onClick={() => onToggleLiveBridge('android_to_win')}
+              >
+                {liveBridgeDirection === 'android_to_win' ? 'Stop Android → PC' : 'Android Audio → PC'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Unified Hi-Res Music Library (DSD, FLAC, WAV, ALAC, AIFF, MP3, ...) */}
+        <div className="library-card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+            <div className="segmented">
+              <button className={tab === 'windows' ? 'active' : ''} onClick={() => setTab('windows')}>
+                Windows ({windowsTracks.length})
+              </button>
+              <button className={tab === 'android' ? 'active' : ''} onClick={() => setTab('android')}>
+                Android ({androidTracks.length})
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {tab === 'windows' && (
+                <>
+                  <button
+                    className="btn-pill btn-light"
+                    style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
+                    onClick={onAddMusicFolder}
+                  >
+                    <FolderPlus size={13} />
+                    <span>Folder</span>
+                  </button>
+                  <button
+                    className="btn-pill btn-light"
+                    style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
+                    onClick={onAddMusicFiles}
+                  >
+                    <Plus size={13} />
+                    <span>DSD / FLAC / Files</span>
+                  </button>
+                  <button className="win-btn" onClick={onRescanMusic} title="Rescan Library">
+                    <RefreshCw size={13} />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <input
+            className="minimal-input"
+            style={{ width: '100%' }}
+            placeholder="Filter tracks (DSD64, FLAC 24-bit, 192 kHz, title, artist...)"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+
+          <div className="track-list">
+            {filtered.length === 0 ? (
+              <div
+                style={{
+                  flex: 1,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: 'var(--ink-muted)',
+                  gap: 10,
+                  padding: 36,
+                  textAlign: 'center',
+                  fontSize: 13,
+                }}
+              >
+                <Music size={24} strokeWidth={1.4} />
+                <span>
+                  {tab === 'windows'
+                    ? 'Add DSD (.dsf/.dff), FLAC (up to 32-bit/384kHz), WAV, ALAC, AIFF, or MP3 files to pre-cache and sync-stream to all devices.'
+                    : peers.length > 0
+                      ? 'Android local music tracks sync here automatically.'
+                      : 'Connect Android devices to browse and stream their local Hi-Res music library.'}
+                </span>
+              </div>
+            ) : (
+              filtered.map((track, idx) => {
+                const active = currentTrack?.id === track.id && currentTrack?.source === track.source;
+                return (
+                  <div
+                    key={`${track.source}:${track.id}`}
+                    className={`track-row ${active ? 'active' : ''}`}
+                    onClick={() => onPlayTrack(track)}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                      <span
+                        style={{
+                          width: 24,
+                          fontSize: 11,
+                          fontVariantNumeric: 'tabular-nums',
+                          color: active ? 'var(--accent)' : 'var(--ink-muted)',
+                        }}
+                      >
+                        {(idx + 1).toString().padStart(2, '0')}
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 600,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {track.title}
+                        </div>
+                        <div className="track-sub">{track.artist}</div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontFamily: 'var(--font-mono)',
+                          fontWeight: track.isDsd || track.isLossless ? 600 : 400,
+                          padding: '3px 8px',
+                          borderRadius: 999,
+                          background: track.isDsd
+                            ? 'rgba(217,93,36,0.16)'
+                            : active
+                              ? 'rgba(255,255,255,0.12)'
+                              : 'var(--bg-canvas)',
+                          color: track.isDsd ? 'var(--accent)' : active ? '#FFFFFF' : 'var(--ink-secondary)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        {track.isDsd && <Disc3 size={11} />}
+                        {track.formatBadge || track.ext.replace('.', '').toUpperCase()}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

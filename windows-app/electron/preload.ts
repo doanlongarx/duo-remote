@@ -1,0 +1,83 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+
+contextBridge.exposeInMainWorld('duo', {
+  getHostInfo: (): Promise<unknown> => ipcRenderer.invoke('duo:getHostInfo'),
+  getPairingQr: (): Promise<{ dataUrl: string; payload: string }> => ipcRenderer.invoke('duo:getPairingQr'),
+  getDisplays: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getDisplays'),
+  selectDisplay: (displayId: string): Promise<boolean> => ipcRenderer.invoke('duo:selectDisplay', displayId),
+
+  // Multi-Device & Extended Display (Monitor #2, #3, ..., #N)
+  getPeers: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getPeers'),
+  setActivePeer: (peerId: string): Promise<unknown> => ipcRenderer.invoke('duo:setActivePeer', peerId),
+  assignExtendedDisplay: (opts: {
+    peerId: string;
+    peerName: string;
+    mode: 'mirror' | 'extend';
+    width: number;
+    height: number;
+    position?: 'right' | 'left' | 'top' | 'bottom';
+  }): Promise<unknown> => ipcRenderer.invoke('duo:assignExtendedDisplay', opts),
+  getExtendedSlots: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getExtendedSlots'),
+  setPeerAudioSync: (peerId: string, enabled: boolean): Promise<unknown[]> =>
+    ipcRenderer.invoke('duo:setPeerAudioSync', peerId, enabled),
+
+  // Remote Screen Rotation (Both Directions!)
+  rotateWindowsDisplay: (rotation: number | 'next'): Promise<unknown> =>
+    ipcRenderer.invoke('duo:rotateWindowsDisplay', rotation),
+  rotateAndroidDevice: (peerId: string, rotation: number | 'next'): Promise<unknown> =>
+    ipcRenderer.invoke('duo:rotateAndroidDevice', peerId, rotation),
+
+  // Multi-Hardware Network Bonding & Sharing Mesh
+  getMeshState: (): Promise<unknown> => ipcRenderer.invoke('duo:getMeshState'),
+  setMeshEnabled: (enabled: boolean): Promise<unknown> => ipcRenderer.invoke('duo:setMeshEnabled', enabled),
+  setPrimaryMeshNode: (nodeId: string): Promise<unknown> => ipcRenderer.invoke('duo:setPrimaryMeshNode', nodeId),
+
+  // Multi-Room Hi-Res Pre-Cache & Synchronized Playback
+  precacheMusic: (trackIds: string[]): Promise<boolean> => ipcRenderer.invoke('duo:precacheMusic', trackIds),
+  syncPlayMusic: (opts: {
+    trackId: string;
+    source: 'windows' | 'android';
+    positionMs: number;
+    qualityMode: string;
+    volume?: number;
+  }): Promise<{ startAtServerMs: number }> => ipcRenderer.invoke('duo:syncPlayMusic', opts),
+
+  // Online In-App Auto-Updater (GitHub Releases)
+  checkOnlineUpdate: (): Promise<unknown> => ipcRenderer.invoke('duo:checkOnlineUpdate'),
+  downloadUpdate: (url: string, fileName: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:downloadUpdate', url, fileName),
+  openExternalUrl: (url: string): Promise<void> => ipcRenderer.invoke('duo:openExternalUrl', url),
+
+  // First-Time Multi-Channel Auth (Email / Phone / Telegram / Zalo) + Global Relay
+  getAuthState: (): Promise<unknown> => ipcRenderer.invoke('duo:getAuthState'),
+  requestOtp: (channel: string, target: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:requestOtp', channel, target),
+  verifyOtp: (challengeId: string, code: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:verifyOtp', challengeId, code),
+  signOut: (): Promise<boolean> => ipcRenderer.invoke('duo:signOut'),
+  getAuthProviders: (): Promise<unknown> => ipcRenderer.invoke('duo:getAuthProviders'),
+  updateAuthProviders: (cfg: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke('duo:updateAuthProviders', cfg),
+  setRelayUrl: (url: string): Promise<unknown> => ipcRenderer.invoke('duo:setRelayUrl', url),
+  getRelayStatus: (): Promise<unknown> => ipcRenderer.invoke('duo:getRelayStatus'),
+
+  listAdbDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:listAdbDevices'),
+  enableUsbBridge: (serial?: string): Promise<{ ok: boolean; serial?: string; error?: string }> =>
+    ipcRenderer.invoke('duo:enableUsbBridge', serial),
+
+  pickAndSendFiles: (): Promise<unknown[]> => ipcRenderer.invoke('duo:pickAndSendFiles'),
+  sendFilePaths: (filePaths: string[]): Promise<unknown[]> => ipcRenderer.invoke('duo:sendFilePaths', filePaths),
+  getPathForFile: (file: File): string => webUtils.getPathForFile(file),
+  getTransfers: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getTransfers'),
+  openDownloadsFolder: (): Promise<void> => ipcRenderer.invoke('duo:openDownloadsFolder'),
+  revealFile: (filePath: string): Promise<void> => ipcRenderer.invoke('duo:revealFile', filePath),
+
+  getWindowsMusic: (): Promise<{ tracks: unknown[]; folders: string[] }> => ipcRenderer.invoke('duo:getWindowsMusic'),
+  addMusicFolder: (): Promise<{ tracks: unknown[]; folders: string[] }> => ipcRenderer.invoke('duo:addMusicFolder'),
+  addMusicFiles: (): Promise<{ tracks: unknown[]; folders: string[] }> => ipcRenderer.invoke('duo:addMusicFiles'),
+  rescanMusic: (): Promise<{ tracks: unknown[]; folders: string[] }> => ipcRenderer.invoke('duo:rescanMusic'),
+
+  minimizeWindow: (): Promise<void> => ipcRenderer.invoke('duo:winMinimize'),
+  toggleMaximizeWindow: (): Promise<void> => ipcRenderer.invoke('duo:winToggleMaximize'),
+  closeWindow: (): Promise<void> => ipcRenderer.invoke('duo:winClose'),
+});

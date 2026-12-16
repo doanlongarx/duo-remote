@@ -1,0 +1,285 @@
+export type NavSection = 'connect' | 'display' | 'files' | 'music';
+
+export type AuthChannel = 'email' | 'phone' | 'telegram' | 'zalo';
+export type StreamDirection = 'android_to_win' | 'win_to_android';
+export type ResolutionMode =
+  | 'auto'
+  | '720p'
+  | '1080p'
+  | '1440p'
+  | '4k'
+  | 'portrait_720'
+  | 'portrait_1080'
+  | 'native'
+  | 'custom';
+
+export interface VerifiedSession {
+  userId: string;
+  channel: AuthChannel;
+  target: string;
+  deviceId: string;
+  deviceName: string;
+  token: string;
+  verifiedAt: number;
+}
+
+export interface RelayStatus {
+  configuredUrl: string;
+  connected: boolean;
+  deviceId: string;
+  peerOnlineViaRelay: boolean;
+  lastError?: string;
+}
+
+export interface AuthStateSnapshot {
+  deviceId: string;
+  relayUrl: string;
+  session: VerifiedSession | null;
+  providerStatus: {
+    email?: boolean;
+    phone?: boolean;
+    telegram?: boolean;
+    zalo?: boolean;
+    telegramBotUsername?: string;
+  };
+  relayStatus: RelayStatus | null;
+}
+
+export interface MeshNodeInfo {
+  nodeId: string;
+  name: string;
+  os: 'windows' | 'android';
+  ip: string;
+  proxyPort: number;
+  transport: 'local' | 'lan' | 'usb' | 'p2p' | 'cloud';
+  interfaces: string[];
+  estimatedMbps: number;
+  rttMs: number;
+  role: 'primary' | 'helper';
+  sharingEnabled: boolean;
+  bytesAssisted: number;
+  activeStreams: number;
+}
+
+export interface MeshSnapshot {
+  enabled: boolean;
+  proxyHost: string;
+  proxyPort: number;
+  primaryNodeId: string;
+  totalCombinedMbps: number;
+  activeHelperCount: number;
+  totalBytesRouted: number;
+  bytesViaHelpers: number;
+  nodes: MeshNodeInfo[];
+}
+
+export interface PeerInfo {
+  peerId: string;
+  connected: boolean;
+  deviceName: string;
+  os: 'android';
+  screenWidth: number;
+  screenHeight: number;
+  rotation: number;
+  remoteIp: string;
+  androidHttpPort: number;
+  meshProxyPort: number;
+  transport: 'usb' | 'lan' | 'p2p' | 'cloud';
+  displaySlot: number;
+  displayMode: 'mirror' | 'extend';
+  audioSyncEnabled: boolean;
+  cachedTracks: Record<string, number>;
+  clockOffsetMs: number;
+  rttMs: number;
+  netInterfaces: string[];
+  estimatedMbps: number;
+  connectedAt: number;
+}
+
+export interface HostInfo {
+  deviceName: string;
+  deviceId: string;
+  relayUrl: string;
+  os: 'windows';
+  port: number;
+  androidMediaPort: number;
+  ips: string[];
+  primaryIp: string;
+  screenWidth: number;
+  screenHeight: number;
+  orientation?: number;
+  downloadsDir: string;
+  peer: PeerInfo | null;
+  peers: PeerInfo[];
+  activePeerId: string | null;
+  mesh?: MeshSnapshot;
+  droppedVideoFrames: number;
+  musicTrackCount: number;
+}
+
+export interface OnlineUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  htmlUrl: string;
+  publishedAt: string;
+  apkDownloadUrl: string;
+  windowsDownloadUrl: string;
+  error?: string;
+}
+
+export interface DisplaySource {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+}
+
+export interface AdbDevice {
+  serial: string;
+  state: string;
+  model: string;
+  usbBridged: boolean;
+}
+
+export interface StreamSettings {
+  mode: ResolutionMode;
+  customWidth: number;
+  customHeight: number;
+  fps: number;
+  bitrateMbps: number;
+  includeAudio: boolean;
+}
+
+export interface StreamTelemetry {
+  active: boolean;
+  direction: StreamDirection | null;
+  width: number;
+  height: number;
+  fps: number;
+  bitrateMbps: number;
+  rttMs: number;
+  encoderLabel: string;
+}
+
+export interface FileTransferItem {
+  id: string;
+  name: string;
+  size: number;
+  transferred: number;
+  direction: 'outgoing' | 'incoming';
+  status: 'queued' | 'transferring' | 'done' | 'error';
+  localPath: string;
+  speedBps: number;
+  createdAt: number;
+  error?: string;
+}
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  ext: string;
+  mime: string;
+  size: number;
+  durationMs: number;
+  sampleRateHz?: number;
+  bitDepth?: number;
+  channels?: number;
+  isLossless?: boolean;
+  isDsd?: boolean;
+  formatBadge?: string;
+  source: 'windows' | 'android';
+  streamPath: string;
+  pcmStreamPath?: string;
+}
+
+export type AudioOutputTarget = 'windows' | 'android' | 'both';
+export type AudioQualityMode = 'bit_perfect' | 'hires_192' | 'studio_96' | 'cd_48';
+
+export interface DuoBridgeApi {
+  getHostInfo: () => Promise<HostInfo>;
+  getPairingQr: () => Promise<{ dataUrl: string; payload: string }>;
+  getDisplays: () => Promise<DisplaySource[]>;
+  selectDisplay: (displayId: string) => Promise<boolean>;
+
+  getPeers: () => Promise<PeerInfo[]>;
+  setActivePeer: (peerId: string) => Promise<PeerInfo | null>;
+  assignExtendedDisplay: (opts: {
+    peerId: string;
+    peerName: string;
+    mode: 'mirror' | 'extend';
+    width: number;
+    height: number;
+    position?: 'right' | 'left' | 'top' | 'bottom';
+  }) => Promise<{ slotIndex: number; sourceId: string } | null>;
+  getExtendedSlots: () => Promise<unknown[]>;
+  setPeerAudioSync: (peerId: string, enabled: boolean) => Promise<PeerInfo[]>;
+
+  rotateWindowsDisplay: (rotation: number | 'next') => Promise<{ ok: boolean; orientation: number; width: number; height: number }>;
+  rotateAndroidDevice: (peerId: string, rotation: number | 'next') => Promise<{ ok: boolean }>;
+
+  getMeshState: () => Promise<MeshSnapshot | null>;
+  setMeshEnabled: (enabled: boolean) => Promise<MeshSnapshot | null>;
+  setPrimaryMeshNode: (nodeId: string) => Promise<MeshSnapshot | null>;
+
+  precacheMusic: (trackIds: string[]) => Promise<boolean>;
+  syncPlayMusic: (opts: {
+    trackId: string;
+    source: 'windows' | 'android';
+    positionMs: number;
+    qualityMode: string;
+    volume?: number;
+  }) => Promise<{ startAtServerMs: number }>;
+
+  checkOnlineUpdate: () => Promise<OnlineUpdateInfo>;
+  downloadUpdate: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  openExternalUrl: (url: string) => Promise<void>;
+
+  getAuthState: () => Promise<AuthStateSnapshot>;
+  requestOtp: (
+    channel: AuthChannel,
+    target: string
+  ) => Promise<{
+    ok: boolean;
+    challengeId?: string;
+    deliveryMode?: string;
+    message?: string;
+    sandboxCode?: string;
+    error?: string;
+  }>;
+  verifyOtp: (
+    challengeId: string,
+    code: string
+  ) => Promise<{ ok: boolean; token?: string; session?: VerifiedSession; error?: string }>;
+  signOut: () => Promise<boolean>;
+  getAuthProviders: () => Promise<{ config: Record<string, unknown>; status: Record<string, unknown> }>;
+  updateAuthProviders: (cfg: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  setRelayUrl: (url: string) => Promise<RelayStatus | null>;
+  getRelayStatus: () => Promise<RelayStatus | null>;
+
+  listAdbDevices: () => Promise<AdbDevice[]>;
+  enableUsbBridge: (serial?: string) => Promise<{ ok: boolean; serial?: string; error?: string }>;
+  pickAndSendFiles: () => Promise<FileTransferItem[]>;
+  sendFilePaths: (filePaths: string[]) => Promise<FileTransferItem[]>;
+  getPathForFile: (file: File) => string;
+  getTransfers: () => Promise<FileTransferItem[]>;
+  openDownloadsFolder: () => Promise<void>;
+  revealFile: (filePath: string) => Promise<void>;
+  getWindowsMusic: () => Promise<{ tracks: MusicTrack[]; folders: string[] }>;
+  addMusicFolder: () => Promise<{ tracks: MusicTrack[]; folders: string[] }>;
+  addMusicFiles: () => Promise<{ tracks: MusicTrack[]; folders: string[] }>;
+  rescanMusic: () => Promise<{ tracks: MusicTrack[]; folders: string[] }>;
+  minimizeWindow: () => Promise<void>;
+  toggleMaximizeWindow: () => Promise<void>;
+  closeWindow: () => Promise<void>;
+}
+
+declare global {
+  interface Window {
+    duo: DuoBridgeApi;
+  }
+}

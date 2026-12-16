@@ -1,0 +1,1238 @@
+package com.duo.remote.core
+
+import android.annotation.SuppressLint
+import android.content.ContentValues
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.Surface
+import android.view.WindowManager
+import com.duo.remote.control.DuoAccessibilityService
+import com.duo.remote.media.AndroidMusicServer
+import com.duo.remote.media.DuoCaptureService
+import com.duo.remote.media.H264HardwareDecoder
+import com.duo.remote.media.LowLatencyAudioEngine
+import com.duo.remote.media.hires.DsdHiResPlayer
+import com.duo.remote.media.hires.StreamCacheManager
+import com.duo.remote.network.AndroidNetTelemetry
+import com.duo.remote.network.NetMeshEngine
+import com.duo.remote.network.WifiDirectManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.BufferedSink
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.URLEncoder
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+data class PendingAndroidStreamReq(
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val bitrateMbps: Float,
+    val includeAudio: Boolean
+)
+
+data class DuoUiState(
+    val connected: Boolean = false,
+    val connecting: Boolean = false,
+    val hostIp: String = "",
+    val hostPort: Int = DuoProtocol.HUB_PORT,
+    val httpBaseUrl: String = "",
+    val remoteDeviceId: String = "",
+    val hostName: String = "Windows PC",
+    val hostWidth: Int = 1920,
+    val hostHeight: Int = 1080,
+    val displaySlot: Int = 2,
+    val transport: String = "LAN",
+    val rttMs: Int = 0,
+    val clockOffsetMs: Long = 0L,
+    val errorMsg: String? = null,
+    val streamActive: Boolean = false,
+    val streamDirection: String = "win_to_android",
+    val streamWidth: Int = 0,
+    val streamHeight: Int = 0,
+    val streamFps: Int = 0,
+    val streamBitrateMbps: Float = 0f,
+    val liveAudioDirection: String = "off",
+    val currentTrack: TrackInfo? = null,
+    val musicPlaying: Boolean = false,
+    val musicPositionMs: Int = 0,
+    val musicDurationMs: Int = 0,
+    val musicVolume: Float = 0.85f,
+    val musicCacheProgress: Int = 0,
+    val musicCachedMb: Float = 0f,
+    val musicSyncDriftMs: Long = 0L,
+    val netMeshActive: Boolean = false,
+    val netTelemetry: AndroidNetTelemetry? = null
+)
+
+class DuoClient(private val context: Context) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val okHttp = OkHttpClient.Builder()
+        .socketFactory(TcpNoDelaySocketFactory())
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val fileHttp = OkHttpClient.Builder()
+        .socketFactory(TcpNoDelaySocketFactory())
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
+        .build()
+
+    val discovery = LanDiscovery(scope)
+    val authManager = AuthManager(context)
+    val audioEngine = LowLatencyAudioEngine()
+    val androidMusicServer = AndroidMusicServer(context)
+    val streamCache = StreamCacheManager(context, fileHttp, maxMb = 1024)
+    val dsdPlayer = DsdHiResPlayer()
+    val wifiDirect = WifiDirectManager(context)
+    val netMesh = NetMeshEngine(context)
+    val appUpdater = AppUpdater(context)
+
+    @SuppressLint("HardwareIds")
+    val stablePeerId: String = run {
+        val aid = runCatching { Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) }.getOrNull()
+            ?: UUID.randomUUID().toString()
+        "and-${aid.takeLast(8)}"
+    }
+
+    private val _state = MutableStateFlow(DuoUiState())
+    val state: StateFlow<DuoUiState> = _state.asStateFlow()
+
+    private val _transfers = MutableStateFlow<List<TransferRecord>>(emptyList())
+    val transfers: StateFlow<List<TransferRecord>> = _transfers.asStateFlow()
+
+    private val _windowsTracks = MutableStateFlow<List<TrackInfo>>(emptyList())
+    val windowsTracks: StateFlow<List<TrackInfo>> = _windowsTracks.asStateFlow()
+
+    private val _androidTracks = MutableStateFlow<List<TrackInfo>>(emptyList())
+    val androidTracks: StateFlow<List<TrackInfo>> = _androidTracks.asStateFlow()
+
+    private val _cachedProgressMap = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val cachedProgressMap: StateFlow<Map<String, Int>> = _cachedProgressMap.asStateFlow()
+
+    private var controlWs: WebSocket? = null
+    private var videoWs: WebSocket? = null
+    private var audioWs: WebSocket? = null
+    private var pingJob: Job? = null
+    private var musicTickJob: Job? = null
+    private var scheduledSyncPlayJob: Job? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var usingDsdPlayer = false
+
+    private val clockOffsetSamples = ArrayDeque<Long>()
+
+    var onRequestMediaProjection: ((onGranted: () -> Unit) -> Unit)? = null
+    var onRotateScreenRequested: ((rotation: String) -> Unit)? = null
+
+    val decoder = H264HardwareDecoder(
+        onStats = { w, h, fps, mbps ->
+            _state.value = _state.value.copy(
+                streamActive = true,
+                streamDirection = "win_to_android",
+                streamWidth = w,
+                streamHeight = h,
+                streamFps = fps,
+                streamBitrateMbps = mbps
+            )
+        },
+        onRequestKeyframe = {
+            sendControl(JSONObject().put("type", "request_keyframe"))
+        }
+    )
+
+    init {
+        discovery.start()
+        androidMusicServer.start()
+        refreshAndroidMusic()
+        startMusicTicker()
+        refreshNetTelemetry()
+    }
+
+    fun refreshNetTelemetry() {
+        val tel = netMesh.inspectHardwareLinks()
+        _state.value = _state.value.copy(
+            netTelemetry = tel,
+            netMeshActive = tel.sharingActive,
+            musicCachedMb = streamCache.totalCachedBytes() / (1024f * 1024f)
+        )
+    }
+
+    fun refreshAndroidMusic() {
+        scope.launch {
+            val list = androidMusicServer.scanLocalMusic()
+            _androidTracks.value = list
+            if (_state.value.connected) syncAndroidMusicToHost()
+        }
+    }
+
+    fun attachVideoSurface(surface: Surface?) {
+        decoder.attachSurface(surface)
+    }
+
+    fun connect(ip: String, port: Int = DuoProtocol.HUB_PORT) {
+        val cleanIp = ip.trim()
+        if (cleanIp.isEmpty()) return
+        if (cleanIp.startsWith("http://") || cleanIp.startsWith("https://") || cleanIp.startsWith("ws://") || cleanIp.startsWith("wss://")) {
+            connectDirectUrl(cleanIp)
+            return
+        }
+        val transportLabel = when {
+            cleanIp == "127.0.0.1" || cleanIp == "localhost" -> "USB 0ms"
+            cleanIp.startsWith("192.168.49.") -> "Wi-Fi Direct"
+            else -> "LAN Wi-Fi"
+        }
+        val pid = URLEncoder.encode(stablePeerId, "UTF-8")
+        openSessionSockets(
+            controlUrl = "ws://$cleanIp:$port/ws/control?role=peer&peerId=$pid",
+            videoUrl = "ws://$cleanIp:$port/ws/video?role=peer&peerId=$pid",
+            audioUrl = "ws://$cleanIp:$port/ws/audio?role=peer&peerId=$pid",
+            httpBase = "http://$cleanIp:$port",
+            hostLabel = cleanIp,
+            port = port,
+            transportLabel = transportLabel,
+            remoteDeviceId = "",
+            allowNetMesh = true
+        )
+    }
+
+    fun connectDirectUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return
+        val httpBase = when {
+            trimmed.startsWith("https://") || trimmed.startsWith("http://") -> trimmed
+            trimmed.startsWith("wss://") -> "https://" + trimmed.removePrefix("wss://")
+            trimmed.startsWith("ws://") -> "http://" + trimmed.removePrefix("ws://")
+            else -> "https://$trimmed"
+        }
+        val wsBase = if (httpBase.startsWith("https://")) {
+            "wss://" + httpBase.removePrefix("https://")
+        } else {
+            "ws://" + httpBase.removePrefix("http://")
+        }
+        val pid = URLEncoder.encode(stablePeerId, "UTF-8")
+        openSessionSockets(
+            controlUrl = "$wsBase/ws/control?role=peer&peerId=$pid",
+            videoUrl = "$wsBase/ws/video?role=peer&peerId=$pid",
+            audioUrl = "$wsBase/ws/audio?role=peer&peerId=$pid",
+            httpBase = httpBase,
+            hostLabel = httpBase,
+            port = 443,
+            transportLabel = "Global WAN",
+            remoteDeviceId = "",
+            allowNetMesh = false // Strictly excluded on online WAN mode!
+        )
+    }
+
+    fun connectViaRelay(relayUrl: String, remoteDeviceId: String) {
+        val cleanRelay = relayUrl.trim().trimEnd('/')
+        val roomKey = remoteDeviceId.replace(Regex("[^0-9A-Za-z]"), "").uppercase()
+        if (cleanRelay.isEmpty() || roomKey.isEmpty()) {
+            _state.value = _state.value.copy(errorMsg = "Enter both Cloud Relay URL and 9-digit Device ID.")
+            return
+        }
+        authManager.saveRelayConfig(cleanRelay, remoteDeviceId)
+
+        val httpRelay = when {
+            cleanRelay.startsWith("https://") || cleanRelay.startsWith("http://") -> cleanRelay
+            cleanRelay.startsWith("wss://") -> "https://" + cleanRelay.removePrefix("wss://")
+            cleanRelay.startsWith("ws://") -> "http://" + cleanRelay.removePrefix("ws://")
+            else -> "https://$cleanRelay"
+        }
+        val wsRelay = if (httpRelay.startsWith("https://")) {
+            "wss://" + httpRelay.removePrefix("https://")
+        } else {
+            "ws://" + httpRelay.removePrefix("http://")
+        }
+        val token = authManager.session.value?.token ?: ""
+        val qs = "room=${URLEncoder.encode(roomKey, "UTF-8")}&role=peer&token=${URLEncoder.encode(token, "UTF-8")}"
+
+        openSessionSockets(
+            controlUrl = "$wsRelay/relay/control?$qs",
+            videoUrl = "$wsRelay/relay/video?$qs",
+            audioUrl = "$wsRelay/relay/audio?$qs",
+            httpBase = "$httpRelay/relay/proxy/$roomKey",
+            hostLabel = remoteDeviceId.trim(),
+            port = 443,
+            transportLabel = "Global WAN",
+            remoteDeviceId = remoteDeviceId.trim(),
+            allowNetMesh = false // Strictly excluded on online cloud-auth remote mode!
+        )
+    }
+
+    private fun openSessionSockets(
+        controlUrl: String,
+        videoUrl: String,
+        audioUrl: String,
+        httpBase: String,
+        hostLabel: String,
+        port: Int,
+        transportLabel: String,
+        remoteDeviceId: String,
+        allowNetMesh: Boolean
+    ) {
+        disconnect()
+        if (allowNetMesh) netMesh.startProxy() else netMesh.stopProxy()
+        val tel = netMesh.inspectHardwareLinks()
+
+        _state.value = _state.value.copy(
+            connecting = true,
+            connected = false,
+            hostIp = hostLabel,
+            hostPort = port,
+            httpBaseUrl = httpBase.trimEnd('/'),
+            remoteDeviceId = remoteDeviceId,
+            transport = transportLabel,
+            netMeshActive = allowNetMesh && tel.sharingActive,
+            netTelemetry = tel,
+            errorMsg = null
+        )
+
+        controlWs = okHttp.newWebSocket(
+            Request.Builder().url(controlUrl).build(),
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    val (sw, sh) = getDeviceResolution()
+                    val netTel = netMesh.inspectHardwareLinks()
+                    _state.value = _state.value.copy(
+                        connected = true,
+                        connecting = false,
+                        netTelemetry = netTel,
+                        netMeshActive = allowNetMesh && netTel.sharingActive,
+                        errorMsg = null
+                    )
+                    sendControl(
+                        JSONObject().apply {
+                            put("type", "hello")
+                            put("peerId", stablePeerId)
+                            put("deviceName", Build.MODEL ?: "Android")
+                            put("os", "android")
+                            put("screenWidth", sw)
+                            put("screenHeight", sh)
+                            put("androidHttpPort", DuoProtocol.ANDROID_MEDIA_PORT)
+                            put("meshProxyPort", NetMeshEngine.PROXY_PORT)
+                            put("netInterfaces", JSONArray(netTel.interfaces))
+                            put("estimatedMbps", netTel.estimatedMbps)
+                            put("version", "2.0")
+                        }
+                    )
+                    syncAndroidMusicToHost()
+                    startPingAndClockSyncLoop(allowNetMesh)
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    handleControlMessage(text)
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    _state.value = _state.value.copy(
+                        connected = false,
+                        connecting = false,
+                        streamActive = false,
+                        errorMsg = t.message ?: "Connection failed"
+                    )
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    _state.value = _state.value.copy(connected = false, connecting = false, streamActive = false)
+                }
+            }
+        )
+
+        videoWs = okHttp.newWebSocket(
+            Request.Builder().url(videoUrl).build(),
+            object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    val pkt = DuoProtocol.unpackVideoFrame(bytes.toByteArray()) ?: return
+                    decoder.feedPacket(pkt)
+                }
+            }
+        )
+
+        audioWs = okHttp.newWebSocket(
+            Request.Builder().url(audioUrl).build(),
+            object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    val pkt = DuoProtocol.unpackAudioFrame(bytes.toByteArray()) ?: return
+                    audioEngine.writeIncomingAudio(pkt)
+                }
+            }
+        )
+    }
+
+    fun toggleLocalNetSharing(enable: Boolean) {
+        if (_state.value.transport == "Global WAN") {
+            netMesh.stopProxy()
+            _state.value = _state.value.copy(netMeshActive = false)
+            return
+        }
+        if (enable) netMesh.startProxy() else netMesh.stopProxy()
+        val tel = netMesh.inspectHardwareLinks()
+        _state.value = _state.value.copy(netMeshActive = tel.sharingActive, netTelemetry = tel)
+        sendControl(
+            JSONObject().apply {
+                put("type", "net_telemetry")
+                put("interfaces", JSONArray(tel.interfaces))
+                put("estimatedMbps", tel.estimatedMbps)
+                put("proxyPort", tel.proxyPort)
+                put("sharingEnabled", tel.sharingActive)
+            }
+        )
+    }
+
+    fun notifyOrientationChanged(rotation: Int = 0) {
+        if (!_state.value.connected) return
+        val (sw, sh) = getDeviceResolution()
+        sendControl(
+            JSONObject().apply {
+                put("type", "device_orientation")
+                put("width", sw)
+                put("height", sh)
+                put("rotation", rotation)
+            }
+        )
+    }
+
+    fun sendRotateWindows(rotation: String = "next") {
+        sendControl(
+            JSONObject().apply {
+                put("type", "rotate_screen")
+                put("target", "windows")
+                put("rotation", rotation)
+            }
+        )
+    }
+
+    fun disconnect() {
+        pingJob?.cancel()
+        scheduledSyncPlayJob?.cancel()
+        DuoCaptureService.instance?.stopStreaming()
+        decoder.reset()
+        audioEngine.stopPlayback()
+        netMesh.stopProxy()
+        runCatching { controlWs?.close(1000, "disconnect") }
+        runCatching { videoWs?.close(1000, "disconnect") }
+        runCatching { audioWs?.close(1000, "disconnect") }
+        controlWs = null
+        videoWs = null
+        audioWs = null
+        _state.value = _state.value.copy(
+            connected = false,
+            connecting = false,
+            streamActive = false,
+            liveAudioDirection = "off",
+            netMeshActive = false,
+            rttMs = 0
+        )
+    }
+
+    fun sendControl(json: JSONObject) {
+        controlWs?.send(json.toString())
+    }
+
+    fun sendVideoPacket(bytes: ByteArray) {
+        val ws = videoWs ?: return
+        if (ws.queueSize() > 512 * 1024L && bytes.size > 5 && ((bytes[4].toInt() and 0x03) == 0)) return
+        ws.send(bytes.toByteString())
+    }
+
+    fun sendAudioPacket(bytes: ByteArray) {
+        val ws = audioWs ?: return
+        if (ws.queueSize() > 48 * 1024L) return
+        ws.send(bytes.toByteString())
+    }
+
+    fun startControlWindows(
+        mode: String = "auto",
+        width: Int = 1920,
+        height: Int = 1080,
+        fps: Int = 60,
+        bitrateMbps: Int = 10,
+        includeAudio: Boolean = true
+    ) {
+        DuoCaptureService.instance?.stopStreaming()
+        decoder.reset()
+        if (includeAudio) audioEngine.ensurePlaybackStarted()
+        val (sw, sh) = getDeviceResolution()
+        _state.value = _state.value.copy(streamActive = true, streamDirection = "win_to_android")
+        sendControl(
+            JSONObject().apply {
+                put("type", "stream_start")
+                put("direction", "win_to_android")
+                put("mode", mode)
+                put("width", width)
+                put("height", height)
+                put("fps", fps)
+                put("bitrateMbps", bitrateMbps)
+                put("includeAudio", includeAudio)
+                put("viewerWidth", sw)
+                put("viewerHeight", sh)
+            }
+        )
+    }
+
+    fun updateWindowsStreamConfig(mode: String, width: Int, height: Int, fps: Int, bitrateMbps: Int) {
+        sendControl(
+            JSONObject().apply {
+                put("type", "stream_config")
+                put("mode", mode)
+                put("width", width)
+                put("height", height)
+                put("fps", fps)
+                put("bitrateMbps", bitrateMbps)
+            }
+        )
+    }
+
+    fun startShareAndroidToWindows(req: PendingAndroidStreamReq) {
+        val launchEncoder = {
+            val svc = DuoCaptureService.instance
+            if (svc != null && svc.hasProjection()) {
+                decoder.reset()
+                svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
+                    sendVideoPacket(pkt)
+                }
+                if (req.includeAudio) {
+                    svc.startAudioCapture(audioEngine) { audioPkt -> sendAudioPacket(audioPkt) }
+                }
+                _state.value = _state.value.copy(
+                    streamActive = true,
+                    streamDirection = "android_to_win",
+                    streamWidth = req.width,
+                    streamHeight = req.height,
+                    streamFps = req.fps,
+                    streamBitrateMbps = req.bitrateMbps
+                )
+            }
+        }
+        val svc = DuoCaptureService.instance
+        if (svc != null && svc.hasProjection()) launchEncoder()
+        else onRequestMediaProjection?.invoke(launchEncoder)
+    }
+
+    fun stopAllStreams(notifyHost: Boolean = true) {
+        DuoCaptureService.instance?.stopStreaming()
+        decoder.reset()
+        if (_state.value.liveAudioDirection == "off") audioEngine.stopPlayback()
+        _state.value = _state.value.copy(streamActive = false, streamFps = 0, streamBitrateMbps = 0f)
+        if (notifyHost) sendControl(JSONObject().put("type", "stream_stop"))
+    }
+
+    fun toggleLiveAudioBridge(direction: String) {
+        if (_state.value.liveAudioDirection == direction) {
+            DuoCaptureService.instance?.stopAudioCapture()
+            audioEngine.stopPlayback()
+            _state.value = _state.value.copy(liveAudioDirection = "off")
+            sendControl(JSONObject().put("type", "audio_bridge_stop"))
+            return
+        }
+        if (direction == "win_to_android") {
+            DuoCaptureService.instance?.stopAudioCapture()
+            audioEngine.ensurePlaybackStarted()
+            _state.value = _state.value.copy(liveAudioDirection = "win_to_android")
+            sendControl(
+                JSONObject().apply {
+                    put("type", "audio_bridge_start")
+                    put("direction", "win_to_android")
+                    put("sampleRate", 48000)
+                    put("channels", 2)
+                }
+            )
+        } else if (direction == "android_to_win") {
+            audioEngine.stopPlayback()
+            val startCap = {
+                val svc = DuoCaptureService.instance
+                if (svc != null && svc.hasProjection()) {
+                    val ok = svc.startAudioCapture(audioEngine) { pkt -> sendAudioPacket(pkt) }
+                    if (ok) {
+                        _state.value = _state.value.copy(liveAudioDirection = "android_to_win")
+                        sendControl(
+                            JSONObject().apply {
+                                put("type", "audio_bridge_start")
+                                put("direction", "android_to_win")
+                                put("sampleRate", 48000)
+                                put("channels", 2)
+                            }
+                        )
+                    }
+                }
+            }
+            if (DuoCaptureService.instance?.hasProjection() == true) startCap()
+            else onRequestMediaProjection?.invoke(startCap)
+        }
+    }
+
+    // Remote Input -> Windows
+    fun sendMouseMoveAbsolute(nx: Float, ny: Float) {
+        sendControl(JSONObject().put("type", "mouse_move").put("x", nx.toDouble()).put("y", ny.toDouble()))
+    }
+
+    fun sendMouseMoveRelative(dx: Float, dy: Float) {
+        sendControl(JSONObject().put("type", "mouse_move").put("relative", true).put("dx", dx.toDouble()).put("dy", dy.toDouble()))
+    }
+
+    fun sendMouseButton(button: String, action: String, nx: Float? = null, ny: Float? = null) {
+        sendControl(JSONObject().apply {
+            put("type", "mouse_button")
+            put("button", button)
+            put("action", action)
+            if (nx != null) put("x", nx.toDouble())
+            if (ny != null) put("y", ny.toDouble())
+        })
+    }
+
+    fun sendMouseScroll(dx: Float, dy: Float) {
+        sendControl(JSONObject().put("type", "mouse_scroll").put("dx", dx.toDouble()).put("dy", dy.toDouble()))
+    }
+
+    fun sendTextToWindows(text: String) {
+        if (text.isEmpty()) return
+        sendControl(JSONObject().put("type", "text").put("text", text))
+    }
+
+    fun sendKeyToWindows(key: String, code: String = key) {
+        sendControl(JSONObject().put("type", "key").put("action", "press").put("key", key).put("code", code))
+    }
+
+    fun sendWinShortcut(shortcut: String) {
+        sendControl(JSONObject().put("type", "win_shortcut").put("shortcut", shortcut))
+    }
+
+    // ===== HI-RES PRE-CACHED & SYNCHRONIZED MULTI-ROOM AUDIO PLAYBACK (DSD, FLAC, WAV, LOSSLESS) =====
+    private fun resolveTrackHttpUrl(streamPath: String): String {
+        val httpBase = _state.value.httpBaseUrl
+        return when {
+            streamPath.startsWith("http://") || streamPath.startsWith("https://") -> streamPath
+            streamPath.startsWith("/relay/proxy/") && httpBase.contains("/relay/proxy/") ->
+                httpBase.substringBefore("/relay/proxy/") + streamPath
+            else -> "$httpBase$streamPath"
+        }
+    }
+
+    fun precacheTrackAsync(trackId: String, streamPath: String, ext: String) {
+        val url = resolveTrackHttpUrl(streamPath)
+        if (url.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            streamCache.precacheTrack(trackId, url, ext) { pct ->
+                val map = _cachedProgressMap.value.toMutableMap()
+                map[trackId] = pct
+                _cachedProgressMap.value = map
+                _state.value = _state.value.copy(
+                    musicCacheProgress = if (_state.value.currentTrack?.id == trackId) pct else _state.value.musicCacheProgress,
+                    musicCachedMb = streamCache.totalCachedBytes() / (1024f * 1024f)
+                )
+                sendControl(
+                    JSONObject().apply {
+                        put("type", "music_cache_status")
+                        put("trackId", trackId)
+                        put("progress", pct)
+                        put("cached", pct >= 100)
+                    }
+                )
+            }
+        }
+    }
+
+    fun playTrackOnAndroid(
+        track: TrackInfo,
+        startPositionMs: Int = 0,
+        scheduledStartServerMs: Long = 0L
+    ) {
+        scheduledSyncPlayJob?.cancel()
+        scheduledSyncPlayJob = scope.launch(Dispatchers.IO) {
+            _state.value = _state.value.copy(currentTrack = track)
+
+            // Step 1: Ensure track is pre-cached locally on disk BEFORE playback for 100% smooth zero-stutter audio!
+            val localFile: File? = if (track.source == "windows") {
+                streamCache.getCachedFile(track.id, track.ext) ?: run {
+                    val url = resolveTrackHttpUrl(track.streamPath)
+                    streamCache.precacheTrack(track.id, url, track.ext) { pct ->
+                        val map = _cachedProgressMap.value.toMutableMap()
+                        map[track.id] = pct
+                        _cachedProgressMap.value = map
+                        _state.value = _state.value.copy(
+                            musicCacheProgress = pct,
+                            musicCachedMb = streamCache.totalCachedBytes() / (1024f * 1024f)
+                        )
+                        sendControl(
+                            JSONObject().apply {
+                                put("type", "music_cache_status")
+                                put("trackId", track.id)
+                                put("progress", pct)
+                                put("cached", pct >= 100)
+                            }
+                        )
+                    }
+                }
+            } else null
+
+            // Step 2: Calculate exact synchronized start time using NTP clockOffsetMs
+            var adjustedPosMs = startPositionMs
+            if (scheduledStartServerMs > 0L) {
+                val localTargetMs = scheduledStartServerMs - _state.value.clockOffsetMs
+                val waitMs = localTargetMs - System.currentTimeMillis()
+                if (waitMs > 5L && waitMs < 4000L) {
+                    delay(waitMs)
+                } else if (waitMs < -30L) {
+                    // Compensate elapsed pre-cache download time so this device lands EXACTLY in sync!
+                    adjustedPosMs = (startPositionMs + abs(waitMs).toInt()).coerceAtLeast(0)
+                }
+            }
+
+            // Step 3: Route DSD (.dsf/.dff) -> Hires-DAC DsdHiResPlayer, others -> Local Cached MediaPlayer
+            val isDsd = track.isDsd || track.ext.equals(".dsf", true) || track.ext.equals(".dff", true)
+            if (isDsd && localFile != null) {
+                launch(Dispatchers.Main) {
+                    runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
+                    mediaPlayer = null
+                }
+                usingDsdPlayer = true
+                dsdPlayer.setVolume(_state.value.musicVolume)
+                val ok = dsdPlayer.startFile(localFile, adjustedPosMs) {
+                    _state.value = _state.value.copy(musicPlaying = false)
+                }
+                if (ok) {
+                    _state.value = _state.value.copy(
+                        currentTrack = track,
+                        musicPlaying = true,
+                        musicPositionMs = adjustedPosMs,
+                        musicDurationMs = dsdPlayer.durationMs()
+                    )
+                }
+            } else {
+                usingDsdPlayer = false
+                dsdPlayer.stop()
+                launch(Dispatchers.Main) {
+                    runCatching {
+                        mediaPlayer?.reset()
+                        mediaPlayer?.release()
+                        val mp = MediaPlayer().apply {
+                            setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .build()
+                            )
+                            if (localFile != null && localFile.exists()) {
+                                setDataSource(localFile.absolutePath)
+                            } else if (track.source == "android") {
+                                val localUri = androidMusicServer.getUriForTrack(track.id) ?: return@runCatching
+                                setDataSource(context, localUri)
+                            } else {
+                                setDataSource(resolveTrackHttpUrl(track.streamPath))
+                            }
+                            setVolume(_state.value.musicVolume, _state.value.musicVolume)
+                            setOnPreparedListener { player ->
+                                if (adjustedPosMs > 0) player.seekTo(adjustedPosMs)
+                                player.start()
+                                _state.value = _state.value.copy(
+                                    currentTrack = track,
+                                    musicPlaying = true,
+                                    musicDurationMs = player.duration.coerceAtLeast(0)
+                                )
+                            }
+                            setOnCompletionListener {
+                                _state.value = _state.value.copy(musicPlaying = false)
+                            }
+                            prepareAsync()
+                        }
+                        mediaPlayer = mp
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleMusicPlayPause() {
+        if (usingDsdPlayer) {
+            if (dsdPlayer.isPlaying()) {
+                dsdPlayer.pause()
+                _state.value = _state.value.copy(musicPlaying = false)
+            } else {
+                dsdPlayer.resume()
+                _state.value = _state.value.copy(musicPlaying = true)
+            }
+            return
+        }
+        val mp = mediaPlayer ?: return
+        runCatching {
+            if (mp.isPlaying) {
+                mp.pause()
+                _state.value = _state.value.copy(musicPlaying = false)
+            } else {
+                mp.start()
+                _state.value = _state.value.copy(musicPlaying = true)
+            }
+        }
+    }
+
+    fun seekMusic(positionMs: Int) {
+        if (usingDsdPlayer) {
+            dsdPlayer.seekTo(positionMs)
+            _state.value = _state.value.copy(musicPositionMs = positionMs)
+            return
+        }
+        runCatching {
+            mediaPlayer?.seekTo(positionMs)
+            _state.value = _state.value.copy(musicPositionMs = positionMs)
+        }
+    }
+
+    fun setMusicVolume(vol: Float) {
+        val v = vol.coerceIn(0f, 1f)
+        _state.value = _state.value.copy(musicVolume = v)
+        dsdPlayer.setVolume(v)
+        runCatching { mediaPlayer?.setVolume(v, v) }
+        audioEngine.setVolume(v)
+    }
+
+    fun skipTrack(delta: Int) {
+        val all = _windowsTracks.value + _androidTracks.value
+        if (all.isEmpty()) return
+        val cur = _state.value.currentTrack
+        val idx = if (cur != null) all.indexOfFirst { it.id == cur.id && it.source == cur.source } else -1
+        val next = all[(idx + delta + all.size) % all.size]
+        playTrackOnAndroid(next)
+    }
+
+    // Bidirectional File Transfer
+    fun uploadFilesToWindows(uris: List<Uri>) {
+        val httpBase = _state.value.httpBaseUrl
+        if (httpBase.isBlank()) return
+
+        for (uri in uris) {
+            scope.launch(Dispatchers.IO) {
+                val (fileName, fileSize) = queryUriMeta(uri)
+                val transferId = UUID.randomUUID().toString().take(12)
+                upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "transferring"))
+                val startTs = System.currentTimeMillis()
+                try {
+                    val body = object : RequestBody() {
+                        override fun contentType() = "application/octet-stream".toMediaType()
+                        override fun contentLength() = if (fileSize > 0) fileSize else -1L
+                        override fun writeTo(sink: BufferedSink) {
+                            context.contentResolver.openInputStream(uri)?.use { ins ->
+                                val buf = ByteArray(128 * 1024)
+                                var sent = 0L
+                                var lastNotify = 0L
+                                while (true) {
+                                    val n = ins.read(buf)
+                                    if (n <= 0) break
+                                    sink.write(buf, 0, n)
+                                    sent += n
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastNotify > 100L) {
+                                        lastNotify = now
+                                        val elapsed = ((now - startTs).coerceAtLeast(50L)) / 1000.0
+                                        upsertTransfer(
+                                            TransferRecord(transferId, fileName, fileSize.coerceAtLeast(sent), sent, "outgoing", "transferring", (sent / elapsed).toLong())
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val req = Request.Builder()
+                        .url("$httpBase/api/files/upload")
+                        .addHeader("X-File-Name", URLEncoder.encode(fileName, "UTF-8").replace("+", "%20"))
+                        .addHeader("X-File-Size", fileSize.toString())
+                        .addHeader("X-Transfer-Id", transferId)
+                        .post(body)
+                        .build()
+
+                    fileHttp.newCall(req).execute().use { resp ->
+                        val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
+                        if (resp.isSuccessful) {
+                            upsertTransfer(TransferRecord(transferId, fileName, fileSize, fileSize, "outgoing", "done", (fileSize / elapsed).toLong()))
+                        } else {
+                            upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = "HTTP ${resp.code}"))
+                        }
+                    }
+                } catch (e: Exception) {
+                    upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = e.message ?: "Upload failed"))
+                }
+            }
+        }
+    }
+
+    private fun downloadIncomingFile(id: String, name: String, size: Long, downloadPath: String) {
+        val resolvedUrl = resolveTrackHttpUrl(downloadPath)
+        if (resolvedUrl.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            upsertTransfer(TransferRecord(id, name, size, 0, "incoming", "transferring"))
+            val startTs = System.currentTimeMillis()
+            try {
+                val req = Request.Builder().url(resolvedUrl).get().build()
+                fileHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                    val ins = resp.body?.byteStream() ?: throw IllegalStateException("Empty body")
+                    openDownloadOutputStream(name).use { out ->
+                        val buf = ByteArray(128 * 1024)
+                        var received = 0L
+                        var lastNotify = 0L
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            received += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotify > 100L) {
+                                lastNotify = now
+                                val elapsed = ((now - startTs).coerceAtLeast(50L)) / 1000.0
+                                upsertTransfer(TransferRecord(id, name, size.coerceAtLeast(received), received, "incoming", "transferring", (received / elapsed).toLong()))
+                            }
+                        }
+                        val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
+                        upsertTransfer(TransferRecord(id, name, size.coerceAtLeast(received), received, "incoming", "done", (received / elapsed).toLong()))
+                        sendControl(JSONObject().put("type", "file_progress").put("id", id).put("transferred", received).put("total", size.coerceAtLeast(received)).put("status", "done"))
+                    }
+                }
+            } catch (e: Exception) {
+                upsertTransfer(TransferRecord(id, name, size, 0, "incoming", "error", error = e.message ?: "Download failed"))
+            }
+        }
+    }
+
+    private fun openDownloadOutputStream(fileName: String) =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DUO")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Unable to create file in Downloads/DUO")
+            context.contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Unable to open output stream")
+        } else {
+            val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DUO")
+            val targetDir = if (publicDir.exists() || publicDir.mkdirs()) publicDir
+            else File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "DUO").apply { mkdirs() }
+            FileOutputStream(File(targetDir, fileName))
+        }
+
+    private fun handleControlMessage(text: String) {
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return
+        when (json.optString("type")) {
+            "clock_sync_res" -> {
+                val t0 = json.optLong("t0", 0L)
+                val serverNow = json.optLong("serverNow", 0L)
+                val now = System.currentTimeMillis()
+                if (t0 > 0L && serverNow > 0L) {
+                    val rtt = (now - t0).coerceAtLeast(1L)
+                    val offset = serverNow - (t0 + rtt / 2L)
+                    synchronized(clockOffsetSamples) {
+                        clockOffsetSamples.addLast(offset)
+                        if (clockOffsetSamples.size > 7) clockOffsetSamples.removeFirst()
+                        val sorted = clockOffsetSamples.sorted()
+                        val median = sorted[sorted.size / 2]
+                        _state.value = _state.value.copy(clockOffsetMs = median, rttMs = rtt.toInt())
+                    }
+                }
+            }
+            "ping" -> sendControl(JSONObject().put("type", "pong").put("t", json.optLong("t")))
+            "pong" -> {
+                val sent = json.optLong("t", 0L)
+                if (sent > 0L) {
+                    val rtt = (System.currentTimeMillis() - sent).coerceAtLeast(1L).toInt()
+                    _state.value = _state.value.copy(rttMs = rtt)
+                }
+            }
+            "relay_host_offline" -> {
+                _state.value = _state.value.copy(errorMsg = "Target PC (${_state.value.remoteDeviceId}) is offline on Cloud Relay.")
+            }
+            "hello" -> {
+                _state.value = _state.value.copy(
+                    hostName = json.optString("deviceName", "Windows PC"),
+                    hostWidth = json.optInt("screenWidth", 1920),
+                    hostHeight = json.optInt("screenHeight", 1080),
+                    displaySlot = json.optInt("displaySlot", 2)
+                )
+            }
+            "rotate_screen" -> {
+                val rot = json.optString("rotation", "next")
+                onRotateScreenRequested?.invoke(rot)
+            }
+            "stream_start", "stream_config" -> {
+                val dir = json.optString("direction", _state.value.streamDirection)
+                if (dir == "android_to_win") {
+                    val (devW, devH) = getDeviceResolution()
+                    val reqW = json.optInt("width", devW).coerceAtLeast(320)
+                    val reqH = json.optInt("height", devH).coerceAtLeast(320)
+                    val fps = json.optInt("fps", 60)
+                    val mbps = json.optDouble("bitrateMbps", 10.0).toFloat()
+                    val incAudio = json.optBoolean("includeAudio", true)
+                    startShareAndroidToWindows(PendingAndroidStreamReq(reqW, reqH, fps, mbps, incAudio))
+                }
+            }
+            "stream_stop" -> stopAllStreams(notifyHost = false)
+            "request_keyframe" -> DuoCaptureService.instance?.requestKeyframe()
+            "touch" -> DuoAccessibilityService.instance?.handleTouch(json.optString("action", "up"), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
+            "mouse_scroll" -> DuoAccessibilityService.instance?.handleScroll(json.optDouble("dy", 0.0).toFloat(), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
+            "android_action" -> DuoAccessibilityService.instance?.handleSystemAction(json.optString("action"))
+            "text" -> DuoAccessibilityService.instance?.handleTextInput(json.optString("text"))
+            "key" -> DuoAccessibilityService.instance?.handleSpecialKey(json.optString("key"))
+            "file_offer" -> downloadIncomingFile(json.optString("id"), json.optString("name", "file"), json.optLong("size", 0L), json.optString("downloadPath"))
+            "audio_bridge_start" -> {
+                val dir = json.optString("direction")
+                if (dir == "win_to_android") {
+                    audioEngine.ensurePlaybackStarted()
+                    _state.value = _state.value.copy(liveAudioDirection = "win_to_android")
+                } else if (dir == "android_to_win") {
+                    toggleLiveAudioBridge("android_to_win")
+                }
+            }
+            "audio_bridge_stop" -> {
+                DuoCaptureService.instance?.stopAudioCapture()
+                audioEngine.stopPlayback()
+                _state.value = _state.value.copy(liveAudioDirection = "off")
+            }
+            "music_library_sync" -> {
+                if (json.optString("source") == "windows") {
+                    val arr = json.optJSONArray("tracks") ?: JSONArray()
+                    val parsed = mutableListOf<TrackInfo>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        parsed.add(
+                            TrackInfo(
+                                id = obj.optString("id"),
+                                title = obj.optString("title", "Track"),
+                                artist = obj.optString("artist", "Windows"),
+                                album = obj.optString("album", ""),
+                                ext = obj.optString("ext", ".flac"),
+                                size = obj.optLong("size", 0L),
+                                durationMs = obj.optLong("durationMs", 0L),
+                                source = "windows",
+                                streamPath = obj.optString("streamPath"),
+                                sampleRateHz = obj.optInt("sampleRateHz", 44100),
+                                bitDepth = obj.optInt("bitDepth", 16),
+                                isLossless = obj.optBoolean("isLossless", false),
+                                isDsd = obj.optBoolean("isDsd", false),
+                                formatBadge = obj.optString("formatBadge", obj.optString("ext").removePrefix(".").uppercase())
+                            )
+                        )
+                    }
+                    _windowsTracks.value = parsed
+                }
+            }
+            // Predictive Pre-Cache command from Hub (loads files BEFORE playback starts!)
+            "music_precache" -> {
+                val arr = json.optJSONArray("tracks") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    precacheTrackAsync(
+                        trackId = obj.optString("id"),
+                        streamPath = obj.optString("streamPath"),
+                        ext = obj.optString("ext", ".flac")
+                    )
+                }
+            }
+            // Precision Multi-Room Synchronized Playback start!
+            "music_sync_play" -> {
+                val track = TrackInfo(
+                    id = json.optString("trackId"),
+                    title = json.optString("title", "Hi-Res Stream"),
+                    artist = json.optString("artist", "DUO Studio"),
+                    album = "",
+                    ext = json.optString("ext", ".flac"),
+                    size = 0L,
+                    durationMs = 0L,
+                    source = json.optString("source", "windows"),
+                    streamPath = json.optString("streamPath"),
+                    sampleRateHz = json.optInt("sampleRateHz", 48000),
+                    bitDepth = json.optInt("bitDepth", 24),
+                    isLossless = true,
+                    isDsd = json.optBoolean("isDsd", false),
+                    formatBadge = json.optString("formatBadge", "Lossless")
+                )
+                setMusicVolume(json.optDouble("volume", _state.value.musicVolume.toDouble()).toFloat())
+                playTrackOnAndroid(
+                    track = track,
+                    startPositionMs = json.optInt("positionMs", 0),
+                    scheduledStartServerMs = json.optLong("startAtServerMs", 0L)
+                )
+            }
+            // Continuous 2-second drift monitor & micro-resync ("Đồng bộ toàn thời gian")!
+            "music_sync_beacon" -> {
+                val tid = json.optString("trackId")
+                val playing = json.optBoolean("playing", false)
+                val beaconPosMs = json.optInt("positionMs", 0)
+                val beaconServerNow = json.optLong("serverNow", 0L)
+                if (_state.value.currentTrack?.id == tid && playing && beaconServerNow > 0L) {
+                    val estimatedServerNow = System.currentTimeMillis() + _state.value.clockOffsetMs
+                    val expectedPosMs = beaconPosMs + (estimatedServerNow - beaconServerNow)
+                    val actualPosMs = if (usingDsdPlayer) dsdPlayer.positionMs().toLong()
+                    else runCatching { mediaPlayer?.currentPosition?.toLong() }.getOrNull() ?: expectedPosMs
+                    val drift = expectedPosMs - actualPosMs
+                    _state.value = _state.value.copy(musicSyncDriftMs = drift)
+                    if (abs(drift) > 45L && expectedPosMs > 0L) {
+                        seekMusic(expectedPosMs.toInt())
+                    }
+                }
+            }
+            "music_control" -> {
+                when (json.optString("action")) {
+                    "pause" -> {
+                        if (usingDsdPlayer) dsdPlayer.pause() else runCatching { mediaPlayer?.pause() }
+                        _state.value = _state.value.copy(musicPlaying = false)
+                    }
+                    "seek" -> seekMusic(json.optInt("positionMs", 0))
+                    "volume" -> setMusicVolume(json.optDouble("volume", 0.85).toFloat())
+                }
+            }
+        }
+    }
+
+    private fun syncAndroidMusicToHost() {
+        val arr = JSONArray()
+        for (t in _androidTracks.value) {
+            arr.put(JSONObject().apply {
+                put("id", t.id); put("title", t.title); put("artist", t.artist); put("album", t.album)
+                put("ext", t.ext); put("size", t.size); put("durationMs", t.durationMs)
+                put("source", "android"); put("streamPath", t.streamPath)
+                put("formatBadge", t.formatBadge.ifBlank { t.ext.removePrefix(".").uppercase() })
+            })
+        }
+        sendControl(JSONObject().put("type", "music_library_sync").put("source", "android").put("tracks", arr))
+    }
+
+    private fun startPingAndClockSyncLoop(allowNetMesh: Boolean) {
+        pingJob?.cancel()
+        pingJob = scope.launch {
+            // Fast 3-sample initial clock lock
+            repeat(3) {
+                sendControl(JSONObject().put("type", "clock_sync_req").put("t0", System.currentTimeMillis()))
+                delay(180)
+            }
+            var tick = 0
+            while (isActive && _state.value.connected) {
+                sendControl(JSONObject().put("type", "clock_sync_req").put("t0", System.currentTimeMillis()))
+                if (tick % 3 == 0) {
+                    val tel = netMesh.inspectHardwareLinks()
+                    _state.value = _state.value.copy(
+                        netTelemetry = tel,
+                        netMeshActive = allowNetMesh && tel.sharingActive,
+                        musicCachedMb = streamCache.totalCachedBytes() / (1024f * 1024f)
+                    )
+                    sendControl(
+                        JSONObject().apply {
+                            put("type", "net_telemetry")
+                            put("interfaces", JSONArray(tel.interfaces))
+                            put("estimatedMbps", tel.estimatedMbps)
+                            put("proxyPort", tel.proxyPort)
+                            put("sharingEnabled", allowNetMesh && tel.sharingActive)
+                        }
+                    )
+                }
+                tick++
+                delay(2000)
+            }
+        }
+    }
+
+    private fun startMusicTicker() {
+        musicTickJob?.cancel()
+        musicTickJob = scope.launch(Dispatchers.Main) {
+            while (isActive) {
+                if (_state.value.musicPlaying) {
+                    if (usingDsdPlayer) {
+                        _state.value = _state.value.copy(
+                            musicPositionMs = dsdPlayer.positionMs(),
+                            musicDurationMs = dsdPlayer.durationMs().coerceAtLeast(1)
+                        )
+                    } else {
+                        val mp = mediaPlayer
+                        if (mp != null) {
+                            runCatching {
+                                _state.value = _state.value.copy(
+                                    musicPositionMs = mp.currentPosition,
+                                    musicDurationMs = mp.duration.coerceAtLeast(1)
+                                )
+                            }
+                        }
+                    }
+                }
+                delay(350)
+            }
+        }
+    }
+
+    private fun upsertTransfer(record: TransferRecord) {
+        val list = _transfers.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == record.id }
+        if (idx >= 0) list[idx] = record else list.add(0, record)
+        _transfers.value = list
+    }
+
+    private fun queryUriMeta(uri: Uri): Pair<String, Long> {
+        var name = "file_${System.currentTimeMillis()}"
+        var size = 0L
+        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0) name = c.getString(nameIdx) ?: name
+                if (sizeIdx >= 0) size = c.getLong(sizeIdx)
+            }
+        }
+        return name to size
+    }
+
+    fun getDeviceResolution(): Pair<Int, Int> {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.currentWindowMetrics.bounds
+            b.width() to b.height()
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
+    fun release() {
+        disconnect()
+        discovery.stop()
+        androidMusicServer.stop()
+        wifiDirect.stopGroup()
+        dsdPlayer.stop()
+        decoder.release()
+        audioEngine.release()
+        runCatching { mediaPlayer?.release() }
+    }
+}

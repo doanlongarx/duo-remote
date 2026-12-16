@@ -1,0 +1,13 @@
+{
+  "name": "duo-cloud-relay",
+  "version": "1.0.0",
+  "description": "DUO Global Anywhere Relay & Multi-Channel OTP Auth Server (Email, Phone SMS, Telegram, Zalo)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "nodemailer": "^6.10.0",
+    "ws": "^8.23.3"
+  }
+}

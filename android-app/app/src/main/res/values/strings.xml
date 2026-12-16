@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DUO</string>
+    <string name="accessibility_service_desc">Enables ultra-low-latency remote touch, scroll, navigation, and text input from your Windows PC via DUO.</string>
+</resources>

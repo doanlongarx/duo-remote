@@ -1,0 +1,1014 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { WindowsAudioBridge } from './codecs/audioBridge';
+import { alignEven } from './codecs/h264Utils';
+import { AndroidVideoReceiver, WindowsScreenSender } from './codecs/videoStreamer';
+import { AuthView } from './components/AuthView';
+import { DisplayView } from './components/DisplayView';
+import { FilesView } from './components/FilesView';
+import { HubView } from './components/HubView';
+import { MusicView } from './components/MusicView';
+import { TitleBar } from './components/TitleBar';
+import {
+  AdbDevice,
+  AudioOutputTarget,
+  AudioQualityMode,
+  AuthStateSnapshot,
+  DisplaySource,
+  FileTransferItem,
+  HostInfo,
+  MeshSnapshot,
+  MusicTrack,
+  NavSection,
+  OnlineUpdateInfo,
+  PeerInfo,
+  StreamDirection,
+  StreamSettings,
+  StreamTelemetry,
+} from './types';
+
+const HUB_HTTP = 'http://127.0.0.1:19840';
+const HUB_WS = 'ws://127.0.0.1:19840';
+
+function computeTargetResolution(
+  settings: StreamSettings,
+  direction: StreamDirection,
+  host: HostInfo | null,
+  peer: PeerInfo | null
+): { width: number; height: number } {
+  if (settings.mode === 'custom') {
+    return {
+      width: alignEven(settings.customWidth, 320, 3840),
+      height: alignEven(settings.customHeight, 240, 3840),
+    };
+  }
+  if (settings.mode === 'portrait_720') return { width: 720, height: 1280 };
+  if (settings.mode === 'portrait_1080') return { width: 1080, height: 1920 };
+  if (settings.mode === '4k') {
+    const srcW = direction === 'win_to_android' ? host?.screenWidth || 3840 : peer?.screenWidth || 3840;
+    const srcH = direction === 'win_to_android' ? host?.screenHeight || 2160 : peer?.screenHeight || 2160;
+    const aspect = srcW / Math.max(1, srcH);
+    return srcW >= srcH
+      ? { width: 3840, height: alignEven(3840 / aspect, 240, 3840) }
+      : { width: alignEven(3840 * aspect, 240, 3840), height: 3840 };
+  }
+  if (direction === 'win_to_android') {
+    const srcW = host?.screenWidth || 1920;
+    const srcH = host?.screenHeight || 1080;
+    const aspect = srcW / Math.max(1, srcH);
+    if (settings.mode === 'native') return { width: alignEven(srcW, 320, 3840), height: alignEven(srcH, 240, 3840) };
+    if (settings.mode === '720p') {
+      return srcW >= srcH
+        ? { width: 1280, height: alignEven(1280 / aspect, 240, 2160) }
+        : { width: alignEven(1280 * aspect, 240, 2160), height: 1280 };
+    }
+    if (settings.mode === '1080p') {
+      return srcW >= srcH
+        ? { width: 1920, height: alignEven(1920 / aspect, 240, 2160) }
+        : { width: alignEven(1920 * aspect, 240, 2160), height: 1920 };
+    }
+    if (settings.mode === '1440p') {
+      return srcW >= srcH
+        ? { width: 2560, height: alignEven(2560 / aspect, 240, 2560) }
+        : { width: alignEven(2560 * aspect, 240, 2560), height: 2560 };
+    }
+    const peerLong = peer ? Math.max(peer.screenWidth, peer.screenHeight) : 1920;
+    const targetLong = Math.min(Math.max(srcW, srcH), Math.min(1920, Math.max(1280, peerLong)));
+    return srcW >= srcH
+      ? { width: alignEven(targetLong), height: alignEven(targetLong / aspect, 240, 2160) }
+      : { width: alignEven(targetLong * aspect, 240, 2160), height: alignEven(targetLong) };
+  } else {
+    const srcW = peer?.screenWidth || 1080;
+    const srcH = peer?.screenHeight || 2400;
+    const aspect = srcW / Math.max(1, srcH);
+    if (settings.mode === 'native') return { width: alignEven(srcW, 320, 3840), height: alignEven(srcH, 240, 3840) };
+    if (settings.mode === '720p') {
+      return srcH >= srcW
+        ? { width: alignEven(1280 * aspect), height: 1280 }
+        : { width: 1280, height: alignEven(1280 / aspect) };
+    }
+    if (settings.mode === '1080p') {
+      return srcH >= srcW
+        ? { width: alignEven(1920 * aspect), height: 1920 }
+        : { width: 1920, height: alignEven(1920 / aspect) };
+    }
+    if (settings.mode === '1440p') {
+      return srcH >= srcW
+        ? { width: alignEven(2560 * aspect), height: 2560 }
+        : { width: 2560, height: alignEven(2560 / aspect) };
+    }
+    const maxLong = 1600;
+    const longSide = Math.min(Math.max(srcW, srcH), maxLong);
+    return srcH >= srcW
+      ? { width: alignEven(longSide * aspect), height: alignEven(longSide) }
+      : { width: alignEven(longSide), height: alignEven(longSide / aspect) };
+  }
+}
+
+export const App: React.FC = () => {
+  const [section, setSection] = useState<NavSection>('connect');
+  const [authState, setAuthState] = useState<AuthStateSnapshot | null>(null);
+  const [host, setHost] = useState<HostInfo | null>(null);
+  const [peer, setPeer] = useState<PeerInfo | null>(null);
+  const [peers, setPeers] = useState<PeerInfo[]>([]);
+  const [mesh, setMesh] = useState<MeshSnapshot | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<OnlineUpdateInfo | null>(null);
+  const [updateBannerMsg, setUpdateBannerMsg] = useState<string>('');
+
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [displays, setDisplays] = useState<DisplaySource[]>([]);
+  const [selectedDisplayId, setSelectedDisplayId] = useState('');
+  const [adbDevices, setAdbDevices] = useState<AdbDevice[]>([]);
+  const [rttMs, setRttMs] = useState(0);
+
+  const [direction, setDirection] = useState<StreamDirection>('android_to_win');
+  const [settings, setSettings] = useState<StreamSettings>({
+    mode: 'auto',
+    customWidth: 1280,
+    customHeight: 720,
+    fps: 60,
+    bitrateMbps: 10,
+    includeAudio: true,
+  });
+  const [telemetry, setTelemetry] = useState<StreamTelemetry>({
+    active: false,
+    direction: null,
+    width: 0,
+    height: 0,
+    fps: 0,
+    bitrateMbps: 0,
+    rttMs: 0,
+    encoderLabel: 'HW H.264',
+  });
+
+  const [transfers, setTransfers] = useState<FileTransferItem[]>([]);
+  const [windowsTracks, setWindowsTracks] = useState<MusicTrack[]>([]);
+  const [androidTracks, setAndroidTracks] = useState<MusicTrack[]>([]);
+
+  const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [positionSec, setPositionSec] = useState(0);
+  const [durationSec, setDurationSec] = useState(0);
+  const [volume, setVolume] = useState(0.85);
+  const [outputTarget, setOutputTarget] = useState<AudioOutputTarget>('both');
+  const [qualityMode, setQualityMode] = useState<AudioQualityMode>('bit_perfect');
+  const [liveBridgeDirection, setLiveBridgeDirection] = useState<'off' | 'win_to_android' | 'android_to_win'>('off');
+  const [audioLevel, setAudioLevel] = useState(0);
+
+  const controlWsRef = useRef<WebSocket | null>(null);
+  const videoWsRef = useRef<WebSocket | null>(null);
+  const audioWsRef = useRef<WebSocket | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+
+  const screenSenderRef = useRef<WindowsScreenSender | null>(null);
+  const videoReceiverRef = useRef<AndroidVideoReceiver | null>(null);
+  const audioBridgeRef = useRef<WindowsAudioBridge | null>(null);
+
+  const hostRef = useRef(host);
+  const peerRef = useRef(peer);
+  const settingsRef = useRef(settings);
+  const telemetryRef = useRef(telemetry);
+  const outputTargetRef = useRef(outputTarget);
+  const currentTrackRef = useRef(currentTrack);
+  const isPlayingRef = useRef(isPlaying);
+  hostRef.current = host;
+  peerRef.current = peer;
+  settingsRef.current = settings;
+  telemetryRef.current = telemetry;
+  outputTargetRef.current = outputTarget;
+  currentTrackRef.current = currentTrack;
+  isPlayingRef.current = isPlaying;
+
+  const sendControl = useCallback((msg: Record<string, unknown>) => {
+    const ws = controlWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }, []);
+
+  const sendVideoBinary = useCallback((buf: ArrayBuffer) => {
+    const ws = videoWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(buf);
+    }
+  }, []);
+
+  const sendAudioBinary = useCallback((buf: ArrayBuffer) => {
+    const ws = audioWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(buf);
+    }
+  }, []);
+
+  const startWindowsToAndroid = useCallback(
+    async (overrideSettings?: StreamSettings) => {
+      const cfg = overrideSettings || settingsRef.current;
+      const dim = computeTargetResolution(cfg, 'win_to_android', hostRef.current, peerRef.current);
+
+      videoReceiverRef.current?.reset();
+      if (!screenSenderRef.current) screenSenderRef.current = new WindowsScreenSender();
+      if (!audioBridgeRef.current) audioBridgeRef.current = new WindowsAudioBridge();
+
+      try {
+        await screenSenderRef.current.start(
+          {
+            width: dim.width,
+            height: dim.height,
+            fps: cfg.fps,
+            bitrateMbps: cfg.bitrateMbps,
+            includeAudio: cfg.includeAudio,
+          },
+          sendVideoBinary,
+          (stats) => {
+            setTelemetry((prev) => ({
+              ...prev,
+              active: true,
+              direction: 'win_to_android',
+              width: stats.width,
+              height: stats.height,
+              fps: stats.fps,
+              bitrateMbps: stats.bitrateMbps,
+              encoderLabel: stats.encoderLabel,
+            }));
+          },
+          (audioTrack) => {
+            if (cfg.includeAudio && audioTrack && audioBridgeRef.current) {
+              void audioBridgeRef.current.startCapture(sendAudioBinary, setAudioLevel, audioTrack);
+              sendControl({
+                type: 'audio_bridge_start',
+                direction: 'win_to_android',
+                sampleRate: 48000,
+                channels: 2,
+                broadcast: true,
+              });
+            }
+          }
+        );
+
+        setDirection('win_to_android');
+        setTelemetry((prev) => ({
+          ...prev,
+          active: true,
+          direction: 'win_to_android',
+          width: dim.width,
+          height: dim.height,
+        }));
+        sendControl({
+          type: 'stream_status',
+          active: true,
+          direction: 'win_to_android',
+          width: dim.width,
+          height: dim.height,
+          fps: cfg.fps,
+          bitrateMbps: cfg.bitrateMbps,
+          broadcast: true,
+        });
+      } catch (err) {
+        console.error('[DUO] Failed to start Windows screen capture:', err);
+      }
+    },
+    [sendAudioBinary, sendControl, sendVideoBinary]
+  );
+
+  const startAndroidToWindows = useCallback(
+    (overrideSettings?: StreamSettings) => {
+      const cfg = overrideSettings || settingsRef.current;
+      screenSenderRef.current?.stop();
+      videoReceiverRef.current?.reset();
+
+      const dim = computeTargetResolution(cfg, 'android_to_win', hostRef.current, peerRef.current);
+      setDirection('android_to_win');
+      setTelemetry((prev) => ({
+        ...prev,
+        active: true,
+        direction: 'android_to_win',
+        width: dim.width,
+        height: dim.height,
+        fps: cfg.fps,
+        bitrateMbps: cfg.bitrateMbps,
+        encoderLabel: 'HW H.264 Decode',
+      }));
+
+      sendControl({
+        type: 'stream_start',
+        direction: 'android_to_win',
+        targetPeerId: peerRef.current?.peerId,
+        mode: cfg.mode,
+        width: dim.width,
+        height: dim.height,
+        fps: cfg.fps,
+        bitrateMbps: cfg.bitrateMbps,
+        includeAudio: cfg.includeAudio,
+        viewerWidth: window.innerWidth,
+        viewerHeight: window.innerHeight,
+      });
+    },
+    [sendControl]
+  );
+
+  const stopStream = useCallback(
+    (notifyPeer = true) => {
+      screenSenderRef.current?.stop();
+      videoReceiverRef.current?.reset();
+      if (liveBridgeDirection === 'off') {
+        audioBridgeRef.current?.stopCapture();
+      }
+      setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+      if (notifyPeer) sendControl({ type: 'stream_stop', broadcast: true });
+    },
+    [liveBridgeDirection, sendControl]
+  );
+
+  const handleStartStream = useCallback(
+    (dir?: StreamDirection) => {
+      const targetDir = dir || direction;
+      if (targetDir === 'win_to_android') void startWindowsToAndroid();
+      else startAndroidToWindows();
+    },
+    [direction, startAndroidToWindows, startWindowsToAndroid]
+  );
+
+  const handleUpdateSettings = useCallback(
+    (next: StreamSettings, applyLive = false) => {
+      setSettings(next);
+      settingsRef.current = next;
+      if (!applyLive || !telemetryRef.current.active) return;
+
+      if (telemetryRef.current.direction === 'win_to_android') {
+        void startWindowsToAndroid(next);
+      } else if (telemetryRef.current.direction === 'android_to_win') {
+        const dim = computeTargetResolution(next, 'android_to_win', hostRef.current, peerRef.current);
+        sendControl({
+          type: 'stream_config',
+          targetPeerId: peerRef.current?.peerId,
+          mode: next.mode,
+          width: dim.width,
+          height: dim.height,
+          fps: next.fps,
+          bitrateMbps: next.bitrateMbps,
+        });
+      }
+    },
+    [sendControl, startWindowsToAndroid]
+  );
+
+  const refreshAuthState = useCallback(async () => {
+    if (!window.duo) return;
+    const [aState, qr, mState] = await Promise.all([
+      window.duo.getAuthState(),
+      window.duo.getPairingQr(),
+      window.duo.getMeshState(),
+    ]);
+    setAuthState(aState);
+    setQrDataUrl(qr.dataUrl);
+    if (mState) setMesh(mState);
+  }, []);
+
+  const refreshAdb = useCallback(async () => {
+    if (!window.duo) return;
+    const list = await window.duo.listAdbDevices();
+    setAdbDevices(list);
+  }, []);
+
+  const handleCheckUpdate = useCallback(async () => {
+    if (!window.duo) return;
+    setUpdateBannerMsg('Checking GitHub Releases...');
+    const info = await window.duo.checkOnlineUpdate();
+    setUpdateInfo(info);
+    if (info.updateAvailable) {
+      setUpdateBannerMsg(`New release v${info.latestVersion} available!`);
+    } else if (info.error) {
+      setUpdateBannerMsg(`v${info.currentVersion} (${info.error})`);
+    } else {
+      setUpdateBannerMsg(`DUO v${info.currentVersion} is up to date.`);
+      setTimeout(() => setUpdateBannerMsg(''), 3500);
+    }
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const bridge = new WindowsAudioBridge();
+    const receiver = new AndroidVideoReceiver();
+    audioBridgeRef.current = bridge;
+    videoReceiverRef.current = receiver;
+
+    const loadInitial = async () => {
+      if (!window.duo) return;
+      const [hInfo, aState, qr, disp, tList, mus, adb, upd] = await Promise.all([
+        window.duo.getHostInfo(),
+        window.duo.getAuthState(),
+        window.duo.getPairingQr(),
+        window.duo.getDisplays(),
+        window.duo.getTransfers(),
+        window.duo.getWindowsMusic(),
+        window.duo.listAdbDevices(),
+        window.duo.checkOnlineUpdate(),
+      ]);
+      if (!alive) return;
+      setHost(hInfo);
+      setAuthState(aState);
+      if (hInfo.peer) setPeer(hInfo.peer);
+      if (Array.isArray(hInfo.peers)) setPeers(hInfo.peers);
+      if (hInfo.mesh) setMesh(hInfo.mesh);
+      setQrDataUrl(qr.dataUrl);
+      setDisplays(disp);
+      if (disp[0]) setSelectedDisplayId(disp[0].id);
+      setTransfers(tList);
+      setWindowsTracks(mus.tracks);
+      setAdbDevices(adb);
+      setUpdateInfo(upd);
+    };
+    void loadInitial();
+
+    const connectWs = () => {
+      if (!alive) return;
+      const cws = new WebSocket(`${HUB_WS}/ws/control?role=local`);
+      controlWsRef.current = cws;
+
+      cws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          switch (msg.type) {
+            case 'hub_snapshot':
+              if (msg.host) setHost(msg.host as HostInfo);
+              setPeer((msg.peer as PeerInfo) || null);
+              if (Array.isArray(msg.peers)) setPeers(msg.peers as PeerInfo[]);
+              if (msg.mesh) setMesh(msg.mesh as MeshSnapshot);
+              if (Array.isArray(msg.transfers)) setTransfers(msg.transfers as FileTransferItem[]);
+              if (Array.isArray(msg.androidTracks)) setAndroidTracks(msg.androidTracks as MusicTrack[]);
+              break;
+
+            case 'peers_state':
+            case 'peer_state': {
+              const p = (msg.peer as PeerInfo) || null;
+              const list = Array.isArray(msg.peers) ? (msg.peers as PeerInfo[]) : p ? [p] : [];
+              setPeer(p);
+              setPeers(list);
+              if (msg.mesh) setMesh(msg.mesh as MeshSnapshot);
+              if (list.length === 0) {
+                setRttMs(0);
+                setAndroidTracks([]);
+                screenSenderRef.current?.stop();
+                videoReceiverRef.current?.reset();
+                audioBridgeRef.current?.stopCapture();
+                setLiveBridgeDirection('off');
+                setTelemetry((prev) => ({ ...prev, active: false, direction: null, rttMs: 0 }));
+              }
+              break;
+            }
+
+            case 'mesh_state':
+              if (msg.mesh) setMesh(msg.mesh as MeshSnapshot);
+              break;
+
+            case 'pong': {
+              const sentAt = Number(msg.t || 0);
+              if (sentAt > 0) {
+                const rtt = Math.max(1, Math.round(Date.now() - sentAt));
+                setRttMs(rtt);
+                setTelemetry((prev) => ({ ...prev, rttMs: rtt }));
+              }
+              break;
+            }
+
+            case 'stream_start': {
+              if (msg.direction === 'win_to_android') {
+                const requestedMode = (msg.mode as StreamSettings['mode']) || 'auto';
+                const nextCfg: StreamSettings = {
+                  ...settingsRef.current,
+                  mode: requestedMode,
+                  customWidth: Number(msg.width) || settingsRef.current.customWidth,
+                  customHeight: Number(msg.height) || settingsRef.current.customHeight,
+                  fps: Number(msg.fps) || settingsRef.current.fps,
+                  bitrateMbps: Number(msg.bitrateMbps) || settingsRef.current.bitrateMbps,
+                  includeAudio: msg.includeAudio !== false,
+                };
+                setSettings(nextCfg);
+                settingsRef.current = nextCfg;
+                void startWindowsToAndroid(nextCfg);
+              }
+              break;
+            }
+
+            case 'stream_config': {
+              if (telemetryRef.current.active && telemetryRef.current.direction === 'win_to_android') {
+                const nextCfg: StreamSettings = {
+                  ...settingsRef.current,
+                  mode: (msg.mode as StreamSettings['mode']) || settingsRef.current.mode,
+                  customWidth: Number(msg.width) || settingsRef.current.customWidth,
+                  customHeight: Number(msg.height) || settingsRef.current.customHeight,
+                  fps: Number(msg.fps) || settingsRef.current.fps,
+                  bitrateMbps: Number(msg.bitrateMbps) || settingsRef.current.bitrateMbps,
+                };
+                setSettings(nextCfg);
+                settingsRef.current = nextCfg;
+                void startWindowsToAndroid(nextCfg);
+              }
+              break;
+            }
+
+            case 'stream_stop':
+              screenSenderRef.current?.stop();
+              videoReceiverRef.current?.reset();
+              setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+              break;
+
+            case 'request_keyframe':
+              screenSenderRef.current?.requestKeyframe();
+              break;
+
+            case 'audio_bridge_start':
+              if (msg.direction === 'win_to_android') {
+                setLiveBridgeDirection('win_to_android');
+                void audioBridgeRef.current?.startCapture(sendAudioBinary, setAudioLevel);
+              } else if (msg.direction === 'android_to_win') {
+                setLiveBridgeDirection('android_to_win');
+                void audioBridgeRef.current?.ensurePlaybackReady();
+              }
+              break;
+
+            case 'audio_bridge_stop':
+              audioBridgeRef.current?.stopCapture();
+              setLiveBridgeDirection('off');
+              break;
+
+            case 'file_transfer_update': {
+              const t = msg.transfer as FileTransferItem;
+              setTransfers((prev) => {
+                const idx = prev.findIndex((x) => x.id === t.id);
+                if (idx >= 0) {
+                  const copy = [...prev];
+                  copy[idx] = t;
+                  return copy;
+                }
+                return [t, ...prev];
+              });
+              break;
+            }
+
+            case 'music_library_sync':
+              if (msg.source === 'android' && Array.isArray(msg.tracks)) {
+                setAndroidTracks(msg.tracks as MusicTrack[]);
+              }
+              break;
+
+            default:
+              break;
+          }
+        } catch {
+          // ignore
+        }
+      };
+
+      cws.onclose = () => {
+        if (alive) setTimeout(connectWs, 1200);
+      };
+
+      const vws = new WebSocket(`${HUB_WS}/ws/video?role=local`);
+      vws.binaryType = 'arraybuffer';
+      videoWsRef.current = vws;
+      vws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          videoReceiverRef.current?.handleBinaryMessage(ev.data);
+        }
+      };
+
+      const aws = new WebSocket(`${HUB_WS}/ws/audio?role=local`);
+      aws.binaryType = 'arraybuffer';
+      audioWsRef.current = aws;
+      aws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          void audioBridgeRef.current?.handleIncomingAudio(ev.data, setAudioLevel);
+        }
+      };
+    };
+
+    connectWs();
+
+    // RTT ping + Continuous Multi-Room Hi-Res Audio Sync Beacon (every 2s!)
+    const syncInterval = window.setInterval(() => {
+      if (peerRef.current && controlWsRef.current?.readyState === WebSocket.OPEN) {
+        controlWsRef.current.send(JSON.stringify({ type: 'ping', t: Date.now() }));
+      }
+      const el = audioElRef.current;
+      const track = currentTrackRef.current;
+      if (
+        track &&
+        isPlayingRef.current &&
+        el &&
+        (outputTargetRef.current === 'android' || outputTargetRef.current === 'both')
+      ) {
+        sendControl({
+          type: 'music_sync_beacon',
+          trackId: track.id,
+          source: track.source,
+          playing: !el.paused,
+          positionMs: Math.round(el.currentTime * 1000),
+          serverNow: Date.now(),
+          broadcast: true,
+        });
+      }
+    }, 2000);
+
+    const adbInterval = window.setInterval(() => {
+      void refreshAdb();
+      void refreshAuthState();
+    }, 5000);
+
+    return () => {
+      alive = false;
+      clearInterval(syncInterval);
+      clearInterval(adbInterval);
+      screenSenderRef.current?.stop();
+      receiver.destroy();
+      bridge.stopCapture();
+      bridge.stopPlayback();
+      controlWsRef.current?.close();
+      videoWsRef.current?.close();
+      audioWsRef.current?.close();
+    };
+  }, [refreshAdb, refreshAuthState, sendAudioBinary, sendControl, startWindowsToAndroid]);
+
+  useEffect(() => {
+    if (canvasRef.current && videoReceiverRef.current) {
+      videoReceiverRef.current.attach(
+        canvasRef.current,
+        (stats) => {
+          setTelemetry((prev) => ({
+            ...prev,
+            active: true,
+            direction: 'android_to_win',
+            width: stats.width,
+            height: stats.height,
+            fps: stats.fps,
+            bitrateMbps: stats.bitrateMbps,
+            encoderLabel: stats.encoderLabel,
+          }));
+        },
+        () => sendControl({ type: 'request_keyframe' })
+      );
+    }
+  }, [section, sendControl]);
+
+  const allTracks = [...windowsTracks, ...androidTracks];
+
+  const playTrack = useCallback(
+    async (track: MusicTrack, targetOverride?: AudioOutputTarget) => {
+      const target = targetOverride || outputTargetRef.current;
+      setCurrentTrack(track);
+      setPositionSec(0);
+      setIsPlaying(true);
+
+      // Predictive pre-cache current track + next 2 tracks on ALL connected receivers!
+      const idx = windowsTracks.findIndex((t) => t.id === track.id);
+      if (idx >= 0) {
+        const upcomingIds = windowsTracks.slice(idx, idx + 3).map((t) => t.id);
+        void window.duo?.precacheMusic(upcomingIds);
+      }
+
+      const el = audioElRef.current;
+      // Use PCM transcoded stream for .dsf/.dff DSD tracks on Windows Chromium; lossless native stream for FLAC/WAV/etc.
+      const localUrl = `${HUB_HTTP}${track.isDsd && track.pcmStreamPath ? track.pcmStreamPath : track.streamPath}`;
+
+      if (target === 'android' || target === 'both') {
+        const { startAtServerMs } = await window.duo.syncPlayMusic({
+          trackId: track.id,
+          source: track.source,
+          positionMs: 0,
+          qualityMode,
+          volume,
+        });
+
+        if (target === 'both' && el) {
+          el.src = localUrl;
+          el.volume = volume;
+          const waitMs = Math.max(0, startAtServerMs - Date.now());
+          setTimeout(() => {
+            void el.play();
+          }, waitMs);
+        } else if (el) {
+          el.pause();
+        }
+      } else if (el) {
+        el.src = localUrl;
+        el.volume = volume;
+        void el.play();
+        sendControl({ type: 'music_control', action: 'pause', broadcast: true });
+      }
+    },
+    [qualityMode, sendControl, volume, windowsTracks]
+  );
+
+  const togglePlay = () => {
+    if (!currentTrack) return;
+    const next = !isPlaying;
+    setIsPlaying(next);
+    const el = audioElRef.current;
+    if (outputTarget === 'windows' || outputTarget === 'both') {
+      if (el) {
+        if (next) void el.play();
+        else el.pause();
+      }
+    }
+    if (outputTarget === 'android' || outputTarget === 'both') {
+      if (next) {
+        void window.duo.syncPlayMusic({
+          trackId: currentTrack.id,
+          source: currentTrack.source,
+          positionMs: Math.round(positionSec * 1000),
+          qualityMode,
+          volume,
+        });
+      } else {
+        sendControl({ type: 'music_control', action: 'pause', broadcast: true });
+      }
+    }
+  };
+
+  const skipTrack = (delta: number) => {
+    if (allTracks.length === 0) return;
+    const idx = currentTrack
+      ? allTracks.findIndex((t) => t.id === currentTrack.id && t.source === currentTrack.source)
+      : -1;
+    const nextIdx = (idx + delta + allTracks.length) % allTracks.length;
+    void playTrack(allTracks[nextIdx]);
+  };
+
+  const handleSeek = (sec: number) => {
+    setPositionSec(sec);
+    if (audioElRef.current && (outputTarget === 'windows' || outputTarget === 'both')) {
+      audioElRef.current.currentTime = sec;
+    }
+    if (outputTarget === 'android' || outputTarget === 'both') {
+      sendControl({
+        type: 'music_control',
+        action: 'seek',
+        positionMs: Math.round(sec * 1000),
+        serverNow: Date.now(),
+        broadcast: true,
+      });
+    }
+  };
+
+  const handleVolumeChange = (v: number) => {
+    setVolume(v);
+    if (audioElRef.current) audioElRef.current.volume = v;
+    audioBridgeRef.current?.setPlaybackVolume(v);
+    sendControl({ type: 'music_control', action: 'volume', volume: v, broadcast: true });
+  };
+
+  const handleOutputChange = (target: AudioOutputTarget) => {
+    setOutputTarget(target);
+    outputTargetRef.current = target;
+    if (currentTrack && isPlaying) {
+      void playTrack(currentTrack, target);
+    }
+  };
+
+  const handleToggleLiveBridge = async (dir: 'win_to_android' | 'android_to_win') => {
+    if (liveBridgeDirection === dir) {
+      audioBridgeRef.current?.stopCapture();
+      sendControl({ type: 'audio_bridge_stop', broadcast: true });
+      setLiveBridgeDirection('off');
+      setAudioLevel(0);
+      return;
+    }
+
+    audioBridgeRef.current?.stopCapture();
+    if (dir === 'win_to_android') {
+      try {
+        await audioBridgeRef.current?.startCapture(sendAudioBinary, setAudioLevel);
+        sendControl({
+          type: 'audio_bridge_start',
+          direction: 'win_to_android',
+          sampleRate: 48000,
+          channels: 2,
+          broadcast: true,
+        });
+        setLiveBridgeDirection('win_to_android');
+      } catch (err) {
+        console.error('[DUO] Failed to start Windows audio bridge:', err);
+      }
+    } else {
+      await audioBridgeRef.current?.ensurePlaybackReady();
+      sendControl({ type: 'audio_bridge_start', direction: 'android_to_win', sampleRate: 48000, channels: 2 });
+      setLiveBridgeDirection('android_to_win');
+    }
+  };
+
+  const handleAssignExtended = async (targetPeer: PeerInfo, mode: 'mirror' | 'extend') => {
+    const slot = await window.duo.assignExtendedDisplay({
+      peerId: targetPeer.peerId,
+      peerName: targetPeer.deviceName,
+      mode,
+      width: targetPeer.screenWidth,
+      height: targetPeer.screenHeight,
+    });
+    const refreshed = await window.duo.getDisplays();
+    setDisplays(refreshed);
+    if (slot?.sourceId) {
+      setSelectedDisplayId(slot.sourceId);
+      await window.duo.selectDisplay(slot.sourceId);
+    }
+    if (telemetry.active && telemetry.direction === 'win_to_android') {
+      void startWindowsToAndroid();
+    }
+  };
+
+  const handleRotateControlled = () => {
+    if (direction === 'android_to_win' && peer) {
+      sendControl({ type: 'rotate_screen', targetPeerId: peer.peerId, rotation: 'next' });
+    } else {
+      void window.duo.rotateWindowsDisplay('next');
+    }
+  };
+
+  const handleLaunchDirection = (dir: StreamDirection) => {
+    setDirection(dir);
+    setSection('display');
+    setTimeout(() => handleStartStream(dir), 60);
+  };
+
+  return (
+    <div className="duo-shell">
+      <TitleBar
+        section={section}
+        onSelectSection={setSection}
+        peer={peer}
+        peers={peers}
+        rttMs={rttMs}
+        updateInfo={updateInfo}
+        onCheckUpdate={() => void handleCheckUpdate()}
+      />
+
+      {updateBannerMsg && (
+        <div
+          style={{
+            padding: '8px 24px',
+            background: '#0A0A0A',
+            color: '#F6F4F0',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: 12,
+          }}
+        >
+          <span>{updateBannerMsg}</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {updateInfo?.updateAvailable && updateInfo.htmlUrl && (
+              <button
+                className="btn-pill btn-accent"
+                style={{ height: 26, padding: '0 12px', fontSize: 11 }}
+                onClick={() => void window.duo.openExternalUrl(updateInfo.htmlUrl)}
+              >
+                Download v{updateInfo.latestVersion}
+              </button>
+            )}
+            <button
+              className="btn-pill btn-light"
+              style={{ height: 26, padding: '0 10px', fontSize: 11 }}
+              onClick={() => setUpdateBannerMsg('')}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      <audio
+        ref={audioElRef}
+        onTimeUpdate={(e) => setPositionSec(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => setDurationSec(e.currentTarget.duration || 0)}
+        onEnded={() => skipTrack(1)}
+      />
+
+      <main className="duo-main">
+        {authState && !authState.session ? (
+          <AuthView
+            authState={authState}
+            onVerified={(session) => {
+              setAuthState((prev) => (prev ? { ...prev, session } : prev));
+              void refreshAuthState();
+            }}
+            onRelayUpdated={() => void refreshAuthState()}
+          />
+        ) : (
+          <>
+            {section === 'connect' && (
+              <HubView
+                host={host}
+                peer={peer}
+                peers={peers}
+                mesh={mesh}
+                authState={authState}
+                rttMs={rttMs}
+                qrDataUrl={qrDataUrl}
+                adbDevices={adbDevices}
+                onRefreshAdb={() => void refreshAdb()}
+                onEnableUsb={(serial) => window.duo.enableUsbBridge(serial)}
+                onSelectPeer={(pid) => void window.duo.setActivePeer(pid)}
+                onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
+                onToggleMesh={(en) => void window.duo.setMeshEnabled(en).then((m) => m && setMesh(m))}
+                onSetPrimaryMeshNode={(nid) => void window.duo.setPrimaryMeshNode(nid).then((m) => m && setMesh(m))}
+                onSaveRelayUrl={async (url) => {
+                  await window.duo.setRelayUrl(url);
+                  await refreshAuthState();
+                }}
+                onSignOut={async () => {
+                  await window.duo.signOut();
+                  await refreshAuthState();
+                }}
+                onLaunchDirection={handleLaunchDirection}
+              />
+            )}
+
+            {section === 'display' && (
+              <DisplayView
+                host={host}
+                peer={peer}
+                peers={peers}
+                onSelectPeer={(pid) => void window.duo.setActivePeer(pid)}
+                onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
+                onRotateControlled={handleRotateControlled}
+                displays={displays}
+                selectedDisplayId={selectedDisplayId}
+                onSelectDisplay={(id) => {
+                  setSelectedDisplayId(id);
+                  void window.duo?.selectDisplay(id);
+                }}
+                direction={direction}
+                onChangeDirection={(d) => {
+                  if (telemetry.active && telemetry.direction !== d) stopStream(true);
+                  setDirection(d);
+                }}
+                settings={settings}
+                onUpdateSettings={handleUpdateSettings}
+                telemetry={telemetry}
+                onStartStream={handleStartStream}
+                onStopStream={() => stopStream(true)}
+                onSendControl={sendControl}
+                canvasRef={canvasRef}
+              />
+            )}
+
+            {section === 'files' && (
+              <FilesView
+                peer={peer}
+                downloadsDir={host?.downloadsDir || 'Downloads/DUO'}
+                transfers={transfers}
+                onPickAndSend={() => void window.duo?.pickAndSendFiles()}
+                onDropFiles={(paths) => void window.duo?.sendFilePaths(paths)}
+                onOpenDownloads={() => void window.duo?.openDownloadsFolder()}
+                onRevealFile={(fp) => void window.duo?.revealFile(fp)}
+              />
+            )}
+
+            {section === 'music' && (
+              <MusicView
+                peer={peer}
+                peers={peers}
+                windowsTracks={windowsTracks}
+                androidTracks={androidTracks}
+                currentTrack={currentTrack}
+                isPlaying={isPlaying}
+                positionSec={positionSec}
+                durationSec={durationSec}
+                volume={volume}
+                outputTarget={outputTarget}
+                qualityMode={qualityMode}
+                liveBridgeDirection={liveBridgeDirection}
+                audioLevel={audioLevel}
+                onPlayTrack={(t) => void playTrack(t)}
+                onTogglePlay={togglePlay}
+                onNext={() => skipTrack(1)}
+                onPrev={() => skipTrack(-1)}
+                onSeek={handleSeek}
+                onVolumeChange={handleVolumeChange}
+                onOutputChange={handleOutputChange}
+                onQualityModeChange={setQualityMode}
+                onTogglePeerAudioSync={(pid, en) => void window.duo.setPeerAudioSync(pid, en)}
+                onPrecacheCurrentQueue={() => {
+                  const ids = windowsTracks.slice(0, 5).map((t) => t.id);
+                  if (ids.length > 0) void window.duo.precacheMusic(ids);
+                }}
+                onToggleLiveBridge={(d) => void handleToggleLiveBridge(d)}
+                onAddMusicFolder={async () => {
+                  const res = await window.duo?.addMusicFolder();
+                  if (res) setWindowsTracks(res.tracks);
+                }}
+                onAddMusicFiles={async () => {
+                  const res = await window.duo?.addMusicFiles();
+                  if (res) setWindowsTracks(res.tracks);
+                }}
+                onRescanMusic={async () => {
+                  const res = await window.duo?.rescanMusic();
+                  if (res) setWindowsTracks(res.tracks);
+                }}
+              />
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  );
+};

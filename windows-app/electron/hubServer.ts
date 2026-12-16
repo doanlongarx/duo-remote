@@ -1,0 +1,1424 @@
+import crypto from 'crypto';
+import dgram from 'dgram';
+import fs from 'fs';
+import http from 'http';
+import os from 'os';
+import path from 'path';
+import { URL } from 'url';
+import { WebSocket, WebSocketServer } from 'ws';
+import { rotateAndroidScreenViaAdb } from './adbBridge';
+import { AuthChannel, WindowsAuthStore } from './authStore';
+import { MusicLibrary, MusicTrack, transcodeDsdToWavBuffer } from './musicScanner';
+import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshSnapshot } from './netMesh';
+import {
+  getDisplayOrientation,
+  getScreenBounds,
+  keyEvent,
+  mouseButton,
+  mouseScroll,
+  moveMouseNormalized,
+  moveMouseRelative,
+  rotatePrimaryDisplay,
+  triggerWinShortcut,
+  typeUnicodeText,
+} from './win32Input';
+
+export const HUB_PORT = 19840;
+export const ANDROID_MEDIA_PORT = 19841;
+export const DISCOVERY_PORT = 19842;
+
+export interface PeerInfo {
+  peerId: string;
+  connected: boolean;
+  deviceName: string;
+  os: 'android';
+  screenWidth: number;
+  screenHeight: number;
+  rotation: number; // 0, 1, 2, 3
+  remoteIp: string;
+  androidHttpPort: number;
+  meshProxyPort: number;
+  transport: 'usb' | 'lan' | 'p2p' | 'cloud';
+  displaySlot: number; // 2 = Monitor #2, 3 = Monitor #3, ...
+  displayMode: 'mirror' | 'extend';
+  audioSyncEnabled: boolean;
+  cachedTracks: Record<string, number>; // trackId -> 0..100
+  clockOffsetMs: number;
+  rttMs: number;
+  netInterfaces: string[];
+  estimatedMbps: number;
+  connectedAt: number;
+}
+
+interface PeerConnection {
+  info: PeerInfo;
+  controlWs: WebSocket | null;
+  videoWs: WebSocket | null;
+  audioWs: WebSocket | null;
+}
+
+export interface FileTransferRecord {
+  id: string;
+  name: string;
+  size: number;
+  transferred: number;
+  direction: 'outgoing' | 'incoming';
+  status: 'queued' | 'transferring' | 'done' | 'error';
+  localPath: string;
+  speedBps: number;
+  createdAt: number;
+  error?: string;
+}
+
+function getLocalNetworkInterfaces(): { ip: string; broadcast: string; name: string }[] {
+  const result: { ip: string; broadcast: string; name: string }[] = [];
+  const ifaces = os.networkInterfaces();
+  for (const [name, entries] of Object.entries(ifaces)) {
+    if (!entries) continue;
+    const lower = name.toLowerCase();
+    if (lower.includes('loopback') || lower.includes('vethernet') || lower.includes('wsl') || lower.includes('virtual')) {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.family !== 'IPv4' || entry.internal) continue;
+      if (entry.address.startsWith('169.254.')) continue;
+      const ipParts = entry.address.split('.').map(Number);
+      const maskParts = entry.netmask.split('.').map(Number);
+      const bcastParts = ipParts.map((p, i) => (p | (~maskParts[i] & 255)) & 255);
+      result.push({ ip: entry.address, broadcast: bcastParts.join('.'), name });
+    }
+  }
+  result.sort((a, b) => {
+    const score = (x: { ip: string; name: string }) => {
+      const n = x.name.toLowerCase();
+      if (n.includes('wi-fi') || n.includes('wlan') || n.includes('ethernet')) return 0;
+      if (x.ip.startsWith('192.168.')) return 1;
+      if (x.ip.startsWith('10.')) return 2;
+      return 3;
+    };
+    return score(a) - score(b);
+  });
+  return result;
+}
+
+function sanitizeFileName(raw: string): string {
+  const base = path.basename(raw.replace(/[/\\:*?"<>|]/g, '_')).trim();
+  return base || `file_${Date.now()}`;
+}
+
+function uniqueFilePath(dir: string, fileName: string): string {
+  const ext = path.extname(fileName);
+  const stem = path.basename(fileName, ext);
+  let candidate = path.join(dir, fileName);
+  let idx = 1;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(dir, `${stem} (${idx})${ext}`);
+    idx++;
+  }
+  return candidate;
+}
+
+function normalizeRemoteIp(raw?: string): string {
+  if (!raw) return '127.0.0.1';
+  if (raw.startsWith('::ffff:')) return raw.slice(7);
+  if (raw === '::1') return '127.0.0.1';
+  return raw;
+}
+
+export class DuoHubServer {
+  private server: http.Server;
+  private wssControl: WebSocketServer;
+  private wssVideo: WebSocketServer;
+  private wssAudio: WebSocketServer;
+  private udpSocket: dgram.Socket | null = null;
+  private beaconTimer: NodeJS.Timeout | null = null;
+
+  private localControl: WebSocket | null = null;
+  private localVideoSockets = new Map<string, WebSocket>(); // 'default' or peerId
+  private localAudio: WebSocket | null = null;
+
+  // True Multi-Device Peer Registry (supports Monitor #2, #3, ..., #N + Multi-Room Sync simultaneously!)
+  private peers = new Map<string, PeerConnection>();
+  private activePeerId: string | null = null;
+
+  // Global Cloud Relay uplink sockets
+  private relayControl: WebSocket | null = null;
+  private relayVideo: WebSocket | null = null;
+  private relayAudio: WebSocket | null = null;
+  private relayRoomKey = '';
+
+  public readonly musicLibrary: MusicLibrary;
+  public readonly downloadsDir: string;
+  public readonly dsdCacheDir: string;
+  public readonly netMesh: DuoNetMesh;
+  private authStore?: WindowsAuthStore;
+  private transfers = new Map<string, FileTransferRecord>();
+  private androidTracks = new Map<string, MusicTrack[]>(); // peerId -> tracks
+  private droppedVideoFrames = 0;
+  private onStateChanged?: () => void;
+
+  constructor(onStateChanged?: () => void, authStore?: WindowsAuthStore) {
+    this.onStateChanged = onStateChanged;
+    this.authStore = authStore;
+    this.musicLibrary = new MusicLibrary();
+    this.downloadsDir = path.join(os.homedir(), 'Downloads', 'DUO');
+    this.dsdCacheDir = path.join(os.tmpdir(), 'duo_dsd_pcm_cache');
+    fs.mkdirSync(this.downloadsDir, { recursive: true });
+    fs.mkdirSync(this.dsdCacheDir, { recursive: true });
+
+    this.netMesh = new DuoNetMesh((snap) => {
+      this.sendToLocal({ type: 'mesh_state', mesh: snap });
+    });
+
+    this.wssControl = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+    this.wssVideo = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 16 * 1024 * 1024 });
+    this.wssAudio = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
+
+    this.server = http.createServer((req, res) => this.handleHttp(req, res));
+    this.server.on('connection', (socket) => {
+      socket.setNoDelay(true);
+      socket.setKeepAlive(true, 10000);
+    });
+
+    this.server.on('upgrade', (req, socket, head) => {
+      if ('setNoDelay' in socket && typeof socket.setNoDelay === 'function') {
+        socket.setNoDelay(true);
+      }
+      const parsed = new URL(req.url || '/', `http://localhost:${HUB_PORT}`);
+      const role = parsed.searchParams.get('role') === 'local' ? 'local' : 'peer';
+      const remoteIp = normalizeRemoteIp(req.socket.remoteAddress);
+      const paramPeerId = parsed.searchParams.get('peerId') || parsed.searchParams.get('clientId') || '';
+
+      if (parsed.pathname === '/ws/control') {
+        this.wssControl.handleUpgrade(req, socket, head, (ws) =>
+          this.handleControlSocket(ws, role, remoteIp, paramPeerId)
+        );
+      } else if (parsed.pathname === '/ws/video') {
+        this.wssVideo.handleUpgrade(req, socket, head, (ws) =>
+          this.handleVideoSocket(ws, role, remoteIp, paramPeerId)
+        );
+      } else if (parsed.pathname === '/ws/audio') {
+        this.wssAudio.handleUpgrade(req, socket, head, (ws) =>
+          this.handleAudioSocket(ws, role, remoteIp, paramPeerId)
+        );
+      } else {
+        socket.destroy();
+      }
+    });
+  }
+
+  public async start(): Promise<void> {
+    await this.netMesh.start();
+    const ifaces = getLocalNetworkInterfaces();
+    this.netMesh.refreshWindowsNode(ifaces[0]?.ip || '127.0.0.1');
+
+    return new Promise((resolve, reject) => {
+      this.server.once('error', reject);
+      this.server.listen(HUB_PORT, '0.0.0.0', () => {
+        this.startDiscoveryBeacon();
+        resolve();
+      });
+    });
+  }
+
+  public stop(): void {
+    if (this.beaconTimer) clearInterval(this.beaconTimer);
+    try {
+      this.udpSocket?.close();
+    } catch {
+      // ignore
+    }
+    this.netMesh.stop();
+    this.wssControl.close();
+    this.wssVideo.close();
+    this.wssAudio.close();
+    this.server.close();
+  }
+
+  public getPeers(): PeerInfo[] {
+    return Array.from(this.peers.values())
+      .map((p) => p.info)
+      .sort((a, b) => a.displaySlot - b.displaySlot);
+  }
+
+  public getActivePeer(): PeerInfo | null {
+    if (this.activePeerId && this.peers.has(this.activePeerId)) {
+      return this.peers.get(this.activePeerId)!.info;
+    }
+    const first = this.getPeers()[0] || null;
+    if (first) this.activePeerId = first.peerId;
+    return first;
+  }
+
+  public setActivePeer(peerId: string): PeerInfo | null {
+    if (this.peers.has(peerId)) {
+      this.activePeerId = peerId;
+      this.emitPeersState();
+    }
+    return this.getActivePeer();
+  }
+
+  public setPeerDisplayMode(peerId: string, mode: 'mirror' | 'extend'): PeerInfo[] {
+    const conn = this.peers.get(peerId);
+    if (conn) {
+      conn.info.displayMode = mode;
+      this.emitPeersState();
+    }
+    return this.getPeers();
+  }
+
+  public setPeerAudioSync(peerId: string, enabled: boolean): PeerInfo[] {
+    const conn = this.peers.get(peerId);
+    if (conn) {
+      conn.info.audioSyncEnabled = enabled;
+      this.emitPeersState();
+    }
+    return this.getPeers();
+  }
+
+  public getHostInfo() {
+    const ifaces = getLocalNetworkInterfaces();
+    const bounds = getScreenBounds();
+    const orient = getDisplayOrientation();
+    const peers = this.getPeers();
+    return {
+      deviceName: os.hostname(),
+      deviceId: this.authStore?.getDeviceId() || '000-000-000',
+      relayUrl: this.authStore?.getRelayUrl() || '',
+      os: 'windows' as const,
+      port: HUB_PORT,
+      androidMediaPort: ANDROID_MEDIA_PORT,
+      ips: ifaces.map((i) => i.ip),
+      primaryIp: ifaces[0]?.ip || '127.0.0.1',
+      screenWidth: bounds.width,
+      screenHeight: bounds.height,
+      orientation: orient.orientation,
+      downloadsDir: this.downloadsDir,
+      peer: this.getActivePeer(),
+      peers,
+      activePeerId: this.activePeerId,
+      mesh: this.netMesh.getSnapshot(),
+      droppedVideoFrames: this.droppedVideoFrames,
+      musicTrackCount: this.musicLibrary.getTracks().length,
+    };
+  }
+
+  public getMeshSnapshot(): MeshSnapshot {
+    return this.netMesh.getSnapshot();
+  }
+
+  public getTransfers(): FileTransferRecord[] {
+    return Array.from(this.transfers.values()).sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  public getAndroidTracks(): MusicTrack[] {
+    const combined: MusicTrack[] = [];
+    for (const list of this.androidTracks.values()) {
+      combined.push(...list);
+    }
+    return combined;
+  }
+
+  public queueOutgoingFile(filePath: string, targetPeerId?: string): FileTransferRecord | null {
+    if (!fs.existsSync(filePath)) return null;
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
+
+    const id = crypto.randomBytes(8).toString('hex');
+    const name = path.basename(filePath);
+    const record: FileTransferRecord = {
+      id,
+      name,
+      size: stat.size,
+      transferred: 0,
+      direction: 'outgoing',
+      status: 'queued',
+      localPath: filePath,
+      speedBps: 0,
+      createdAt: Date.now(),
+    };
+    this.transfers.set(id, record);
+    this.notifyLocal({ type: 'file_transfer_update', transfer: record });
+
+    const targets = targetPeerId
+      ? [this.peers.get(targetPeerId)].filter((p): p is PeerConnection => Boolean(p))
+      : this.activePeerId && this.peers.has(this.activePeerId)
+        ? [this.peers.get(this.activePeerId)!]
+        : Array.from(this.peers.values());
+
+    for (const peer of targets) {
+      const downloadPath =
+        peer.info.transport === 'cloud' && this.relayRoomKey
+          ? `/relay/proxy/${this.relayRoomKey}/api/files/download/${id}`
+          : `/api/files/download/${id}`;
+      this.sendToSpecificPeer(peer, {
+        type: 'file_offer',
+        id,
+        name,
+        size: stat.size,
+        from: 'windows',
+        downloadPath,
+      });
+    }
+    return record;
+  }
+
+  public syncWindowsMusicToPeer(specificPeer?: PeerConnection): void {
+    const targets = specificPeer ? [specificPeer] : Array.from(this.peers.values());
+    const rawTracks = this.musicLibrary.getTracks();
+    for (const peer of targets) {
+      const prefix = peer.info.transport === 'cloud' && this.relayRoomKey ? `/relay/proxy/${this.relayRoomKey}` : '';
+      const tracks = rawTracks.map((t) => ({
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        ext: t.ext,
+        mime: t.mime,
+        size: t.size,
+        durationMs: t.durationMs,
+        sampleRateHz: t.sampleRateHz,
+        bitDepth: t.bitDepth,
+        channels: t.channels,
+        isLossless: t.isLossless,
+        isDsd: t.isDsd,
+        formatBadge: t.formatBadge,
+        source: 'windows',
+        streamPath: `${prefix}${t.streamPath}`,
+        pcmStreamPath: `${prefix}${t.pcmStreamPath || t.streamPath}`,
+      }));
+      this.sendToSpecificPeer(peer, {
+        type: 'music_library_sync',
+        source: 'windows',
+        tracks,
+      });
+    }
+  }
+
+  /**
+   * Predictive Pre-Cache: Sends track metadata & download path ahead of playback
+   * so EVERY receiving Android device caches the full Hi-Res/FLAC/DSD file locally before play!
+   */
+  public broadcastMusicPrecache(trackIds: string[]): void {
+    const tracks = trackIds
+      .map((id) => this.musicLibrary.getTrackById(id))
+      .filter((t): t is MusicTrack => Boolean(t));
+    if (tracks.length === 0) return;
+
+    for (const peer of this.peers.values()) {
+      if (!peer.info.audioSyncEnabled) continue;
+      const prefix = peer.info.transport === 'cloud' && this.relayRoomKey ? `/relay/proxy/${this.relayRoomKey}` : '';
+      this.sendToSpecificPeer(peer, {
+        type: 'music_precache',
+        tracks: tracks.map((t) => ({
+          id: t.id,
+          title: t.title,
+          artist: t.artist,
+          ext: t.ext,
+          size: t.size,
+          sampleRateHz: t.sampleRateHz,
+          bitDepth: t.bitDepth,
+          isDsd: t.isDsd,
+          formatBadge: t.formatBadge,
+          streamPath: `${prefix}${t.streamPath}`,
+          pcmStreamPath: `${prefix}${t.pcmStreamPath || t.streamPath}`,
+        })),
+      });
+    }
+  }
+
+  public broadcastMusicSyncPlay(opts: {
+    trackId: string;
+    source: 'windows' | 'android';
+    positionMs: number;
+    qualityMode: string;
+    leadTimeMs?: number;
+    volume?: number;
+  }): { startAtServerMs: number } {
+    const startAtServerMs = Date.now() + (opts.leadTimeMs ?? 380);
+    const track =
+      opts.source === 'windows'
+        ? this.musicLibrary.getTrackById(opts.trackId)
+        : this.getAndroidTracks().find((t) => t.id === opts.trackId);
+
+    for (const peer of this.peers.values()) {
+      if (!peer.info.audioSyncEnabled) continue;
+      const prefix = peer.info.transport === 'cloud' && this.relayRoomKey ? `/relay/proxy/${this.relayRoomKey}` : '';
+      const streamPath = track
+        ? `${prefix}${track.streamPath}`
+        : `${prefix}/api/music/stream/${opts.trackId}`;
+      this.sendToSpecificPeer(peer, {
+        type: 'music_sync_play',
+        trackId: opts.trackId,
+        source: opts.source,
+        title: track?.title || 'Hi-Res Stream',
+        artist: track?.artist || 'DUO Studio',
+        ext: track?.ext || '.flac',
+        isDsd: Boolean(track?.isDsd),
+        sampleRateHz: track?.sampleRateHz || 48000,
+        bitDepth: track?.bitDepth || 24,
+        formatBadge: track?.formatBadge || 'Lossless',
+        streamPath,
+        positionMs: opts.positionMs,
+        startAtServerMs,
+        serverNow: Date.now(),
+        qualityMode: opts.qualityMode,
+        volume: opts.volume ?? 0.85,
+      });
+    }
+    return { startAtServerMs };
+  }
+
+  public attachRelayUplink(
+    controlWs: WebSocket,
+    videoWs: WebSocket,
+    audioWs: WebSocket,
+    _relayHttpBase: string,
+    roomKey: string
+  ): void {
+    this.detachRelayUplink();
+    this.relayControl = controlWs;
+    this.relayVideo = videoWs;
+    this.relayAudio = audioWs;
+    this.relayRoomKey = roomKey;
+
+    const cloudPeerId = 'cloud-peer';
+
+    controlWs.on('message', (data) => {
+      const text = data.toString();
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return;
+      }
+      const type = String(msg.type || '');
+      if (type === 'relay_ready' || type === 'relay_keepalive_ack') return;
+      if (type === 'relay_peer_joined') {
+        const peer = this.registerPeer(cloudPeerId, 'global-relay', 'cloud', controlWs);
+        peer.videoWs = videoWs;
+        peer.audioWs = audioWs;
+        return;
+      }
+      if (type === 'relay_peer_left') {
+        this.unregisterPeer(cloudPeerId);
+        return;
+      }
+      const peer = this.peers.get(cloudPeerId);
+      if (peer) this.processIncomingPeerControl(peer, msg, controlWs);
+    });
+
+    videoWs.on('message', (data, isBinary) => {
+      if (!isBinary) return;
+      this.forwardPeerVideoToLocal(cloudPeerId, data);
+    });
+
+    audioWs.on('message', (data, isBinary) => {
+      if (!isBinary) return;
+      this.forwardPeerAudioToLocal(data);
+    });
+  }
+
+  public detachRelayUplink(): void {
+    this.relayControl = null;
+    this.relayVideo = null;
+    this.relayAudio = null;
+    this.relayRoomKey = '';
+    this.unregisterPeer('cloud-peer');
+  }
+
+  private resolvePeerKey(remoteIp: string, paramPeerId: string): string {
+    if (paramPeerId) return paramPeerId;
+    return `peer-${remoteIp.replace(/[^0-9a-zA-Z]/g, '_')}`;
+  }
+
+  private nextDisplaySlot(): number {
+    const used = new Set(Array.from(this.peers.values()).map((p) => p.info.displaySlot));
+    let slot = 2;
+    while (used.has(slot)) slot++;
+    return slot;
+  }
+
+  private registerPeer(
+    peerId: string,
+    remoteIp: string,
+    transport: 'usb' | 'lan' | 'p2p' | 'cloud',
+    controlWs: WebSocket
+  ): PeerConnection {
+    const existing = this.peers.get(peerId);
+    if (existing && existing.controlWs && existing.controlWs !== controlWs) {
+      try { existing.controlWs.close(); } catch { /* ignore */ }
+    }
+
+    const slot = existing?.info.displaySlot || this.nextDisplaySlot();
+    const info: PeerInfo = {
+      peerId,
+      connected: true,
+      deviceName: existing?.info.deviceName || (transport === 'cloud' ? 'Remote Android (Global)' : `Android (${remoteIp})`),
+      os: 'android',
+      screenWidth: existing?.info.screenWidth || 1080,
+      screenHeight: existing?.info.screenHeight || 2400,
+      rotation: existing?.info.rotation || 0,
+      remoteIp,
+      androidHttpPort: existing?.info.androidHttpPort || ANDROID_MEDIA_PORT,
+      meshProxyPort: existing?.info.meshProxyPort || ANDROID_MESH_PROXY_PORT,
+      transport,
+      displaySlot: slot,
+      displayMode: existing?.info.displayMode || (slot === 2 ? 'mirror' : 'extend'),
+      audioSyncEnabled: true,
+      cachedTracks: existing?.info.cachedTracks || {},
+      clockOffsetMs: 0,
+      rttMs: 0,
+      netInterfaces: existing?.info.netInterfaces || [],
+      estimatedMbps: existing?.info.estimatedMbps || 300,
+      connectedAt: Date.now(),
+    };
+
+    const conn: PeerConnection = {
+      info,
+      controlWs,
+      videoWs: existing?.videoWs || null,
+      audioWs: existing?.audioWs || null,
+    };
+    this.peers.set(peerId, conn);
+    if (!this.activePeerId || !this.peers.has(this.activePeerId)) {
+      this.activePeerId = peerId;
+    }
+
+    // Register into Network Bonding Mesh (auto-excluded if transport === 'cloud')
+    this.netMesh.upsertPeerNode({
+      peerId,
+      name: info.deviceName,
+      ip: remoteIp,
+      transport,
+      proxyPort: info.meshProxyPort,
+      interfaces: info.netInterfaces,
+      estimatedMbps: info.estimatedMbps,
+    });
+
+    const bounds = getScreenBounds();
+    this.sendToSpecificPeer(conn, {
+      type: 'hello',
+      deviceName: os.hostname(),
+      deviceId: this.authStore?.getDeviceId() || '',
+      os: 'windows',
+      screenWidth: bounds.width,
+      screenHeight: bounds.height,
+      port: HUB_PORT,
+      peerId,
+      displaySlot: slot,
+      meshProxyPort: 19845,
+      serverNow: Date.now(),
+      version: '2.0',
+    });
+
+    this.syncWindowsMusicToPeer(conn);
+    this.emitPeersState();
+    this.onStateChanged?.();
+    return conn;
+  }
+
+  private unregisterPeer(peerId: string): void {
+    if (!this.peers.has(peerId)) return;
+    this.peers.delete(peerId);
+    this.androidTracks.delete(peerId);
+    this.netMesh.removePeerNode(peerId);
+    if (this.activePeerId === peerId) {
+      this.activePeerId = this.getPeers()[0]?.peerId || null;
+    }
+    this.emitPeersState();
+    this.onStateChanged?.();
+  }
+
+  private emitPeersState(): void {
+    this.sendToLocal({
+      type: 'peers_state',
+      peer: this.getActivePeer(),
+      peers: this.getPeers(),
+      activePeerId: this.activePeerId,
+      mesh: this.netMesh.getSnapshot(),
+    });
+  }
+
+  private sendToLocal(payload: unknown): void {
+    if (this.localControl && this.localControl.readyState === WebSocket.OPEN) {
+      this.localControl.send(JSON.stringify(payload));
+    }
+  }
+
+  private notifyLocal(payload: unknown): void {
+    this.sendToLocal(payload);
+  }
+
+  private sendToSpecificPeer(peer: PeerConnection, payload: unknown): void {
+    if (peer.controlWs && peer.controlWs.readyState === WebSocket.OPEN) {
+      peer.controlWs.send(JSON.stringify(payload));
+    }
+  }
+
+  private broadcastToPeers(payload: unknown, audioSyncOnly = false): void {
+    const raw = JSON.stringify(payload);
+    for (const peer of this.peers.values()) {
+      if (audioSyncOnly && !peer.info.audioSyncEnabled) continue;
+      if (peer.controlWs && peer.controlWs.readyState === WebSocket.OPEN) {
+        peer.controlWs.send(raw);
+      }
+    }
+  }
+
+  private handleControlSocket(ws: WebSocket, role: 'local' | 'peer', remoteIp: string, paramPeerId: string): void {
+    if (role === 'local') {
+      if (this.localControl && this.localControl !== ws) {
+        try { this.localControl.close(); } catch { /* ignore */ }
+      }
+      this.localControl = ws;
+
+      this.sendToLocal({
+        type: 'hub_snapshot',
+        host: this.getHostInfo(),
+        peer: this.getActivePeer(),
+        peers: this.getPeers(),
+        activePeerId: this.activePeerId,
+        mesh: this.netMesh.getSnapshot(),
+        transfers: this.getTransfers(),
+        androidTracks: this.getAndroidTracks(),
+      });
+
+      ws.on('message', (data) => {
+        const text = data.toString();
+        try {
+          const msg = JSON.parse(text) as Record<string, unknown>;
+          const type = String(msg.type || '');
+
+          // Handle Windows -> Android remote screen rotation (via Control WS + ADB system rotation!)
+          if (type === 'rotate_screen') {
+            const targetId = String(msg.targetPeerId || this.activePeerId || '');
+            const peer = this.peers.get(targetId);
+            if (peer) {
+              this.sendToSpecificPeer(peer, msg);
+              const rot = msg.rotation === 'next' ? 'next' : Number(msg.rotation ?? 'next');
+              void rotateAndroidScreenViaAdb(peer.info.remoteIp, rot);
+            }
+            return;
+          }
+
+          if (type === 'music_precache' && Array.isArray(msg.trackIds)) {
+            this.broadcastMusicPrecache(msg.trackIds as string[]);
+            return;
+          }
+
+          if (type === 'music_sync_play') {
+            this.broadcastMusicSyncPlay({
+              trackId: String(msg.trackId || ''),
+              source: (msg.source as 'windows' | 'android') || 'windows',
+              positionMs: Number(msg.positionMs || 0),
+              qualityMode: String(msg.qualityMode || 'bit_perfect'),
+              leadTimeMs: Number(msg.leadTimeMs || 380),
+              volume: typeof msg.volume === 'number' ? msg.volume : 0.85,
+            });
+            return;
+          }
+
+          if (msg.broadcast === true || type === 'music_sync_beacon' || type === 'audio_bridge_start' || type === 'audio_bridge_stop' || type === 'music_control') {
+            this.broadcastToPeers(msg, type.startsWith('music_'));
+            return;
+          }
+
+          const targetId = msg.targetPeerId ? String(msg.targetPeerId) : this.activePeerId;
+          if (targetId && this.peers.has(targetId)) {
+            this.sendToSpecificPeer(this.peers.get(targetId)!, msg);
+          }
+        } catch {
+          // ignore
+        }
+      });
+
+      ws.on('close', () => {
+        if (this.localControl === ws) this.localControl = null;
+      });
+      return;
+    }
+
+    // Peer (Android) connected! Keep ALL simultaneous devices alive in `this.peers`!
+    const peerId = this.resolvePeerKey(remoteIp, paramPeerId);
+    const transport: 'usb' | 'lan' | 'p2p' =
+      remoteIp === '127.0.0.1' ? 'usb' : remoteIp.startsWith('192.168.49.') ? 'p2p' : 'lan';
+    const peer = this.registerPeer(peerId, remoteIp, transport, ws);
+
+    ws.on('message', (data) => {
+      const text = data.toString();
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return;
+      }
+      this.processIncomingPeerControl(peer, msg, ws);
+    });
+
+    ws.on('close', () => {
+      const current = this.peers.get(peerId);
+      if (current && current.controlWs === ws) {
+        this.unregisterPeer(peerId);
+      }
+    });
+  }
+
+  private processIncomingPeerControl(peer: PeerConnection, msg: Record<string, unknown>, replyWs: WebSocket): void {
+    const type = String(msg.type || '');
+    switch (type) {
+      // Precision NTP-style clock sync (<0.1ms jitter) for multi-room Hi-Res audio synchronization!
+      case 'clock_sync_req':
+        if (replyWs.readyState === WebSocket.OPEN) {
+          replyWs.send(JSON.stringify({ type: 'clock_sync_res', t0: msg.t0, serverNow: Date.now() }));
+        }
+        return;
+
+      case 'ping':
+        if (replyWs.readyState === WebSocket.OPEN) {
+          replyWs.send(JSON.stringify({ type: 'pong', t: msg.t, serverNow: Date.now() }));
+        }
+        return;
+
+      case 'pong': {
+        const sent = Number(msg.t || 0);
+        if (sent > 0) {
+          peer.info.rttMs = Math.max(1, Math.round(Date.now() - sent));
+          this.sendToLocal({ type: 'pong', t: sent, peerId: peer.info.peerId, rttMs: peer.info.rttMs });
+        }
+        return;
+      }
+
+      case 'hello':
+        peer.info.deviceName = String(msg.deviceName || peer.info.deviceName);
+        peer.info.screenWidth = Number(msg.screenWidth || peer.info.screenWidth);
+        peer.info.screenHeight = Number(msg.screenHeight || peer.info.screenHeight);
+        peer.info.androidHttpPort = Number(msg.androidHttpPort || ANDROID_MEDIA_PORT);
+        peer.info.meshProxyPort = Number(msg.meshProxyPort || ANDROID_MESH_PROXY_PORT);
+        if (Array.isArray(msg.netInterfaces)) {
+          peer.info.netInterfaces = msg.netInterfaces.map(String);
+        }
+        if (typeof msg.estimatedMbps === 'number' && msg.estimatedMbps > 0) {
+          peer.info.estimatedMbps = Math.round(msg.estimatedMbps);
+        }
+        this.netMesh.upsertPeerNode({
+          peerId: peer.info.peerId,
+          name: peer.info.deviceName,
+          ip: peer.info.remoteIp,
+          transport: peer.info.transport,
+          proxyPort: peer.info.meshProxyPort,
+          interfaces: peer.info.netInterfaces,
+          estimatedMbps: peer.info.estimatedMbps,
+          rttMs: peer.info.rttMs,
+        });
+        this.emitPeersState();
+        return;
+
+      case 'net_telemetry':
+        if (Array.isArray(msg.interfaces)) peer.info.netInterfaces = msg.interfaces.map(String);
+        if (typeof msg.estimatedMbps === 'number') peer.info.estimatedMbps = Math.round(msg.estimatedMbps);
+        if (typeof msg.proxyPort === 'number') peer.info.meshProxyPort = msg.proxyPort;
+        this.netMesh.upsertPeerNode({
+          peerId: peer.info.peerId,
+          name: peer.info.deviceName,
+          ip: peer.info.remoteIp,
+          transport: peer.info.transport,
+          proxyPort: peer.info.meshProxyPort,
+          interfaces: peer.info.netInterfaces,
+          estimatedMbps: peer.info.estimatedMbps,
+          rttMs: peer.info.rttMs,
+          sharingEnabled: msg.sharingEnabled !== false,
+        });
+        this.emitPeersState();
+        return;
+
+      case 'music_cache_status': {
+        const trackId = String(msg.trackId || '');
+        const pct = Math.max(0, Math.min(100, Math.round(Number(msg.progress || 0))));
+        if (trackId) {
+          peer.info.cachedTracks = { ...peer.info.cachedTracks, [trackId]: pct };
+          this.sendToLocal({
+            type: 'music_cache_status',
+            peerId: peer.info.peerId,
+            deviceName: peer.info.deviceName,
+            trackId,
+            progress: pct,
+            cached: pct >= 100,
+          });
+          this.emitPeersState();
+        }
+        return;
+      }
+
+      case 'device_orientation':
+        peer.info.screenWidth = Number(msg.width || peer.info.screenWidth);
+        peer.info.screenHeight = Number(msg.height || peer.info.screenHeight);
+        if (typeof msg.rotation === 'number') peer.info.rotation = msg.rotation;
+        this.emitPeersState();
+        return;
+
+      // Android requests rotating Windows PC screen!
+      case 'rotate_screen': {
+        const rot = msg.rotation === 'next' ? 'next' : Number(msg.rotation ?? 'next');
+        const res = rotatePrimaryDisplay(rot);
+        this.sendToSpecificPeer(peer, {
+          type: 'windows_rotated',
+          ok: res.ok,
+          orientation: res.orientation,
+          width: res.width,
+          height: res.height,
+        });
+        this.sendToLocal({ type: 'host_orientation_changed', ...res });
+        return;
+      }
+
+      // Direct Win32 input injection (<0.1ms!)
+      case 'mouse_move':
+        if (msg.relative) moveMouseRelative(Number(msg.dx || 0), Number(msg.dy || 0));
+        else moveMouseNormalized(Number(msg.x || 0), Number(msg.y || 0));
+        return;
+
+      case 'mouse_button':
+        mouseButton(
+          (msg.button as 'left' | 'right' | 'middle') || 'left',
+          (msg.action as 'down' | 'up' | 'click' | 'dblclick') || 'click',
+          typeof msg.x === 'number' ? msg.x : undefined,
+          typeof msg.y === 'number' ? msg.y : undefined
+        );
+        return;
+
+      case 'mouse_scroll':
+        mouseScroll(
+          Number(msg.dx || 0),
+          Number(msg.dy || 0),
+          typeof msg.x === 'number' ? msg.x : undefined,
+          typeof msg.y === 'number' ? msg.y : undefined
+        );
+        return;
+
+      case 'touch': {
+        const act = String(msg.action || '');
+        const tx = Number(msg.x || 0);
+        const ty = Number(msg.y || 0);
+        if (act === 'down') mouseButton('left', 'down', tx, ty);
+        else if (act === 'move') moveMouseNormalized(tx, ty);
+        else if (act === 'up' || act === 'cancel') mouseButton('left', 'up', tx, ty);
+        return;
+      }
+
+      case 'key':
+        keyEvent(
+          (msg.action as 'down' | 'up' | 'press') || 'press',
+          msg.code ? String(msg.code) : undefined,
+          msg.key ? String(msg.key) : undefined,
+          {
+            ctrl: Boolean(msg.ctrl),
+            alt: Boolean(msg.alt),
+            shift: Boolean(msg.shift),
+            meta: Boolean(msg.meta),
+          }
+        );
+        return;
+
+      case 'text':
+        typeUnicodeText(String(msg.text || ''));
+        return;
+
+      case 'win_shortcut':
+        triggerWinShortcut(String(msg.shortcut || ''));
+        return;
+
+      case 'music_library_sync':
+        if (msg.source === 'android' && Array.isArray(msg.tracks)) {
+          const list = (msg.tracks as MusicTrack[]).map((t) => ({
+            ...t,
+            source: 'android' as const,
+            streamPath: `/api/android-music/stream/${encodeURIComponent(peer.info.peerId)}/${encodeURIComponent(t.id)}`,
+          }));
+          this.androidTracks.set(peer.info.peerId, list);
+          this.sendToLocal({ type: 'music_library_sync', source: 'android', tracks: this.getAndroidTracks() });
+        }
+        return;
+
+      case 'file_progress': {
+        const id = String(msg.id || '');
+        const existing = this.transfers.get(id);
+        if (existing) {
+          existing.transferred = Number(msg.transferred ?? existing.transferred);
+          existing.status = (msg.status as FileTransferRecord['status']) || existing.status;
+          if (msg.error) existing.error = String(msg.error);
+          this.sendToLocal({ type: 'file_transfer_update', transfer: existing });
+        }
+        return;
+      }
+
+      default:
+        this.sendToLocal({ ...msg, fromPeerId: peer.info.peerId });
+        return;
+    }
+  }
+
+  private forwardPeerVideoToLocal(peerId: string, data: unknown): void {
+    const target = this.localVideoSockets.get(peerId) || this.localVideoSockets.get('default');
+    if (!target || target.readyState !== WebSocket.OPEN) return;
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+    const flags = buf.length > 5 ? buf[4] : 0;
+    const isCritical = (flags & 0x03) !== 0;
+    if (!isCritical && target.bufferedAmount > 450_000) {
+      this.droppedVideoFrames++;
+      return;
+    }
+    target.send(buf, { binary: true });
+  }
+
+  private forwardPeerAudioToLocal(data: unknown): void {
+    const target = this.localAudio;
+    if (!target || target.readyState !== WebSocket.OPEN) return;
+    if (target.bufferedAmount > 48_000) return;
+    target.send(data as Buffer, { binary: true });
+  }
+
+  private handleVideoSocket(ws: WebSocket, role: 'local' | 'peer', remoteIp: string, paramPeerId: string): void {
+    if (role === 'local') {
+      const slotKey = paramPeerId || 'default';
+      const old = this.localVideoSockets.get(slotKey);
+      if (old && old !== ws) {
+        try { old.close(); } catch { /* ignore */ }
+      }
+      this.localVideoSockets.set(slotKey, ws);
+
+      ws.on('message', (data, isBinary) => {
+        if (!isBinary) return;
+        const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+        const flags = buf.length > 5 ? buf[4] : 0;
+        const isCritical = (flags & 0x03) !== 0;
+
+        // Directed Extended Display stream for a specific peer OR broadcast mirror to all mirror peers!
+        const targets: WebSocket[] = [];
+        if (slotKey !== 'default') {
+          const p = this.peers.get(slotKey);
+          if (p?.videoWs && p.videoWs.readyState === WebSocket.OPEN) targets.push(p.videoWs);
+        } else {
+          for (const p of this.peers.values()) {
+            if (p.videoWs && p.videoWs.readyState === WebSocket.OPEN && !this.localVideoSockets.has(p.info.peerId)) {
+              targets.push(p.videoWs);
+            }
+          }
+        }
+
+        for (const target of targets) {
+          if (!isCritical && target.bufferedAmount > 450_000) {
+            this.droppedVideoFrames++;
+            continue;
+          }
+          target.send(buf, { binary: true });
+        }
+      });
+
+      ws.on('close', () => {
+        if (this.localVideoSockets.get(slotKey) === ws) this.localVideoSockets.delete(slotKey);
+      });
+    } else {
+      const peerId = this.resolvePeerKey(remoteIp, paramPeerId);
+      const existing = this.peers.get(peerId);
+      if (existing) {
+        if (existing.videoWs && existing.videoWs !== ws) {
+          try { existing.videoWs.close(); } catch { /* ignore */ }
+        }
+        existing.videoWs = ws;
+      }
+
+      ws.on('message', (data, isBinary) => {
+        if (!isBinary) return;
+        this.forwardPeerVideoToLocal(peerId, data);
+      });
+
+      ws.on('close', () => {
+        const cur = this.peers.get(peerId);
+        if (cur && cur.videoWs === ws) cur.videoWs = null;
+      });
+    }
+  }
+
+  private handleAudioSocket(ws: WebSocket, role: 'local' | 'peer', remoteIp: string, paramPeerId: string): void {
+    if (role === 'local') {
+      if (this.localAudio && this.localAudio !== ws) {
+        try { this.localAudio.close(); } catch { /* ignore */ }
+      }
+      this.localAudio = ws;
+      // Broadcast live 48kHz PCM audio to ALL audio-enabled peers simultaneously!
+      ws.on('message', (data, isBinary) => {
+        if (!isBinary) return;
+        for (const peer of this.peers.values()) {
+          if (!peer.info.audioSyncEnabled) continue;
+          const target = peer.audioWs;
+          if (!target || target.readyState !== WebSocket.OPEN) continue;
+          if (target.bufferedAmount > 48_000) continue;
+          target.send(data, { binary: true });
+        }
+      });
+      ws.on('close', () => {
+        if (this.localAudio === ws) this.localAudio = null;
+      });
+    } else {
+      const peerId = this.resolvePeerKey(remoteIp, paramPeerId);
+      const existing = this.peers.get(peerId);
+      if (existing) {
+        if (existing.audioWs && existing.audioWs !== ws) {
+          try { existing.audioWs.close(); } catch { /* ignore */ }
+        }
+        existing.audioWs = ws;
+      }
+      ws.on('message', (data, isBinary) => {
+        if (!isBinary) return;
+        this.forwardPeerAudioToLocal(data);
+      });
+      ws.on('close', () => {
+        const cur = this.peers.get(peerId);
+        if (cur && cur.audioWs === ws) cur.audioWs = null;
+      });
+    }
+  }
+
+  private handleHttp(req: http.IncomingMessage, res: http.ServerResponse): void {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, X-File-Name, X-File-Size, X-Transfer-Id');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const parsed = new URL(req.url || '/', `http://localhost:${HUB_PORT}`);
+    const pathname = parsed.pathname;
+
+    if (req.method === 'GET' && pathname === '/api/info') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(this.getHostInfo()));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/mesh') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(this.netMesh.getSnapshot()));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/auth/providers') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, status: this.authStore?.getProviderStatus() || {} }));
+      return;
+    }
+
+    if (req.method === 'POST' && (pathname === '/api/auth/request-otp' || pathname === '/api/auth/verify-otp')) {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          if (!this.authStore) {
+            res.writeHead(503, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Auth store unavailable' }));
+            return;
+          }
+          const result =
+            pathname === '/api/auth/request-otp'
+              ? await this.authStore.requestOtp(body.channel as AuthChannel, body.target, body.deviceName || 'Android')
+              : await this.authStore.verifyOtp(body.challengeId, body.code, body.deviceName || 'Android', body.os || 'android');
+          res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid request' }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/music/list') {
+      const tracks = this.musicLibrary.getTracks().map(({ filePath: _fp, ...pub }) => pub);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ tracks }));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/music/stream/')) {
+      const id = decodeURIComponent(pathname.slice('/api/music/stream/'.length));
+      const track = this.musicLibrary.getTrackById(id);
+      if (!track || !track.filePath || !fs.existsSync(track.filePath)) {
+        res.writeHead(404);
+        res.end('Track not found');
+        return;
+      }
+      this.streamFileWithRange(req, res, track.filePath, track.mime);
+      return;
+    }
+
+    // DSD (.dsf/.dff) -> Hi-Res 88.2kHz WAV PCM transcoded stream (cached on disk for instant playback!)
+    if (req.method === 'GET' && pathname.startsWith('/api/music/pcm-stream/')) {
+      const id = decodeURIComponent(pathname.slice('/api/music/pcm-stream/'.length));
+      const track = this.musicLibrary.getTrackById(id);
+      if (!track || !track.filePath || !fs.existsSync(track.filePath)) {
+        res.writeHead(404);
+        res.end('Track not found');
+        return;
+      }
+      if (!track.isDsd) {
+        this.streamFileWithRange(req, res, track.filePath, track.mime);
+        return;
+      }
+      const cachedWav = path.join(this.dsdCacheDir, `${id}.wav`);
+      if (!fs.existsSync(cachedWav)) {
+        const wavBuf = transcodeDsdToWavBuffer(track.filePath, 88200);
+        if (!wavBuf) {
+          res.writeHead(500);
+          res.end('DSD decode failed');
+          return;
+        }
+        fs.writeFileSync(cachedWav, wavBuf);
+      }
+      this.streamFileWithRange(req, res, cachedWav, 'audio/wav');
+      return;
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/android-music/stream/')) {
+      const rest = pathname.slice('/api/android-music/stream/'.length);
+      const parts = rest.split('/');
+      let peer: PeerConnection | undefined;
+      let trackId: string;
+      if (parts.length >= 2) {
+        peer = this.peers.get(decodeURIComponent(parts[0]));
+        trackId = parts.slice(1).join('/');
+      } else {
+        const active = this.getActivePeer();
+        peer = active ? this.peers.get(active.peerId) : undefined;
+        trackId = parts[0];
+      }
+      if (!peer) {
+        res.writeHead(503);
+        res.end('Android peer not connected');
+        return;
+      }
+      const targetHost = peer.info.transport === 'usb' ? '127.0.0.1' : peer.info.remoteIp;
+      const targetPort = peer.info.androidHttpPort || ANDROID_MEDIA_PORT;
+      const proxyReq = http.request(
+        {
+          hostname: targetHost,
+          port: targetPort,
+          path: `/stream/${trackId}`,
+          method: 'GET',
+          headers: req.headers.range ? { Range: req.headers.range } : {},
+        },
+        (proxyRes) => {
+          res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
+          proxyRes.pipe(res);
+        }
+      );
+      proxyReq.on('error', () => {
+        if (!res.headersSent) res.writeHead(502);
+        res.end('Unable to stream from Android peer');
+      });
+      proxyReq.end();
+      return;
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/files/download/')) {
+      const id = decodeURIComponent(pathname.slice('/api/files/download/'.length));
+      const record = this.transfers.get(id);
+      if (!record || !fs.existsSync(record.localPath)) {
+        res.writeHead(404);
+        res.end('Transfer file not found');
+        return;
+      }
+      const stat = fs.statSync(record.localPath);
+      record.status = 'transferring';
+      record.transferred = 0;
+      const startTs = Date.now();
+      let lastNotify = 0;
+
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': stat.size,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(record.name)}`,
+      });
+
+      const stream = fs.createReadStream(record.localPath, { highWaterMark: 256 * 1024 });
+      stream.on('data', (chunk: string | Buffer) => {
+        record.transferred += Buffer.byteLength(chunk);
+        const now = Date.now();
+        if (now - lastNotify > 80) {
+          lastNotify = now;
+          const elapsed = Math.max(0.05, (now - startTs) / 1000);
+          record.speedBps = Math.round(record.transferred / elapsed);
+          this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
+        }
+      });
+      stream.on('end', () => {
+        record.transferred = stat.size;
+        record.status = 'done';
+        const elapsed = Math.max(0.05, (Date.now() - startTs) / 1000);
+        record.speedBps = Math.round(stat.size / elapsed);
+        this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
+      });
+      stream.on('error', (err) => {
+        record.status = 'error';
+        record.error = err.message;
+        this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
+        res.destroy();
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/files/upload') {
+      const rawName = String(req.headers['x-file-name'] || `upload_${Date.now()}`);
+      let decodedName = rawName;
+      try { decodedName = decodeURIComponent(rawName); } catch { /* keep raw */ }
+      const safeName = sanitizeFileName(decodedName);
+      const totalSize = Number(req.headers['x-file-size'] || req.headers['content-length'] || 0);
+      const id = String(req.headers['x-transfer-id'] || crypto.randomBytes(8).toString('hex'));
+      const destPath = uniqueFilePath(this.downloadsDir, safeName);
+
+      const record: FileTransferRecord = {
+        id,
+        name: path.basename(destPath),
+        size: totalSize,
+        transferred: 0,
+        direction: 'incoming',
+        status: 'transferring',
+        localPath: destPath,
+        speedBps: 0,
+        createdAt: Date.now(),
+      };
+      this.transfers.set(id, record);
+      this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
+
+      const out = fs.createWriteStream(destPath, { highWaterMark: 256 * 1024 });
+      const startTs = Date.now();
+      let lastNotify = 0;
+
+      req.on('data', (chunk: Buffer) => {
+        record.transferred += chunk.length;
+        const now = Date.now();
+        if (now - lastNotify > 80) {
+          lastNotify = now;
+          const elapsed = Math.max(0.05, (now - startTs) / 1000);
+          record.speedBps = Math.round(record.transferred / elapsed);
+          this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
+        }
+      });
+
+      req.pipe(out);
+      out.on('finish', () => {
+        record.size = record.size || record.transferred;
+        record.status = 'done';
+        const elapsed = Math.max(0.05, (Date.now() - startTs) / 1000);
+        record.speedBps = Math.round(record.transferred / elapsed);
+        this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, id, savedAs: record.name, bytes: record.transferred }));
+      });
+      out.on('error', (err) => {
+        record.status = 'error';
+        record.error = err.message;
+        this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
+        if (!res.headersSent) res.writeHead(500);
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      });
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not found');
+  }
+
+  private streamFileWithRange(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    filePath: string,
+    mime: string
+  ): void {
+    const stat = fs.statSync(filePath);
+    const total = stat.size;
+    const range = req.headers.range;
+
+    if (range) {
+      const match = range.match(/bytes=(\d*)-(\d*)/);
+      if (!match) {
+        res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+      const start = match[1] ? parseInt(match[1], 10) : 0;
+      const end = match[2] ? Math.min(parseInt(match[2], 10), total - 1) : total - 1;
+      if (start > end || start >= total) {
+        res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': end - start + 1,
+        'Content-Type': mime,
+      });
+      fs.createReadStream(filePath, { start, end, highWaterMark: 128 * 1024 }).pipe(res);
+    } else {
+      res.writeHead(200, {
+        'Accept-Ranges': 'bytes',
+        'Content-Length': total,
+        'Content-Type': mime,
+      });
+      fs.createReadStream(filePath, { highWaterMark: 128 * 1024 }).pipe(res);
+    }
+  }
+
+  private startDiscoveryBeacon(): void {
+    try {
+      const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      this.udpSocket = sock;
+      sock.on('error', () => { /* ignore */ });
+      sock.on('message', (msg, rinfo) => {
+        try {
+          const parsed = JSON.parse(msg.toString());
+          if (parsed.magic === 'DUO_HELLO_V1') {
+            sock.send(this.buildBeaconPayload(), rinfo.port, rinfo.address);
+          }
+        } catch { /* ignore */ }
+      });
+      sock.bind(DISCOVERY_PORT, () => {
+        try { sock.setBroadcast(true); } catch { /* ignore */ }
+        const broadcastOnce = () => {
+          const payload = this.buildBeaconPayload();
+          const ifaces = getLocalNetworkInterfaces();
+          const targets = new Set<string>(['255.255.255.255', ...ifaces.map((i) => i.broadcast)]);
+          for (const target of targets) {
+            try { sock.send(payload, DISCOVERY_PORT, target); } catch { /* ignore */ }
+          }
+        };
+        broadcastOnce();
+        this.beaconTimer = setInterval(broadcastOnce, 1500);
+      });
+    } catch { /* ignore */ }
+  }
+
+  private buildBeaconPayload(): Buffer {
+    const info = this.getHostInfo();
+    return Buffer.from(
+      JSON.stringify({
+        magic: 'DUO_DISCOVER_V1',
+        name: info.deviceName,
+        deviceId: info.deviceId,
+        os: 'windows',
+        port: HUB_PORT,
+        meshProxyPort: 19845,
+        ips: info.ips,
+        primaryIp: info.primaryIp,
+        screenWidth: info.screenWidth,
+        screenHeight: info.screenHeight,
+      })
+    );
+  }
+}

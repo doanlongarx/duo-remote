@@ -1,0 +1,377 @@
+package com.duo.remote.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.duo.remote.core.DuoClient
+import com.duo.remote.core.DuoUiState
+import com.duo.remote.core.TrackInfo
+
+@Composable
+fun MusicScreen(
+    client: DuoClient,
+    state: DuoUiState,
+    windowsTracks: List<TrackInfo>,
+    androidTracks: List<TrackInfo>
+) {
+    var selectedTab by remember { mutableStateOf("windows") }
+    val tracks = if (selectedTab == "windows") windowsTracks else androidTracks
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val metrics = computeLayoutMetrics(maxWidth, maxHeight)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = metrics.horizontalPad, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    EditorialKicker("Lossless Audio & Music Stream")
+                    DualWeightHeadline(
+                        if (metrics.isWide) {
+                            listOf("Lossless " to false, "Audio " to true, "Every " to false, "Room" to true)
+                        } else {
+                            listOf("Lossless " to false, "Audio\n" to true, "Every " to false, "Room" to true)
+                        },
+                        fontSizeSp = metrics.headlineSizeSp
+                    )
+                }
+                EditorialIndexRule("04", "04")
+            }
+
+            val controlsColumn: @Composable (Modifier) -> Unit = { mod ->
+                Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Live 48kHz System Audio Bridge Card
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(DuoColors.InkPrimary)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.Radio, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
+                                Text("Live System Audio Bridge", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text("48kHz PCM", color = Color(0xFF9C9993), fontSize = 11.sp)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { client.toggleLiveAudioBridge("win_to_android") },
+                                enabled = state.connected,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .duoInteractive(CircleShape, enabled = state.connected) {
+                                        client.toggleLiveAudioBridge("win_to_android")
+                                    },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (state.liveAudioDirection == "win_to_android") DuoColors.Accent else Color.White,
+                                    contentColor = if (state.liveAudioDirection == "win_to_android") Color.White else DuoColors.InkPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Text(
+                                    if (state.liveAudioDirection == "win_to_android") "Stop PC Audio" else "Listen PC Audio",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Button(
+                                onClick = { client.toggleLiveAudioBridge("android_to_win") },
+                                enabled = state.connected,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .duoInteractive(CircleShape, enabled = state.connected) {
+                                        client.toggleLiveAudioBridge("android_to_win")
+                                    },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (state.liveAudioDirection == "android_to_win") DuoColors.Accent else Color(0xFF232323),
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Text(
+                                    if (state.liveAudioDirection == "android_to_win") "Stop Sending" else "Android → PC",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    // Now Playing Deck
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(20.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = state.currentTrack?.title ?: "Select a Track to Stream",
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = state.currentTrack?.let {
+                                        val badge = it.formatBadge.ifBlank { it.ext.removePrefix(".").uppercase() }
+                                        "${it.artist} · $badge"
+                                    } ?: "DSD · FLAC · Lossless Pre-Cached Sync",
+                                    fontSize = 11.5.sp,
+                                    color = DuoColors.InkSecondary,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "Cache: ${String.format("%.1f", state.musicCachedMb)} MB · Sync Drift: ${state.musicSyncDriftMs}ms · Clock Δ ${state.clockOffsetMs}ms",
+                                    fontSize = 10.sp,
+                                    color = DuoColors.Accent,
+                                    maxLines = 1
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .duoInteractive(CircleShape) { client.skipTrack(-1) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(20.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(DuoColors.InkPrimary)
+                                        .duoInteractive(CircleShape) { client.toggleMusicPlayPause() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        if (state.musicPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Play/Pause",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .duoInteractive(CircleShape) { client.skipTrack(1) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+
+                        if (state.currentTrack != null && state.musicDurationMs > 0) {
+                            Slider(
+                                value = state.musicPositionMs.toFloat().coerceIn(0f, state.musicDurationMs.toFloat()),
+                                onValueChange = { client.seekMusic(it.toInt()) },
+                                valueRange = 0f..state.musicDurationMs.toFloat().coerceAtLeast(1f),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = DuoColors.Accent,
+                                    activeTrackColor = DuoColors.Accent,
+                                    inactiveTrackColor = DuoColors.Hairline
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            val libraryColumn: @Composable (Modifier) -> Unit = { mod ->
+                Column(
+                    modifier = mod
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(20.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        LibraryTab("Windows (${windowsTracks.size})", selectedTab == "windows") { selectedTab = "windows" }
+                        LibraryTab("Android (${androidTracks.size})", selectedTab == "android") { selectedTab = "android" }
+                    }
+
+                    if (tracks.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (selectedTab == "windows") "Add music folders in Windows DUO to stream here."
+                                else "No local audio files found on Android.",
+                                fontSize = 12.5.sp,
+                                color = DuoColors.InkMuted
+                            )
+                        }
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            itemsIndexed(tracks, key = { _, t -> "${t.source}:${t.id}" }) { index, track ->
+                                val active = state.currentTrack?.id == track.id && state.currentTrack?.source == track.source
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (active) DuoColors.InkPrimary else Color.Transparent)
+                                        .duoInteractive(RoundedCornerShape(12.dp)) { client.playTrackOnAndroid(track) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = (index + 1).toString().padStart(2, '0'),
+                                            fontSize = 11.sp,
+                                            color = if (active) DuoColors.Accent else DuoColors.InkMuted
+                                        )
+                                        Column {
+                                            Text(
+                                                track.title,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (active) Color.White else DuoColors.InkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                track.artist,
+                                                fontSize = 11.sp,
+                                                color = if (active) Color(0xFFA4A19B) else DuoColors.InkSecondary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (active && state.musicPlaying) "Synced"
+                                        else track.formatBadge.ifBlank { track.ext.removePrefix(".").uppercase() },
+                                        fontSize = 10.sp,
+                                        fontWeight = if (track.isDsd || track.isLossless) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (track.isDsd || active) DuoColors.Accent else DuoColors.InkMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (metrics.isWide) {
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    controlsColumn(Modifier.weight(0.95f).fillMaxHeight())
+                    libraryColumn(Modifier.weight(1.15f).fillMaxHeight())
+                }
+            } else {
+                controlsColumn(Modifier.fillMaxWidth())
+                libraryColumn(Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryTab(label: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (active) DuoColors.InkPrimary else Color.Transparent)
+            .duoInteractive(CircleShape) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (active) Color.White else DuoColors.InkSecondary
+        )
+    }
+}

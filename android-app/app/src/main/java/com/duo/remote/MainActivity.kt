@@ -1,0 +1,485 @@
+package com.duo.remote
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.duo.remote.control.DuoAccessibilityService
+import com.duo.remote.core.AppUpdateInfo
+import com.duo.remote.core.AppUpdater
+import com.duo.remote.core.DuoClient
+import com.duo.remote.core.DuoProtocol
+import com.duo.remote.core.PendingAndroidStreamReq
+import com.duo.remote.media.DuoCaptureService
+import com.duo.remote.ui.AuthScreen
+import com.duo.remote.ui.ConnectScreen
+import com.duo.remote.ui.DisplayScreen
+import com.duo.remote.ui.DuoColors
+import com.duo.remote.ui.DuoLogoMark
+import com.duo.remote.ui.DuoTheme
+import com.duo.remote.ui.FilesScreen
+import com.duo.remote.ui.MusicScreen
+import com.duo.remote.ui.duoInteractive
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private lateinit var client: DuoClient
+    private var pendingProjectionCallback: (() -> Unit)? = null
+    private var currentRotationIndex = 0 // 0, 1, 2, 3
+
+    private val projectionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+                DuoCaptureService.pendingResultCode = result.resultCode
+                DuoCaptureService.pendingResultData = result.data
+                val cb = pendingProjectionCallback
+                pendingProjectionCallback = null
+                DuoCaptureService.onReadyCallback = { cb?.invoke() }
+                val svcIntent = Intent(this, DuoCaptureService::class.java)
+                ContextCompat.startForegroundService(this, svcIntent)
+            } else {
+                pendingProjectionCallback = null
+            }
+        }
+
+    private val filePickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (!uris.isNullOrEmpty()) {
+                client.uploadFilesToWindows(uris)
+            }
+        }
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            client.refreshAndroidMusic()
+            client.refreshNetTelemetry()
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        client = DuoClient(applicationContext).apply {
+            onRequestMediaProjection = { onGranted ->
+                runOnUiThread {
+                    pendingProjectionCallback = onGranted
+                    val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    projectionLauncher.launch(mpm.createScreenCaptureIntent())
+                }
+            }
+            onRotateScreenRequested = { rotation ->
+                runOnUiThread { applyScreenRotation(rotation) }
+            }
+        }
+
+        requestAppPermissions()
+
+        val intentRelay = intent?.getStringExtra("relay")
+        val intentDeviceId = intent?.getStringExtra("deviceId")
+        val intentHost = intent?.getStringExtra("host")
+        if (!intentRelay.isNullOrBlank() && !intentDeviceId.isNullOrBlank()) {
+            client.connectViaRelay(intentRelay, intentDeviceId)
+        } else if (!intentHost.isNullOrBlank()) {
+            val port = intent.getIntExtra("port", DuoProtocol.HUB_PORT)
+            client.connect(intentHost, port)
+        }
+
+        setContent {
+            DuoTheme {
+                DuoAndroidApp(
+                    client = client,
+                    onOpenAccessibility = {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    },
+                    onPickFiles = {
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    }
+                )
+            }
+        }
+    }
+
+    private fun applyScreenRotation(rotation: String) {
+        currentRotationIndex = if (rotation == "next") {
+            (currentRotationIndex + 1) % 4
+        } else {
+            ((rotation.toIntOrNull() ?: 0) % 4 + 4) % 4
+        }
+
+        requestedOrientation = when (currentRotationIndex) {
+            1 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            2 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+            3 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+
+        // Also update system-wide rotation if WRITE_SETTINGS permission is granted
+        if (Settings.System.canWrite(this)) {
+            runCatching {
+                Settings.System.putInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0)
+                Settings.System.putInt(contentResolver, Settings.System.USER_ROTATION, currentRotationIndex)
+            }
+        }
+        client.notifyOrientationChanged(currentRotationIndex)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        client.notifyOrientationChanged(currentRotationIndex)
+    }
+
+    private fun requestAppPermissions() {
+        val perms = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+                perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+        }
+        permissionLauncher.launch(perms.toTypedArray())
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        client.release()
+    }
+}
+
+@Composable
+private fun DuoAndroidApp(
+    client: DuoClient,
+    onOpenAccessibility: () -> Unit,
+    onPickFiles: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var isDisplayFullscreen by rememberSaveable { mutableStateOf(false) }
+
+    val state by client.state.collectAsState()
+    val wifiDirectState by client.wifiDirect.state.collectAsState()
+    val authSession by client.authManager.session.collectAsState()
+    val savedRelayUrl by client.authManager.savedRelayUrl.collectAsState()
+    val savedRemoteId by client.authManager.savedDeviceId.collectAsState()
+    val discovered by client.discovery.hosts.collectAsState()
+    val transfers by client.transfers.collectAsState()
+    val windowsTracks by client.windowsTracks.collectAsState()
+    val androidTracks by client.androidTracks.collectAsState()
+    val accessibilityEnabled by DuoAccessibilityService.isServiceEnabled.collectAsState()
+
+    var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var updateStatusText by remember { mutableStateOf("") }
+    var downloadingUpdate by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        updateInfo = client.appUpdater.checkForUpdate()
+    }
+
+    val showChrome = !(isDisplayFullscreen && tab == 1)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (showChrome) DuoColors.Canvas else DuoColors.DarkStage)
+            .then(
+                if (showChrome) Modifier.statusBarsPadding().navigationBarsPadding()
+                else Modifier
+            )
+    ) {
+        if (showChrome) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .padding(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DuoLogoMark()
+                    Text(
+                        text = "DUO",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.6.sp,
+                        color = DuoColors.InkPrimary
+                    )
+                    Text(
+                        text = "v${AppUpdater.CURRENT_VERSION}",
+                        fontSize = 10.sp,
+                        color = DuoColors.InkMuted
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Online GitHub Update Check / Install Pill
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (updateInfo?.updateAvailable == true) DuoColors.Accent else DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) {
+                                if (downloadingUpdate) return@duoInteractive
+                                scope.launch {
+                                    val info = client.appUpdater.checkForUpdate()
+                                    updateInfo = info
+                                    if (info.updateAvailable && info.apkDownloadUrl.isNotBlank()) {
+                                        downloadingUpdate = true
+                                        updateStatusText = "Downloading v${info.latestVersion}..."
+                                        val res = client.appUpdater.downloadAndInstallApk(info.apkDownloadUrl) { pct ->
+                                            updateStatusText = "Downloading v${info.latestVersion} · $pct%"
+                                        }
+                                        downloadingUpdate = false
+                                        updateStatusText = if (res.isSuccess) "Ready to install v${info.latestVersion}"
+                                        else "Update failed: ${res.exceptionOrNull()?.message}"
+                                    } else {
+                                        updateStatusText = "Up to date (v${info.currentVersion})"
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.SystemUpdate,
+                            contentDescription = "Check Online Update",
+                            tint = if (updateInfo?.updateAvailable == true) Color.White else DuoColors.InkSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (downloadingUpdate) "..."
+                            else if (updateInfo?.updateAvailable == true) "v${updateInfo?.latestVersion}"
+                            else "Update",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (updateInfo?.updateAvailable == true) Color.White else DuoColors.InkSecondary
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (state.connected) DuoColors.Accent else Color(0xFFC5C0B7))
+                        )
+                        Text(
+                            text = if (state.connected) {
+                                "#${state.displaySlot} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
+                            } else if (authSession == null) "Verify First"
+                            else "Standby",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = DuoColors.InkSecondary
+                        )
+                    }
+                }
+            }
+
+            if (updateStatusText.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(DuoColors.InkPrimary)
+                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(updateStatusText, fontSize = 11.sp, color = Color.White)
+                    Text(
+                        "Dismiss",
+                        fontSize = 11.sp,
+                        color = DuoColors.Accent,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.duoInteractive(CircleShape) { updateStatusText = "" }
+                    )
+                }
+            }
+
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(DuoColors.Hairline))
+        }
+
+        if (authSession == null) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                AuthScreen(
+                    authManager = client.authManager,
+                    discoveredHosts = discovered,
+                    defaultRelayUrl = savedRelayUrl,
+                    onVerified = { tab = 0 }
+                )
+            }
+        } else {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (tab) {
+                    0 -> ConnectScreen(
+                        state = state,
+                        wifiDirectState = wifiDirectState,
+                        authSession = authSession,
+                        savedRelayUrl = savedRelayUrl,
+                        savedRemoteId = savedRemoteId,
+                        discoveredHosts = discovered,
+                        accessibilityEnabled = accessibilityEnabled,
+                        onConnect = { ip, port -> client.connect(ip, port) },
+                        onConnectGlobalRelay = { url, devId -> client.connectViaRelay(url, devId) },
+                        onStartWifiDirectGroup = { client.wifiDirect.startDirectGroup() },
+                        onScanWifiDirect = { client.wifiDirect.discoverPeers() },
+                        onStopWifiDirect = { client.wifiDirect.stopGroup() },
+                        onToggleNetMesh = { en -> client.toggleLocalNetSharing(en) },
+                        onDisconnect = { client.disconnect() },
+                        onSignOut = {
+                            client.disconnect()
+                            client.authManager.signOut()
+                        },
+                        onRefreshDiscovery = { client.discovery.sendProbe() },
+                        onOpenAccessibilitySettings = onOpenAccessibility,
+                        onGoToDisplayControlWin = {
+                            tab = 1
+                            if (!state.streamActive) client.startControlWindows()
+                        },
+                        onShareAndroidToWin = {
+                            tab = 1
+                            val (dw, dh) = client.getDeviceResolution()
+                            val aspect = dw.toFloat() / dh.coerceAtLeast(1).toFloat()
+                            val (tw, th) = if (dw >= dh) {
+                                val w = dw.coerceAtMost(1600)
+                                w to (w / aspect).toInt()
+                            } else {
+                                val h = dh.coerceAtMost(1600)
+                                (h * aspect).toInt() to h
+                            }
+                            client.startShareAndroidToWindows(
+                                PendingAndroidStreamReq(
+                                    width = tw,
+                                    height = th,
+                                    fps = 60,
+                                    bitrateMbps = 10f,
+                                    includeAudio = true
+                                )
+                            )
+                        }
+                    )
+                    1 -> DisplayScreen(
+                        client = client,
+                        state = state,
+                        isFullscreen = isDisplayFullscreen,
+                        onToggleFullscreen = { isDisplayFullscreen = !isDisplayFullscreen }
+                    )
+                    2 -> FilesScreen(state = state, transfers = transfers, onPickFilesToSend = onPickFiles)
+                    3 -> MusicScreen(
+                        client = client,
+                        state = state,
+                        windowsTracks = windowsTracks,
+                        androidTracks = androidTracks
+                    )
+                }
+            }
+
+            if (showChrome) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        0 to ("01" to "Connect"),
+                        1 to ("02" to "Display"),
+                        2 to ("03" to "Files"),
+                        3 to ("04" to "Music")
+                    ).forEach { (idx, pair) ->
+                        val active = tab == idx
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (active) DuoColors.InkPrimary else Color.Transparent)
+                                .duoInteractive(CircleShape) {
+                                    isDisplayFullscreen = false
+                                    tab = idx
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = pair.first,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (active) DuoColors.Accent else DuoColors.InkMuted
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = pair.second,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) Color.White else DuoColors.InkSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

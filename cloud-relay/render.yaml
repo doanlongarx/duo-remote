@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: duo-cloud-relay
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    envVars:
+      - key: PORT
+        value: "19850"
+      - key: AUTH_SECRET
+        generateValue: true

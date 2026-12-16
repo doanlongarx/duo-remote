@@ -1,0 +1,839 @@
+package com.duo.remote.ui
+
+import android.view.InputDevice
+import android.view.KeyEvent as AndroidKeyEvent
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.duo.remote.core.DuoClient
+import com.duo.remote.core.DuoUiState
+import com.duo.remote.core.PendingAndroidStreamReq
+import kotlin.math.abs
+import kotlin.math.hypot
+
+// Input Modes: "trackpad" | "touch" | "dpad_cursor" | "dpad_keys"
+// Note: Physical USB/Bluetooth Mouse (hover, left/right/middle click, drag, scroll wheel) works ALWAYS in every mode!
+private val INPUT_MODES = listOf(
+    "trackpad" to "Trackpad",
+    "touch" to "Direct Touch",
+    "dpad_cursor" to "D-Pad Cursor",
+    "dpad_keys" to "D-Pad Keys"
+)
+
+@Composable
+fun DisplayScreen(
+    client: DuoClient,
+    state: DuoUiState,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: () -> Unit = {}
+) {
+    var inputMode by remember { mutableStateOf("trackpad") }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showKeyboardBar by remember { mutableStateOf(false) }
+    var keyboardText by remember { mutableStateOf("") }
+    var stageFocused by remember { mutableStateOf(false) }
+    val stageFocusRequester = remember { FocusRequester() }
+
+    // Supports ALL Portrait & Landscape resolutions
+    var resMode by remember { mutableStateOf("auto") }
+    var customW by remember { mutableStateOf("1920") }
+    var customH by remember { mutableStateOf("1080") }
+    var targetFps by remember { mutableIntStateOf(60) }
+    var targetBitrate by remember { mutableIntStateOf(10) }
+
+    val latestInputMode by rememberUpdatedState(inputMode)
+    val latestStreamActive by rememberUpdatedState(state.streamActive)
+    val latestStreamDirection by rememberUpdatedState(state.streamDirection)
+
+    fun cycleInputMode() {
+        val idx = INPUT_MODES.indexOfFirst { it.first == inputMode }
+        inputMode = INPUT_MODES[(idx + 1) % INPUT_MODES.size].first
+    }
+
+    val currentInputLabel = INPUT_MODES.firstOrNull { it.first == inputMode }?.second ?: "Trackpad"
+
+    fun handleDpadKey(native: AndroidKeyEvent): Boolean {
+        if (!latestStreamActive || latestStreamDirection != "win_to_android") return false
+        val code = native.keyCode
+        val isDown = native.action == AndroidKeyEvent.ACTION_DOWN
+        val repeat = native.repeatCount
+
+        if (latestInputMode == "dpad_keys") {
+            if (!isDown) return true
+            when (code) {
+                AndroidKeyEvent.KEYCODE_DPAD_UP -> client.sendKeyToWindows("ArrowUp")
+                AndroidKeyEvent.KEYCODE_DPAD_DOWN -> client.sendKeyToWindows("ArrowDown")
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT -> client.sendKeyToWindows("ArrowLeft")
+                AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> client.sendKeyToWindows("ArrowRight")
+                AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER ->
+                    client.sendKeyToWindows("Enter")
+                AndroidKeyEvent.KEYCODE_DEL -> client.sendKeyToWindows("Backspace")
+                AndroidKeyEvent.KEYCODE_TAB -> client.sendKeyToWindows("Tab")
+                AndroidKeyEvent.KEYCODE_ESCAPE -> client.sendKeyToWindows("Escape")
+                AndroidKeyEvent.KEYCODE_MENU -> client.sendMouseButton("right", "click")
+                else -> return false
+            }
+            return true
+        }
+
+        // Default D-Pad Cursor mode (smooth acceleration on hold!)
+        if (latestInputMode == "dpad_cursor" || isFullscreen) {
+            if (!isDown) return code in setOf(
+                AndroidKeyEvent.KEYCODE_DPAD_UP,
+                AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT,
+                AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
+                AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                AndroidKeyEvent.KEYCODE_ENTER,
+                AndroidKeyEvent.KEYCODE_BUTTON_A,
+                AndroidKeyEvent.KEYCODE_MENU,
+                AndroidKeyEvent.KEYCODE_BUTTON_B,
+                AndroidKeyEvent.KEYCODE_PAGE_UP,
+                AndroidKeyEvent.KEYCODE_PAGE_DOWN
+            )
+            val step = when {
+                repeat >= 12 -> 46f
+                repeat >= 5 -> 28f
+                else -> 14f
+            }
+            when (code) {
+                AndroidKeyEvent.KEYCODE_DPAD_UP -> client.sendMouseMoveRelative(0f, -step)
+                AndroidKeyEvent.KEYCODE_DPAD_DOWN -> client.sendMouseMoveRelative(0f, step)
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT -> client.sendMouseMoveRelative(-step, 0f)
+                AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> client.sendMouseMoveRelative(step, 0f)
+                AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_BUTTON_A ->
+                    client.sendMouseButton("left", "click")
+                AndroidKeyEvent.KEYCODE_MENU, AndroidKeyEvent.KEYCODE_BUTTON_B, AndroidKeyEvent.KEYCODE_BUTTON_X ->
+                    client.sendMouseButton("right", "click")
+                AndroidKeyEvent.KEYCODE_PAGE_UP, AndroidKeyEvent.KEYCODE_CHANNEL_UP ->
+                    client.sendMouseScroll(0f, 3f)
+                AndroidKeyEvent.KEYCODE_PAGE_DOWN, AndroidKeyEvent.KEYCODE_CHANNEL_DOWN ->
+                    client.sendMouseScroll(0f, -3f)
+                AndroidKeyEvent.KEYCODE_DEL -> client.sendKeyToWindows("Backspace")
+                AndroidKeyEvent.KEYCODE_ESCAPE -> client.sendKeyToWindows("Escape")
+                else -> return false
+            }
+            return true
+        }
+        return false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(
+                horizontal = if (isFullscreen) 0.dp else 12.dp,
+                vertical = if (isFullscreen) 0.dp else 8.dp
+            ),
+        verticalArrangement = Arrangement.spacedBy(if (isFullscreen) 0.dp else 8.dp)
+    ) {
+        // Top minimal telemetry & mode bar
+        if (!isFullscreen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(DuoColors.Surface)
+                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (state.streamActive) DuoColors.Accent else Color(0xFFC5C0B7))
+                    )
+                    Column {
+                        Text(
+                            text = if (state.streamActive) {
+                                if (state.streamDirection == "win_to_android") "Controlling ${state.hostName}" else "Sharing Android → PC"
+                            } else "Display Standby",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DuoColors.InkPrimary
+                        )
+                        Text(
+                            text = if (state.streamActive && state.streamWidth > 0) {
+                                "${state.streamWidth}×${state.streamHeight} · ${state.streamFps}fps · ${String.format("%.1f", state.streamBitrateMbps)}Mbps · ${state.rttMs}ms"
+                            } else {
+                                "Res: ${resMode.uppercase()} · ${targetFps}fps · ${targetBitrate}Mbps"
+                            },
+                            fontSize = 10.5.sp,
+                            color = DuoColors.InkSecondary
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { client.sendRotateWindows("next") },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.RotateRight, contentDescription = "Rotate Controlled PC Screen 90°", modifier = Modifier.size(17.dp))
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { showSettingsDialog = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = "Resolution Settings", modifier = Modifier.size(16.dp))
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { onToggleFullscreen() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Fullscreen, contentDescription = "Fullscreen", modifier = Modifier.size(17.dp))
+                    }
+
+                    if (!state.streamActive) {
+                        Button(
+                            onClick = {
+                                client.startControlWindows(
+                                    mode = resMode,
+                                    width = customW.toIntOrNull() ?: 1920,
+                                    height = customH.toIntOrNull() ?: 1080,
+                                    fps = targetFps,
+                                    bitrateMbps = targetBitrate,
+                                    includeAudio = true
+                                )
+                            },
+                            enabled = state.connected,
+                            modifier = Modifier.height(34.dp),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Control PC", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Button(
+                            onClick = { client.stopAllStreams(true) },
+                            modifier = Modifier.height(34.dp),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Stop", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main Video Stage — Exact Aspect Ratio for ANY Portrait / Landscape / Ultrawide Resolution!
+        // Supports Touch (Trackpad & Direct) + Physical USB/BT Mouse (Hover, Left/Right/Middle, Wheel) + D-Pad!
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp))
+                .background(DuoColors.DarkStage)
+                .then(
+                    if (stageFocused && !isFullscreen) Modifier.border(2.dp, DuoColors.Accent, RoundedCornerShape(22.dp))
+                    else Modifier
+                )
+                .focusRequester(stageFocusRequester)
+                .onFocusChanged { stageFocused = it.isFocused }
+                .onPreviewKeyEvent { keyEv ->
+                    if (keyEv.type == KeyEventType.KeyDown || keyEv.type == KeyEventType.KeyUp) {
+                        handleDpadKey(keyEv.nativeKeyEvent)
+                    } else false
+                }
+                .focusable(),
+            contentAlignment = Alignment.Center
+        ) {
+            val streamAspect = if (state.streamWidth > 0 && state.streamHeight > 0) {
+                state.streamWidth.toFloat() / state.streamHeight.toFloat()
+            } else {
+                16f / 9f
+            }
+            val boxAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
+            val fittedModifier = if (boxAspect > streamAspect) {
+                Modifier
+                    .height(maxHeight)
+                    .width(maxHeight * streamAspect)
+            } else {
+                Modifier
+                    .width(maxWidth)
+                    .height(maxWidth / streamAspect)
+            }
+
+            if (state.streamActive && state.streamDirection == "win_to_android") {
+                Box(modifier = fittedModifier) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                isFocusable = true
+                                isFocusableInTouchMode = true
+
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        client.attachVideoSurface(holder.surface)
+                                    }
+
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                        client.attachVideoSurface(holder.surface)
+                                    }
+
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        client.attachVideoSurface(null)
+                                    }
+                                })
+
+                                // ===== PHYSICAL USB/BLUETOOTH MOUSE HOVER & SCROLL WHEEL =====
+                                setOnGenericMotionListener { v, ev ->
+                                    if (!latestStreamActive || latestStreamDirection != "win_to_android") return@setOnGenericMotionListener false
+                                    val w = v.width.coerceAtLeast(1).toFloat()
+                                    val h = v.height.coerceAtLeast(1).toFloat()
+                                    val nx = (ev.x / w).coerceIn(0f, 1f)
+                                    val ny = (ev.y / h).coerceIn(0f, 1f)
+
+                                    when (ev.actionMasked) {
+                                        MotionEvent.ACTION_HOVER_MOVE -> {
+                                            client.sendMouseMoveAbsolute(nx, ny)
+                                            true
+                                        }
+                                        MotionEvent.ACTION_SCROLL -> {
+                                            val vScroll = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                                            val hScroll = ev.getAxisValue(MotionEvent.AXIS_HSCROLL)
+                                            client.sendMouseScroll(hScroll * 2f, vScroll * 2f)
+                                            true
+                                        }
+                                        MotionEvent.ACTION_BUTTON_PRESS -> {
+                                            val btn = when (ev.actionButton) {
+                                                MotionEvent.BUTTON_SECONDARY -> "right"
+                                                MotionEvent.BUTTON_TERTIARY -> "middle"
+                                                else -> "left"
+                                            }
+                                            client.sendMouseButton(btn, "down", nx, ny)
+                                            true
+                                        }
+                                        MotionEvent.ACTION_BUTTON_RELEASE -> {
+                                            val btn = when (ev.actionButton) {
+                                                MotionEvent.BUTTON_SECONDARY -> "right"
+                                                MotionEvent.BUTTON_TERTIARY -> "middle"
+                                                else -> "left"
+                                            }
+                                            client.sendMouseButton(btn, "up", nx, ny)
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+
+                                // ===== TOUCHSCREEN (TRACKPAD & DIRECT) + PHYSICAL MOUSE DRAG/CLICKS =====
+                                var downX = 0f
+                                var downY = 0f
+                                var prevX = 0f
+                                var prevY = 0f
+                                var movedDist = 0f
+                                var downTs = 0L
+                                var lastTapTs = 0L
+                                var maxPointers = 1
+                                var activeMouseBtn = "left"
+
+                                setOnTouchListener { v, ev ->
+                                    if (!latestStreamActive || latestStreamDirection != "win_to_android") return@setOnTouchListener false
+                                    val w = v.width.coerceAtLeast(1).toFloat()
+                                    val h = v.height.coerceAtLeast(1).toFloat()
+                                    val nx = (ev.x / w).coerceIn(0f, 1f)
+                                    val ny = (ev.y / h).coerceIn(0f, 1f)
+
+                                    val isMouse = ev.isFromSource(InputDevice.SOURCE_MOUSE) ||
+                                        (ev.pointerCount > 0 && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
+
+                                    if (isMouse) {
+                                        when (ev.actionMasked) {
+                                            MotionEvent.ACTION_DOWN -> {
+                                                activeMouseBtn = when {
+                                                    (ev.buttonState and MotionEvent.BUTTON_SECONDARY) != 0 -> "right"
+                                                    (ev.buttonState and MotionEvent.BUTTON_TERTIARY) != 0 -> "middle"
+                                                    else -> "left"
+                                                }
+                                                client.sendMouseButton(activeMouseBtn, "down", nx, ny)
+                                            }
+                                            MotionEvent.ACTION_MOVE -> {
+                                                client.sendMouseMoveAbsolute(nx, ny)
+                                            }
+                                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                                client.sendMouseButton(activeMouseBtn, "up", nx, ny)
+                                            }
+                                        }
+                                        return@setOnTouchListener true
+                                    }
+
+                                    // Touchscreen handling (Trackpad vs Direct Touch)
+                                    val isDirectTouch = latestInputMode == "touch"
+                                    if (ev.pointerCount > maxPointers) maxPointers = ev.pointerCount
+
+                                    when (ev.actionMasked) {
+                                        MotionEvent.ACTION_DOWN -> {
+                                            v.requestFocus()
+                                            downX = ev.x
+                                            downY = ev.y
+                                            prevX = ev.x
+                                            prevY = ev.y
+                                            movedDist = 0f
+                                            maxPointers = 1
+                                            downTs = System.currentTimeMillis()
+                                            if (isDirectTouch) {
+                                                client.sendMouseButton("left", "down", nx, ny)
+                                            }
+                                        }
+                                        MotionEvent.ACTION_POINTER_DOWN -> {
+                                            if (ev.pointerCount > maxPointers) maxPointers = ev.pointerCount
+                                        }
+                                        MotionEvent.ACTION_MOVE -> {
+                                            val dx = ev.x - prevX
+                                            val dy = ev.y - prevY
+                                            movedDist += hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                                            if (isDirectTouch) {
+                                                client.sendMouseMoveAbsolute(nx, ny)
+                                            } else {
+                                                if (ev.pointerCount >= 2) {
+                                                    if (abs(dy) > 3f || abs(dx) > 3f) {
+                                                        client.sendMouseScroll(
+                                                            (dx / 24f).coerceIn(-3f, 3f),
+                                                            (dy / 22f).coerceIn(-3f, 3f)
+                                                        )
+                                                    }
+                                                } else if (abs(dx) > 0.5f || abs(dy) > 0.5f) {
+                                                    client.sendMouseMoveRelative(dx * 1.65f, dy * 1.65f)
+                                                }
+                                            }
+                                            prevX = ev.x
+                                            prevY = ev.y
+                                        }
+                                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                            if (isDirectTouch) {
+                                                client.sendMouseButton("left", "up", nx, ny)
+                                            } else {
+                                                val elapsed = System.currentTimeMillis() - downTs
+                                                if (movedDist < 20f && elapsed < 320L) {
+                                                    if (maxPointers >= 2) {
+                                                        client.sendMouseButton("right", "click")
+                                                    } else {
+                                                        val now = System.currentTimeMillis()
+                                                        if (now - lastTapTs < 280L) {
+                                                            client.sendMouseButton("left", "dblclick")
+                                                            lastTapTs = 0L
+                                                        } else {
+                                                            client.sendMouseButton("left", "click")
+                                                            lastTapTs = now
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    true
+                                }
+                            }
+                        }
+                    )
+                }
+            } else if (state.streamActive && state.streamDirection == "android_to_win") {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    EditorialKicker("Mirroring Android", textColor = Color.White)
+                    Text(
+                        text = "Sharing to ${state.hostName}",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "${state.streamWidth}×${state.streamHeight} · ${state.streamFps}fps · HW H.264",
+                        fontSize = 12.sp,
+                        color = Color(0xFF9F9C96)
+                    )
+                }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    EditorialKicker("Zero-Latency Display", textColor = Color.White)
+                    Text(
+                        text = "Hardware H.264 Mirror",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = if (state.connected) "Supports Touch, USB/BT Mouse & D-Pad in both Portrait and Landscape."
+                        else "Connect to your Windows PC on LAN, USB 0ms, or Global Relay first.",
+                        fontSize = 12.5.sp,
+                        color = Color(0xFFA09D97)
+                    )
+                    if (state.connected) {
+                        OutlinedButton(
+                            onClick = {
+                                val (dw, dh) = client.getDeviceResolution()
+                                val aspect = dw.toFloat() / dh.coerceAtLeast(1).toFloat()
+                                val maxLong = 1600
+                                val (tw, th) = if (dw >= dh) {
+                                    val w = dw.coerceAtMost(maxLong)
+                                    w to (w / aspect).toInt()
+                                } else {
+                                    val h = dh.coerceAtMost(maxLong)
+                                    (h * aspect).toInt() to h
+                                }
+                                client.startShareAndroidToWindows(
+                                    PendingAndroidStreamReq(
+                                        width = tw,
+                                        height = th,
+                                        fps = targetFps,
+                                        bitrateMbps = targetBitrate.toFloat(),
+                                        includeAudio = true
+                                    )
+                                )
+                            },
+                            shape = CircleShape
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ScreenShare, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share Android → PC", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            // Minimal floating corner HUD when in immersive fullscreen
+            if (isFullscreen) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB80A0A0A))
+                        .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "${state.streamFps}fps · ${state.rttMs}ms",
+                        fontSize = 11.sp,
+                        color = Color(0xFFEAE7E0)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .duoInteractive(CircleShape) { cycleInputMode() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = currentInputLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DuoColors.Accent
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .duoInteractive(CircleShape) { onToggleFullscreen() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.FullscreenExit,
+                            contentDescription = "Exit Fullscreen",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Inline Text/Keyboard Sender Bar (Supports Vietnamese / Unicode)
+        if (!isFullscreen && showKeyboardBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(DuoColors.Surface)
+                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = keyboardText,
+                    onValueChange = { keyboardText = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("Type text to Windows (Unicode/VN)...", fontSize = 12.sp) }
+                )
+                Button(
+                    onClick = {
+                        if (keyboardText.isNotEmpty()) {
+                            client.sendTextToWindows(keyboardText)
+                            keyboardText = ""
+                        }
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
+                ) {
+                    Text("Send", fontSize = 12.sp)
+                }
+            }
+        }
+
+        // Quick Control Bar — D-Pad, Mouse & Touch navigable!
+        if (!isFullscreen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                QuickChip(
+                    label = "Input: $currentInputLabel",
+                    active = true,
+                    onClick = {
+                        cycleInputMode()
+                        if (inputMode.startsWith("dpad")) {
+                            runCatching { stageFocusRequester.requestFocus() }
+                        }
+                    }
+                )
+                QuickChip(
+                    label = "Keyboard",
+                    active = showKeyboardBar,
+                    onClick = { showKeyboardBar = !showKeyboardBar }
+                )
+                QuickChip("Rotate PC ↻", false) { client.sendRotateWindows("next") }
+                QuickChip("Right Click", false) { client.sendMouseButton("right", "click") }
+                QuickChip("Enter", false) { client.sendKeyToWindows("Enter") }
+                QuickChip("Backspace", false) { client.sendKeyToWindows("Backspace") }
+                QuickChip("Esc", false) { client.sendWinShortcut("esc") }
+                QuickChip("Win", false) { client.sendWinShortcut("win") }
+                QuickChip("Alt+Tab", false) { client.sendWinShortcut("alt_tab") }
+                QuickChip("Ctrl+C", false) { client.sendWinShortcut("copy") }
+                QuickChip("Ctrl+V", false) { client.sendWinShortcut("paste") }
+                QuickChip("Task Mgr", false) { client.sendWinShortcut("task_manager") }
+            }
+        }
+    }
+
+    // All-Resolution (Portrait & Landscape Auto / Custom W×H) Dialog
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            containerColor = DuoColors.Surface,
+            title = { Text("Resolution & Orientation", fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Resolution (Landscape & Portrait)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkSecondary)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "auto" to "Auto",
+                            "720p" to "720p",
+                            "1080p" to "1080p",
+                            "1440p" to "1440p",
+                            "4k" to "4K",
+                            "portrait_720" to "720×1280",
+                            "portrait_1080" to "1080×1920",
+                            "native" to "Native",
+                            "custom" to "Custom"
+                        ).forEach { (id, label) ->
+                            QuickChip(label, resMode == id) { resMode = id }
+                        }
+                    }
+
+                    if (resMode == "custom") {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = customW,
+                                onValueChange = { customW = it.filter(Char::isDigit) },
+                                label = { Text("Width") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Canvas)
+                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) {
+                                        val tmp = customW
+                                        customW = customH
+                                        customH = tmp
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.SwapHoriz, contentDescription = "Swap Portrait/Landscape", modifier = Modifier.size(18.dp))
+                            }
+                            OutlinedTextField(
+                                value = customH,
+                                onValueChange = { customH = it.filter(Char::isDigit) },
+                                label = { Text("Height") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Text("Frame Rate (FPS)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(30, 60, 90, 120).forEach { fps ->
+                            QuickChip("${fps}fps", targetFps == fps) { targetFps = fps }
+                        }
+                    }
+
+                    Text("Bitrate (Mbps)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(4, 10, 18, 30).forEach { mb ->
+                            QuickChip("${mb}M", targetBitrate == mb) { targetBitrate = mb }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSettingsDialog = false
+                        if (state.streamActive && state.streamDirection == "win_to_android") {
+                            client.updateWindowsStreamConfig(
+                                mode = resMode,
+                                width = customW.toIntOrNull() ?: 1920,
+                                height = customH.toIntOrNull() ?: 1080,
+                                fps = targetFps,
+                                bitrateMbps = targetBitrate
+                            )
+                        }
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
+                ) {
+                    Text("Apply")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSettingsDialog = false }) {
+                    Text("Cancel", color = DuoColors.InkSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun QuickChip(label: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (active) DuoColors.InkPrimary else DuoColors.Surface)
+            .border(1.dp, if (active) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
+            .duoInteractive(CircleShape) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (active) Color.White else DuoColors.InkPrimary
+        )
+    }
+}

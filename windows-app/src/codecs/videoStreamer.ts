@@ -1,0 +1,462 @@
+import {
+  alignEven,
+  concatUint8,
+  containsIdr,
+  containsSpsOrPps,
+  extractCodecFromSps,
+  packVideoFrame,
+  unpackVideoFrame,
+  VIDEO_FLAG_CONFIG,
+  VIDEO_FLAG_KEYFRAME,
+  VIDEO_FLAG_WIN_TO_AND,
+} from './h264Utils';
+
+export interface SenderConfig {
+  width: number;
+  height: number;
+  fps: number;
+  bitrateMbps: number;
+  includeAudio: boolean;
+}
+
+export interface StreamStatsCallback {
+  (stats: { width: number; height: number; fps: number; bitrateMbps: number; encoderLabel: string }): void;
+}
+
+export class WindowsScreenSender {
+  private stream: MediaStream | null = null;
+  private encoder: VideoEncoder | null = null;
+  private running = false;
+  private seq = 0;
+  private forceNextKeyframe = true;
+  private lastKeyframeTs = 0;
+  private frameCounter = 0;
+  private byteCounter = 0;
+  private statsTimer: number | null = null;
+  private currentWidth = 1920;
+  private currentHeight = 1080;
+  private encoderLabel = 'HW H.264';
+  private reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
+
+  public async start(
+    config: SenderConfig,
+    sendBinary: (buf: ArrayBuffer) => void,
+    onStats: StreamStatsCallback,
+    onAudioTrack?: (track: MediaStreamTrack | null) => void
+  ): Promise<void> {
+    this.stop();
+    this.running = true;
+    this.seq = 0;
+    this.forceNextKeyframe = true;
+
+    const targetW = alignEven(config.width, 320, 3840);
+    const targetH = alignEven(config.height, 240, 2160);
+    const fps = Math.max(15, Math.min(120, Math.round(config.fps)));
+    const bitrate = Math.max(1_000_000, Math.round(config.bitrateMbps * 1_000_000));
+
+    this.currentWidth = targetW;
+    this.currentHeight = targetH;
+
+    const media = await navigator.mediaDevices.getDisplayMedia({
+      video: {
+        width: { ideal: targetW, max: targetW },
+        height: { ideal: targetH, max: targetH },
+        frameRate: { ideal: fps, max: fps },
+      },
+      audio: config.includeAudio,
+    });
+    this.stream = media;
+
+    const audioTrack = media.getAudioTracks()[0] || null;
+    onAudioTrack?.(audioTrack);
+
+    const videoTrack = media.getVideoTracks()[0];
+    if (!videoTrack) throw new Error('No video track captured');
+
+    const trackSettings = videoTrack.getSettings();
+    const encW = alignEven(targetW || trackSettings.width || 1920, 320, 3840);
+    const encH = alignEven(targetH || trackSettings.height || 1080, 240, 2160);
+    this.currentWidth = encW;
+    this.currentHeight = encH;
+
+    const chosenConfig = await this.pickBestEncoderConfig(encW, encH, fps, bitrate);
+    this.encoderLabel = chosenConfig.hardwareAcceleration === 'prefer-hardware' ? 'HW H.264 (GPU)' : 'SW H.264';
+
+    this.encoder = new VideoEncoder({
+      output: (chunk) => {
+        if (!this.running) return;
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        const isKey = chunk.type === 'key' || containsIdr(data);
+        let flags = VIDEO_FLAG_WIN_TO_AND;
+        if (isKey) flags |= VIDEO_FLAG_KEYFRAME;
+        if (containsSpsOrPps(data)) flags |= VIDEO_FLAG_CONFIG;
+
+        const packet = packVideoFrame(
+          data,
+          this.currentWidth,
+          this.currentHeight,
+          this.seq++,
+          performance.now() * 1000,
+          flags
+        );
+        this.frameCounter++;
+        this.byteCounter += data.byteLength;
+        sendBinary(packet);
+      },
+      error: (err) => {
+        console.error('[WindowsScreenSender] VideoEncoder error:', err);
+      },
+    });
+
+    this.encoder.configure(chosenConfig);
+
+    this.statsTimer = window.setInterval(() => {
+      const mbps = Number(((this.byteCounter * 8) / 1_000_000).toFixed(1));
+      onStats({
+        width: this.currentWidth,
+        height: this.currentHeight,
+        fps: this.frameCounter,
+        bitrateMbps: mbps,
+        encoderLabel: this.encoderLabel,
+      });
+      this.frameCounter = 0;
+      this.byteCounter = 0;
+    }, 1000);
+
+    // Zero-copy MediaStreamTrackProcessor frame loop
+    const TrackProcessorCtor = (window as unknown as { MediaStreamTrackProcessor?: new (opts: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> } }).MediaStreamTrackProcessor;
+    if (TrackProcessorCtor) {
+      const processor = new TrackProcessorCtor({ track: videoTrack });
+      const reader = processor.readable.getReader();
+      this.reader = reader;
+
+      const pump = async () => {
+        while (this.running) {
+          const { value: frame, done } = await reader.read();
+          if (done || !frame) break;
+          if (!this.running || !this.encoder || this.encoder.state !== 'configured') {
+            frame.close();
+            break;
+          }
+          // Strict 1-frame queue cap so latency stays pinned at minimum!
+          if (this.encoder.encodeQueueSize > 2) {
+            frame.close();
+            continue;
+          }
+          const now = performance.now();
+          const keyFrame = this.forceNextKeyframe || now - this.lastKeyframeTs > 2000;
+          if (keyFrame) {
+            this.forceNextKeyframe = false;
+            this.lastKeyframeTs = now;
+          }
+          try {
+            this.encoder.encode(frame, { keyFrame });
+          } catch {
+            // drop transient frame
+          }
+          frame.close();
+        }
+      };
+      void pump();
+    } else {
+      throw new Error('MediaStreamTrackProcessor unavailable in this runtime');
+    }
+  }
+
+  public requestKeyframe(): void {
+    this.forceNextKeyframe = true;
+  }
+
+  public stop(): void {
+    this.running = false;
+    if (this.statsTimer !== null) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    try {
+      void this.reader?.cancel();
+    } catch {
+      // ignore
+    }
+    this.reader = null;
+    try {
+      if (this.encoder && this.encoder.state !== 'closed') {
+        this.encoder.close();
+      }
+    } catch {
+      // ignore
+    }
+    this.encoder = null;
+    if (this.stream) {
+      for (const t of this.stream.getTracks()) t.stop();
+      this.stream = null;
+    }
+  }
+
+  private async pickBestEncoderConfig(
+    width: number,
+    height: number,
+    framerate: number,
+    bitrate: number
+  ): Promise<VideoEncoderConfig> {
+    const candidates: VideoEncoderConfig[] = [
+      {
+        codec: 'avc1.42e02a',
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.420028',
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.4d002a',
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.42001f',
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'no-preference',
+        avc: { format: 'annexb' },
+      },
+    ];
+
+    for (const cfg of candidates) {
+      try {
+        const support = await VideoEncoder.isConfigSupported(cfg);
+        if (support.supported) return cfg;
+      } catch {
+        // try next
+      }
+    }
+    return candidates[candidates.length - 1];
+  }
+}
+
+export class AndroidVideoReceiver {
+  private decoder: VideoDecoder | null = null;
+  private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
+  private pendingFrame: VideoFrame | null = null;
+  private rafScheduled = false;
+
+  private cachedConfig: Uint8Array | null = null;
+  private activeCodec: string | null = null;
+  private activeWidth = 0;
+  private activeHeight = 0;
+  private waitingForKeyframe = true;
+
+  private frameCount = 0;
+  private byteCount = 0;
+  private statsTimer: number | null = null;
+  private onStats: StreamStatsCallback | null = null;
+  private onRequestKeyframe: (() => void) | null = null;
+
+  public attach(
+    canvas: HTMLCanvasElement,
+    onStats: StreamStatsCallback,
+    onRequestKeyframe: () => void
+  ): void {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    this.onStats = onStats;
+    this.onRequestKeyframe = onRequestKeyframe;
+
+    if (this.statsTimer !== null) clearInterval(this.statsTimer);
+    this.statsTimer = window.setInterval(() => {
+      if (this.activeWidth > 0 && this.onStats) {
+        this.onStats({
+          width: this.activeWidth,
+          height: this.activeHeight,
+          fps: this.frameCount,
+          bitrateMbps: Number(((this.byteCount * 8) / 1_000_000).toFixed(1)),
+          encoderLabel: 'HW H.264 Decode',
+        });
+      }
+      this.frameCount = 0;
+      this.byteCount = 0;
+    }, 1000);
+  }
+
+  public handleBinaryMessage(buffer: ArrayBuffer): void {
+    const packet = unpackVideoFrame(buffer);
+    if (!packet) return;
+    // Ignore frames going Win -> Android
+    if ((packet.flags & VIDEO_FLAG_WIN_TO_AND) !== 0) return;
+
+    this.byteCount += packet.payload.byteLength;
+    const isConfig = (packet.flags & VIDEO_FLAG_CONFIG) !== 0 || containsSpsOrPps(packet.payload);
+    const isKey = (packet.flags & VIDEO_FLAG_KEYFRAME) !== 0 || containsIdr(packet.payload);
+
+    if (isConfig) {
+      const detectedCodec = extractCodecFromSps(packet.payload);
+      // Pure config packet (SPS+PPS without IDR)
+      if (!isKey) {
+        this.cachedConfig = new Uint8Array(packet.payload);
+        if (
+          detectedCodec &&
+          (detectedCodec !== this.activeCodec ||
+            packet.width !== this.activeWidth ||
+            packet.height !== this.activeHeight)
+        ) {
+          this.configureDecoder(detectedCodec, packet.width, packet.height);
+        }
+        return;
+      } else {
+        if (
+          detectedCodec &&
+          (detectedCodec !== this.activeCodec ||
+            packet.width !== this.activeWidth ||
+            packet.height !== this.activeHeight)
+        ) {
+          this.configureDecoder(detectedCodec, packet.width, packet.height);
+        }
+      }
+    }
+
+    if (!this.decoder || this.decoder.state !== 'configured') {
+      const fallbackCodec = extractCodecFromSps(packet.payload) || 'avc1.42e02a';
+      this.configureDecoder(fallbackCodec, packet.width, packet.height);
+    }
+
+    if (this.waitingForKeyframe) {
+      if (!isKey) {
+        return;
+      }
+      this.waitingForKeyframe = false;
+    }
+
+    let dataToDecode = packet.payload;
+    if (isKey && !containsSpsOrPps(dataToDecode) && this.cachedConfig) {
+      dataToDecode = concatUint8(this.cachedConfig, dataToDecode);
+    }
+
+    try {
+      if (this.decoder && this.decoder.state === 'configured') {
+        if (this.decoder.decodeQueueSize > 3 && !isKey) {
+          return; // drop stale delta frame if decoder backed up
+        }
+        const chunk = new EncodedVideoChunk({
+          type: isKey ? 'key' : 'delta',
+          timestamp: packet.timestampUs,
+          data: dataToDecode,
+        });
+        this.decoder.decode(chunk);
+      }
+    } catch (err) {
+      console.warn('[AndroidVideoReceiver] Decode chunk failed, requesting keyframe:', err);
+      this.waitingForKeyframe = true;
+      this.onRequestKeyframe?.();
+    }
+  }
+
+  private configureDecoder(codec: string, width: number, height: number): void {
+    try {
+      if (this.decoder && this.decoder.state !== 'closed') {
+        this.decoder.close();
+      }
+    } catch {
+      // ignore
+    }
+
+    this.activeCodec = codec;
+    this.activeWidth = width;
+    this.activeHeight = height;
+    this.waitingForKeyframe = true;
+
+    this.decoder = new VideoDecoder({
+      output: (frame) => {
+        this.frameCount++;
+        if (this.pendingFrame) {
+          this.pendingFrame.close();
+        }
+        this.pendingFrame = frame;
+        if (!this.rafScheduled) {
+          this.rafScheduled = true;
+          requestAnimationFrame(() => this.renderPending());
+        }
+      },
+      error: (err) => {
+        console.error('[AndroidVideoReceiver] VideoDecoder error:', err);
+        this.waitingForKeyframe = true;
+        this.onRequestKeyframe?.();
+      },
+    });
+
+    this.decoder.configure({
+      codec,
+      codedWidth: width || undefined,
+      codedHeight: height || undefined,
+      hardwareAcceleration: 'prefer-hardware',
+      optimizeForLatency: true,
+    });
+  }
+
+  private renderPending(): void {
+    this.rafScheduled = false;
+    const frame = this.pendingFrame;
+    this.pendingFrame = null;
+    if (!frame) return;
+
+    if (this.canvas && this.ctx) {
+      const w = frame.displayWidth || frame.codedWidth;
+      const h = frame.displayHeight || frame.codedHeight;
+      if (this.canvas.width !== w || this.canvas.height !== h) {
+        this.canvas.width = w;
+        this.canvas.height = h;
+      }
+      this.ctx.drawImage(frame, 0, 0, w, h);
+    }
+    frame.close();
+  }
+
+  public reset(): void {
+    this.waitingForKeyframe = true;
+    this.cachedConfig = null;
+    this.activeCodec = null;
+    if (this.pendingFrame) {
+      this.pendingFrame.close();
+      this.pendingFrame = null;
+    }
+    try {
+      if (this.decoder && this.decoder.state !== 'closed') {
+        this.decoder.close();
+      }
+    } catch {
+      // ignore
+    }
+    this.decoder = null;
+  }
+
+  public destroy(): void {
+    this.reset();
+    if (this.statsTimer !== null) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    this.canvas = null;
+    this.ctx = null;
+  }
+}
