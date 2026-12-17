@@ -1,11 +1,11 @@
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, screen, session, shell } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, screen, session, shell } from 'electron';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import QRCode from 'qrcode';
 import { enableUsbBridge, listAdbDevices, rotateAndroidScreenViaAdb } from './adbBridge';
 import { AuthChannel, AuthProviderConfig, WindowsAuthStore } from './authStore';
-import { ExtendedDisplayManager } from './extendedDisplay';
+import { ExtendedDisplayManager, ProjectMode } from './extendedDisplay';
 import { ANDROID_MEDIA_PORT, DuoHubServer, HUB_PORT } from './hubServer';
 import { DuoRelayClient } from './relayClient';
 import { checkOnlineUpdate, downloadUpdateAsset } from './updater';
@@ -131,6 +131,93 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('duo:getExtendedSlots', () => extendedDisplays?.getSlots() || []);
+
+  // Windows-Style 4-Mode Project Switcher (PC/Android Screen Only, Duplicate, Extend, Second Screen Only)
+  ipcMain.handle(
+    'duo:setProjectMode',
+    async (
+      _ev,
+      opts: {
+        peerId: string;
+        peerName: string;
+        mode: ProjectMode;
+        direction: 'win_to_android' | 'android_to_win';
+        width: number;
+        height: number;
+        position?: 'right' | 'left' | 'top' | 'bottom';
+      }
+    ) => {
+      if (!extendedDisplays || !hubServer) return null;
+      hubServer.setPeerProjectMode(opts.peerId, opts.mode);
+
+      if (opts.direction === 'win_to_android') {
+        if (opts.mode === 'source_only') {
+          extendedDisplays.disablePrimaryBlankCurtain();
+          extendedDisplays.removePeer(opts.peerId);
+          return { mode: opts.mode, slot: null, curtainActive: false, excludedFromCapture: false };
+        }
+        if (opts.mode === 'duplicate') {
+          extendedDisplays.disablePrimaryBlankCurtain();
+          const slot = await extendedDisplays.assignDisplayToPeer({
+            peerId: opts.peerId,
+            peerName: opts.peerName,
+            mode: 'mirror',
+            projectMode: 'duplicate',
+            width: opts.width,
+            height: opts.height,
+            position: opts.position,
+          });
+          if (slot.sourceId) selectedDisplaySourceId = slot.sourceId;
+          return { mode: opts.mode, slot, curtainActive: false, excludedFromCapture: false };
+        }
+        if (opts.mode === 'extend') {
+          extendedDisplays.disablePrimaryBlankCurtain();
+          const slot = await extendedDisplays.assignDisplayToPeer({
+            peerId: opts.peerId,
+            peerName: opts.peerName,
+            mode: 'extend',
+            projectMode: 'extend',
+            width: opts.width,
+            height: opts.height,
+            position: opts.position,
+          });
+          if (slot.sourceId) selectedDisplaySourceId = slot.sourceId;
+          return { mode: opts.mode, slot, curtainActive: false, excludedFromCapture: false };
+        }
+        if (opts.mode === 'second_only') {
+          const slot = await extendedDisplays.assignDisplayToPeer({
+            peerId: opts.peerId,
+            peerName: opts.peerName,
+            mode: 'mirror',
+            projectMode: 'second_only',
+            width: opts.width,
+            height: opts.height,
+            position: opts.position,
+          });
+          if (slot.sourceId) selectedDisplaySourceId = slot.sourceId;
+          const curtain = await extendedDisplays.enablePrimaryBlankCurtain(opts.peerName, () => {
+            hubServer?.setPeerProjectMode(opts.peerId, 'duplicate');
+            mainWindow?.webContents.send('duo:projectCurtainRestored', { peerId: opts.peerId });
+          });
+          return {
+            mode: opts.mode,
+            slot,
+            curtainActive: curtain.active,
+            excludedFromCapture: curtain.excludedFromCapture,
+          };
+        }
+      }
+
+      // When Android is source (android_to_win), always ensure PC curtain is off
+      extendedDisplays.disablePrimaryBlankCurtain();
+      return { mode: opts.mode, slot: null, curtainActive: false, excludedFromCapture: false };
+    }
+  );
+
+  ipcMain.handle('duo:disablePrimaryBlank', () => {
+    extendedDisplays?.disablePrimaryBlankCurtain();
+    return true;
+  });
 
   // Remote Screen Rotation
   ipcMain.handle('duo:rotateWindowsDisplay', (_ev, rotation: number | 'next') => rotatePrimaryDisplay(rotation));
@@ -376,7 +463,7 @@ app.whenReady().then(async () => {
 
   try {
     await hubServer.start();
-    console.log(`[DUO v2.2.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
+    console.log(`[DUO v2.3.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
   } catch (err) {
     console.error('[DUO] Failed to start hub server:', err);
   }
@@ -388,9 +475,35 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   await createWindow();
 
+  // Global shortcut Ctrl+Shift+P opens the Windows-style Project Panel (like Win+P!)
+  try {
+    globalShortcut.register('CommandOrControl+Shift+P', () => {
+      if (extendedDisplays?.isPrimaryBlankActive()) {
+        extendedDisplays.disablePrimaryBlankCurtain();
+        mainWindow?.webContents.send('duo:projectCurtainRestored', {});
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send('duo:toggleProjectDrawer');
+      }
+    });
+  } catch {
+    // ignore shortcut conflict
+  }
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) void createWindow();
   });
+});
+
+app.on('will-quit', () => {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    // ignore
+  }
 });
 
 app.on('window-all-closed', () => {

@@ -199,6 +199,29 @@ export interface DuoStrings {
   selectChannel: string;
   sendOtp: string;
   verifyContinue: string;
+
+  // Windows Win+P Project Switcher (4 modes)
+  projectBtn: string;
+  projectTitle: string;
+  projectSubtitle: string;
+  projectSourcePc: string;
+  projectSourceAndroid: string;
+  projectPcOnlyTitle: string;
+  projectPcOnlyDesc: string;
+  projectAndroidOnlyTitle: string;
+  projectAndroidOnlyDesc: string;
+  projectDuplicateTitle: string;
+  projectDuplicateDesc: string;
+  projectExtendTitle: string;
+  projectExtendDesc: string;
+  projectSecondOnlyTitle: string;
+  projectSecondOnlyDesc: string;
+  projectPositionLabel: string;
+  projectPosRight: string;
+  projectPosLeft: string;
+  projectPosTop: string;
+  projectPosBottom: string;
+  projectEscHint: string;
 }
 
 const EN: DuoStrings = {
@@ -343,6 +366,28 @@ const EN: DuoStrings = {
   selectChannel: 'Select Verification Channel',
   sendOtp: 'Send OTP',
   verifyContinue: 'Verify & Continue',
+
+  projectBtn: 'Project',
+  projectTitle: 'Project Display',
+  projectSubtitle: 'Choose how to project across screens (Ctrl+Shift+P)',
+  projectSourcePc: 'PC → Android',
+  projectSourceAndroid: 'Android → PC',
+  projectPcOnlyTitle: 'PC screen only',
+  projectPcOnlyDesc: 'Show only on this Windows PC. Disconnect secondary display stream.',
+  projectAndroidOnlyTitle: 'Android screen only',
+  projectAndroidOnlyDesc: 'Show only on Android device. Stop mirroring to this PC.',
+  projectDuplicateTitle: 'Duplicate',
+  projectDuplicateDesc: 'Mirror the exact same screen onto both displays simultaneously.',
+  projectExtendTitle: 'Extend',
+  projectExtendDesc: 'Expand your workspace onto an independent Monitor #2, #3, #N.',
+  projectSecondOnlyTitle: 'Second screen only',
+  projectSecondOnlyDesc: 'Show exclusively on the second screen and darken primary display.',
+  projectPositionLabel: 'Extended position:',
+  projectPosRight: 'Right',
+  projectPosLeft: 'Left',
+  projectPosTop: 'Top',
+  projectPosBottom: 'Bottom',
+  projectEscHint: 'Press Esc anytime to wake primary screen',
 };
 
 const VI: DuoStrings = {
@@ -487,6 +532,28 @@ const VI: DuoStrings = {
   selectChannel: 'Chọn kênh xác thực',
   sendOtp: 'Gửi mã OTP',
   verifyContinue: 'Xác nhận & Tiếp tục',
+
+  projectBtn: 'Trình chiếu',
+  projectTitle: 'Chế độ màn hình (Project)',
+  projectSubtitle: 'Giống Win + P của Windows (phím tắt Ctrl+Shift+P)',
+  projectSourcePc: 'PC → Android',
+  projectSourceAndroid: 'Android → PC',
+  projectPcOnlyTitle: 'Chỉ màn hình PC',
+  projectPcOnlyDesc: 'Chỉ hiển thị trên máy tính này, dừng chiếu sang màn hình phụ.',
+  projectAndroidOnlyTitle: 'Chỉ màn hình Android',
+  projectAndroidOnlyDesc: 'Chỉ hiển thị trên máy Android, dừng chiếu sang máy tính.',
+  projectDuplicateTitle: 'Nhân đôi (Duplicate)',
+  projectDuplicateDesc: 'Hiển thị cùng một nội dung đồng thời trên cả hai màn hình.',
+  projectExtendTitle: 'Mở rộng (Extend)',
+  projectExtendDesc: 'Mở rộng không gian làm việc thành Màn hình phụ #2, #3, #N độc lập.',
+  projectSecondOnlyTitle: 'Chỉ màn hình phụ',
+  projectSecondOnlyDesc: 'Chỉ hiển thị trên màn hình phụ và tắt đen màn hình chính (riêng tư & tiết kiệm pin).',
+  projectPositionLabel: 'Vị trí màn hình phụ:',
+  projectPosRight: 'Phải',
+  projectPosLeft: 'Trái',
+  projectPosTop: 'Trên',
+  projectPosBottom: 'Dưới',
+  projectEscHint: 'Nhấn Esc bất kỳ lúc nào để bật lại màn hình chính',
 };
 
 const ZH: DuoStrings = {
@@ -545,6 +612,24 @@ const ZH: DuoStrings = {
   meshTitle: '多硬件网络聚合 Mesh',
   meshActive: '聚合运行中',
   meshPaused: '已暂停',
+  projectBtn: '投影',
+  projectTitle: '屏幕投影 (Project)',
+  projectSubtitle: '类似 Windows Win+P（快捷键 Ctrl+Shift+P）',
+  projectPcOnlyTitle: '仅电脑屏幕',
+  projectPcOnlyDesc: '仅在此电脑显示，停止向副屏投屏。',
+  projectAndroidOnlyTitle: '仅 Android 屏幕',
+  projectAndroidOnlyDesc: '仅在 Android 设备显示，停止投屏至电脑。',
+  projectDuplicateTitle: '复制 (Duplicate)',
+  projectDuplicateDesc: '在两块屏幕上同时镜像相同画面。',
+  projectExtendTitle: '扩展 (Extend)',
+  projectExtendDesc: '将副设备扩展为独立副屏 #2、#3、#N。',
+  projectSecondOnlyTitle: '仅第二屏幕',
+  projectSecondOnlyDesc: '仅在第二屏幕显示，主屏黑屏省电保护隐私。',
+  projectPositionLabel: '扩展位置:',
+  projectPosRight: '右',
+  projectPosLeft: '左',
+  projectPosTop: '上',
+  projectPosBottom: '下',
 };
 
 const JA: DuoStrings = {
@@ -603,6 +688,24 @@ const JA: DuoStrings = {
   meshTitle: 'マルチハードウェア通信統合 Mesh',
   meshActive: '統合アクティブ',
   meshPaused: '一時停止',
+  projectBtn: '表示画面',
+  projectTitle: '画面投影 (Project)',
+  projectSubtitle: 'Windows Win+P 方式（Ctrl+Shift+P）',
+  projectPcOnlyTitle: 'PC 画面のみ',
+  projectPcOnlyDesc: 'このPCのみ表示し、サブ画面への投影を停止します。',
+  projectAndroidOnlyTitle: 'Android 画面のみ',
+  projectAndroidOnlyDesc: 'Android端末のみ表示し、PCへの投影を停止します。',
+  projectDuplicateTitle: '複製 (Duplicate)',
+  projectDuplicateDesc: '両方の画面に同じデスクトップを同時表示します。',
+  projectExtendTitle: '拡張 (Extend)',
+  projectExtendDesc: '独立した拡張モニター #2, #3, #N として拡張します。',
+  projectSecondOnlyTitle: 'セカンドスクリーンのみ',
+  projectSecondOnlyDesc: 'サブ画面のみ表示し、メイン画面を暗転します。',
+  projectPositionLabel: '拡張位置:',
+  projectPosRight: '右',
+  projectPosLeft: '左',
+  projectPosTop: '上',
+  projectPosBottom: '下',
 };
 
 const KO: DuoStrings = {
@@ -661,6 +764,24 @@ const KO: DuoStrings = {
   meshTitle: '멀티 하드웨어 네트워크 결합 Mesh',
   meshActive: '결합 활성',
   meshPaused: '일시중지',
+  projectBtn: '프로젝트',
+  projectTitle: '화면 프로젝트 (Project)',
+  projectSubtitle: 'Windows Win+P 스타일 (Ctrl+Shift+P)',
+  projectPcOnlyTitle: 'PC 화면만',
+  projectPcOnlyDesc: '이 PC 화면에만 표시하고 보조 화면 송출을 중지합니다.',
+  projectAndroidOnlyTitle: 'Android 화면만',
+  projectAndroidOnlyDesc: 'Android 기기에서만 표시하고 PC 미러링을 중지합니다.',
+  projectDuplicateTitle: '복제 (Duplicate)',
+  projectDuplicateDesc: '두 화면에 동일한 화면을 실시간 미러링합니다.',
+  projectExtendTitle: '확장 (Extend)',
+  projectExtendDesc: '독립된 확장 모니터 #2, #3, #N으로 작업 공간을 넓힙니다.',
+  projectSecondOnlyTitle: '두 번째 화면만',
+  projectSecondOnlyDesc: '보조 화면에만 표시하고 메인 화면을 어둡게 유지합니다.',
+  projectPositionLabel: '확장 위치:',
+  projectPosRight: '오른쪽',
+  projectPosLeft: '왼쪽',
+  projectPosTop: '위쪽',
+  projectPosBottom: '아래쪽',
 };
 
 const DICT: Record<AppLangCode, DuoStrings> = { en: EN, vi: VI, zh: ZH, ja: JA, ko: KO };

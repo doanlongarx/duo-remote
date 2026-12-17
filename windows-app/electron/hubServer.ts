@@ -46,6 +46,7 @@ export interface PeerInfo {
   transport: 'usb' | 'lan' | 'p2p' | 'cloud';
   displaySlot: number; // 2 = Monitor #2, 3 = Monitor #3, ...
   displayMode: 'mirror' | 'extend';
+  projectMode: 'source_only' | 'duplicate' | 'extend' | 'second_only';
   audioSyncEnabled: boolean;
   cachedTracks: Record<string, number>; // trackId -> 0..100
   clockOffsetMs: number;
@@ -273,6 +274,20 @@ export class DuoHubServer {
     const conn = this.peers.get(peerId);
     if (conn) {
       conn.info.displayMode = mode;
+      conn.info.projectMode = mode === 'extend' ? 'extend' : 'duplicate';
+      this.emitPeersState();
+    }
+    return this.getPeers();
+  }
+
+  public setPeerProjectMode(
+    peerId: string,
+    projectMode: 'source_only' | 'duplicate' | 'extend' | 'second_only'
+  ): PeerInfo[] {
+    const conn = this.peers.get(peerId);
+    if (conn) {
+      conn.info.projectMode = projectMode;
+      conn.info.displayMode = projectMode === 'extend' ? 'extend' : 'mirror';
       this.emitPeersState();
     }
     return this.getPeers();
@@ -576,6 +591,7 @@ export class DuoHubServer {
       transport,
       displaySlot: slot,
       displayMode: existing?.info.displayMode || (slot === 2 ? 'mirror' : 'extend'),
+      projectMode: existing?.info.projectMode || 'source_only',
       audioSyncEnabled: true,
       cachedTracks: existing?.info.cachedTracks || {},
       clockOffsetMs: 0,
@@ -621,7 +637,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '2.2.0',
+      version: '2.3.0',
     });
 
     this.syncWindowsMusicToPeer(conn);
@@ -743,6 +759,22 @@ export class DuoHubServer {
               if (localWs !== ws && localWs.readyState === WebSocket.OPEN) {
                 localWs.send(JSON.stringify({ type: 'set_language', lang, broadcast, source: 'windows' }));
               }
+            }
+            return;
+          }
+
+          // Sync Windows-style Project Mode state (PC/Android only, Duplicate, Extend, Second screen only)
+          if (type === 'project_mode_state') {
+            const targetId = msg.targetPeerId ? String(msg.targetPeerId) : this.activePeerId;
+            const mode = String(msg.mode || 'source_only') as 'source_only' | 'duplicate' | 'extend' | 'second_only';
+            if (targetId && this.peers.has(targetId)) {
+              const p = this.peers.get(targetId)!;
+              p.info.projectMode = mode;
+              p.info.displayMode = mode === 'extend' ? 'extend' : 'mirror';
+              this.sendToSpecificPeer(p, msg);
+              this.emitPeersState();
+            } else {
+              this.broadcastToPeers(msg, false);
             }
             return;
           }
@@ -931,6 +963,23 @@ export class DuoHubServer {
         if (typeof msg.rotation === 'number') peer.info.rotation = msg.rotation;
         this.emitPeersState();
         return;
+
+      // Android requests changing Windows-style Project Mode (PC/Android only, Duplicate, Extend, Second screen only)
+      case 'project_mode_request': {
+        const mode = String(msg.mode || 'duplicate') as 'source_only' | 'duplicate' | 'extend' | 'second_only';
+        peer.info.projectMode = mode;
+        peer.info.displayMode = mode === 'extend' ? 'extend' : 'mirror';
+        this.emitPeersState();
+        this.sendToLocal({
+          type: 'project_mode_request',
+          mode,
+          direction: String(msg.direction || 'win_to_android'),
+          position: String(msg.position || 'right'),
+          fromPeerId: peer.info.peerId,
+          fromDeviceName: peer.info.deviceName,
+        });
+        return;
+      }
 
       // Fleet-wide live language sync (Android -> Windows PC + ALL other connected Android devices!)
       case 'set_language': {

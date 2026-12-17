@@ -61,6 +61,10 @@ let GetSystemMetricsFn: ((nIndex: number) => number) | null = null;
 let SetCursorPosFn: ((x: number, y: number) => boolean) | null = null;
 let EnumDisplaySettingsWFn: ((devName: string | null, modeNum: number, devMode: Uint8Array) => number) | null = null;
 let ChangeDisplaySettingsWFn: ((devMode: Uint8Array, flags: number) => number) | null = null;
+let SetWindowDisplayAffinityFn: ((hWnd: bigint, dwAffinity: number) => boolean) | null = null;
+
+const WDA_NONE = 0x00000000;
+const WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
 function initWin32(): boolean {
   if (user32) return true;
@@ -73,9 +77,28 @@ function initWin32(): boolean {
     SetCursorPosFn = user32.func('bool __stdcall SetCursorPos(int X, int Y)');
     EnumDisplaySettingsWFn = user32.func('int __stdcall EnumDisplaySettingsW(const str16 lpszDeviceName, uint32 iModeNum, uint8_t *lpDevMode)');
     ChangeDisplaySettingsWFn = user32.func('int __stdcall ChangeDisplaySettingsW(uint8_t *lpDevMode, uint32 dwFlags)');
+    SetWindowDisplayAffinityFn = user32.func('bool __stdcall SetWindowDisplayAffinity(uintptr hWnd, uint32 dwAffinity)');
     return true;
   } catch (err) {
     console.error('[Win32Input] Failed to initialize user32.dll:', err);
+    return false;
+  }
+}
+
+/**
+ * Excludes a BrowserWindow from Windows Desktop Duplication / WGC capture (WDA_EXCLUDEFROMCAPTURE = 0x11)
+ * so our "Second screen only" pure-black privacy curtain blanks the physical Windows monitor
+ * while the streamed desktop underneath stays 100% crisp and visible on the Android second screen!
+ */
+export function setWindowExcludeFromCapture(hwndBuf: Buffer, exclude: boolean): boolean {
+  if (!initWin32() || !SetWindowDisplayAffinityFn || !hwndBuf || hwndBuf.length < 4) {
+    return false;
+  }
+  try {
+    const hwnd = hwndBuf.length >= 8 ? hwndBuf.readBigUInt64LE(0) : BigInt(hwndBuf.readUInt32LE(0));
+    return Boolean(SetWindowDisplayAffinityFn(hwnd, exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE));
+  } catch (err) {
+    console.error('[Win32Input] SetWindowDisplayAffinity failed:', err);
     return false;
   }
 }

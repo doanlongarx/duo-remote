@@ -67,7 +67,21 @@ data class DuoAndroidStrings(
     val enableRemoteTouch: String,
     val netMeshActive: String,
     val netMeshOff: String,
-    val netMeshWanPaused: String
+    val netMeshWanPaused: String,
+    val projectBtn: String,
+    val projectTitle: String,
+    val projectPcOnly: String,
+    val projectPcOnlyDesc: String,
+    val projectAndroidOnly: String,
+    val projectAndroidOnlyDesc: String,
+    val projectDuplicate: String,
+    val projectDuplicateDesc: String,
+    val projectExtend: String,
+    val projectExtendDesc: String,
+    val projectSecondOnly: String,
+    val projectSecondOnlyDesc: String,
+    val projectDirectionPcToAnd: String,
+    val projectDirectionAndToPc: String
 )
 
 private val EN_STRINGS = DuoAndroidStrings(
@@ -120,7 +134,21 @@ private val EN_STRINGS = DuoAndroidStrings(
     enableRemoteTouch = "Enable Remote Touch",
     netMeshActive = "Network Bonding Active",
     netMeshOff = "Network Hardware Sharing Off",
-    netMeshWanPaused = "Network Mesh (Paused on Online WAN)"
+    netMeshWanPaused = "Network Mesh (Paused on Online WAN)",
+    projectBtn = "Project",
+    projectTitle = "Project Display (Win + P)",
+    projectPcOnly = "PC screen only",
+    projectPcOnlyDesc = "Show on Windows PC only and stop projecting.",
+    projectAndroidOnly = "Android screen only",
+    projectAndroidOnlyDesc = "Show on Android only and stop casting to PC.",
+    projectDuplicate = "Duplicate",
+    projectDuplicateDesc = "Mirror the exact same display on both screens.",
+    projectExtend = "Extend",
+    projectExtendDesc = "Use as an independent Extended Monitor #2 / #3.",
+    projectSecondOnly = "Second screen only",
+    projectSecondOnlyDesc = "Show exclusively on the second screen & dim primary.",
+    projectDirectionPcToAnd = "PC → Android",
+    projectDirectionAndToPc = "Android → PC"
 )
 
 private val VI_STRINGS = DuoAndroidStrings(
@@ -173,7 +201,21 @@ private val VI_STRINGS = DuoAndroidStrings(
     enableRemoteTouch = "Bật điều khiển cảm ứng",
     netMeshActive = "Đang gộp mạng phần cứng",
     netMeshOff = "Chia sẻ mạng đang tắt",
-    netMeshWanPaused = "Gộp mạng tạm tắt trên WAN Online"
+    netMeshWanPaused = "Gộp mạng tạm tắt trên WAN Online",
+    projectBtn = "Trình chiếu",
+    projectTitle = "Chế độ màn hình (Win + P)",
+    projectPcOnly = "Chỉ màn hình PC",
+    projectPcOnlyDesc = "Chỉ hiển thị trên máy tính, dừng chiếu sang máy phụ.",
+    projectAndroidOnly = "Chỉ màn hình Android",
+    projectAndroidOnlyDesc = "Chỉ hiển thị trên Android, dừng chiếu sang PC.",
+    projectDuplicate = "Nhân đôi (Duplicate)",
+    projectDuplicateDesc = "Hiển thị cùng nội dung đồng thời trên cả hai màn hình.",
+    projectExtend = "Mở rộng (Extend)",
+    projectExtendDesc = "Làm Màn hình phụ độc lập #2, #3, #N mở rộng desktop.",
+    projectSecondOnly = "Chỉ màn hình phụ",
+    projectSecondOnlyDesc = "Chỉ chiếu sang màn hình phụ & tắt đen màn hình chính.",
+    projectDirectionPcToAnd = "PC → Android",
+    projectDirectionAndToPc = "Android → PC"
 )
 
 private val ZH_STRINGS = EN_STRINGS.copy(
@@ -193,7 +235,13 @@ private val ZH_STRINGS = EN_STRINGS.copy(
     controlPc = "控制电脑", disconnect = "断开", usbDirectConnect = "USB 直连 (0ms)",
     shareAndroidToPc = "投屏到电脑", stop = "停止", sendFilesToWin = "发送文件到 Windows",
     selectFilesToSend = "选择文件", transferActivity = "传输记录", noTransfersYet = "暂无传输记录",
-    liveAudioBridge = "实时系统音频桥接", listenPcAudio = "收听电脑声音", stopPcAudio = "停止收听"
+    liveAudioBridge = "实时系统音频桥接", listenPcAudio = "收听电脑声音", stopPcAudio = "停止收听",
+    projectBtn = "投影", projectTitle = "屏幕投影 (Win + P)",
+    projectPcOnly = "仅电脑屏幕", projectPcOnlyDesc = "仅在电脑显示并停止投屏。",
+    projectAndroidOnly = "仅 Android 屏幕", projectAndroidOnlyDesc = "仅在 Android 显示。",
+    projectDuplicate = "复制 (Duplicate)", projectDuplicateDesc = "双屏同步镜像显示。",
+    projectExtend = "扩展 (Extend)", projectExtendDesc = "作为独立扩展屏 #2 / #3 使用。",
+    projectSecondOnly = "仅第二屏幕", projectSecondOnlyDesc = "仅在第二屏显示并暗屏主设备。"
 )
 
 private val JA_STRINGS = EN_STRINGS.copy(
@@ -213,7 +261,13 @@ private val JA_STRINGS = EN_STRINGS.copy(
     controlPc = "PCを操作", disconnect = "切断", usbDirectConnect = "USB直結 (0ms)",
     shareAndroidToPc = "Android画面を共有", stop = "停止", sendFilesToWin = "Windowsへ送信",
     selectFilesToSend = "ファイルを選択", transferActivity = "転送履歴", noTransfersYet = "履歴なし",
-    liveAudioBridge = "リアルタイム音声ブリッジ", listenPcAudio = "PC音声を聴く", stopPcAudio = "停止"
+    liveAudioBridge = "リアルタイム音声ブリッジ", listenPcAudio = "PC音声を聴く", stopPcAudio = "停止",
+    projectBtn = "表示画面", projectTitle = "画面投影 (Win + P)",
+    projectPcOnly = "PC 画面のみ", projectPcOnlyDesc = "PCのみ表示して投影を停止。",
+    projectAndroidOnly = "Android 画面のみ", projectAndroidOnlyDesc = "Androidのみ表示。",
+    projectDuplicate = "複製 (Duplicate)", projectDuplicateDesc = "両方の画面に同じ内容を表示。",
+    projectExtend = "拡張 (Extend)", projectExtendDesc = "独立した拡張モニター #2/#3 として使用。",
+    projectSecondOnly = "セカンドスクリーンのみ", projectSecondOnlyDesc = "サブ画面のみ表示してメイン画面を暗転。"
 )
 
 private val KO_STRINGS = EN_STRINGS.copy(
@@ -233,7 +287,13 @@ private val KO_STRINGS = EN_STRINGS.copy(
     controlPc = "PC 제어", disconnect = "연결 해제", usbDirectConnect = "USB 직결 (0ms)",
     shareAndroidToPc = "Android → PC 공유", stop = "중지", sendFilesToWin = "Windows로 파일 전송",
     selectFilesToSend = "파일 선택", transferActivity = "전송 기록", noTransfersYet = "전송 내역 없음",
-    liveAudioBridge = "실시간 시스템 오디오 브리지", listenPcAudio = "PC 오디오 듣기", stopPcAudio = "중지"
+    liveAudioBridge = "실시간 시스템 오디오 브리지", listenPcAudio = "PC 오디오 듣기", stopPcAudio = "중지",
+    projectBtn = "프로젝트", projectTitle = "화면 프로젝트 (Win + P)",
+    projectPcOnly = "PC 화면만", projectPcOnlyDesc = "PC에만 표시하고 송출을 중지합니다.",
+    projectAndroidOnly = "Android 화면만", projectAndroidOnlyDesc = "Android 기기에만 표시합니다.",
+    projectDuplicate = "복제 (Duplicate)", projectDuplicateDesc = "두 화면에 동일한 화면을 미러링합니다.",
+    projectExtend = "확장 (Extend)", projectExtendDesc = "독립 확장 모니터 #2 / #3로 사용합니다.",
+    projectSecondOnly = "두 번째 화면만", projectSecondOnlyDesc = "보조 화면만 표시하고 메인 화면을 어둡게 합니다."
 )
 
 class DuoPreferencesStore(context: Context) {

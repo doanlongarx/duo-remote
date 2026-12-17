@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, DownloadCloud, Globe, HelpCircle, Minus, Square, X } from 'lucide-react';
+import { Check, DownloadCloud, Globe, HelpCircle, Minus, Monitor, Square, X } from 'lucide-react';
 import { AppLangCode, AppLangPref, DuoStrings, LANG_OPTIONS } from '../i18n';
-import { NavSection, OnlineUpdateInfo, PeerInfo } from '../types';
+import { NavSection, OnlineUpdateInfo, PeerInfo, ProjectMode } from '../types';
 
 interface TitleBarProps {
   t: DuoStrings;
@@ -18,6 +18,8 @@ interface TitleBarProps {
   onChangeLang: (pref: AppLangPref) => void;
   onToggleSyncLangAll: (sync: boolean) => void;
   onOpenGuide: () => void;
+  projectMode: ProjectMode;
+  onOpenProjectDrawer: () => void;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -35,6 +37,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onChangeLang,
   onToggleSyncLangAll,
   onOpenGuide,
+  projectMode,
+  onOpenProjectDrawer,
 }) => {
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
@@ -69,7 +73,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </div>
         <span className="duo-wordmark">DUO</span>
         <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-          v{updateInfo?.currentVersion || '2.2.0'}
+          v{updateInfo?.currentVersion || '2.3.0'}
         </span>
       </div>
 
@@ -87,6 +91,22 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </nav>
 
       <div className="duo-titlebar-right" style={{ gap: 8 }}>
+        {/* Windows Win+P Style Project Mode Button */}
+        <button
+          className="status-pill"
+          style={{
+            cursor: 'pointer',
+            borderColor: projectMode !== 'source_only' ? 'var(--accent)' : 'var(--border-hairline)',
+            background: projectMode !== 'source_only' ? '#0B0B0B' : 'var(--bg-surface)',
+            color: projectMode !== 'source_only' ? '#FFFFFF' : 'var(--ink-primary)',
+          }}
+          onClick={onOpenProjectDrawer}
+          title={`${t.projectTitle} (Ctrl+Shift+P)`}
+        >
+          <Monitor size={13} color={projectMode !== 'source_only' ? '#D95D24' : 'var(--accent)'} />
+          <span style={{ fontWeight: 600 }}>{t.projectBtn}</span>
+        </button>
+
         {/* Language Selector Pill with Fleet-Wide All-Device Sync */}
         <div ref={langMenuRef} style={{ position: 'relative' }}>
           <button

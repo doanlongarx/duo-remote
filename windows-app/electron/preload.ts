@@ -18,6 +18,26 @@ contextBridge.exposeInMainWorld('duo', {
     position?: 'right' | 'left' | 'top' | 'bottom';
   }): Promise<unknown> => ipcRenderer.invoke('duo:assignExtendedDisplay', opts),
   getExtendedSlots: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getExtendedSlots'),
+  setProjectMode: (opts: {
+    peerId: string;
+    peerName: string;
+    mode: 'source_only' | 'duplicate' | 'extend' | 'second_only';
+    direction: 'win_to_android' | 'android_to_win';
+    width: number;
+    height: number;
+    position?: 'right' | 'left' | 'top' | 'bottom';
+  }): Promise<unknown> => ipcRenderer.invoke('duo:setProjectMode', opts),
+  disablePrimaryBlank: (): Promise<boolean> => ipcRenderer.invoke('duo:disablePrimaryBlank'),
+  onToggleProjectDrawer: (cb: () => void): (() => void) => {
+    const listener = () => cb();
+    ipcRenderer.on('duo:toggleProjectDrawer', listener);
+    return () => ipcRenderer.removeListener('duo:toggleProjectDrawer', listener);
+  },
+  onProjectCurtainRestored: (cb: (payload: { peerId?: string }) => void): (() => void) => {
+    const listener = (_ev: unknown, payload: { peerId?: string }) => cb(payload || {});
+    ipcRenderer.on('duo:projectCurtainRestored', listener);
+    return () => ipcRenderer.removeListener('duo:projectCurtainRestored', listener);
+  },
   setPeerAudioSync: (peerId: string, enabled: boolean): Promise<unknown[]> =>
     ipcRenderer.invoke('duo:setPeerAudioSync', peerId, enabled),
 

@@ -12,13 +12,15 @@ import {
   Usb,
 } from 'lucide-react';
 import { DuoStrings } from '../i18n';
-import { AdbDevice, AuthStateSnapshot, HostInfo, MeshSnapshot, PeerInfo, StreamDirection } from '../types';
+import { AdbDevice, AuthStateSnapshot, HostInfo, MeshSnapshot, PeerInfo, ProjectMode, StreamDirection } from '../types';
 
 interface HubViewProps {
   t: DuoStrings;
   host: HostInfo | null;
   peer: PeerInfo | null;
   peers: PeerInfo[];
+  projectMode: ProjectMode;
+  onOpenProjectDrawer: () => void;
   mesh: MeshSnapshot | null;
   authState: AuthStateSnapshot | null;
   rttMs: number;
@@ -40,6 +42,8 @@ export const HubView: React.FC<HubViewProps> = ({
   host,
   peer,
   peers,
+  projectMode,
+  onOpenProjectDrawer,
   mesh,
   authState,
   rttMs,
@@ -197,7 +201,17 @@ export const HubView: React.FC<HubViewProps> = ({
                 <Monitor size={15} color="var(--accent)" />
                 <span>{t.fleetTitle} ({peers.length})</span>
               </div>
-              <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{t.fleetSub}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{t.fleetSub}</span>
+                <button
+                  className="btn-pill btn-accent"
+                  style={{ height: 28, padding: '0 12px', fontSize: 11 }}
+                  onClick={onOpenProjectDrawer}
+                >
+                  <Monitor size={12} />
+                  <span>{t.projectBtn} (Win+P)</span>
+                </button>
+              </div>
             </div>
 
             {peers.length === 0 ? (
@@ -227,7 +241,13 @@ export const HubView: React.FC<HubViewProps> = ({
                         <div style={{ fontSize: 12.5, fontWeight: 600 }}>
                           Monitor #{p.displaySlot} · {p.deviceName}{' '}
                           <span style={{ fontSize: 10.5, color: 'var(--accent)', fontWeight: 600 }}>
-                            {p.displayMode === 'extend' ? 'EXTENDED' : 'MIRROR'}
+                            {p.projectMode === 'second_only'
+                              ? '2ND ONLY'
+                              : p.projectMode === 'extend' || p.displayMode === 'extend'
+                                ? 'EXTENDED'
+                                : p.projectMode === 'duplicate'
+                                  ? 'DUPLICATE'
+                                  : 'STANDBY'}
                           </span>
                         </div>
                         <div

@@ -10,6 +10,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Monitor
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
@@ -76,6 +78,7 @@ import com.duo.remote.ui.DuoTheme
 import com.duo.remote.ui.FilesScreen
 import com.duo.remote.ui.MusicScreen
 import com.duo.remote.ui.OnboardingOverlay
+import com.duo.remote.ui.ProjectDialog
 import com.duo.remote.ui.duoInteractive
 import kotlinx.coroutines.launch
 
@@ -132,6 +135,9 @@ class MainActivity : ComponentActivity() {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 }
+            }
+            onScreenBlankChanged = { blank ->
+                runOnUiThread { applyScreenDimMode(blank) }
             }
         }
 
@@ -206,6 +212,30 @@ class MainActivity : ComponentActivity() {
         client.notifyOrientationChanged(currentRotationIndex)
     }
 
+    private fun applyScreenDimMode(blank: Boolean) {
+        val lp = window.attributes
+        lp.screenBrightness = if (blank) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = lp
+        if (blank) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val intentRelay = intent.getStringExtra("relay")
+        val intentDeviceId = intent.getStringExtra("deviceId")
+        val intentHost = intent.getStringExtra("host")
+        if (!intentRelay.isNullOrBlank() && !intentDeviceId.isNullOrBlank()) {
+            client.connectViaRelay(intentRelay, intentDeviceId)
+        } else if (!intentHost.isNullOrBlank()) {
+            val port = intent.getIntExtra("port", DuoProtocol.HUB_PORT)
+            client.connect(intentHost, port)
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         client.notifyOrientationChanged(currentRotationIndex)
@@ -261,6 +291,8 @@ private fun DuoAndroidApp(
     val effectiveLangCode = remember(langPref) { DuoPreferencesStore.resolveEffectiveCode(langPref).uppercase() }
 
     var showLangDialog by remember { mutableStateOf(false) }
+    var showProjectDialog by remember { mutableStateOf(false) }
+    var projectDirectionDraft by rememberSaveable { mutableStateOf("win_to_android") }
     var syncAllDevicesLang by rememberSaveable { mutableStateOf(true) }
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateStatusText by remember { mutableStateOf("") }
@@ -308,6 +340,38 @@ private fun DuoAndroidApp(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Windows Win+P Style Project Mode Button
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (state.projectMode != "source_only") DuoColors.InkPrimary else DuoColors.Surface)
+                                .border(
+                                    1.dp,
+                                    if (state.projectMode != "source_only") DuoColors.Accent else DuoColors.Hairline,
+                                    CircleShape
+                                )
+                                .duoInteractive(CircleShape) {
+                                    projectDirectionDraft = state.projectDirection
+                                    showProjectDialog = true
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Monitor,
+                                contentDescription = strings.projectTitle,
+                                tint = DuoColors.Accent,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = strings.projectBtn,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (state.projectMode != "source_only") Color.White else DuoColors.InkPrimary
+                            )
+                        }
+
                         // Language Switcher Pill (Auto-Detect + All-Device Fleet Sync)
                         Row(
                             modifier = Modifier
@@ -444,6 +508,33 @@ private fun DuoAndroidApp(
                 }
             }
 
+            if (state.screenBlanked) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0A0A0A))
+                        .duoInteractive(RoundedCornerShape(0.dp)) {
+                            client.restoreAndroidScreenBrightness()
+                            client.requestProjectMode("duplicate", "android_to_win")
+                        }
+                        .padding(horizontal = 18.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${strings.projectSecondOnly} (Dimmed)",
+                        fontSize = 11.sp,
+                        color = Color(0xFF9C9993)
+                    )
+                    Text(
+                        "Tap to Restore",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.Accent
+                    )
+                }
+            }
+
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(DuoColors.Hairline))
         }
 
@@ -570,6 +661,24 @@ private fun DuoAndroidApp(
                 }
             }
         }
+        }
+
+        // Windows Win+P Style 4-Mode Project Switcher Dialog
+        if (showProjectDialog) {
+            ProjectDialog(
+                strings = strings,
+                direction = projectDirectionDraft,
+                activeMode = state.projectMode,
+                connected = state.connected,
+                onChangeDirection = { projectDirectionDraft = it },
+                onSelectMode = { mode ->
+                    client.requestProjectMode(mode, projectDirectionDraft)
+                    if (mode != "source_only" && projectDirectionDraft == "win_to_android") {
+                        tab = 1
+                    }
+                },
+                onDismiss = { showProjectDialog = false }
+            )
         }
 
         // First-launch visual quick guide (with Skip button & reopenable via ?)

@@ -92,7 +92,10 @@ data class DuoUiState(
     val musicCachedMb: Float = 0f,
     val musicSyncDriftMs: Long = 0L,
     val netMeshActive: Boolean = false,
-    val netTelemetry: AndroidNetTelemetry? = null
+    val netTelemetry: AndroidNetTelemetry? = null,
+    val projectMode: String = "source_only",
+    val projectDirection: String = "win_to_android",
+    val screenBlanked: Boolean = false
 )
 
 class DuoClient(private val context: Context) {
@@ -160,6 +163,7 @@ class DuoClient(private val context: Context) {
     var onRequestMediaProjection: ((onGranted: () -> Unit) -> Unit)? = null
     var onRotateScreenRequested: ((rotation: String) -> Unit)? = null
     var onOpenAccessibilityRequested: (() -> Unit)? = null
+    var onScreenBlankChanged: ((Boolean) -> Unit)? = null
 
     val decoder = H264HardwareDecoder(
         onStats = { w, h, fps, mbps ->
@@ -357,7 +361,7 @@ class DuoClient(private val context: Context) {
                             put("netInterfaces", JSONArray(netTel.interfaces))
                             put("estimatedMbps", netTel.estimatedMbps)
                             put("accessibilityEnabled", DuoAccessibilityService.isServiceEnabled.value)
-                            put("version", "2.2.0")
+                            put("version", "2.3.0")
                         }
                     )
                     syncAndroidMusicToHost()
@@ -483,6 +487,40 @@ class DuoClient(private val context: Context) {
         }
     }
 
+    /**
+     * Windows Win+P style 4-mode Project switcher:
+     * "source_only" (PC/Android screen only) | "duplicate" | "extend" | "second_only"
+     */
+    fun requestProjectMode(mode: String, direction: String = _state.value.projectDirection, position: String = "right") {
+        val cleanMode = if (mode in listOf("source_only", "duplicate", "extend", "second_only")) mode else "duplicate"
+        val cleanDir = if (direction == "android_to_win") "android_to_win" else "win_to_android"
+        val shouldBlank = cleanDir == "android_to_win" && cleanMode == "second_only"
+        _state.value = _state.value.copy(
+            projectMode = cleanMode,
+            projectDirection = cleanDir,
+            screenBlanked = shouldBlank
+        )
+        onScreenBlankChanged?.invoke(shouldBlank)
+        if (cleanMode == "source_only" && cleanDir == "android_to_win") {
+            stopAllStreams(notifyHost = true)
+        }
+        sendControl(
+            JSONObject().apply {
+                put("type", "project_mode_request")
+                put("mode", cleanMode)
+                put("direction", cleanDir)
+                put("position", position)
+            }
+        )
+    }
+
+    fun restoreAndroidScreenBrightness() {
+        if (_state.value.screenBlanked) {
+            _state.value = _state.value.copy(screenBlanked = false)
+            onScreenBlankChanged?.invoke(false)
+        }
+    }
+
     fun disconnect() {
         pingJob?.cancel()
         scheduledSyncPlayJob?.cancel()
@@ -502,8 +540,11 @@ class DuoClient(private val context: Context) {
             streamActive = false,
             liveAudioDirection = "off",
             netMeshActive = false,
+            projectMode = "source_only",
+            screenBlanked = false,
             rttMs = 0
         )
+        onScreenBlankChanged?.invoke(false)
     }
 
     fun sendControl(json: JSONObject) {
@@ -1036,6 +1077,19 @@ class DuoClient(private val context: Context) {
             "set_language" -> {
                 val incoming = json.optString("lang", "auto")
                 prefsStore.setLangPref(incoming)
+            }
+            "project_mode_state" -> {
+                val m = json.optString("mode", "source_only")
+                val d = json.optString("direction", _state.value.projectDirection)
+                _state.value = _state.value.copy(projectMode = m, projectDirection = d)
+                if (m == "source_only" && d == "win_to_android") {
+                    stopAllStreams(notifyHost = false)
+                }
+            }
+            "set_android_screen_blank" -> {
+                val blank = json.optBoolean("blank", false)
+                _state.value = _state.value.copy(screenBlanked = blank)
+                onScreenBlankChanged?.invoke(blank)
             }
             "stream_start", "stream_config" -> {
                 val dir = json.optString("direction", _state.value.streamDirection)

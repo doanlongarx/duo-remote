@@ -2,6 +2,8 @@ export type NavSection = 'connect' | 'display' | 'files' | 'music';
 
 export type AuthChannel = 'email' | 'phone' | 'telegram' | 'zalo';
 export type StreamDirection = 'android_to_win' | 'win_to_android';
+export type ProjectMode = 'source_only' | 'duplicate' | 'extend' | 'second_only';
+export type ExtendedPosition = 'right' | 'left' | 'top' | 'bottom';
 export type ResolutionMode =
   | 'auto'
   | '720p'
@@ -87,6 +89,7 @@ export interface PeerInfo {
   transport: 'usb' | 'lan' | 'p2p' | 'cloud';
   displaySlot: number;
   displayMode: 'mirror' | 'extend';
+  projectMode?: ProjectMode;
   audioSyncEnabled: boolean;
   cachedTracks: Record<string, number>;
   clockOffsetMs: number;
@@ -219,6 +222,23 @@ export interface DuoBridgeApi {
     position?: 'right' | 'left' | 'top' | 'bottom';
   }) => Promise<{ slotIndex: number; sourceId: string } | null>;
   getExtendedSlots: () => Promise<unknown[]>;
+  setProjectMode: (opts: {
+    peerId: string;
+    peerName: string;
+    mode: ProjectMode;
+    direction: StreamDirection;
+    width: number;
+    height: number;
+    position?: ExtendedPosition;
+  }) => Promise<{
+    mode: ProjectMode;
+    slot: { slotIndex: number; sourceId: string } | null;
+    curtainActive: boolean;
+    excludedFromCapture: boolean;
+  } | null>;
+  disablePrimaryBlank: () => Promise<boolean>;
+  onToggleProjectDrawer: (cb: () => void) => () => void;
+  onProjectCurtainRestored: (cb: (payload: { peerId?: string }) => void) => () => void;
   setPeerAudioSync: (peerId: string, enabled: boolean) => Promise<PeerInfo[]>;
 
   rotateWindowsDisplay: (rotation: number | 'next') => Promise<{ ok: boolean; orientation: number; width: number; height: number }>;

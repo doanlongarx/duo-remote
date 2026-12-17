@@ -19,6 +19,7 @@ import {
   DisplaySource,
   HostInfo,
   PeerInfo,
+  ProjectMode,
   ResolutionMode,
   StreamDirection,
   StreamSettings,
@@ -30,6 +31,8 @@ interface DisplayViewProps {
   host: HostInfo | null;
   peer: PeerInfo | null;
   peers: PeerInfo[];
+  projectMode: ProjectMode;
+  onOpenProjectDrawer: () => void;
   onSelectPeer: (peerId: string) => void;
   onAssignExtended: (peer: PeerInfo, mode: 'mirror' | 'extend') => void;
   onRotateControlled: () => void;
@@ -52,6 +55,8 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   host,
   peer,
   peers,
+  projectMode,
+  onOpenProjectDrawer,
   onSelectPeer,
   onAssignExtended,
   onRotateControlled,
@@ -232,15 +237,26 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
             </select>
           )}
 
-          {direction === 'win_to_android' && peer && (
+          {peer && (
             <button
-              className={`btn-pill ${peer.displayMode === 'extend' ? 'btn-accent' : 'btn-light'}`}
-              style={{ height: 34, padding: '0 12px', fontSize: 11.5 }}
-              onClick={() => onAssignExtended(peer, peer.displayMode === 'extend' ? 'mirror' : 'extend')}
-              title="Turn this Android device into an Extended Secondary Monitor (#2, #3, ...)"
+              className={`btn-pill ${projectMode !== 'source_only' ? 'btn-accent' : 'btn-dark'}`}
+              style={{ height: 34, padding: '0 13px', fontSize: 11.5 }}
+              onClick={onOpenProjectDrawer}
+              title={`${t.projectTitle} (Ctrl+Shift+P)`}
             >
               <Monitor size={13} />
-              <span>{peer.displayMode === 'extend' ? `Extended #${peer.displaySlot}` : `Extend #${peer.displaySlot}`}</span>
+              <span>
+                {t.projectBtn}:{' '}
+                {projectMode === 'extend'
+                  ? 'Extend'
+                  : projectMode === 'second_only'
+                    ? '2nd Only'
+                    : projectMode === 'duplicate'
+                      ? 'Duplicate'
+                      : direction === 'win_to_android'
+                        ? 'PC Only'
+                        : 'Android Only'}
+              </span>
             </button>
           )}
 

@@ -8,6 +8,7 @@ import { FilesView } from './components/FilesView';
 import { HubView } from './components/HubView';
 import { MusicView } from './components/MusicView';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
+import { ProjectDrawer } from './components/ProjectDrawer';
 import { TitleBar } from './components/TitleBar';
 import {
   AppLangPref,
@@ -23,6 +24,7 @@ import {
   AudioQualityMode,
   AuthStateSnapshot,
   DisplaySource,
+  ExtendedPosition,
   FileTransferItem,
   HostInfo,
   MeshSnapshot,
@@ -30,6 +32,7 @@ import {
   NavSection,
   OnlineUpdateInfo,
   PeerInfo,
+  ProjectMode,
   StreamDirection,
   StreamSettings,
   StreamTelemetry,
@@ -148,6 +151,10 @@ export const App: React.FC = () => {
   const [rttMs, setRttMs] = useState(0);
 
   const [direction, setDirection] = useState<StreamDirection>('android_to_win');
+  const [projectMode, setProjectMode] = useState<ProjectMode>('source_only');
+  const [projectDirection, setProjectDirection] = useState<StreamDirection>('win_to_android');
+  const [projectPosition, setProjectPosition] = useState<ExtendedPosition>('right');
+  const [projectDrawerOpen, setProjectDrawerOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<StreamSettings>({
     mode: 'auto',
     customWidth: 1280,
@@ -194,18 +201,27 @@ export const App: React.FC = () => {
 
   const hostRef = useRef(host);
   const peerRef = useRef(peer);
+  const peersRef = useRef(peers);
   const settingsRef = useRef(settings);
   const telemetryRef = useRef(telemetry);
   const outputTargetRef = useRef(outputTarget);
   const currentTrackRef = useRef(currentTrack);
   const isPlayingRef = useRef(isPlaying);
+  const projectDirectionRef = useRef(projectDirection);
+  const projectPositionRef = useRef(projectPosition);
+  const applyProjectModeRef = useRef<
+    (mode: ProjectMode, dir?: StreamDirection, targetPeer?: PeerInfo | null, pos?: ExtendedPosition) => Promise<void>
+  >(async () => {});
   hostRef.current = host;
   peerRef.current = peer;
+  peersRef.current = peers;
   settingsRef.current = settings;
   telemetryRef.current = telemetry;
   outputTargetRef.current = outputTarget;
   currentTrackRef.current = currentTrack;
   isPlayingRef.current = isPlaying;
+  projectDirectionRef.current = projectDirection;
+  projectPositionRef.current = projectPosition;
 
   const sendControl = useCallback((msg: Record<string, unknown>) => {
     const ws = controlWsRef.current;
@@ -354,11 +370,16 @@ export const App: React.FC = () => {
       screenSenderRef.current?.stop();
       stopAllExtendedSenders();
       videoReceiverRef.current?.reset();
+      void window.duo?.disablePrimaryBlank();
       if (liveBridgeDirection === 'off') {
         audioBridgeRef.current?.stopCapture();
       }
+      setProjectMode('source_only');
       setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
-      if (notifyPeer) sendControl({ type: 'stream_stop', broadcast: true });
+      if (notifyPeer) {
+        sendControl({ type: 'set_android_screen_blank', blank: false, broadcast: true });
+        sendControl({ type: 'stream_stop', broadcast: true });
+      }
     },
     [liveBridgeDirection, sendControl, stopAllExtendedSenders]
   );
@@ -661,6 +682,18 @@ export const App: React.FC = () => {
               break;
             }
 
+            case 'project_mode_request': {
+              const m = String(msg.mode || 'duplicate') as ProjectMode;
+              const d = (msg.direction === 'android_to_win' ? 'android_to_win' : 'win_to_android') as StreamDirection;
+              const pos = (['right', 'left', 'top', 'bottom'].includes(String(msg.position))
+                ? String(msg.position)
+                : projectPositionRef.current) as ExtendedPosition;
+              const fromId = String(msg.fromPeerId || '');
+              const matched = peersRef.current.find((p) => p.peerId === fromId) || peerRef.current;
+              void applyProjectModeRef.current(m, d, matched, pos);
+              break;
+            }
+
             default:
               break;
           }
@@ -910,13 +943,18 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAssignExtended = async (targetPeer: PeerInfo, mode: 'mirror' | 'extend') => {
+  const handleAssignExtended = async (
+    targetPeer: PeerInfo,
+    mode: 'mirror' | 'extend',
+    pos: ExtendedPosition = projectPositionRef.current
+  ) => {
     const slot = await window.duo.assignExtendedDisplay({
       peerId: targetPeer.peerId,
       peerName: targetPeer.deviceName,
       mode,
       width: targetPeer.screenWidth,
       height: targetPeer.screenHeight,
+      position: pos,
     });
     const refreshed = await window.duo.getDisplays();
     setDisplays(refreshed);
@@ -1000,6 +1038,111 @@ export const App: React.FC = () => {
     }
   };
 
+  // Windows Win+P style 4-mode Project controller (PC/Android only, Duplicate, Extend, Second screen only)
+  const handleApplyProjectMode = async (
+    mode: ProjectMode,
+    dirOverride?: StreamDirection,
+    targetPeerOverride?: PeerInfo | null,
+    posOverride?: ExtendedPosition
+  ) => {
+    const targetDir = dirOverride || projectDirectionRef.current;
+    const targetPeer = targetPeerOverride ?? peerRef.current;
+    const pos = posOverride || projectPositionRef.current;
+
+    setProjectDirection(targetDir);
+    setProjectMode(mode);
+    setDirection(targetDir);
+
+    if (!targetPeer) {
+      await window.duo?.disablePrimaryBlank();
+      if (mode === 'source_only') stopStream(false);
+      return;
+    }
+
+    const res = await window.duo.setProjectMode({
+      peerId: targetPeer.peerId,
+      peerName: targetPeer.deviceName,
+      mode,
+      direction: targetDir,
+      width: targetPeer.screenWidth,
+      height: targetPeer.screenHeight,
+      position: pos,
+    });
+
+    sendControl({
+      type: 'project_mode_state',
+      mode,
+      direction: targetDir,
+      targetPeerId: targetPeer.peerId,
+      position: pos,
+    });
+
+    if (targetDir === 'win_to_android') {
+      sendControl({ type: 'set_android_screen_blank', blank: false, targetPeerId: targetPeer.peerId });
+
+      if (mode === 'source_only') {
+        stopExtendedSender(targetPeer.peerId);
+        screenSenderRef.current?.stop();
+        setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+        sendControl({ type: 'stream_stop', targetPeerId: targetPeer.peerId });
+        return;
+      }
+
+      if (mode === 'duplicate' || mode === 'second_only') {
+        stopExtendedSender(targetPeer.peerId);
+        if (res?.slot?.sourceId) {
+          setSelectedDisplayId(res.slot.sourceId);
+          await window.duo.selectDisplay(res.slot.sourceId);
+        }
+        setSection('display');
+        await startWindowsToAndroid();
+        return;
+      }
+
+      if (mode === 'extend') {
+        setSection('display');
+        await handleAssignExtended(targetPeer, 'extend', pos);
+        return;
+      }
+    } else {
+      // Source is Android -> Projecting to Windows PC as Second Screen!
+      await window.duo.disablePrimaryBlank();
+      if (mode === 'source_only') {
+        sendControl({ type: 'set_android_screen_blank', blank: false, targetPeerId: targetPeer.peerId });
+        stopStream(true);
+        return;
+      }
+
+      setSection('display');
+      if (mode === 'second_only') {
+        sendControl({ type: 'set_android_screen_blank', blank: true, targetPeerId: targetPeer.peerId });
+      } else {
+        sendControl({ type: 'set_android_screen_blank', blank: false, targetPeerId: targetPeer.peerId });
+      }
+      startAndroidToWindows();
+    }
+  };
+  applyProjectModeRef.current = handleApplyProjectMode;
+
+  useEffect(() => {
+    const unsubDrawer = window.duo?.onToggleProjectDrawer?.(() => {
+      setProjectDrawerOpen((v) => !v);
+    });
+    const unsubCurtain = window.duo?.onProjectCurtainRestored?.((payload) => {
+      setProjectMode('duplicate');
+      sendControl({
+        type: 'project_mode_state',
+        mode: 'duplicate',
+        direction: 'win_to_android',
+        targetPeerId: payload?.peerId || peerRef.current?.peerId,
+      });
+    });
+    return () => {
+      unsubDrawer?.();
+      unsubCurtain?.();
+    };
+  }, [sendControl]);
+
   const handleRotateControlled = () => {
     if (direction === 'android_to_win' && peer) {
       sendControl({ type: 'rotate_screen', targetPeerId: peer.peerId, rotation: 'next' });
@@ -1025,6 +1168,32 @@ export const App: React.FC = () => {
         />
       )}
 
+      <ProjectDrawer
+        open={projectDrawerOpen}
+        t={t}
+        direction={projectDirection}
+        activeMode={projectMode}
+        position={projectPosition}
+        peer={peer}
+        peers={peers}
+        onSelectPeer={(pid) => void window.duo.setActivePeer(pid)}
+        onChangeDirection={(d) => {
+          setProjectDirection(d);
+          setDirection(d);
+        }}
+        onChangePosition={(pos) => {
+          setProjectPosition(pos);
+          if (projectMode === 'extend' && peer) {
+            void handleApplyProjectMode('extend', projectDirection, peer, pos);
+          }
+        }}
+        onSelectMode={(m) => {
+          void handleApplyProjectMode(m);
+          setProjectDrawerOpen(false);
+        }}
+        onClose={() => setProjectDrawerOpen(false)}
+      />
+
       <TitleBar
         t={t}
         section={section}
@@ -1040,6 +1209,8 @@ export const App: React.FC = () => {
         onChangeLang={handleChangeLang}
         onToggleSyncLangAll={setSyncLangAll}
         onOpenGuide={() => setShowGuide(true)}
+        projectMode={projectMode}
+        onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
       />
 
       {updateBannerMsg && (
@@ -1103,6 +1274,8 @@ export const App: React.FC = () => {
                 host={host}
                 peer={peer}
                 peers={peers}
+                projectMode={projectMode}
+                onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
                 mesh={mesh}
                 authState={authState}
                 rttMs={rttMs}
@@ -1132,6 +1305,8 @@ export const App: React.FC = () => {
                 host={host}
                 peer={peer}
                 peers={peers}
+                projectMode={projectMode}
+                onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
                 onSelectPeer={(pid) => void window.duo.setActivePeer(pid)}
                 onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
                 onRotateControlled={handleRotateControlled}
