@@ -1,0 +1,497 @@
+package com.duo.remote.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.duo.remote.core.DUO_LANG_OPTIONS
+import com.duo.remote.core.DuoAndroidStrings
+
+private data class GuideSlide(
+    val num: String,
+    val tag: String,
+    val title: String,
+    val desc: String,
+    val badges: List<String>
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun OnboardingOverlay(
+    strings: DuoAndroidStrings,
+    langPref: String,
+    onOpenLanguagePicker: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var step by remember { mutableIntStateOf(0) }
+
+    val slides = listOf(
+        GuideSlide("01", strings.step1Tag, strings.step1Title, strings.step1Desc, strings.step1Badges),
+        GuideSlide("02", strings.step2Tag, strings.step2Title, strings.step2Desc, strings.step2Badges),
+        GuideSlide("03", strings.step3Tag, strings.step3Title, strings.step3Desc, strings.step3Badges),
+        GuideSlide("04", strings.step4Tag, strings.step4Title, strings.step4Desc, strings.step4Badges)
+    )
+    val current = slides[step]
+    val isLast = step == slides.lastIndex
+    val currentLangLabel = DUO_LANG_OPTIONS.firstOrNull { it.code == langPref }?.shortLabel ?: "AUTO"
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0x990A0A0A))
+            .padding(16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        val isWide = maxWidth >= 620.dp && maxWidth > maxHeight
+
+        Column(
+            modifier = Modifier
+                .widthIn(max = if (isWide) 780.dp else 480.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp))
+                .background(DuoColors.Surface)
+                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(26.dp))
+                .verticalScroll(rememberScrollState())
+        ) {
+            // Top bar with Kicker + Index + Language quick pill + Prominent Skip button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(DuoColors.Canvas)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    EditorialKicker(strings.guideKicker)
+                    EditorialIndexRule(current = current.num, total = "04")
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Quick language switcher button
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { onOpenLanguagePicker() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Language,
+                            contentDescription = strings.languageTitle,
+                            tint = DuoColors.InkSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = currentLangLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DuoColors.InkPrimary
+                        )
+                    }
+
+                    // Prominent Skip button
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.InkPrimary.copy(alpha = 0.22f), CircleShape)
+                            .duoInteractive(CircleShape) { onDismiss() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = strings.guideSkip,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DuoColors.InkPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = strings.guideSkip,
+                            tint = DuoColors.InkPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            // Responsive Body: Side-by-side on Landscape/Wide, Stacked on Portrait
+            if (isWide) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 22.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GuideIllustrationCanvas(
+                        step = step,
+                        modifier = Modifier
+                            .weight(1f)
+                            .aspectRatio(1.62f)
+                    )
+                    GuideCopyColumn(
+                        slide = current,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    GuideIllustrationCanvas(
+                        step = step,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1.7f)
+                    )
+                    GuideCopyColumn(
+                        slide = current,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // Footer: Step indicator pills + Back / Next / Start
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, DuoColors.Hairline)
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    slides.forEachIndexed { idx, _ ->
+                        Box(
+                            modifier = Modifier
+                                .width(if (idx == step) 26.dp else 9.dp)
+                                .height(9.dp)
+                                .clip(CircleShape)
+                                .background(if (idx == step) DuoColors.Accent else Color(0xFFDDD8CE))
+                                .duoInteractive(CircleShape) { step = idx }
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (step > 0) {
+                        OutlinedButton(
+                            onClick = { step = (step - 1).coerceAtLeast(0) },
+                            shape = CircleShape,
+                            modifier = Modifier.duoFocusRing(CircleShape)
+                        ) {
+                            Icon(Icons.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(strings.guideBack, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    Button(
+                        onClick = { if (isLast) onDismiss() else step += 1 },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isLast) DuoColors.Accent else DuoColors.InkPrimary,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.duoFocusRing(CircleShape)
+                    ) {
+                        Text(
+                            text = if (isLast) strings.guideStart else strings.guideNext,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = if (isLast) Icons.Rounded.Check else Icons.Rounded.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GuideCopyColumn(slide: GuideSlide, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = slide.tag,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            color = DuoColors.Accent,
+            letterSpacing = 1.sp
+        )
+        Text(
+            text = slide.title,
+            fontSize = 22.sp,
+            lineHeight = 27.sp,
+            fontWeight = FontWeight.Bold,
+            color = DuoColors.InkPrimary
+        )
+        Text(
+            text = slide.desc,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            color = DuoColors.InkSecondary
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            slide.badges.forEachIndexed { idx, badge ->
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (idx == 0) DuoColors.InkPrimary else DuoColors.Canvas)
+                        .border(
+                            1.dp,
+                            if (idx == 0) DuoColors.InkPrimary else DuoColors.Hairline,
+                            CircleShape
+                        )
+                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = badge,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (idx == 0) Color.White else DuoColors.InkPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideIllustrationCanvas(step: Int, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(DuoColors.Canvas)
+            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(18.dp))
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val cx = w / 2f
+            val cy = h / 2f
+
+            when (step) {
+                0 -> {
+                    // Step 01: Overlapping PC (Dark) & Android (Pearlescent) + Terracotta 0ms Link
+                    val r = (minOf(w, h) * 0.31f)
+                    drawCircle(
+                        color = DuoColors.Hairline,
+                        radius = minOf(w, h) * 0.43f,
+                        center = Offset(cx, cy),
+                        style = Stroke(width = 2.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)))
+                    )
+                    // Dark PC circle
+                    drawCircle(color = DuoColors.InkPrimary, radius = r, center = Offset(cx - r * 0.68f, cy))
+                    // Laptop outline inside
+                    val lx = cx - r * 0.68f
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(lx - r * 0.42f, cy - r * 0.28f),
+                        size = Size(r * 0.84f, r * 0.50f),
+                        cornerRadius = CornerRadius(6f, 6f),
+                        style = Stroke(width = 3.2f)
+                    )
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(lx - r * 0.54f, cy + r * 0.32f),
+                        end = Offset(lx + r * 0.54f, cy + r * 0.32f),
+                        strokeWidth = 3.6f,
+                        cap = StrokeCap.Round
+                    )
+
+                    // Pearlescent Android circle
+                    val rx = cx + r * 0.68f
+                    drawCircle(brush = pearlescentLightCircleBrush(), radius = r, center = Offset(rx, cy))
+                    drawCircle(
+                        color = DuoColors.Hairline,
+                        radius = r,
+                        center = Offset(rx, cy),
+                        style = Stroke(width = 2f)
+                    )
+                    // Phone outline inside
+                    drawRoundRect(
+                        color = DuoColors.InkPrimary,
+                        topLeft = Offset(rx - r * 0.24f, cy - r * 0.42f),
+                        size = Size(r * 0.48f, r * 0.84f),
+                        cornerRadius = CornerRadius(9f, 9f),
+                        style = Stroke(width = 3.2f)
+                    )
+                    // Terracotta center spark
+                    drawCircle(color = DuoColors.Accent, radius = r * 0.22f, center = Offset(cx, cy))
+                    drawCircle(color = Color.White, radius = r * 0.08f, center = Offset(cx, cy))
+                }
+
+                1 -> {
+                    // Step 02: Multi-Display (#1 Primary + #2 Extended + #3 Rotated)
+                    drawRoundRect(
+                        color = DuoColors.InkPrimary,
+                        topLeft = Offset(w * 0.08f, h * 0.22f),
+                        size = Size(w * 0.40f, h * 0.48f),
+                        cornerRadius = CornerRadius(16f, 16f)
+                    )
+                    // #2 Extended screen
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(w * 0.53f, h * 0.26f),
+                        size = Size(w * 0.24f, h * 0.42f),
+                        cornerRadius = CornerRadius(14f, 14f)
+                    )
+                    drawRoundRect(
+                        color = DuoColors.InkPrimary,
+                        topLeft = Offset(w * 0.53f, h * 0.26f),
+                        size = Size(w * 0.24f, h * 0.42f),
+                        cornerRadius = CornerRadius(14f, 14f),
+                        style = Stroke(width = 3f)
+                    )
+                    // #3 Portrait rotated screen
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(w * 0.81f, h * 0.18f),
+                        size = Size(w * 0.12f, h * 0.54f),
+                        cornerRadius = CornerRadius(12f, 12f)
+                    )
+                    drawRoundRect(
+                        color = DuoColors.Accent,
+                        topLeft = Offset(w * 0.81f, h * 0.18f),
+                        size = Size(w * 0.12f, h * 0.54f),
+                        cornerRadius = CornerRadius(12f, 12f),
+                        style = Stroke(width = 2.6f)
+                    )
+                    // Drag path + touch ripple
+                    drawLine(
+                        color = DuoColors.Accent,
+                        start = Offset(w * 0.36f, h * 0.47f),
+                        end = Offset(w * 0.65f, h * 0.47f),
+                        strokeWidth = 4f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
+                    )
+                    drawCircle(color = DuoColors.AccentSoft, radius = minOf(w, h) * 0.10f, center = Offset(w * 0.65f, h * 0.47f))
+                    drawCircle(color = DuoColors.Accent, radius = minOf(w, h) * 0.04f, center = Offset(w * 0.65f, h * 0.47f))
+                }
+
+                2 -> {
+                    // Step 03: Hi-Res Vinyl + 2 Pre-Cached 100% Synced Receivers
+                    val vr = minOf(w, h) * 0.30f
+                    val vx = w * 0.30f
+                    drawCircle(color = DuoColors.InkPrimary, radius = vr, center = Offset(vx, cy))
+                    drawCircle(color = Color(0x33FFFFFF), radius = vr * 0.72f, center = Offset(vx, cy), style = Stroke(width = 2f))
+                    drawCircle(color = Color(0x44FFFFFF), radius = vr * 0.46f, center = Offset(vx, cy), style = Stroke(width = 2f))
+                    drawCircle(color = DuoColors.Accent, radius = vr * 0.22f, center = Offset(vx, cy))
+                    drawCircle(color = DuoColors.InkPrimary, radius = vr * 0.07f, center = Offset(vx, cy))
+
+                    // Sync lines to receivers
+                    drawLine(color = DuoColors.Accent, start = Offset(vx + vr, cy - 10f), end = Offset(w * 0.60f, h * 0.32f), strokeWidth = 3f)
+                    drawLine(color = DuoColors.Accent, start = Offset(vx + vr, cy + 10f), end = Offset(w * 0.60f, h * 0.68f), strokeWidth = 3f)
+
+                    // Receiver 1 card + 100% fill bar
+                    drawRoundRect(color = Color.White, topLeft = Offset(w * 0.60f, h * 0.20f), size = Size(w * 0.32f, h * 0.24f), cornerRadius = CornerRadius(14f, 14f))
+                    drawRoundRect(color = DuoColors.Hairline, topLeft = Offset(w * 0.60f, h * 0.20f), size = Size(w * 0.32f, h * 0.24f), cornerRadius = CornerRadius(14f, 14f), style = Stroke(2f))
+                    drawRoundRect(color = DuoColors.Accent, topLeft = Offset(w * 0.64f, h * 0.34f), size = Size(w * 0.24f, 8f), cornerRadius = CornerRadius(4f, 4f))
+
+                    // Receiver 2 card + 100% fill bar
+                    drawRoundRect(color = Color.White, topLeft = Offset(w * 0.60f, h * 0.56f), size = Size(w * 0.32f, h * 0.24f), cornerRadius = CornerRadius(14f, 14f))
+                    drawRoundRect(color = DuoColors.Hairline, topLeft = Offset(w * 0.60f, h * 0.56f), size = Size(w * 0.32f, h * 0.24f), cornerRadius = CornerRadius(14f, 14f), style = Stroke(2f))
+                    drawRoundRect(color = DuoColors.InkPrimary, topLeft = Offset(w * 0.64f, h * 0.70f), size = Size(w * 0.24f, 8f), cornerRadius = CornerRadius(4f, 4f))
+                }
+
+                else -> {
+                    // Step 04: Hardware Network Bonding Mesh (Helpers -> Primary Speed Boost)
+                    drawRoundRect(color = Color.White, topLeft = Offset(w * 0.08f, h * 0.18f), size = Size(w * 0.26f, h * 0.22f), cornerRadius = CornerRadius(14f, 14f))
+                    drawRoundRect(color = DuoColors.Hairline, topLeft = Offset(w * 0.08f, h * 0.18f), size = Size(w * 0.26f, h * 0.22f), cornerRadius = CornerRadius(14f, 14f), style = Stroke(2f))
+
+                    drawRoundRect(color = Color.White, topLeft = Offset(w * 0.08f, h * 0.60f), size = Size(w * 0.26f, h * 0.22f), cornerRadius = CornerRadius(14f, 14f))
+                    drawRoundRect(color = DuoColors.Hairline, topLeft = Offset(w * 0.08f, h * 0.60f), size = Size(w * 0.26f, h * 0.22f), cornerRadius = CornerRadius(14f, 14f), style = Stroke(2f))
+
+                    drawLine(color = DuoColors.Accent, start = Offset(w * 0.35f, h * 0.29f), end = Offset(w * 0.62f, cy - 8f), strokeWidth = 4.5f, cap = StrokeCap.Round)
+                    drawLine(color = DuoColors.InkPrimary, start = Offset(w * 0.35f, h * 0.71f), end = Offset(w * 0.62f, cy + 8f), strokeWidth = 4.5f, cap = StrokeCap.Round)
+
+                    // Primary Hub Node
+                    val pr = minOf(w, h) * 0.29f
+                    drawCircle(color = DuoColors.InkPrimary, radius = pr, center = Offset(w * 0.76f, cy))
+                    drawCircle(color = DuoColors.Accent, radius = pr * 0.38f, center = Offset(w * 0.76f, cy), style = Stroke(width = 4f))
+                    drawCircle(color = Color.White, radius = pr * 0.16f, center = Offset(w * 0.76f, cy))
+                }
+            }
+        }
+    }
+}

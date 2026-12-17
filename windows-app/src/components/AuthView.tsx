@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Globe, Mail, MessageCircle, Phone, Send, Settings2, ShieldCheck } from 'lucide-react';
+import { DuoStrings } from '../i18n';
 import { AuthChannel, AuthStateSnapshot, VerifiedSession } from '../types';
 
 interface AuthViewProps {
+  t: DuoStrings;
   authState: AuthStateSnapshot;
   onVerified: (session: VerifiedSession) => void;
   onRelayUpdated: () => void;
@@ -39,7 +41,7 @@ const CHANNELS: { id: AuthChannel; label: string; placeholder: string; hint: str
   },
 ];
 
-export const AuthView: React.FC<AuthViewProps> = ({ authState, onVerified, onRelayUpdated }) => {
+export const AuthView: React.FC<AuthViewProps> = ({ t, authState, onVerified, onRelayUpdated }) => {
   const [channel, setChannel] = useState<AuthChannel>('email');
   const [target, setTarget] = useState('');
   const [challengeId, setChallengeId] = useState('');
@@ -122,11 +124,14 @@ export const AuthView: React.FC<AuthViewProps> = ({ authState, onVerified, onRel
         <div>
           <div className="editorial-kicker" style={{ marginBottom: 12 }}>
             <span className="tri-left" />
-            <span>First-Time Device Verification</span>
+            <span>{t.authKicker}</span>
             <span className="tri-right" />
           </div>
           <h1 className="editorial-headline">
-            Verify <strong>Once</strong> · Remote <strong>Anywhere</strong>
+            {t.authHeadline1}
+            <strong>{t.authHeadlineBold1}</strong>
+            {t.authHeadline2}
+            <strong>{t.authHeadlineBold2}</strong>
           </h1>
         </div>
         <div className="editorial-index">
@@ -171,7 +176,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ authState, onVerified, onRel
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span className="editorial-kicker">
               <span className="tri-left" />
-              <span>Choose Channel</span>
+              <span>{t.selectChannel}</span>
               <span className="tri-right" />
             </span>
             <button
@@ -222,7 +227,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ authState, onVerified, onRel
               disabled={busy || !target.trim()}
               onClick={() => void handleRequestOtp()}
             >
-              {busy ? '...' : challengeId ? 'Resend' : 'Send OTP'}
+              {busy ? '...' : challengeId ? t.sendOtp : t.sendOtp}
             </button>
           </div>
 
@@ -283,7 +288,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ authState, onVerified, onRel
                 disabled={busy || otpCode.length < 6}
                 onClick={() => void handleVerifyOtp()}
               >
-                Verify &amp; Enter
+                {t.verifyContinue}
               </button>
             </div>
           )}

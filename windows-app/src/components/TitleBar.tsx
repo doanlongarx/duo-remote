@@ -1,8 +1,10 @@
-import React from 'react';
-import { DownloadCloud, Minus, Square, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, DownloadCloud, Globe, HelpCircle, Minus, Square, X } from 'lucide-react';
+import { AppLangCode, AppLangPref, DuoStrings, LANG_OPTIONS } from '../i18n';
 import { NavSection, OnlineUpdateInfo, PeerInfo } from '../types';
 
 interface TitleBarProps {
+  t: DuoStrings;
   section: NavSection;
   onSelectSection: (s: NavSection) => void;
   peer: PeerInfo | null;
@@ -10,16 +12,16 @@ interface TitleBarProps {
   rttMs: number;
   updateInfo: OnlineUpdateInfo | null;
   onCheckUpdate: () => void;
+  langPref: AppLangPref;
+  effectiveLang: AppLangCode;
+  syncLangAll: boolean;
+  onChangeLang: (pref: AppLangPref) => void;
+  onToggleSyncLangAll: (sync: boolean) => void;
+  onOpenGuide: () => void;
 }
 
-const NAV_ITEMS: { id: NavSection; num: string; label: string }[] = [
-  { id: 'connect', num: '01', label: 'Connect' },
-  { id: 'display', num: '02', label: 'Display' },
-  { id: 'files', num: '03', label: 'Files' },
-  { id: 'music', num: '04', label: 'Music' },
-];
-
 export const TitleBar: React.FC<TitleBarProps> = ({
+  t,
   section,
   onSelectSection,
   peer,
@@ -27,7 +29,37 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   rttMs,
   updateInfo,
   onCheckUpdate,
+  langPref,
+  effectiveLang,
+  syncLangAll,
+  onChangeLang,
+  onToggleSyncLangAll,
+  onOpenGuide,
 }) => {
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const langMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!langMenuOpen) return;
+    const onOutsideClick = (ev: MouseEvent) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(ev.target as Node)) {
+        setLangMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutsideClick);
+    return () => document.removeEventListener('mousedown', onOutsideClick);
+  }, [langMenuOpen]);
+
+  const navItems: { id: NavSection; num: string; label: string }[] = [
+    { id: 'connect', num: '01', label: t.navConnect },
+    { id: 'display', num: '02', label: t.navDisplay },
+    { id: 'files', num: '03', label: t.navFiles },
+    { id: 'music', num: '04', label: t.navMusic },
+  ];
+
+  const activeLangPill =
+    langPref === 'auto' ? `AUTO · ${effectiveLang.toUpperCase()}` : effectiveLang.toUpperCase();
+
   return (
     <header className="duo-titlebar">
       <div className="duo-brand">
@@ -37,12 +69,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </div>
         <span className="duo-wordmark">DUO</span>
         <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-          v{updateInfo?.currentVersion || '2.1.0'}
+          v{updateInfo?.currentVersion || '2.2.0'}
         </span>
       </div>
 
       <nav className="duo-nav" aria-label="Primary navigation">
-        {NAV_ITEMS.map((item) => (
+        {navItems.map((item) => (
           <button
             key={item.id}
             className={`duo-nav-btn ${section === item.id ? 'active' : ''}`}
@@ -54,7 +86,124 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         ))}
       </nav>
 
-      <div className="duo-titlebar-right">
+      <div className="duo-titlebar-right" style={{ gap: 8 }}>
+        {/* Language Selector Pill with Fleet-Wide All-Device Sync */}
+        <div ref={langMenuRef} style={{ position: 'relative' }}>
+          <button
+            className="status-pill"
+            style={{
+              cursor: 'pointer',
+              borderColor: langMenuOpen ? 'var(--ink-primary)' : 'var(--border-hairline)',
+              color: 'var(--ink-primary)',
+            }}
+            onClick={() => setLangMenuOpen((v) => !v)}
+            title={t.languageLabel}
+          >
+            <Globe size={13} color="var(--accent)" />
+            <span style={{ fontWeight: 600 }}>{activeLangPill}</span>
+          </button>
+
+          {langMenuOpen && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 'calc(100% + 8px)',
+                right: 0,
+                width: 230,
+                background: '#FFFFFF',
+                border: '1px solid var(--border-hairline)',
+                borderRadius: 16,
+                boxShadow: '0 18px 48px rgba(0, 0, 0, 0.14)',
+                padding: 8,
+                zIndex: 5000,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  letterSpacing: '0.08em',
+                  textTransform: 'uppercase',
+                  color: 'var(--ink-muted)',
+                  padding: '4px 8px 6px',
+                }}
+              >
+                {t.languageLabel}
+              </div>
+
+              {LANG_OPTIONS.map((opt) => {
+                const selected = langPref === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    onClick={() => {
+                      onChangeLang(opt.code);
+                      setLangMenuOpen(false);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '7px 10px',
+                      borderRadius: 10,
+                      border: 'none',
+                      background: selected ? '#0B0B0B' : 'transparent',
+                      color: selected ? '#FFFFFF' : 'var(--ink-primary)',
+                      fontSize: 12,
+                      fontWeight: selected ? 600 : 500,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <span>{opt.code === 'auto' ? t.autoSystem : opt.nativeLabel}</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 10.5, opacity: 0.8 }}>
+                      <span>{opt.shortLabel}</span>
+                      {selected && <Check size={12} color="#D95D24" />}
+                    </span>
+                  </button>
+                );
+              })}
+
+              <div className="divider-line" style={{ margin: '4px 0' }} />
+
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '5px 8px',
+                  fontSize: 11.5,
+                  color: 'var(--ink-secondary)',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={syncLangAll}
+                  onChange={(e) => onToggleSyncLangAll(e.target.checked)}
+                />
+                <span>{t.syncAllDevices}</span>
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Visual Quick Guide Re-open Button */}
+        <button
+          className="win-btn"
+          style={{
+            border: '1px solid var(--border-hairline)',
+            background: 'var(--bg-surface)',
+          }}
+          onClick={onOpenGuide}
+          title={t.guideTooltip}
+        >
+          <HelpCircle size={14} strokeWidth={1.8} />
+        </button>
+
         <button
           className="status-pill"
           style={{
@@ -63,17 +212,22 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             color: updateInfo?.updateAvailable ? 'var(--accent)' : 'var(--ink-secondary)',
           }}
           onClick={onCheckUpdate}
-          title="Check GitHub Online Update"
+          title={t.onlineUpdate}
         >
           <DownloadCloud size={13} />
-          <span>{updateInfo?.updateAvailable ? `Update v${updateInfo.latestVersion}` : 'Online Update'}</span>
+          <span>
+            {updateInfo?.updateAvailable
+              ? `${t.updateAvailable} v${updateInfo.latestVersion}`
+              : t.onlineUpdate}
+          </span>
         </button>
 
         <div className="status-pill">
           <span className={`status-dot ${peers.length > 0 ? 'online' : ''}`} />
           {peers.length > 1 ? (
             <span>
-              {peers.length} Devices Connected{rttMs > 0 ? ` · ${rttMs}ms` : ''}
+              {peers.length} {t.devicesConnected}
+              {rttMs > 0 ? ` · ${rttMs}ms` : ''}
             </span>
           ) : peer ? (
             <span>
@@ -88,7 +242,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               {rttMs > 0 ? ` · ${rttMs}ms` : ''}
             </span>
           ) : (
-            <span>Awaiting Devices</span>
+            <span>{t.awaitingDevices}</span>
           )}
         </div>
 

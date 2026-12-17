@@ -621,7 +621,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '2.0',
+      version: '2.2.0',
     });
 
     this.syncWindowsMusicToPeer(conn);
@@ -728,6 +728,21 @@ export class DuoHubServer {
                   this.sendToSpecificPeer(peer, { type: 'open_accessibility_settings' });
                 }
               });
+            }
+            return;
+          }
+
+          // Fleet-wide live language sync (Windows -> all connected Android devices + other local windows)
+          if (type === 'set_language') {
+            const lang = String(msg.lang || 'auto');
+            const broadcast = msg.broadcast !== false;
+            if (broadcast) {
+              this.broadcastToPeers({ type: 'set_language', lang, broadcast: true, source: 'windows' }, false);
+            }
+            for (const localWs of this.localControls) {
+              if (localWs !== ws && localWs.readyState === WebSocket.OPEN) {
+                localWs.send(JSON.stringify({ type: 'set_language', lang, broadcast, source: 'windows' }));
+              }
             }
             return;
           }
@@ -916,6 +931,32 @@ export class DuoHubServer {
         if (typeof msg.rotation === 'number') peer.info.rotation = msg.rotation;
         this.emitPeersState();
         return;
+
+      // Fleet-wide live language sync (Android -> Windows PC + ALL other connected Android devices!)
+      case 'set_language': {
+        const lang = String(msg.lang || 'auto');
+        const broadcast = msg.broadcast !== false;
+        if (broadcast) {
+          this.sendToLocal({
+            type: 'set_language',
+            lang,
+            broadcast: true,
+            fromPeerId: peer.info.peerId,
+            fromDeviceName: peer.info.deviceName,
+          });
+          for (const other of this.peers.values()) {
+            if (other.info.peerId === peer.info.peerId) continue;
+            this.sendToSpecificPeer(other, {
+              type: 'set_language',
+              lang,
+              broadcast: true,
+              fromPeerId: peer.info.peerId,
+              fromDeviceName: peer.info.deviceName,
+            });
+          }
+        }
+        return;
+      }
 
       // Android requests rotating Windows PC screen!
       case 'rotate_screen': {

@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.duo.remote.core.DuoAndroidStrings
 import com.duo.remote.core.DuoUiState
 import com.duo.remote.core.TransferRecord
 
@@ -48,6 +49,7 @@ private fun formatFileBytes(bytes: Long): String {
 
 @Composable
 fun FilesScreen(
+    strings: DuoAndroidStrings,
     state: DuoUiState,
     transfers: List<TransferRecord>,
     onPickFilesToSend: () -> Unit
@@ -100,7 +102,7 @@ fun FilesScreen(
                         Icon(Icons.Default.UploadFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text("Send Files to Windows", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(strings.sendFilesToWin, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = "Direct binary stream over LAN, USB 0ms, or Global Relay. Received files save to Downloads/DUO.",
@@ -117,7 +119,7 @@ fun FilesScreen(
                             .height(42.dp)
                             .duoFocusRing(CircleShape)
                     ) {
-                        Text("Select Files to Send", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(strings.selectFilesToSend, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -136,13 +138,13 @@ fun FilesScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Transfer Activity", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${transfers.size} items", fontSize = 11.5.sp, color = DuoColors.InkMuted)
+                        Text(strings.transferActivity, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${transfers.size}", fontSize = 11.5.sp, color = DuoColors.InkMuted)
                     }
 
                     if (transfers.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("No transfers yet", fontSize = 13.sp, color = DuoColors.InkMuted)
+                            Text(strings.noTransfersYet, fontSize = 13.sp, color = DuoColors.InkMuted)
                         }
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {

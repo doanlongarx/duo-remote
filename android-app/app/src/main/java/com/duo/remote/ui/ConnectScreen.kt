@@ -56,12 +56,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duo.remote.core.AndroidAuthSession
 import com.duo.remote.core.DiscoveredHost
+import com.duo.remote.core.DuoAndroidStrings
 import com.duo.remote.core.DuoProtocol
 import com.duo.remote.core.DuoUiState
 import com.duo.remote.network.WifiDirectState
 
 @Composable
 fun ConnectScreen(
+    strings: DuoAndroidStrings,
     state: DuoUiState,
     wifiDirectState: WifiDirectState,
     authSession: AndroidAuthSession?,
@@ -147,7 +149,7 @@ fun ConnectScreen(
                         onShareAndroidToWin = onShareAndroidToWin
                     )
                     if (state.connected) {
-                        ConnectedActionsRow(onGoToDisplayControlWin, onDisconnect)
+                        ConnectedActionsRow(strings, onGoToDisplayControlWin, onDisconnect)
                     }
                 }
             }
@@ -155,6 +157,7 @@ fun ConnectScreen(
             val controlsBlock: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     QuickConnectCard(
+                        strings = strings,
                         connectMode = connectMode,
                         onChangeMode = { connectMode = it },
                         state = state,
@@ -173,8 +176,8 @@ fun ConnectScreen(
                         onStopWifiDirect = onStopWifiDirect,
                         onRefreshDiscovery = onRefreshDiscovery
                     )
-                    NetMeshStatusCard(state = state, onToggleNetMesh = onToggleNetMesh)
-                    AccessibilityCard(accessibilityEnabled, onOpenAccessibilitySettings)
+                    NetMeshStatusCard(strings = strings, state = state, onToggleNetMesh = onToggleNetMesh)
+                    AccessibilityCard(strings, accessibilityEnabled, onOpenAccessibilitySettings)
                 }
             }
 
@@ -298,6 +301,7 @@ private fun OverlappingDeviceCircles(
 
 @Composable
 private fun ConnectedActionsRow(
+    strings: DuoAndroidStrings,
     onGoToDisplayControlWin: () -> Unit,
     onDisconnect: () -> Unit
 ) {
@@ -314,7 +318,7 @@ private fun ConnectedActionsRow(
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
         ) {
-            Text("Control PC", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(strings.controlPc, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(6.dp))
             Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(15.dp))
         }
@@ -325,13 +329,14 @@ private fun ConnectedActionsRow(
                 .duoFocusRing(CircleShape),
             shape = CircleShape
         ) {
-            Text("Disconnect", fontSize = 13.sp, color = DuoColors.InkPrimary)
+            Text(strings.disconnect, fontSize = 13.sp, color = DuoColors.InkPrimary)
         }
     }
 }
 
 @Composable
 private fun QuickConnectCard(
+    strings: DuoAndroidStrings,
     connectMode: String,
     onChangeMode: (String) -> Unit,
     state: DuoUiState,
@@ -460,7 +465,7 @@ private fun QuickConnectCard(
             ) {
                 Icon(Icons.Default.Usb, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("USB Direct Connect (0ms Mode)", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(strings.usbDirectConnect, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
             }
 
             if (discoveredHosts.isNotEmpty()) {
@@ -576,6 +581,7 @@ private fun QuickConnectCard(
 
 @Composable
 private fun NetMeshStatusCard(
+    strings: DuoAndroidStrings,
     state: DuoUiState,
     onToggleNetMesh: (Boolean) -> Unit
 ) {
@@ -615,9 +621,9 @@ private fun NetMeshStatusCard(
             }
             Column {
                 Text(
-                    text = if (isCloudWan) "Network Mesh (Paused on Online WAN)"
-                    else if (state.netMeshActive) "Network Bonding Active · ${tel?.estimatedMbps ?: 0} Mbps"
-                    else "Network Hardware Sharing Off",
+                    text = if (isCloudWan) strings.netMeshWanPaused
+                    else if (state.netMeshActive) "${strings.netMeshActive} · ${tel?.estimatedMbps ?: 0} Mbps"
+                    else strings.netMeshOff,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = DuoColors.InkPrimary
@@ -640,6 +646,7 @@ private fun NetMeshStatusCard(
 
 @Composable
 private fun AccessibilityCard(
+    strings: DuoAndroidStrings,
     accessibilityEnabled: Boolean,
     onOpenAccessibilitySettings: () -> Unit
 ) {
@@ -675,7 +682,7 @@ private fun AccessibilityCard(
             }
             Column {
                 Text(
-                    text = if (accessibilityEnabled) "Remote Touch Enabled" else "Enable Remote Touch",
+                    text = if (accessibilityEnabled) strings.remoteTouchEnabled else strings.enableRemoteTouch,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = DuoColors.InkPrimary

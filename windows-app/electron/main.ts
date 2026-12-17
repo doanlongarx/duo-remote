@@ -1,4 +1,5 @@
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, screen, session, shell } from 'electron';
+import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import QRCode from 'qrcode';
@@ -23,11 +24,16 @@ let extendedDisplays: ExtendedDisplayManager | null = null;
 let selectedDisplaySourceId: string | null = null;
 
 async function createWindow(): Promise<void> {
+  const iconPng = path.join(__dirname, '..', 'build', 'icon.png');
+  const iconIco = path.join(__dirname, '..', 'build', 'icon.ico');
+  const resolvedIcon = fs.existsSync(iconPng) ? iconPng : fs.existsSync(iconIco) ? iconIco : undefined;
+
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 880,
     minWidth: 960,
     minHeight: 640,
+    icon: resolvedIcon,
     backgroundColor: '#F6F4F0',
     titleBarStyle: 'hidden',
     frame: false,
@@ -161,11 +167,36 @@ function registerIpcHandlers(): void {
     }
   );
 
-  // Online In-App Auto-Updater (GitHub Releases)
+  // Online In-App Auto-Updater (GitHub Releases — Windows .exe priority)
   ipcMain.handle('duo:checkOnlineUpdate', () => checkOnlineUpdate());
   ipcMain.handle('duo:downloadUpdate', (_ev, url: string, fileName: string) => downloadUpdateAsset(url, fileName));
+  ipcMain.handle('duo:downloadAndInstallUpdate', async (_ev, url: string, fileName: string) => {
+    const res = await downloadUpdateAsset(url, fileName || 'DUO-Setup.exe');
+    if (res.ok && res.filePath) {
+      if (/\.(exe|msi)$/i.test(res.filePath)) {
+        const openErr = await shell.openPath(res.filePath);
+        if (openErr) {
+          shell.showItemInFolder(res.filePath);
+          return { ok: true, filePath: res.filePath, launched: false, error: openErr };
+        }
+        return { ok: true, filePath: res.filePath, launched: true };
+      }
+      shell.showItemInFolder(res.filePath);
+      return { ok: true, filePath: res.filePath, launched: false };
+    }
+    return res;
+  });
   ipcMain.handle('duo:openExternalUrl', async (_ev, url: string) => {
     if (url) await shell.openExternal(url);
+  });
+
+  // OS Locale Auto-Detection
+  ipcMain.handle('duo:getSystemLocale', () => {
+    try {
+      return app.getLocale() || Intl.DateTimeFormat().resolvedOptions().locale || 'en-US';
+    } catch {
+      return 'en-US';
+    }
   });
 
   // First-Time Auth & Relay
@@ -345,7 +376,7 @@ app.whenReady().then(async () => {
 
   try {
     await hubServer.start();
-    console.log(`[DUO v2.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
+    console.log(`[DUO v2.2.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
   } catch (err) {
     console.error('[DUO] Failed to start hub server:', err);
   }

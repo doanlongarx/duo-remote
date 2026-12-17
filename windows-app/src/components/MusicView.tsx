@@ -14,9 +14,11 @@ import {
   SkipForward,
   Volume2,
 } from 'lucide-react';
+import { DuoStrings } from '../i18n';
 import { AudioOutputTarget, AudioQualityMode, MusicTrack, PeerInfo } from '../types';
 
 interface MusicViewProps {
+  t: DuoStrings;
   peer: PeerInfo | null;
   peers: PeerInfo[];
   windowsTracks: MusicTrack[];
@@ -54,6 +56,7 @@ function fmtTime(sec: number): string {
 }
 
 export const MusicView: React.FC<MusicViewProps> = ({
+  t,
   peer,
   peers,
   windowsTracks,
@@ -107,11 +110,14 @@ export const MusicView: React.FC<MusicViewProps> = ({
         <div>
           <div className="editorial-kicker" style={{ marginBottom: 10 }}>
             <span className="tri-left" />
-            <span>Hi-Res DSD · FLAC · Multi-Room Sync</span>
+            <span>{t.musicKicker}</span>
             <span className="tri-right" />
           </div>
           <h1 className="editorial-headline">
-            Lossless <strong>Audio</strong> Every <strong>Room</strong>
+            {t.musicHeadline1}
+            <strong>{t.musicHeadlineBold1}</strong>
+            {t.musicHeadline2}
+            <strong>{t.musicHeadlineBold2}</strong>
           </h1>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
@@ -156,7 +162,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                   WebkitBoxOrient: 'vertical',
                 }}
               >
-                {currentTrack ? currentTrack.title : 'Select DSD / FLAC'}
+                {currentTrack ? currentTrack.title : t.selectDsdFlac}
               </div>
               <div style={{ fontSize: 12, color: '#A3A09A' }}>
                 {currentTrack ? currentTrack.artist : 'Multi-Room Pre-Cached Sync'}
@@ -239,7 +245,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
                 <HardDriveDownload size={14} color="var(--accent)" />
-                <span>Multi-Room Pre-Cache &amp; Clock Sync ({syncedPeersCount})</span>
+                <span>{t.multiRoomSync} ({syncedPeersCount})</span>
               </div>
               <button
                 className="btn-pill btn-light"
@@ -247,7 +253,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                 disabled={peers.length === 0 || windowsTracks.length === 0}
                 onClick={onPrecacheCurrentQueue}
               >
-                Pre-Cache Queue
+                {t.precacheQueue}
               </button>
             </div>
             {peers.length === 0 ? (
@@ -294,7 +300,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                         }}
                       >
                         {pct >= 100 && <CheckCircle2 size={12} />}
-                        {currentTrack ? (pct >= 100 ? 'Cached 100% · Synced' : `Cache ${pct}%`) : 'Ready'}
+                        {currentTrack ? (pct >= 100 ? t.cachedSynced : `Cache ${pct}%`) : 'Ready'}
                       </span>
                     </div>
                   );
@@ -308,7 +314,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600 }}>
                 <Radio size={14} color="var(--accent)" />
-                <span>Live System Audio Bridge (48kHz PCM)</span>
+                <span>{t.liveAudioBridge}</span>
               </div>
               <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Multi-Peer</span>
             </div>
@@ -319,7 +325,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                 disabled={!peer}
                 onClick={() => onToggleLiveBridge('win_to_android')}
               >
-                {liveBridgeDirection === 'win_to_android' ? 'Stop PC → All Peers' : 'PC Audio → All Peers'}
+                {liveBridgeDirection === 'win_to_android' ? t.stopPcAudio : t.pcAudioAllPeers}
               </button>
               <button
                 className={`btn-pill ${liveBridgeDirection === 'android_to_win' ? 'btn-accent' : 'btn-light'}`}
@@ -327,7 +333,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                 disabled={!peer}
                 onClick={() => onToggleLiveBridge('android_to_win')}
               >
-                {liveBridgeDirection === 'android_to_win' ? 'Stop Android → PC' : 'Android Audio → PC'}
+                {liveBridgeDirection === 'android_to_win' ? t.stopAndroidAudio : t.androidAudioToPc}
               </button>
             </div>
           </div>
@@ -354,7 +360,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                     onClick={onAddMusicFolder}
                   >
                     <FolderPlus size={13} />
-                    <span>Folder</span>
+                    <span>{t.folderBtn}</span>
                   </button>
                   <button
                     className="btn-pill btn-light"
@@ -362,7 +368,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                     onClick={onAddMusicFiles}
                   >
                     <Plus size={13} />
-                    <span>DSD / FLAC / Files</span>
+                    <span>{t.filesBtn}</span>
                   </button>
                   <button className="win-btn" onClick={onRescanMusic} title="Rescan Library">
                     <RefreshCw size={13} />
@@ -375,7 +381,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
           <input
             className="minimal-input"
             style={{ width: '100%' }}
-            placeholder="Filter tracks (DSD64, FLAC 24-bit, 192 kHz, title, artist...)"
+            placeholder={t.filterTracksPlaceholder}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -398,11 +404,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
               >
                 <Music size={24} strokeWidth={1.4} />
                 <span>
-                  {tab === 'windows'
-                    ? 'Add DSD (.dsf/.dff), FLAC (up to 32-bit/384kHz), WAV, ALAC, AIFF, or MP3 files to pre-cache and sync-stream to all devices.'
-                    : peers.length > 0
-                      ? 'Android local music tracks sync here automatically.'
-                      : 'Connect Android devices to browse and stream their local Hi-Res music library.'}
+                  {tab === 'windows' ? t.noTracksWin : t.noTracksAnd}
                 </span>
               </div>
             ) : (

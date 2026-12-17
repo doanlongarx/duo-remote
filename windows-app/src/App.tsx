@@ -7,7 +7,16 @@ import { DisplayView } from './components/DisplayView';
 import { FilesView } from './components/FilesView';
 import { HubView } from './components/HubView';
 import { MusicView } from './components/MusicView';
+import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { TitleBar } from './components/TitleBar';
+import {
+  AppLangPref,
+  getStrings,
+  loadSavedLangPref,
+  ONBOARDING_STORAGE_KEY,
+  resolveEffectiveLang,
+  saveLangPref,
+} from './i18n';
 import {
   AdbDevice,
   AudioOutputTarget,
@@ -113,6 +122,24 @@ export const App: React.FC = () => {
   const [mesh, setMesh] = useState<MeshSnapshot | null>(null);
   const [updateInfo, setUpdateInfo] = useState<OnlineUpdateInfo | null>(null);
   const [updateBannerMsg, setUpdateBannerMsg] = useState<string>('');
+  const [downloadingExe, setDownloadingExe] = useState(false);
+
+  // Auto-detect OS language & Fleet-Wide Sync + First-Launch Visual Guide
+  const [systemLocale, setSystemLocale] = useState<string>(() => navigator.language || 'en-US');
+  const [langPref, setLangPref] = useState<AppLangPref>(() => loadSavedLangPref());
+  const [syncLangAll, setSyncLangAll] = useState<boolean>(true);
+  const [showGuide, setShowGuide] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ONBOARDING_STORAGE_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const effectiveLang = resolveEffectiveLang(langPref, systemLocale);
+  const t = getStrings(effectiveLang);
+  const syncLangAllRef = useRef(syncLangAll);
+  syncLangAllRef.current = syncLangAll;
 
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [displays, setDisplays] = useState<DisplaySource[]>([]);
@@ -387,20 +414,63 @@ export const App: React.FC = () => {
     setAdbDevices(list);
   }, []);
 
+  const handleChangeLang = useCallback(
+    (nextPref: AppLangPref) => {
+      setLangPref(nextPref);
+      saveLangPref(nextPref);
+      if (syncLangAllRef.current) {
+        sendControl({ type: 'set_language', lang: nextPref, broadcast: true });
+      }
+    },
+    [sendControl]
+  );
+
+  const handleCloseGuide = useCallback(() => {
+    setShowGuide(false);
+    try {
+      localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const handleCheckUpdate = useCallback(async () => {
     if (!window.duo) return;
-    setUpdateBannerMsg('Checking GitHub Releases...');
+    setUpdateBannerMsg(t.checkingUpdate);
     const info = await window.duo.checkOnlineUpdate();
     setUpdateInfo(info);
     if (info.updateAvailable) {
-      setUpdateBannerMsg(`New release v${info.latestVersion} available!`);
+      setUpdateBannerMsg(`DUO v${info.latestVersion} (${info.windowsAssetName || 'DUO-Setup.exe'})`);
     } else if (info.error) {
       setUpdateBannerMsg(`v${info.currentVersion} (${info.error})`);
     } else {
-      setUpdateBannerMsg(`DUO v${info.currentVersion} is up to date.`);
+      setUpdateBannerMsg(`DUO v${info.currentVersion} ${t.upToDate}`);
       setTimeout(() => setUpdateBannerMsg(''), 3500);
     }
-  }, []);
+  }, [t.checkingUpdate, t.upToDate]);
+
+  const handleDownloadExeUpdate = useCallback(async () => {
+    if (!window.duo || !updateInfo) return;
+    const url = updateInfo.windowsDownloadUrl;
+    if (!url || !/\.exe$/i.test(url)) {
+      if (updateInfo.htmlUrl) await window.duo.openExternalUrl(updateInfo.htmlUrl);
+      return;
+    }
+    setDownloadingExe(true);
+    setUpdateBannerMsg(`Downloading ${updateInfo.windowsAssetName || `DUO-Setup-${updateInfo.latestVersion}.exe`}...`);
+    const res = await window.duo.downloadAndInstallUpdate(
+      url,
+      updateInfo.windowsAssetName || `DUO-Setup-${updateInfo.latestVersion}.exe`
+    );
+    setDownloadingExe(false);
+    if (res.ok) {
+      setUpdateBannerMsg(
+        res.launched ? `Launched ${res.filePath}` : `Downloaded to ${res.filePath}`
+      );
+    } else {
+      setUpdateBannerMsg(`Update download failed: ${res.error || 'Unknown error'}`);
+    }
+  }, [updateInfo]);
 
   useEffect(() => {
     let alive = true;
@@ -411,7 +481,7 @@ export const App: React.FC = () => {
 
     const loadInitial = async () => {
       if (!window.duo) return;
-      const [hInfo, aState, qr, disp, tList, mus, adb, upd] = await Promise.all([
+      const [hInfo, aState, qr, disp, tList, mus, adb, upd, osLoc] = await Promise.all([
         window.duo.getHostInfo(),
         window.duo.getAuthState(),
         window.duo.getPairingQr(),
@@ -420,8 +490,10 @@ export const App: React.FC = () => {
         window.duo.getWindowsMusic(),
         window.duo.listAdbDevices(),
         window.duo.checkOnlineUpdate(),
+        window.duo.getSystemLocale ? window.duo.getSystemLocale() : Promise.resolve(navigator.language || 'en-US'),
       ]);
       if (!alive) return;
+      if (osLoc) setSystemLocale(osLoc);
       setHost(hInfo);
       setAuthState(aState);
       if (hInfo.peer) setPeer(hInfo.peer);
@@ -572,6 +644,22 @@ export const App: React.FC = () => {
                 setAndroidTracks(msg.tracks as MusicTrack[]);
               }
               break;
+
+            case 'set_language': {
+              const incoming = String(msg.lang || 'auto');
+              if (
+                incoming === 'auto' ||
+                incoming === 'vi' ||
+                incoming === 'en' ||
+                incoming === 'zh' ||
+                incoming === 'ja' ||
+                incoming === 'ko'
+              ) {
+                setLangPref(incoming);
+                saveLangPref(incoming);
+              }
+              break;
+            }
 
             default:
               break;
@@ -928,7 +1016,17 @@ export const App: React.FC = () => {
 
   return (
     <div className="duo-shell">
+      {showGuide && (
+        <OnboardingOverlay
+          t={t}
+          langPref={langPref}
+          onChangeLang={handleChangeLang}
+          onClose={handleCloseGuide}
+        />
+      )}
+
       <TitleBar
+        t={t}
         section={section}
         onSelectSection={setSection}
         peer={peer}
@@ -936,6 +1034,12 @@ export const App: React.FC = () => {
         rttMs={rttMs}
         updateInfo={updateInfo}
         onCheckUpdate={() => void handleCheckUpdate()}
+        langPref={langPref}
+        effectiveLang={effectiveLang}
+        syncLangAll={syncLangAll}
+        onChangeLang={handleChangeLang}
+        onToggleSyncLangAll={setSyncLangAll}
+        onOpenGuide={() => setShowGuide(true)}
       />
 
       {updateBannerMsg && (
@@ -952,13 +1056,14 @@ export const App: React.FC = () => {
         >
           <span>{updateBannerMsg}</span>
           <div style={{ display: 'flex', gap: 8 }}>
-            {updateInfo?.updateAvailable && updateInfo.htmlUrl && (
+            {updateInfo?.updateAvailable && (updateInfo.windowsDownloadUrl || updateInfo.htmlUrl) && (
               <button
                 className="btn-pill btn-accent"
                 style={{ height: 26, padding: '0 12px', fontSize: 11 }}
-                onClick={() => void window.duo.openExternalUrl(updateInfo.htmlUrl)}
+                disabled={downloadingExe}
+                onClick={() => void handleDownloadExeUpdate()}
               >
-                Download v{updateInfo.latestVersion}
+                {downloadingExe ? '...' : `${t.downloadExeNow} (v${updateInfo.latestVersion})`}
               </button>
             )}
             <button
@@ -966,7 +1071,7 @@ export const App: React.FC = () => {
               style={{ height: 26, padding: '0 10px', fontSize: 11 }}
               onClick={() => setUpdateBannerMsg('')}
             >
-              Dismiss
+              {t.dismiss}
             </button>
           </div>
         </div>
@@ -982,6 +1087,7 @@ export const App: React.FC = () => {
       <main className="duo-main">
         {authState && !authState.session ? (
           <AuthView
+            t={t}
             authState={authState}
             onVerified={(session) => {
               setAuthState((prev) => (prev ? { ...prev, session } : prev));
@@ -993,6 +1099,7 @@ export const App: React.FC = () => {
           <>
             {section === 'connect' && (
               <HubView
+                t={t}
                 host={host}
                 peer={peer}
                 peers={peers}
@@ -1021,6 +1128,7 @@ export const App: React.FC = () => {
 
             {section === 'display' && (
               <DisplayView
+                t={t}
                 host={host}
                 peer={peer}
                 peers={peers}
@@ -1050,6 +1158,7 @@ export const App: React.FC = () => {
 
             {section === 'files' && (
               <FilesView
+                t={t}
                 peer={peer}
                 downloadsDir={host?.downloadsDir || 'Downloads/DUO'}
                 transfers={transfers}
@@ -1062,6 +1171,7 @@ export const App: React.FC = () => {
 
             {section === 'music' && (
               <MusicView
+                t={t}
                 peer={peer}
                 peers={peers}
                 windowsTracks={windowsTracks}

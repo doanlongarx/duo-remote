@@ -128,6 +128,7 @@ export interface OnlineUpdateInfo {
   publishedAt: string;
   apkDownloadUrl: string;
   windowsDownloadUrl: string;
+  windowsAssetName?: string;
   error?: string;
 }
 
@@ -238,7 +239,12 @@ export interface DuoBridgeApi {
 
   checkOnlineUpdate: () => Promise<OnlineUpdateInfo>;
   downloadUpdate: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  downloadAndInstallUpdate: (
+    url: string,
+    fileName: string
+  ) => Promise<{ ok: boolean; filePath?: string; launched?: boolean; error?: string }>;
   openExternalUrl: (url: string) => Promise<void>;
+  getSystemLocale: () => Promise<string>;
 
   getAuthState: () => Promise<AuthStateSnapshot>;
   requestOtp: (

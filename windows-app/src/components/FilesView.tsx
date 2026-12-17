@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, FolderOpen, Upload } from 'lucide-react';
+import { DuoStrings } from '../i18n';
 import { FileTransferItem, PeerInfo } from '../types';
 
 interface FilesViewProps {
+  t: DuoStrings;
   peer: PeerInfo | null;
   downloadsDir: string;
   transfers: FileTransferItem[];
@@ -20,6 +22,7 @@ function formatBytes(bytes: number): string {
 }
 
 export const FilesView: React.FC<FilesViewProps> = ({
+  t,
   peer,
   downloadsDir,
   transfers,
@@ -51,11 +54,14 @@ export const FilesView: React.FC<FilesViewProps> = ({
         <div>
           <div className="editorial-kicker" style={{ marginBottom: 12 }}>
             <span className="tri-left" />
-            <span>Bidirectional File Bridge</span>
+            <span>{t.filesKicker}</span>
             <span className="tri-right" />
           </div>
           <h1 className="editorial-headline">
-            Instant <strong>Transfer</strong> No <strong>Limits</strong>
+            {t.filesHeadline1}
+            <strong>{t.filesHeadlineBold1}</strong>
+            {t.filesHeadline2}
+            <strong>{t.filesHeadlineBold2}</strong>
           </h1>
         </div>
         <div className="editorial-index">
@@ -89,33 +95,33 @@ export const FilesView: React.FC<FilesViewProps> = ({
           >
             <Upload size={24} strokeWidth={1.6} />
           </div>
-          <div style={{ fontSize: 17, fontWeight: 600 }}>Drop files here</div>
+          <div style={{ fontSize: 17, fontWeight: 600 }}>{t.dropFilesHere}</div>
           <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', maxWidth: 280, lineHeight: 1.5 }}>
             {peer
-              ? `Direct binary streaming to Monitor #${peer.displaySlot} (${peer.deviceName} · ${peer.remoteIp}). No compression, full speed.`
-              : 'Direct LAN, USB & Global WAN binary streaming. Connect an Android device to transfer files.'}
+              ? `Monitor #${peer.displaySlot} (${peer.deviceName} · ${peer.remoteIp})`
+              : 'LAN · USB 0ms · Direct P2P · Global WAN'}
           </div>
 
           <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
             <button className="btn-pill btn-dark" disabled={!peer} onClick={onPickAndSend}>
-              Select Files
+              {t.selectFiles}
             </button>
             <button className="btn-pill btn-ghost" onClick={onOpenDownloads}>
               <FolderOpen size={14} />
-              <span>Downloads</span>
+              <span>{t.downloadsBtn}</span>
             </button>
           </div>
 
           <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 8, wordBreak: 'break-all' }}>
-            Saved to: {downloadsDir}
+            {t.savedTo} {downloadsDir}
           </div>
         </div>
 
         <div className="transfer-list">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-            <span style={{ fontSize: 13.5, fontWeight: 600 }}>Transfer Activity</span>
+            <span style={{ fontSize: 13.5, fontWeight: 600 }}>{t.transferActivity}</span>
             <span style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontVariantNumeric: 'tabular-nums' }}>
-              {transfers.length} items
+              {transfers.length} {t.itemsCount}
             </span>
           </div>
 
@@ -130,7 +136,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                 fontSize: 13,
               }}
             >
-              No transfers yet — drop files here or send from Android DUO.
+              {t.noTransfersYet}
             </div>
           ) : (
             transfers.map((item) => {
@@ -183,7 +189,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                           color: item.status === 'error' ? '#C0392B' : item.status === 'done' ? 'var(--accent)' : 'var(--ink-primary)',
                         }}
                       >
-                        {item.status === 'done' ? 'Done' : item.status === 'error' ? 'Failed' : `${pct}%`}
+                        {item.status === 'done' ? t.doneLabel : item.status === 'error' ? t.failedLabel : `${pct}%`}
                       </span>
                       {item.status === 'done' && item.localPath && (
                         <button
@@ -191,7 +197,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                           style={{ height: 28, padding: '0 10px', fontSize: 11 }}
                           onClick={() => onRevealFile(item.localPath)}
                         >
-                          Reveal
+                          {t.revealBtn}
                         </button>
                       )}
                     </div>

@@ -14,6 +14,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { DuoStrings } from '../i18n';
 import {
   DisplaySource,
   HostInfo,
@@ -25,6 +26,7 @@ import {
 } from '../types';
 
 interface DisplayViewProps {
+  t: DuoStrings;
   host: HostInfo | null;
   peer: PeerInfo | null;
   peers: PeerInfo[];
@@ -46,6 +48,7 @@ interface DisplayViewProps {
 }
 
 export const DisplayView: React.FC<DisplayViewProps> = ({
+  t,
   host,
   peer,
   peers,
@@ -204,13 +207,13 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               className={direction === 'android_to_win' ? 'active' : ''}
               onClick={() => onChangeDirection('android_to_win')}
             >
-              Control Android
+              {t.controlAndroid}
             </button>
             <button
               className={direction === 'win_to_android' ? 'active' : ''}
               onClick={() => onChangeDirection('win_to_android')}
             >
-              Share Windows
+              {t.shareWindows}
             </button>
           </div>
 
@@ -366,7 +369,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
             title="Rotate Controlled Screen 90°"
           >
             <RotateCw size={13} />
-            <span>Rotate</span>
+            <span>{t.rotateBtn}</span>
           </button>
 
           <button
@@ -376,7 +379,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
             title="Stream system audio alongside screen"
           >
             {settings.includeAudio ? <Volume2 size={14} /> : <VolumeX size={14} />}
-            <span>Audio</span>
+            <span>{t.audioBtn}</span>
           </button>
 
           {!telemetry.active ? (
@@ -387,7 +390,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               onClick={() => onStartStream(direction)}
             >
               <Play size={13} fill="currentColor" />
-              <span>Start</span>
+              <span>{t.startBtn}</span>
             </button>
           ) : (
             <button
@@ -396,7 +399,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               onClick={onStopStream}
             >
               <Square size={12} fill="currentColor" />
-              <span>Stop</span>
+              <span>{t.stopBtn}</span>
             </button>
           )}
         </div>
@@ -453,14 +456,14 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
             </div>
             <div className="editorial-kicker" style={{ color: '#F6F4F0', marginBottom: 10 }}>
               <span className="tri-left" />
-              <span>Live Desktop Cast</span>
+              <span>{t.liveDesktopCast}</span>
               <span className="tri-right" />
             </div>
             <h2 style={{ margin: '0 0 10px', fontSize: 24, fontWeight: 400 }}>
-              Sharing <strong>{host?.deviceName || 'Windows'}</strong> to <strong>{peer?.deviceName}</strong>
+              <strong>{host?.deviceName || 'Windows'}</strong> → <strong>{peer?.deviceName}</strong>
             </h2>
             <p style={{ margin: 0, fontSize: 13, color: '#9F9C96', lineHeight: 1.55 }}>
-              Touchpad, direct touch, keyboard, and shortcuts on Android now control this Windows PC in real time.
+              {t.liveDesktopDesc}
             </p>
           </div>
         )}
@@ -474,20 +477,21 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               <span className="tri-right" />
             </div>
             <h2 style={{ margin: '0 0 10px', fontSize: 26, fontWeight: 300 }}>
-              Hardware <strong>H.264</strong> · Instant <strong>Control</strong>
+              {t.displayStandbyTitle1}
+              <strong>{t.displayStandbyBold1}</strong>
+              {t.displayStandbyTitle2}
+              <strong>{t.displayStandbyBold2}</strong>
             </h2>
             <p style={{ margin: '0 0 22px', fontSize: 13, color: '#9D9A94', lineHeight: 1.55 }}>
-              {peer
-                ? `Connected to ${peer.deviceName}. Choose Auto or Custom resolution above and click Start.`
-                : 'Connect your Android device on the Connect tab first to begin bidirectional remote control.'}
+              {peer ? `${peer.deviceName} · ${t.displayStandbyConnected}` : t.displayStandbyDisconnected}
             </p>
             {peer && (
               <div style={{ display: 'inline-flex', gap: 10 }}>
                 <button className="btn-pill btn-accent" onClick={() => onStartStream('android_to_win')}>
-                  Control {peer.deviceName}
+                  {t.controlAndroid} ({peer.deviceName})
                 </button>
                 <button className="btn-pill btn-light" onClick={() => onStartStream('win_to_android')}>
-                  Share Windows
+                  {t.shareWindows}
                 </button>
               </div>
             )}
@@ -525,7 +529,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               <span>
                 {telemetry.active
                   ? `${telemetry.width}×${telemetry.height} · ${telemetry.fps} fps · ${telemetry.bitrateMbps} Mbps · ${telemetry.encoderLabel}`
-                  : 'Standby'}
+                  : t.standbyLabel}
               </span>
               {telemetry.rttMs > 0 && <span style={{ color: 'var(--accent)' }}>{telemetry.rttMs} ms</span>}
             </div>
@@ -541,16 +545,16 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                   fontWeight: 600,
                 }}
                 onClick={() => sendToPeer({ type: 'enable_accessibility' })}
-                title="Enable Android Accessibility Service for zero-latency touch & navigation control"
+                title={t.touchControlOff}
               >
-                <span>Touch Control OFF · Click to Enable</span>
+                <span>{t.touchControlOff}</span>
               </button>
             )}
           </div>
 
           <button className="hud-pill" style={{ cursor: 'pointer' }} onClick={toggleFullscreen}>
             {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-            <span>{isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+            <span>{isFullscreen ? t.exitBtn : t.fullscreenBtn}</span>
           </button>
         </div>
 
@@ -562,36 +566,36 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               onClick={() => sendToPeer({ type: 'android_action', action: 'back' })}
             >
               <ArrowLeft size={13} />
-              <span>Back</span>
+              <span>{t.backKey}</span>
             </button>
             <button
               className="nav-key-btn"
               onClick={() => sendToPeer({ type: 'android_action', action: 'home' })}
             >
               <Circle size={12} />
-              <span>Home</span>
+              <span>{t.homeKey}</span>
             </button>
             <button
               className="nav-key-btn"
               onClick={() => sendToPeer({ type: 'android_action', action: 'recents' })}
             >
               <Square size={11} />
-              <span>Recents</span>
+              <span>{t.recentsKey}</span>
             </button>
             <button
               className="nav-key-btn"
               onClick={() => sendToPeer({ type: 'android_action', action: 'notifications' })}
             >
               <Bell size={13} />
-              <span>Shade</span>
+              <span>{t.shadeKey}</span>
             </button>
             <button
               className="nav-key-btn"
               onClick={onRotateControlled}
-              title="Rotate Android Screen 90°"
+              title={t.rotateBtn}
             >
               <RotateCw size={13} />
-              <span>Rotate</span>
+              <span>{t.rotateBtn}</span>
             </button>
             <button
               className="nav-key-btn"

@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '2.2.0';
 export const GITHUB_REPO = 'doanlongarx/duo-remote';
 
 export interface OnlineUpdateInfo {
@@ -15,6 +15,7 @@ export interface OnlineUpdateInfo {
   publishedAt: string;
   apkDownloadUrl: string;
   windowsDownloadUrl: string;
+  windowsAssetName: string;
   error?: string;
 }
 
@@ -39,6 +40,7 @@ export async function checkOnlineUpdate(repo = GITHUB_REPO): Promise<OnlineUpdat
     publishedAt: '',
     apkDownloadUrl: '',
     windowsDownloadUrl: '',
+    windowsAssetName: '',
   };
 
   try {
@@ -63,7 +65,11 @@ export async function checkOnlineUpdate(repo = GITHUB_REPO): Promise<OnlineUpdat
     const latestClean = latestTag.replace(/^v/i, '');
     const assets = json.assets || [];
     const apk = assets.find((a) => a.name.toLowerCase().endsWith('.apk'));
-    const winAsset = assets.find((a) => /\.(exe|msi|zip)$/i.test(a.name));
+    // Always prioritize Windows .exe releases (Setup installer .exe first, then Portable .exe, then any .exe)
+    const winAsset =
+      assets.find((a) => /setup.*\.exe$/i.test(a.name)) ||
+      assets.find((a) => a.name.toLowerCase().endsWith('.exe')) ||
+      assets.find((a) => /\.(msi|zip)$/i.test(a.name));
 
     return {
       currentVersion: APP_VERSION,
@@ -75,6 +81,7 @@ export async function checkOnlineUpdate(repo = GITHUB_REPO): Promise<OnlineUpdat
       publishedAt: json.published_at || '',
       apkDownloadUrl: apk?.browser_download_url || '',
       windowsDownloadUrl: winAsset?.browser_download_url || json.html_url || '',
+      windowsAssetName: winAsset?.name || `DUO-Setup-${latestClean}.exe`,
     };
   } catch (err) {
     return {

@@ -2,6 +2,8 @@
 node_modules/
 windows-app/dist/
 windows-app/dist-electron/
+windows-app/release/
+*.exe
 cloud-relay/data/
 *.log
 

@@ -11,9 +11,11 @@ import {
   ShieldCheck,
   Usb,
 } from 'lucide-react';
+import { DuoStrings } from '../i18n';
 import { AdbDevice, AuthStateSnapshot, HostInfo, MeshSnapshot, PeerInfo, StreamDirection } from '../types';
 
 interface HubViewProps {
+  t: DuoStrings;
   host: HostInfo | null;
   peer: PeerInfo | null;
   peers: PeerInfo[];
@@ -34,6 +36,7 @@ interface HubViewProps {
 }
 
 export const HubView: React.FC<HubViewProps> = ({
+  t,
   host,
   peer,
   peers,
@@ -100,13 +103,15 @@ export const HubView: React.FC<HubViewProps> = ({
         <div>
           <div className="editorial-kicker" style={{ marginBottom: 12 }}>
             <span className="tri-left" />
-            <span>Multi-Display · Hi-Res Sync · Mesh Bonding</span>
+            <span>{t.hubKicker}</span>
             <span className="tri-right" />
           </div>
           <h1 className="editorial-headline">
-            Seamless <strong>Control</strong> Across
+            {t.hubHeadline1}
+            <strong>{t.hubHeadlineBold1}</strong>
             <br />
-            Every <strong>Device</strong>
+            {t.hubHeadline2}
+            <strong>{t.hubHeadlineBold2}</strong>
           </h1>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 10 }}>
@@ -139,13 +144,11 @@ export const HubView: React.FC<HubViewProps> = ({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <div className="circles-stage" style={{ height: 420 }}>
             <div className="hero-circle hero-circle-dark">
-              <div className="circle-tag">Primary Host · Monitor #1</div>
+              <div className="circle-tag">{t.primaryHostTag}</div>
               <h2 className="circle-title">{host?.deviceName || 'Windows PC'}</h2>
-              <p className="circle-desc">
-                Extend onto Monitor #2, #3, ..., #N, stream synchronized DSD/FLAC audio, and pool every device&apos;s network speed.
-              </p>
+              <p className="circle-desc">{t.primaryHostDesc}</p>
               <div className="circle-meta">
-                {host ? `${host.screenWidth} × ${host.screenHeight}` : 'Detecting display...'}
+                {host ? `${host.screenWidth} × ${host.screenHeight}` : '...'}
               </div>
               <div>
                 <button
@@ -153,7 +156,7 @@ export const HubView: React.FC<HubViewProps> = ({
                   disabled={peers.length === 0}
                   onClick={() => onLaunchDirection('win_to_android')}
                 >
-                  <span>Share / Extend PC</span>
+                  <span>{t.shareExtendPc}</span>
                   <ArrowRight size={14} />
                 </button>
               </div>
@@ -161,13 +164,13 @@ export const HubView: React.FC<HubViewProps> = ({
 
             <div className="hero-circle hero-circle-light">
               <div className="circle-tag">
-                {peers.length > 0 ? `${peers.length} Peer${peers.length > 1 ? 's' : ''} Active` : 'Peers · Standby'}
+                {peers.length > 0 ? `${peers.length} ${t.peersActiveTag}` : t.peersStandbyTag}
               </div>
               <h2 className="circle-title">{peer ? peer.deviceName : 'Android Fleet'}</h2>
               <p className="circle-desc">
                 {peers.length > 0
                   ? `${peers.map((p) => `#${p.displaySlot} ${p.deviceName}`).join(' · ')}`
-                  : 'Connect multiple Android devices via Wi-Fi LAN, Direct P2P (no router), USB 0ms, or Global 9-Digit ID.'}
+                  : t.peersStandbyDesc}
               </p>
               <div className="circle-meta">
                 {peer
@@ -180,7 +183,7 @@ export const HubView: React.FC<HubViewProps> = ({
                   disabled={!peer}
                   onClick={() => onLaunchDirection('android_to_win')}
                 >
-                  <span>Control Active Peer</span>
+                  <span>{t.controlActivePeer}</span>
                   <ArrowRight size={14} />
                 </button>
               </div>
@@ -192,15 +195,13 @@ export const HubView: React.FC<HubViewProps> = ({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600 }}>
                 <Monitor size={15} color="var(--accent)" />
-                <span>Connected Multi-Display Fleet ({peers.length})</span>
+                <span>{t.fleetTitle} ({peers.length})</span>
               </div>
-              <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Monitor #2 · #3 · #N Simultaneous</span>
+              <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{t.fleetSub}</span>
             </div>
 
             {peers.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                Connect 1 or more Android devices (LAN, Wi-Fi Direct P2P, or USB) to turn them into Monitor #2, #3, and Hi-Res synced speakers.
-              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{t.fleetEmpty}</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {peers.map((p) => {
@@ -248,7 +249,7 @@ export const HubView: React.FC<HubViewProps> = ({
                             onAssignExtended(p, p.displayMode === 'extend' ? 'mirror' : 'extend');
                           }}
                         >
-                          {p.displayMode === 'extend' ? 'Switch Mirror' : `Extend #${p.displaySlot}`}
+                          {p.displayMode === 'extend' ? t.switchMirror : `${t.extendSlot} #${p.displaySlot}`}
                         </button>
                       </div>
                     </div>
@@ -266,24 +267,24 @@ export const HubView: React.FC<HubViewProps> = ({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600 }}>
                 <Network size={15} color="var(--accent)" />
-                <span>Hardware Network Bonding Mesh</span>
+                <span>{t.meshTitle}</span>
               </div>
               <button
                 className={`btn-pill ${mesh?.enabled ? 'btn-accent' : 'btn-light'}`}
                 style={{ height: 28, padding: '0 12px', fontSize: 11 }}
                 onClick={() => onToggleMesh(!mesh?.enabled)}
               >
-                {mesh?.enabled ? 'Bonding Active' : 'Paused'}
+                {mesh?.enabled ? t.meshActive : t.meshPaused}
               </button>
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
               <div>
                 <div style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
-                  {mesh?.totalCombinedMbps || 0} <span style={{ fontSize: 12, fontWeight: 500 }}>Mbps Combined</span>
+                  {mesh?.totalCombinedMbps || 0} <span style={{ fontSize: 12, fontWeight: 500 }}>{t.mbpsCombined}</span>
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
-                  {mesh?.activeHelperCount || 0} helper device(s) boosting Primary · Proxy{' '}
+                  {mesh?.activeHelperCount || 0} {t.helpersBoosting}{' '}
                   <span style={{ fontFamily: 'var(--font-mono)' }}>
                     {mesh?.proxyHost || '127.0.0.1'}:{mesh?.proxyPort || 19845}
                   </span>
@@ -319,7 +320,7 @@ export const HubView: React.FC<HubViewProps> = ({
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span style={{ fontFamily: 'var(--font-mono)' }}>{node.estimatedMbps}M</span>
                       {node.transport === 'cloud' ? (
-                        <span style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>WAN Excluded</span>
+                        <span style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>{t.wanExcluded}</span>
                       ) : node.role === 'primary' ? (
                         <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--accent)' }}>PRIMARY</span>
                       ) : (
@@ -327,9 +328,9 @@ export const HubView: React.FC<HubViewProps> = ({
                           className="btn-pill btn-light"
                           style={{ height: 24, padding: '0 8px', fontSize: 10.5 }}
                           onClick={() => onSetPrimaryMeshNode(node.nodeId)}
-                          title="Promote this device to Primary (others assist it)"
+                          title={t.setPrimary}
                         >
-                          Helper → Set Primary
+                          {t.setPrimary}
                         </button>
                       )}
                     </div>
@@ -344,7 +345,7 @@ export const HubView: React.FC<HubViewProps> = ({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span className="editorial-kicker">
                 <span className="tri-left" />
-                <span>Global ID &amp; Direct Link</span>
+                <span>{t.globalIdKicker}</span>
                 <span className="tri-right" />
               </span>
               <span
@@ -358,7 +359,7 @@ export const HubView: React.FC<HubViewProps> = ({
                 }}
               >
                 <Globe size={12} />
-                {relayConnected ? 'Online Worldwide' : 'Local / Direct P2P'}
+                {relayConnected ? t.onlineWorldwide : t.localDirectP2p}
               </span>
             </div>
 
@@ -372,7 +373,7 @@ export const HubView: React.FC<HubViewProps> = ({
                 onClick={handleCopyId}
               >
                 {copiedId ? <Check size={12} /> : <Copy size={12} />}
-                <span>{copiedId ? 'Copied' : 'Copy ID'}</span>
+                <span>{copiedId ? t.copied : t.copyId}</span>
               </button>
             </div>
 
@@ -390,7 +391,7 @@ export const HubView: React.FC<HubViewProps> = ({
                 disabled={relaySaving}
                 onClick={() => void handleConnectRelay()}
               >
-                {relaySaving ? '...' : 'Link'}
+                {relaySaving ? '...' : t.linkRelay}
               </button>
             </div>
 
@@ -399,7 +400,7 @@ export const HubView: React.FC<HubViewProps> = ({
             <div className="qr-frame">
               {qrDataUrl ? <img src={qrDataUrl} alt="DUO Pairing QR" className="qr-img" style={{ width: 84, height: 84 }} /> : <div className="qr-img" style={{ width: 84, height: 84 }} />}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>LAN / Direct P2P Host:</div>
+                <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>{t.lanDirectHost}</div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span className="mono-badge" style={{ fontSize: 11.5 }}>{addressText}</span>
                   <button className="btn-pill btn-light" style={{ height: 28, padding: '0 8px' }} onClick={handleCopy}>
@@ -415,7 +416,7 @@ export const HubView: React.FC<HubViewProps> = ({
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
                   <Usb size={13} />
-                  <span>ADB / USB 0ms Devices ({adbDevices.length})</span>
+                  <span>{t.adbUsbDevices} ({adbDevices.length})</span>
                 </div>
                 <button className="win-btn" onClick={onRefreshAdb} title="Refresh ADB">
                   <RefreshCw size={12} />
@@ -444,7 +445,7 @@ export const HubView: React.FC<HubViewProps> = ({
                     disabled={usbBusy || dev.state !== 'device'}
                     onClick={() => void handleUsb(dev.serial)}
                   >
-                    {dev.usbBridged ? 'Active' : 'Bridge'}
+                    {dev.usbBridged ? t.activeBtn : t.bridgeBtn}
                   </button>
                 </div>
               ))}

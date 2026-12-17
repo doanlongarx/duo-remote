@@ -42,11 +42,16 @@ contextBridge.exposeInMainWorld('duo', {
     volume?: number;
   }): Promise<{ startAtServerMs: number }> => ipcRenderer.invoke('duo:syncPlayMusic', opts),
 
-  // Online In-App Auto-Updater (GitHub Releases)
+  // Online In-App Auto-Updater (GitHub Releases — always prefers Windows .exe)
   checkOnlineUpdate: (): Promise<unknown> => ipcRenderer.invoke('duo:checkOnlineUpdate'),
   downloadUpdate: (url: string, fileName: string): Promise<unknown> =>
     ipcRenderer.invoke('duo:downloadUpdate', url, fileName),
+  downloadAndInstallUpdate: (url: string, fileName: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:downloadAndInstallUpdate', url, fileName),
   openExternalUrl: (url: string): Promise<void> => ipcRenderer.invoke('duo:openExternalUrl', url),
+
+  // OS Locale Auto-Detection
+  getSystemLocale: (): Promise<string> => ipcRenderer.invoke('duo:getSystemLocale'),
 
   // First-Time Multi-Channel Auth (Email / Phone / Telegram / Zalo) + Global Relay
   getAuthState: (): Promise<unknown> => ipcRenderer.invoke('duo:getAuthState'),

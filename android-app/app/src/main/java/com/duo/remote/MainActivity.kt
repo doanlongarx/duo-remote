@@ -29,10 +29,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,7 +61,9 @@ import androidx.core.content.ContextCompat
 import com.duo.remote.control.DuoAccessibilityService
 import com.duo.remote.core.AppUpdateInfo
 import com.duo.remote.core.AppUpdater
+import com.duo.remote.core.DUO_LANG_OPTIONS
 import com.duo.remote.core.DuoClient
+import com.duo.remote.core.DuoPreferencesStore
 import com.duo.remote.core.DuoProtocol
 import com.duo.remote.core.PendingAndroidStreamReq
 import com.duo.remote.media.DuoCaptureService
@@ -66,6 +75,7 @@ import com.duo.remote.ui.DuoLogoMark
 import com.duo.remote.ui.DuoTheme
 import com.duo.remote.ui.FilesScreen
 import com.duo.remote.ui.MusicScreen
+import com.duo.remote.ui.OnboardingOverlay
 import com.duo.remote.ui.duoInteractive
 import kotlinx.coroutines.launch
 
@@ -245,7 +255,13 @@ private fun DuoAndroidApp(
     val windowsTracks by client.windowsTracks.collectAsState()
     val androidTracks by client.androidTracks.collectAsState()
     val accessibilityEnabled by DuoAccessibilityService.isServiceEnabled.collectAsState()
+    val langPref by client.prefsStore.langPref.collectAsState()
+    val onboardingDone by client.prefsStore.onboardingDone.collectAsState()
+    val strings = remember(langPref) { DuoPreferencesStore.stringsFor(langPref) }
+    val effectiveLangCode = remember(langPref) { DuoPreferencesStore.resolveEffectiveCode(langPref).uppercase() }
 
+    var showLangDialog by remember { mutableStateOf(false) }
+    var syncAllDevicesLang by rememberSaveable { mutableStateOf(true) }
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateStatusText by remember { mutableStateOf("") }
     var downloadingUpdate by remember { mutableStateOf(false) }
@@ -256,113 +272,157 @@ private fun DuoAndroidApp(
 
     val showChrome = !(isDisplayFullscreen && tab == 1)
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(if (showChrome) DuoColors.Canvas else DuoColors.DarkStage)
-            .then(
-                if (showChrome) Modifier.statusBarsPadding().navigationBarsPadding()
-                else Modifier
-            )
-    ) {
-        if (showChrome) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .padding(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DuoLogoMark()
-                    Text(
-                        text = "DUO",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.6.sp,
-                        color = DuoColors.InkPrimary
-                    )
-                    Text(
-                        text = "v${AppUpdater.CURRENT_VERSION}",
-                        fontSize = 10.sp,
-                        color = DuoColors.InkMuted
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Online GitHub Update Check / Install Pill
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (updateInfo?.updateAvailable == true) DuoColors.Accent else DuoColors.Surface)
-                            .border(1.dp, DuoColors.Hairline, CircleShape)
-                            .duoInteractive(CircleShape) {
-                                if (downloadingUpdate) return@duoInteractive
-                                scope.launch {
-                                    val info = client.appUpdater.checkForUpdate()
-                                    updateInfo = info
-                                    if (info.updateAvailable && info.apkDownloadUrl.isNotBlank()) {
-                                        downloadingUpdate = true
-                                        updateStatusText = "Downloading v${info.latestVersion}..."
-                                        val res = client.appUpdater.downloadAndInstallApk(info.apkDownloadUrl) { pct ->
-                                            updateStatusText = "Downloading v${info.latestVersion} · $pct%"
-                                        }
-                                        downloadingUpdate = false
-                                        updateStatusText = if (res.isSuccess) "Ready to install v${info.latestVersion}"
-                                        else "Update failed: ${res.exceptionOrNull()?.message}"
-                                    } else {
-                                        updateStatusText = "Up to date (v${info.currentVersion})"
-                                    }
-                                }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.SystemUpdate,
-                            contentDescription = "Check Online Update",
-                            tint = if (updateInfo?.updateAvailable == true) Color.White else DuoColors.InkSecondary,
-                            modifier = Modifier.size(13.dp)
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(if (showChrome) DuoColors.Canvas else DuoColors.DarkStage)
+                .then(
+                    if (showChrome) Modifier.statusBarsPadding().navigationBarsPadding()
+                    else Modifier
+                )
+        ) {
+            if (showChrome) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DuoLogoMark()
+                        Text(
+                            text = "DUO",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 2.6.sp,
+                            color = DuoColors.InkPrimary
                         )
                         Text(
-                            text = if (downloadingUpdate) "..."
-                            else if (updateInfo?.updateAvailable == true) "v${updateInfo?.latestVersion}"
-                            else "Update",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (updateInfo?.updateAvailable == true) Color.White else DuoColors.InkSecondary
+                            text = "v${AppUpdater.CURRENT_VERSION}",
+                            fontSize = 10.sp,
+                            color = DuoColors.InkMuted
                         )
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(DuoColors.Surface)
-                            .border(1.dp, DuoColors.Hairline, CircleShape)
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Language Switcher Pill (Auto-Detect + All-Device Fleet Sync)
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { showLangDialog = true }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Language,
+                                contentDescription = strings.languageTitle,
+                                tint = DuoColors.Accent,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (langPref == "auto") "AUTO·$effectiveLangCode" else effectiveLangCode,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DuoColors.InkPrimary
+                            )
+                        }
+
+                        // Quick Visual Guide Button (?)
                         Box(
                             modifier = Modifier
-                                .size(6.dp)
+                                .size(28.dp)
                                 .clip(CircleShape)
-                                .background(if (state.connected) DuoColors.Accent else Color(0xFFC5C0B7))
-                        )
-                        Text(
-                            text = if (state.connected) {
-                                "#${state.displaySlot} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
-                            } else if (authSession == null) "Verify First"
-                            else "Standby",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = DuoColors.InkSecondary
-                        )
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { client.prefsStore.reopenOnboarding() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.HelpOutline,
+                                contentDescription = strings.guideKicker,
+                                tint = DuoColors.InkPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+
+                        // Online GitHub Update Check / Install Pill
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (updateInfo?.updateAvailable == true) DuoColors.Accent else DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) {
+                                    if (downloadingUpdate) return@duoInteractive
+                                    scope.launch {
+                                        val info = client.appUpdater.checkForUpdate()
+                                        updateInfo = info
+                                        if (info.updateAvailable && info.apkDownloadUrl.isNotBlank()) {
+                                            downloadingUpdate = true
+                                            updateStatusText = "Downloading v${info.latestVersion}..."
+                                            val res = client.appUpdater.downloadAndInstallApk(info.apkDownloadUrl) { pct ->
+                                                updateStatusText = "Downloading v${info.latestVersion} · $pct%"
+                                            }
+                                            downloadingUpdate = false
+                                            updateStatusText = if (res.isSuccess) "Ready to install v${info.latestVersion}"
+                                            else "Update failed: ${res.exceptionOrNull()?.message}"
+                                        } else {
+                                            updateStatusText = "Up to date (v${info.currentVersion})"
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.SystemUpdate,
+                                contentDescription = strings.updateBtn,
+                                tint = if (updateInfo?.updateAvailable == true) Color.White else DuoColors.InkSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (downloadingUpdate) "..."
+                                else if (updateInfo?.updateAvailable == true) "v${updateInfo?.latestVersion}"
+                                else strings.updateBtn,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (updateInfo?.updateAvailable == true) Color.White else DuoColors.InkSecondary
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (state.connected) DuoColors.Accent else Color(0xFFC5C0B7))
+                            )
+                            Text(
+                                text = if (state.connected) {
+                                    "#${state.displaySlot} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
+                                } else if (authSession == null) strings.verifyFirst
+                                else strings.standby,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = DuoColors.InkSecondary
+                            )
+                        }
                     }
                 }
-            }
 
             if (updateStatusText.isNotBlank()) {
                 Row(
@@ -400,6 +460,7 @@ private fun DuoAndroidApp(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
                     0 -> ConnectScreen(
+                        strings = strings,
                         state = state,
                         wifiDirectState = wifiDirectState,
                         authSession = authSession,
@@ -452,8 +513,9 @@ private fun DuoAndroidApp(
                         isFullscreen = isDisplayFullscreen,
                         onToggleFullscreen = { isDisplayFullscreen = !isDisplayFullscreen }
                     )
-                    2 -> FilesScreen(state = state, transfers = transfers, onPickFilesToSend = onPickFiles)
+                    2 -> FilesScreen(strings = strings, state = state, transfers = transfers, onPickFilesToSend = onPickFiles)
                     3 -> MusicScreen(
+                        strings = strings,
                         client = client,
                         state = state,
                         windowsTracks = windowsTracks,
@@ -473,10 +535,10 @@ private fun DuoAndroidApp(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     listOf(
-                        0 to ("01" to "Connect"),
-                        1 to ("02" to "Display"),
-                        2 to ("03" to "Files"),
-                        3 to ("04" to "Music")
+                        0 to ("01" to strings.navConnect),
+                        1 to ("02" to strings.navDisplay),
+                        2 to ("03" to strings.navFiles),
+                        3 to ("04" to strings.navMusic)
                     ).forEach { (idx, pair) ->
                         val active = tab == idx
                         Row(
@@ -504,6 +566,102 @@ private fun DuoAndroidApp(
                                 color = if (active) Color.White else DuoColors.InkSecondary
                             )
                         }
+                    }
+                }
+            }
+        }
+        }
+
+        // First-launch visual quick guide (with Skip button & reopenable via ?)
+        if (!onboardingDone) {
+            OnboardingOverlay(
+                strings = strings,
+                langPref = langPref,
+                onOpenLanguagePicker = { showLangDialog = true },
+                onDismiss = { client.prefsStore.markOnboardingDone() }
+            )
+        }
+
+        // Fleet-Wide Language Picker Dialog
+        if (showLangDialog) {
+            Dialog(onDismissRequest = { showLangDialog = false }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = strings.languageTitle,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.InkPrimary
+                    )
+
+                    DUO_LANG_OPTIONS.forEach { opt ->
+                        val selected = langPref == opt.code
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) DuoColors.InkPrimary else DuoColors.Canvas)
+                                .border(1.dp, if (selected) DuoColors.InkPrimary else DuoColors.Hairline, RoundedCornerShape(12.dp))
+                                .duoInteractive(RoundedCornerShape(12.dp)) {
+                                    client.setLanguage(opt.code, syncAllDevices = syncAllDevicesLang)
+                                    showLangDialog = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = opt.nativeLabel,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) Color.White else DuoColors.InkPrimary
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = opt.shortLabel,
+                                    fontSize = 11.sp,
+                                    color = if (selected) Color(0xFFBDBAB4) else DuoColors.InkMuted
+                                )
+                                if (selected) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = DuoColors.Accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .duoInteractive(RoundedCornerShape(12.dp)) { syncAllDevicesLang = !syncAllDevicesLang }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = syncAllDevicesLang,
+                            onCheckedChange = { syncAllDevicesLang = it },
+                            colors = CheckboxDefaults.colors(checkedColor = DuoColors.Accent)
+                        )
+                        Text(
+                            text = strings.syncAllDevices,
+                            fontSize = 12.sp,
+                            color = DuoColors.InkSecondary
+                        )
                     }
                 }
             }

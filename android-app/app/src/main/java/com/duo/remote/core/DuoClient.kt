@@ -122,6 +122,7 @@ class DuoClient(private val context: Context) {
     val wifiDirect = WifiDirectManager(context)
     val netMesh = NetMeshEngine(context)
     val appUpdater = AppUpdater(context)
+    val prefsStore = DuoPreferencesStore(context)
 
     @SuppressLint("HardwareIds")
     val stablePeerId: String = run {
@@ -356,7 +357,7 @@ class DuoClient(private val context: Context) {
                             put("netInterfaces", JSONArray(netTel.interfaces))
                             put("estimatedMbps", netTel.estimatedMbps)
                             put("accessibilityEnabled", DuoAccessibilityService.isServiceEnabled.value)
-                            put("version", "2.1.0")
+                            put("version", "2.2.0")
                         }
                     )
                     syncAndroidMusicToHost()
@@ -467,6 +468,19 @@ class DuoClient(private val context: Context) {
                 put("rotation", rotation)
             }
         )
+    }
+
+    fun setLanguage(pref: String, syncAllDevices: Boolean = true) {
+        prefsStore.setLangPref(pref)
+        if (syncAllDevices && _state.value.connected) {
+            sendControl(
+                JSONObject().apply {
+                    put("type", "set_language")
+                    put("lang", pref)
+                    put("broadcast", true)
+                }
+            )
+        }
     }
 
     fun disconnect() {
@@ -1018,6 +1032,10 @@ class DuoClient(private val context: Context) {
             "rotate_screen" -> {
                 val rot = json.optString("rotation", "next")
                 onRotateScreenRequested?.invoke(rot)
+            }
+            "set_language" -> {
+                val incoming = json.optString("lang", "auto")
+                prefsStore.setLangPref(incoming)
             }
             "stream_start", "stream_config" -> {
                 val dir = json.optString("direction", _state.value.streamDirection)

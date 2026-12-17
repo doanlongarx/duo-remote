@@ -1,15 +1,66 @@
 {
   "name": "duo-windows",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "DUO — Ultra-Low-Latency Bidirectional Windows <-> Android Remote Desktop, File Bridge & Music Streamer",
   "main": "dist-electron/main.js",
   "scripts": {
     "build:main": "tsc -p tsconfig.main.json",
     "build:renderer": "vite build",
     "build": "npm run build:main && npm run build:renderer",
+    "build:exe": "npm run build && electron-builder --win --x64",
+    "build:exe:portable": "npm run build && electron-builder --win portable --x64",
     "start": "npm run build && electron .",
     "dev:renderer": "vite",
     "dev:electron": "npm run build:main && electron . --dev"
+  },
+  "build": {
+    "appId": "com.duo.remote.desktop",
+    "productName": "DUO",
+    "copyright": "Copyright © 2026 DUO Studio",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "build/icon.png",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "**/koffi/**"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "DUO Remote",
+      "include": "build/installer.nsh",
+      "artifactName": "DUO-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "DUO-Portable-${version}.exe"
+    }
   },
   "dependencies": {
     "koffi": "^3.5.0",
@@ -27,6 +78,7 @@
     "@types/ws": "^8.5.14",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.7.2",
     "vite": "^6.2.0"
   }

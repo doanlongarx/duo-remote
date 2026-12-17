@@ -45,12 +45,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.duo.remote.core.DuoAndroidStrings
 import com.duo.remote.core.DuoClient
 import com.duo.remote.core.DuoUiState
 import com.duo.remote.core.TrackInfo
 
 @Composable
 fun MusicScreen(
+    strings: DuoAndroidStrings,
     client: DuoClient,
     state: DuoUiState,
     windowsTracks: List<TrackInfo>,
@@ -105,7 +107,7 @@ fun MusicScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Default.Radio, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
-                                Text("Live System Audio Bridge", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(strings.liveAudioBridge, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                             Text("48kHz PCM", color = Color(0xFF9C9993), fontSize = 11.sp)
                         }
@@ -129,7 +131,7 @@ fun MusicScreen(
                                 contentPadding = PaddingValues(horizontal = 8.dp)
                             ) {
                                 Text(
-                                    if (state.liveAudioDirection == "win_to_android") "Stop PC Audio" else "Listen PC Audio",
+                                    if (state.liveAudioDirection == "win_to_android") strings.stopPcAudio else strings.listenPcAudio,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -149,7 +151,7 @@ fun MusicScreen(
                                 contentPadding = PaddingValues(horizontal = 8.dp)
                             ) {
                                 Text(
-                                    if (state.liveAudioDirection == "android_to_win") "Stop Sending" else "Android → PC",
+                                    if (state.liveAudioDirection == "android_to_win") strings.stopSending else strings.androidToPc,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -174,7 +176,7 @@ fun MusicScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = state.currentTrack?.title ?: "Select a Track to Stream",
+                                    text = state.currentTrack?.title ?: strings.selectTrack,
                                     fontSize = 14.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
