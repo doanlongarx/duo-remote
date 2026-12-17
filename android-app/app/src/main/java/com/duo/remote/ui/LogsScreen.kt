@@ -3,6 +3,8 @@ package com.duo.remote.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -16,21 +18,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,11 +49,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duo.remote.core.DuoAndroidStrings
 import com.duo.remote.core.DuoLogEntry
+import com.duo.remote.core.DuoLogExporter
 import com.duo.remote.core.DuoLogger
+import com.duo.remote.core.DuoProtocol
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,12 +67,32 @@ import java.util.Locale
 @Composable
 fun LogsScreen(
     strings: DuoAndroidStrings,
-    entries: List<DuoLogEntry>
+    entries: List<DuoLogEntry>,
+    logExporter: DuoLogExporter,
+    windowsHostIp: String?,
+    windowsPort: Int = DuoProtocol.HUB_PORT
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val tgState by logExporter.telegramState.collectAsState()
+
     var selectedCategory by remember { mutableStateOf("all") }
     var errorsOnly by remember { mutableStateOf(false) }
     var copiedBanner by remember { mutableStateOf(false) }
+
+    var sendingAg by remember { mutableStateOf(false) }
+    var sendingTg by remember { mutableStateOf(false) }
+    var feedbackBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    // Telegram Login Dialog state
+    var showTgDialog by remember { mutableStateOf(false) }
+    var tgBotTokenInput by remember { mutableStateOf("") }
+    var tgChatIdInput by remember { mutableStateOf(tgState.chatId) }
+    var tgLoginBusy by remember { mutableStateOf(false) }
+    var tgLoginStatus by remember { mutableStateOf("") }
+    var tgDeepLink by remember { mutableStateOf("") }
+    var pendingSendAfterLogin by remember { mutableStateOf(false) }
+    var pollJob by remember { mutableStateOf<Job?>(null) }
 
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
     val filtered = remember(entries, selectedCategory, errorsOnly) {
@@ -77,6 +113,27 @@ fun LogsScreen(
         "system" to "System"
     )
 
+    fun triggerSendTelegram() {
+        if (sendingTg) return
+        sendingTg = true
+        feedbackBanner = true to "Đang tạo file .txt và gửi qua Telegram..."
+        scope.launch {
+            val targetEntries = if (selectedCategory == "all" && !errorsOnly) entries else filtered.asReversed()
+            val res = logExporter.sendLogsTxtToTelegram(targetEntries, windowsHostIp, windowsPort)
+            sendingTg = false
+            if (res.needsLogin) {
+                pendingSendAfterLogin = true
+                tgLoginStatus = ""
+                showTgDialog = true
+                feedbackBanner = false to "Vui lòng đăng nhập Telegram để gửi file .txt."
+            } else if (res.ok) {
+                feedbackBanner = true to res.message
+            } else {
+                feedbackBanner = false to res.error
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -89,7 +146,7 @@ fun LogsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                EditorialKicker("LIVE DIAGNOSTICS · PORT 19840/API/LOGS")
+                EditorialKicker("LIVE DIAGNOSTICS · PORT 19843/API/LOGS")
                 Text(
                     text = "${strings.navLogs} (${filtered.size})",
                     fontSize = 20.sp,
@@ -97,7 +154,7 @@ fun LogsScreen(
                     color = DuoColors.InkPrimary
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
@@ -111,7 +168,7 @@ fun LogsScreen(
                             cm.setPrimaryClip(ClipData.newPlainText("DUO Logs", text))
                             copiedBanner = true
                         }
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -126,14 +183,146 @@ fun LogsScreen(
                         .duoInteractive(CircleShape) {
                             DuoLogger.clear()
                             copiedBanner = false
+                            feedbackBanner = null
                         }
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(14.dp))
                     Text("Clear", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        }
+
+        // Primary Action Bar: Send to Antigravity + Send Telegram (.txt) + Telegram Login
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 1. Send Straight to Antigravity
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(DuoColors.Accent)
+                    .duoInteractive(CircleShape) {
+                        if (sendingAg) return@duoInteractive
+                        sendingAg = true
+                        feedbackBanner = true to "Đang gửi nhật ký thẳng tới Antigravity..."
+                        scope.launch {
+                            val targetEntries = if (selectedCategory == "all" && !errorsOnly) entries else filtered.asReversed()
+                            val res = logExporter.sendToAntigravity(targetEntries, windowsHostIp, windowsPort, true)
+                            sendingAg = false
+                            feedbackBanner = if (res.ok) true to res.message else false to res.error
+                        }
+                    }
+                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Text(
+                    text = if (sendingAg) "Đang gửi..." else "Gửi thẳng Antigravity",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+
+            // 2. Send Telegram (.txt)
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(DuoColors.InkPrimary)
+                    .duoInteractive(CircleShape) { triggerSendTelegram() }
+                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                Text(
+                    text = if (sendingTg) "Đang gửi .txt..." else "Gửi Telegram (.txt)",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+
+            // 3. Telegram Login / Account Status Pill
+            val tgAccountLabel = if (tgState.loggedIn) {
+                if (tgState.userName.isNotBlank()) "@${tgState.userName}" else tgState.firstName.ifBlank { tgState.chatId }
+            } else {
+                "Đăng nhập Telegram"
+            }
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(DuoColors.Surface)
+                    .border(
+                        1.dp,
+                        if (tgState.loggedIn) Color(0xFF2AABEE) else DuoColors.Hairline,
+                        CircleShape
+                    )
+                    .duoInteractive(CircleShape) {
+                        pendingSendAfterLogin = false
+                        tgLoginStatus = ""
+                        tgChatIdInput = tgState.chatId
+                        showTgDialog = true
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    Icons.Default.Login,
+                    contentDescription = null,
+                    tint = if (tgState.loggedIn) Color(0xFF2AABEE) else DuoColors.InkPrimary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = tgAccountLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = DuoColors.InkPrimary
+                )
+            }
+        }
+
+        // Status Feedback Banner
+        feedbackBanner?.let { (isOk, msg) ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isOk) Color(0x1F2EA043) else Color(0x24D95D24))
+                    .border(
+                        1.dp,
+                        if (isOk) Color(0x552EA043) else Color(0x66D95D24),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = msg,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = DuoColors.InkPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "✕",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.InkMuted,
+                    modifier = Modifier
+                        .duoInteractive(CircleShape) { feedbackBanner = null }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
             }
         }
 
@@ -224,6 +413,217 @@ fun LogsScreen(
                 }
             }
         }
+    }
+
+    // Telegram Login Modal Dialog
+    if (showTgDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                pollJob?.cancel()
+                pollJob = null
+                showTgDialog = false
+            },
+            containerColor = DuoColors.Canvas,
+            title = {
+                Text(
+                    text = "Đăng nhập Telegram (Gửi file .txt)",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.InkPrimary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (tgState.loggedIn) {
+                        val userDisp = if (tgState.userName.isNotBlank()) "@${tgState.userName}" else tgState.firstName
+                        Text(
+                            text = "✓ Đã đăng nhập: $userDisp\nBot: @${tgState.botUsername} · Chat ID: ${tgState.chatId}",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DuoColors.InkPrimary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Accent)
+                                    .duoInteractive(CircleShape) {
+                                        showTgDialog = false
+                                        triggerSendTelegram()
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("Gửi file .txt ngay", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Surface)
+                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) {
+                                        logExporter.logoutTelegram()
+                                        tgLoginStatus = "Đã đăng xuất Telegram."
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Text("Đăng xuất", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Nhập Telegram Bot Token (tạo tại @BotFather) rồi bấm Mở Telegram để đăng nhập 1 chạm, hoặc nhập thẳng Chat ID.",
+                            fontSize = 11.5.sp,
+                            color = DuoColors.InkSecondary
+                        )
+                        OutlinedTextField(
+                            value = tgBotTokenInput,
+                            onValueChange = { tgBotTokenInput = it },
+                            label = {
+                                Text(
+                                    if (tgState.hasBotToken) "Bot Token (đã lưu — bỏ trống để dùng lại)"
+                                    else "Telegram Bot Token",
+                                    fontSize = 11.sp
+                                )
+                            },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .background(DuoColors.InkPrimary)
+                                .duoInteractive(CircleShape) {
+                                    if (tgLoginBusy) return@duoInteractive
+                                    pollJob?.cancel()
+                                    tgLoginBusy = true
+                                    tgLoginStatus = "Đang kiểm tra Bot Token..."
+                                    scope.launch {
+                                        val res = logExporter.startTelegramLogin(tgBotTokenInput)
+                                        tgLoginBusy = false
+                                        if (!res.ok) {
+                                            tgLoginStatus = res.error
+                                            return@launch
+                                        }
+                                        tgDeepLink = res.deepLink
+                                        tgLoginStatus = "Đang mở Telegram (@${res.botUsername})... Bấm START trong Telegram để hoàn tất!"
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(res.deepLink)))
+                                        }
+                                        pollJob = scope.launch {
+                                            var curOffset = res.offset
+                                            val deadline = System.currentTimeMillis() + 90_000L
+                                            while (System.currentTimeMillis() < deadline) {
+                                                delay(2200L)
+                                                val p = logExporter.pollTelegramLogin(res.nonce, curOffset)
+                                                curOffset = p.nextOffset
+                                                if (p.loggedIn) {
+                                                    tgLoginStatus = "✓ Đăng nhập Telegram thành công!"
+                                                    showTgDialog = false
+                                                    if (pendingSendAfterLogin) {
+                                                        pendingSendAfterLogin = false
+                                                        triggerSendTelegram()
+                                                    }
+                                                    break
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (tgLoginBusy) "Đang kết nối..." else "Mở Telegram để đăng nhập (1 chạm)",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (tgDeepLink.isNotBlank()) {
+                            Text(
+                                text = "Mở link thủ công: $tgDeepLink",
+                                fontSize = 10.5.sp,
+                                color = Color(0xFF2AABEE),
+                                modifier = Modifier.duoInteractive(RoundedCornerShape(6.dp)) {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tgDeepLink)))
+                                    }
+                                }
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = tgChatIdInput,
+                            onValueChange = { tgChatIdInput = it },
+                            label = { Text("Hoặc nhập Chat ID trực tiếp", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) {
+                                    if (tgLoginBusy || tgChatIdInput.isBlank()) return@duoInteractive
+                                    pollJob?.cancel()
+                                    tgLoginBusy = true
+                                    tgLoginStatus = "Đang lưu Chat ID..."
+                                    scope.launch {
+                                        val res = logExporter.saveManualTelegramLogin(tgBotTokenInput, tgChatIdInput)
+                                        tgLoginBusy = false
+                                        if (res.ok) {
+                                            tgLoginStatus = res.message
+                                            showTgDialog = false
+                                            if (pendingSendAfterLogin) {
+                                                pendingSendAfterLogin = false
+                                                triggerSendTelegram()
+                                            }
+                                        } else {
+                                            tgLoginStatus = res.error
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Lưu Chat ID & Đăng nhập", color = DuoColors.InkPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    if (tgLoginStatus.isNotBlank()) {
+                        Text(text = tgLoginStatus, fontSize = 11.sp, color = DuoColors.Accent)
+                    }
+                }
+            },
+            confirmButton = {
+                Text(
+                    text = "Đóng",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.InkPrimary,
+                    modifier = Modifier
+                        .duoInteractive(CircleShape) {
+                            pollJob?.cancel()
+                            pollJob = null
+                            showTgDialog = false
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        )
     }
 }
 

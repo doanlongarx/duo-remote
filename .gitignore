@@ -6,6 +6,7 @@ windows-app/release/
 *.exe
 !windows-app/build/vdd/nefconw.exe
 cloud-relay/data/
+logs/
 *.log
 
 # Android / Gradle

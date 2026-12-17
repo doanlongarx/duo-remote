@@ -10,6 +10,7 @@ import { AuthChannel, AuthProviderConfig, WindowsAuthStore } from './authStore';
 import { duoLogger, LogCategory, LogLevel } from './duoLogger';
 import { ExtendedDisplayManager, ProjectMode } from './extendedDisplay';
 import { ANDROID_MEDIA_PORT, DuoHubServer, HUB_PORT } from './hubServer';
+import { AntigravityBridgeConfig, DuoLogExporter } from './logExporter';
 import { DuoRelayClient } from './relayClient';
 import { checkOnlineUpdate, downloadUpdateAsset } from './updater';
 import {
@@ -104,6 +105,7 @@ function reclaimPortFromStaleDuo(port: number): Promise<{ reclaimed: boolean; ow
 let mainWindow: BrowserWindow | null = null;
 let authStore: WindowsAuthStore | null = null;
 let hubServer: DuoHubServer | null = null;
+let logExporter: DuoLogExporter | null = null;
 let relayClient: DuoRelayClient | null = null;
 let extendedDisplays: ExtendedDisplayManager | null = null;
 let selectedDisplaySourceId: string | null = null;
@@ -360,6 +362,49 @@ function registerIpcHandlers(): void {
     shell.showItemInFolder(duoLogger.getLogFilePath());
     return true;
   });
+  ipcMain.handle('duo:getLogIntegrations', () => logExporter?.getStatus() || null);
+  ipcMain.handle('duo:updateAntigravityConfig', (_ev, cfg: Partial<AntigravityBridgeConfig>) =>
+    logExporter?.updateAntigravityConfig(cfg) || null
+  );
+  ipcMain.handle(
+    'duo:sendLogsToAntigravity',
+    (
+      _ev,
+      opts?: { customLogText?: string; includeConnectedPeers?: boolean; note?: string }
+    ) => {
+      if (!logExporter) return { ok: false, error: 'Log exporter unavailable' };
+      return logExporter.sendToAntigravity(opts);
+    }
+  );
+  ipcMain.handle('duo:startTelegramLogLogin', async (_ev, botToken?: string) => {
+    if (!logExporter) return { ok: false, error: 'Log exporter unavailable' };
+    const res = await logExporter.startTelegramLogin(botToken);
+    if (res.ok && res.deepLink) {
+      void shell.openExternal(res.deepLink);
+    }
+    return res;
+  });
+  ipcMain.handle('duo:pollTelegramLogLogin', (_ev, nonce: string, offset: number) => {
+    if (!logExporter) return { ok: false, loggedIn: false, nextOffset: offset };
+    return logExporter.pollTelegramLogin(nonce, offset);
+  });
+  ipcMain.handle('duo:saveManualTelegramLogLogin', (_ev, botToken: string, chatId: string) => {
+    if (!logExporter) return { ok: false, error: 'Log exporter unavailable' };
+    return logExporter.saveManualTelegramLogin(botToken, chatId);
+  });
+  ipcMain.handle('duo:logoutTelegramLogs', (_ev, clearBotToken?: boolean) =>
+    logExporter?.logoutTelegram(Boolean(clearBotToken)) || null
+  );
+  ipcMain.handle(
+    'duo:sendLogsToTelegram',
+    (
+      _ev,
+      opts?: { customLogText?: string; includeConnectedPeers?: boolean; note?: string }
+    ) => {
+      if (!logExporter) return { ok: false, error: 'Log exporter unavailable' };
+      return logExporter.sendLogsTxtToTelegram(opts);
+    }
+  );
   ipcMain.handle('duo:getSystemVolume', () => getWindowsMasterVolume());
   ipcMain.handle('duo:setSystemVolume', (_ev, level: number) => setWindowsMasterVolume(level));
   ipcMain.handle('duo:setSystemMute', (_ev, muted: boolean) => setWindowsMasterMute(muted));
@@ -637,6 +682,8 @@ if (gotSingleInstanceLock) {
 app.whenReady().then(async () => {
   authStore = new WindowsAuthStore(app.getPath('userData'));
   hubServer = new DuoHubServer(undefined, authStore);
+  logExporter = new DuoLogExporter(app.getPath('userData'), authStore);
+  hubServer.setLogExporter(logExporter);
   relayClient = new DuoRelayClient(hubServer);
   extendedDisplays = new ExtendedDisplayManager();
   hubServer.setExtendedRectResolver((peerId) => extendedDisplays?.getTargetRectForPeer(peerId));
@@ -644,8 +691,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v3.2.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v3.2.0 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v3.3.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v3.3.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -655,8 +702,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v3.2.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v3.2.0 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v3.3.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v3.3.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

@@ -262,6 +262,11 @@ export interface DuoStrings {
   copyLogs: string;
   clearLogs: string;
   openLogFile: string;
+  sendToAntigravity: string;
+  sendToTelegramTxt: string;
+  telegramLogin: string;
+  telegramLogout: string;
+  includeAllPeersLogs: string;
   sourceVolumeLabel: string;
   pcMasterVolume: string;
   androidSourceVolume: string;
@@ -468,6 +473,11 @@ const EN: DuoStrings = {
   copyLogs: 'Copy Logs',
   clearLogs: 'Clear',
   openLogFile: 'Log File',
+  sendToAntigravity: 'Send to Antigravity',
+  sendToTelegramTxt: 'Send Telegram (.txt)',
+  telegramLogin: 'Telegram Login',
+  telegramLogout: 'Sign out',
+  includeAllPeersLogs: 'Include connected devices',
   sourceVolumeLabel: 'Source Hardware Volume',
   pcMasterVolume: 'PC Master Volume',
   androidSourceVolume: 'Android Media Volume',
@@ -674,6 +684,11 @@ const VI: DuoStrings = {
   copyLogs: 'Sao chép Log',
   clearLogs: 'Xóa Log',
   openLogFile: 'Mở file Log',
+  sendToAntigravity: 'Gửi thẳng Antigravity',
+  sendToTelegramTxt: 'Gửi Telegram (.txt)',
+  telegramLogin: 'Đăng nhập Telegram',
+  telegramLogout: 'Đăng xuất',
+  includeAllPeersLogs: 'Gộp log thiết bị kết nối',
   sourceVolumeLabel: 'Âm lượng thiết bị gốc (Hệ thống)',
   pcMasterVolume: 'Âm lượng gốc Windows',
   androidSourceVolume: 'Âm lượng gốc Android',

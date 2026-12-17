@@ -65,6 +65,7 @@ import com.duo.remote.core.AppUpdateInfo
 import com.duo.remote.core.AppUpdater
 import com.duo.remote.core.DUO_LANG_OPTIONS
 import com.duo.remote.core.DuoClient
+import com.duo.remote.core.DuoLogExporter
 import com.duo.remote.core.DuoLogger
 import com.duo.remote.core.DuoPreferencesStore
 import com.duo.remote.core.DuoProtocol
@@ -119,6 +120,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { window.decorView.isForceDarkAllowed = false }
+        }
 
         client = DuoClient(applicationContext).apply {
             onRequestMediaProjection = { onGranted ->
@@ -652,10 +656,27 @@ private fun DuoAndroidApp(
                         windowsTracks = windowsTracks,
                         androidTracks = androidTracks
                     )
-                    4 -> LogsScreen(
-                        strings = strings,
-                        entries = logEntries
-                    )
+                    4 -> {
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        val logExporter = remember { DuoLogExporter(ctx.applicationContext) }
+                        val resolvedWinHost = remember(state.connected, state.hostIp, state.remoteOs, discovered) {
+                            when {
+                                state.connected && state.remoteOs == "windows" && state.hostIp.isNotBlank() ->
+                                    state.hostIp to state.hostPort
+                                else -> {
+                                    val winHost = discovered.firstOrNull { it.os == "windows" && it.ip.isNotBlank() }
+                                    if (winHost != null) winHost.ip to winHost.port else null
+                                }
+                            }
+                        }
+                        LogsScreen(
+                            strings = strings,
+                            entries = logEntries,
+                            logExporter = logExporter,
+                            windowsHostIp = resolvedWinHost?.first,
+                            windowsPort = resolvedWinHost?.second ?: DuoProtocol.HUB_PORT
+                        )
+                    }
                 }
             }
 

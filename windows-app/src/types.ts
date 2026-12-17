@@ -255,6 +255,25 @@ export interface MusicTrack {
 export type AudioOutputTarget = 'windows' | 'android' | 'both';
 export type AudioQualityMode = 'bit_perfect' | 'hires_192' | 'studio_96' | 'cd_48';
 
+export interface LogIntegrationsStatus {
+  antigravity: {
+    connected: boolean;
+    source: 'env' | 'saved' | 'none';
+    lsAddress: string;
+    projectId: string;
+    inboxDir: string;
+  };
+  telegram: {
+    loggedIn: boolean;
+    hasBotToken: boolean;
+    botUsername: string;
+    chatId: string;
+    userName: string;
+    firstName: string;
+    loggedInAt: number;
+  };
+}
+
 export interface DuoBridgeApi {
   getHostInfo: () => Promise<HostInfo>;
   getPairingQr: () => Promise<{ dataUrl: string; payload: string }>;
@@ -323,6 +342,59 @@ export interface DuoBridgeApi {
   addLog: (level: string, category: string, message: string, data?: Record<string, unknown>) => Promise<DuoLogEntry>;
   clearLogs: () => Promise<boolean>;
   openLogFile: () => Promise<boolean>;
+  getLogIntegrations: () => Promise<LogIntegrationsStatus | null>;
+  updateAntigravityConfig: (cfg: { lsAddress?: string; csrfToken?: string; projectId?: string }) => Promise<LogIntegrationsStatus | null>;
+  sendLogsToAntigravity: (opts?: {
+    customLogText?: string;
+    includeConnectedPeers?: boolean;
+    note?: string;
+  }) => Promise<{
+    ok: boolean;
+    mode?: 'antigravity_api' | 'saved_and_copied';
+    conversationId?: string;
+    savedPath?: string;
+    fileName?: string;
+    errorCount?: number;
+    warnCount?: number;
+    totalLines?: number;
+    message?: string;
+    error?: string;
+  }>;
+  startTelegramLogLogin: (botToken?: string) => Promise<{
+    ok: boolean;
+    botUsername?: string;
+    botName?: string;
+    deepLink?: string;
+    nonce?: string;
+    offset?: number;
+    error?: string;
+  }>;
+  pollTelegramLogLogin: (nonce: string, offset: number) => Promise<{
+    ok: boolean;
+    loggedIn: boolean;
+    nextOffset: number;
+    status?: LogIntegrationsStatus;
+    error?: string;
+  }>;
+  saveManualTelegramLogLogin: (botToken: string, chatId: string) => Promise<{
+    ok: boolean;
+    status?: LogIntegrationsStatus;
+    error?: string;
+  }>;
+  logoutTelegramLogs: (clearBotToken?: boolean) => Promise<LogIntegrationsStatus | null>;
+  sendLogsToTelegram: (opts?: {
+    customLogText?: string;
+    includeConnectedPeers?: boolean;
+    note?: string;
+  }) => Promise<{
+    ok: boolean;
+    needsLogin?: boolean;
+    fileName?: string;
+    savedPath?: string;
+    sentTo?: string;
+    messageId?: number;
+    error?: string;
+  }>;
   getSystemVolume: () => Promise<{ level: number; muted: boolean; ok: boolean }>;
   setSystemVolume: (level: number) => Promise<{ level: number; muted: boolean; ok: boolean }>;
   setSystemMute: (muted: boolean) => Promise<{ level: number; muted: boolean; ok: boolean }>;

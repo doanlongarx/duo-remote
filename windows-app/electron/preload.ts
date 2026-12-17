@@ -85,6 +85,27 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:addLog', level, category, message, data),
   clearLogs: (): Promise<boolean> => ipcRenderer.invoke('duo:clearLogs'),
   openLogFile: (): Promise<boolean> => ipcRenderer.invoke('duo:openLogFile'),
+  getLogIntegrations: (): Promise<unknown> => ipcRenderer.invoke('duo:getLogIntegrations'),
+  updateAntigravityConfig: (cfg: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke('duo:updateAntigravityConfig', cfg),
+  sendLogsToAntigravity: (opts?: {
+    customLogText?: string;
+    includeConnectedPeers?: boolean;
+    note?: string;
+  }): Promise<unknown> => ipcRenderer.invoke('duo:sendLogsToAntigravity', opts),
+  startTelegramLogLogin: (botToken?: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:startTelegramLogLogin', botToken),
+  pollTelegramLogLogin: (nonce: string, offset: number): Promise<unknown> =>
+    ipcRenderer.invoke('duo:pollTelegramLogLogin', nonce, offset),
+  saveManualTelegramLogLogin: (botToken: string, chatId: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:saveManualTelegramLogLogin', botToken, chatId),
+  logoutTelegramLogs: (clearBotToken?: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('duo:logoutTelegramLogs', clearBotToken),
+  sendLogsToTelegram: (opts?: {
+    customLogText?: string;
+    includeConnectedPeers?: boolean;
+    note?: string;
+  }): Promise<unknown> => ipcRenderer.invoke('duo:sendLogsToTelegram', opts),
   getSystemVolume: (): Promise<{ level: number; muted: boolean; ok: boolean }> =>
     ipcRenderer.invoke('duo:getSystemVolume'),
   setSystemVolume: (level: number): Promise<{ level: number; muted: boolean; ok: boolean }> =>

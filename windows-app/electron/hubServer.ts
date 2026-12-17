@@ -14,6 +14,7 @@ import {
 } from './adbBridge';
 import { AuthChannel, WindowsAuthStore } from './authStore';
 import { duoLogger, LogCategory, LogLevel } from './duoLogger';
+import { DuoLogExporter } from './logExporter';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshSnapshot } from './netMesh';
 import {
@@ -195,9 +196,62 @@ export class DuoHubServer {
   private droppedVideoFrames = 0;
   private onStateChanged?: () => void;
   private extendedRectResolver?: (peerId: string) => InputTargetRect | undefined;
+  private logExporter?: DuoLogExporter;
 
   public setExtendedRectResolver(resolver: (peerId: string) => InputTargetRect | undefined): void {
     this.extendedRectResolver = resolver;
+  }
+
+  public setLogExporter(exporter: DuoLogExporter): void {
+    this.logExporter = exporter;
+    exporter.setPeerLogFetcher(() => this.fetchConnectedPeerLogs());
+  }
+
+  public async fetchConnectedPeerLogs(): Promise<
+    { deviceName: string; ip: string; os: string; text: string; errorCount: number; warnCount: number }[]
+  > {
+    const results: { deviceName: string; ip: string; os: string; text: string; errorCount: number; warnCount: number }[] = [];
+    const peers = this.getPeers();
+    await Promise.all(
+      peers.map(async (p) => {
+        if (!p.remoteIp || p.remoteIp === '127.0.0.1' || p.remoteIp === 'global-relay') return;
+        const port = p.os === 'android' ? p.meshProxyPort || 19843 : HUB_PORT;
+        try {
+          const res = await fetch(`http://${p.remoteIp}:${port}/api/logs?limit=250`, {
+            signal: AbortSignal.timeout(3000),
+          });
+          if (!res.ok) return;
+          const json = (await res.json()) as {
+            device?: string;
+            os?: string;
+            logs?: Array<{ ts: number; level: string; category: string; message: string; detail?: string; data?: Record<string, unknown> }>;
+          };
+          const logs = Array.isArray(json.logs) ? json.logs : [];
+          let errorCount = 0;
+          let warnCount = 0;
+          const lines = logs.map((e) => {
+            if (e.level === 'error') errorCount++;
+            if (e.level === 'warn') warnCount++;
+            const d = new Date(e.ts || Date.now());
+            const pad = (n: number, l = 2) => String(n).padStart(l, '0');
+            const tsStr = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+            const extra = e.detail ? ` | ${e.detail}` : e.data ? ` | ${JSON.stringify(e.data)}` : '';
+            return `[${tsStr}] [${String(e.level || 'info').toUpperCase()}] [${e.category || 'system'}] ${e.message || ''}${extra}`;
+          });
+          results.push({
+            deviceName: json.device || p.deviceName,
+            ip: p.remoteIp,
+            os: json.os || p.os,
+            text: lines.join('\n') || '(no logs)',
+            errorCount,
+            warnCount,
+          });
+        } catch {
+          // non-fatal if peer port temporarily unreachable
+        }
+      })
+    );
+    return results;
   }
 
   constructor(onStateChanged?: () => void, authStore?: WindowsAuthStore) {
@@ -887,7 +941,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '3.2.0',
+      version: '3.3.0',
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1668,11 +1722,79 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '3.2.0',
+          version: '3.3.0',
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })
       );
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/logs/integrations') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(this.logExporter?.getStatus() || { antigravity: { connected: false }, telegram: { loggedIn: false } }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/logs/send-antigravity') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          if (!this.logExporter) {
+            res.writeHead(503, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Log exporter unavailable' }));
+            return;
+          }
+          const result = await this.logExporter.sendToAntigravity({
+            customLogText: typeof body.logText === 'string' ? body.logText : undefined,
+            deviceName: typeof body.deviceName === 'string' ? body.deviceName : undefined,
+            os: typeof body.os === 'string' ? body.os : undefined,
+            version: typeof body.version === 'string' ? body.version : undefined,
+            errorCount: typeof body.errorCount === 'number' ? body.errorCount : undefined,
+            warnCount: typeof body.warnCount === 'number' ? body.warnCount : undefined,
+            includeConnectedPeers: Boolean(body.includeConnectedPeers),
+            note: typeof body.note === 'string' ? body.note : undefined,
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result));
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/logs/send-telegram') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          if (!this.logExporter) {
+            res.writeHead(503, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Log exporter unavailable' }));
+            return;
+          }
+          const result = await this.logExporter.sendLogsTxtToTelegram({
+            customLogText: typeof body.logText === 'string' ? body.logText : undefined,
+            deviceName: typeof body.deviceName === 'string' ? body.deviceName : undefined,
+            os: typeof body.os === 'string' ? body.os : undefined,
+            version: typeof body.version === 'string' ? body.version : undefined,
+            errorCount: typeof body.errorCount === 'number' ? body.errorCount : undefined,
+            warnCount: typeof body.warnCount === 'number' ? body.warnCount : undefined,
+            includeConnectedPeers: Boolean(body.includeConnectedPeers),
+            note: typeof body.note === 'string' ? body.note : undefined,
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result));
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        }
+      });
       return;
     }
 
