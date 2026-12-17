@@ -78,6 +78,22 @@ contextBridge.exposeInMainWorld('duo', {
     volume?: number;
   }): Promise<{ startAtServerMs: number }> => ipcRenderer.invoke('duo:syncPlayMusic', opts),
 
+  // Live Full-Feature Logs & Real Windows Master System Volume
+  getLogs: (opts?: { category?: string; level?: string; limit?: number }): Promise<unknown[]> =>
+    ipcRenderer.invoke('duo:getLogs', opts),
+  addLog: (level: string, category: string, message: string, data?: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke('duo:addLog', level, category, message, data),
+  clearLogs: (): Promise<boolean> => ipcRenderer.invoke('duo:clearLogs'),
+  openLogFile: (): Promise<boolean> => ipcRenderer.invoke('duo:openLogFile'),
+  getSystemVolume: (): Promise<{ level: number; muted: boolean; ok: boolean }> =>
+    ipcRenderer.invoke('duo:getSystemVolume'),
+  setSystemVolume: (level: number): Promise<{ level: number; muted: boolean; ok: boolean }> =>
+    ipcRenderer.invoke('duo:setSystemVolume', level),
+  setSystemMute: (muted: boolean): Promise<{ level: number; muted: boolean; ok: boolean }> =>
+    ipcRenderer.invoke('duo:setSystemMute', muted),
+  stepSystemVolume: (action: 'up' | 'down' | 'mute'): Promise<{ level: number; muted: boolean; ok: boolean }> =>
+    ipcRenderer.invoke('duo:stepSystemVolume', action),
+
   // Online In-App Auto-Updater (GitHub Releases — always prefers Windows .exe)
   checkOnlineUpdate: (): Promise<unknown> => ipcRenderer.invoke('duo:checkOnlineUpdate'),
   downloadUpdate: (url: string, fileName: string): Promise<unknown> =>

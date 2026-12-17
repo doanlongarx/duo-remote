@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -249,6 +251,95 @@ fun MusicScreen(
                                     inactiveTrackColor = DuoColors.Hairline
                                 )
                             )
+                        }
+
+                        // Real Hardware Source Device Volume Control (Windows Master / Remote Android Media!)
+                        if (state.connected) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(DuoColors.Canvas)
+                                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(if (state.sourceVolumeMuted) DuoColors.Accent else DuoColors.InkPrimary)
+                                        .duoInteractive(CircleShape) { client.toggleRemoteSourceMute() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        if (state.sourceVolumeMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                        contentDescription = "Mute Source",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "${strings.sourceVolumeLabel} (${state.hostName})",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = DuoColors.InkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (state.sourceVolumeMuted) "MUTE" else "${state.sourceVolumeLevel}%",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DuoColors.Accent
+                                        )
+                                    }
+                                    Slider(
+                                        value = state.sourceVolumeLevel.toFloat(),
+                                        onValueChange = { client.setRemoteSourceVolume(it.toInt()) },
+                                        valueRange = 0f..100f,
+                                        modifier = Modifier.height(26.dp),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = DuoColors.InkPrimary,
+                                            activeTrackColor = DuoColors.Accent,
+                                            inactiveTrackColor = DuoColors.Hairline
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        // Local Receiver Output Volume
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.VolumeUp, contentDescription = null, tint = DuoColors.InkSecondary, modifier = Modifier.size(15.dp))
+                            Text(strings.localVolumeLabel, fontSize = 10.5.sp, color = DuoColors.InkSecondary)
+                            Slider(
+                                value = state.musicVolume,
+                                onValueChange = {
+                                    client.setMusicVolume(it)
+                                    client.setLocalSystemVolume((it * 100f).toInt())
+                                },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.weight(1f).height(26.dp),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = DuoColors.InkPrimary,
+                                    activeTrackColor = DuoColors.InkPrimary,
+                                    inactiveTrackColor = DuoColors.Hairline
+                                )
+                            )
+                            Text("${(state.musicVolume * 100).toInt()}%", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
                         }
                     }
                 }

@@ -4,7 +4,9 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -92,6 +94,9 @@ data class DuoUiState(
     val musicPositionMs: Int = 0,
     val musicDurationMs: Int = 0,
     val musicVolume: Float = 0.85f,
+    val sourceVolumeLevel: Int = 80,
+    val sourceVolumeMuted: Boolean = false,
+    val localSystemVolumePct: Int = 80,
     val musicCacheProgress: Int = 0,
     val musicCachedMb: Float = 0f,
     val musicSyncDriftMs: Long = 0L,
@@ -189,6 +194,9 @@ class DuoClient(private val context: Context) {
         onScreenBlankChanged = { blank ->
             _state.value = _state.value.copy(screenBlanked = blank)
             onScreenBlankChanged?.invoke(blank)
+        },
+        onSourceVolumeRequested = { action, level, muted ->
+            handleLocalHardwareVolumeCommand(action, level, muted)
         }
     )
 
@@ -215,6 +223,9 @@ class DuoClient(private val context: Context) {
     private var scheduledSyncPlayJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
     private var usingDsdPlayer = false
+    private var consecutiveDriftHits = 0
+    private var lastSyncSeekMs = 0L
+    private var lastStreamStartMs = 0L
 
     private val clockOffsetSamples = ArrayDeque<Long>()
 
@@ -241,6 +252,8 @@ class DuoClient(private val context: Context) {
     )
 
     init {
+        DuoLogger.info("system", "DUO Android v${AppUpdater.CURRENT_VERSION} initialized", "peerId=$stablePeerId")
+        _state.value = _state.value.copy(localSystemVolumePct = readLocalSystemVolumePct())
         discovery.start()
         androidMusicServer.start()
         peerHubServer.start()
@@ -401,6 +414,7 @@ class DuoClient(private val context: Context) {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     val (sw, sh) = getDeviceResolution()
                     val netTel = netMesh.inspectHardwareLinks()
+                    DuoLogger.info("network", "Connected to $hostLabel:$port ($transportLabel)")
                     _state.value = _state.value.copy(
                         connected = true,
                         connecting = false,
@@ -433,6 +447,7 @@ class DuoClient(private val context: Context) {
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    DuoLogger.error("network", "WebSocket connection failed: ${t.message ?: "unknown"}", hostLabel)
                     _state.value = _state.value.copy(
                         connected = false,
                         connecting = false,
@@ -442,6 +457,7 @@ class DuoClient(private val context: Context) {
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    DuoLogger.info("network", "Connection closed ($code)", reason)
                     _state.value = _state.value.copy(connected = false, connecting = false, streamActive = false)
                 }
             }
@@ -555,13 +571,24 @@ class DuoClient(private val context: Context) {
         val cleanMode = if (mode in listOf("source_only", "duplicate", "extend", "second_only")) mode else "duplicate"
         val cleanDir = if (direction == "android_to_win") "android_to_win" else "win_to_android"
         val shouldBlank = cleanDir == "android_to_win" && cleanMode == "second_only"
+        val receivingHostScreen = cleanDir == "win_to_android" && cleanMode != "source_only"
+        DuoLogger.info("project", "Project -> $cleanMode ($cleanDir)")
+
+        if (receivingHostScreen) {
+            DuoCaptureService.instance?.stopStreaming()
+            decoder.reset()
+            audioEngine.ensurePlaybackStarted()
+        }
+
         _state.value = _state.value.copy(
             projectMode = cleanMode,
             projectDirection = cleanDir,
-            screenBlanked = shouldBlank
+            screenBlanked = shouldBlank,
+            streamActive = if (receivingHostScreen) true else if (cleanMode == "source_only") false else _state.value.streamActive,
+            streamDirection = if (receivingHostScreen) "win_to_android" else _state.value.streamDirection
         )
         onScreenBlankChanged?.invoke(shouldBlank)
-        if (cleanMode == "source_only" && cleanDir == "android_to_win") {
+        if (cleanMode == "source_only") {
             stopAllStreams(notifyHost = true)
         }
         sendControl(
@@ -664,7 +691,10 @@ class DuoClient(private val context: Context) {
 
     fun sendAudioPacket(bytes: ByteArray) {
         val ws = audioWs ?: return
-        if (ws.queueSize() > 48 * 1024L) return
+        if (ws.queueSize() > 192 * 1024L) {
+            DuoLogger.warn("audio", "Dropped outgoing Android audio packet (WS backlog > 192KB)")
+            return
+        }
         ws.send(bytes.toByteString())
     }
 
@@ -676,6 +706,13 @@ class DuoClient(private val context: Context) {
         bitrateMbps: Int = 10,
         includeAudio: Boolean = true
     ) {
+        val now = System.currentTimeMillis()
+        // Debounce rapid double-starts on initial connect so encoder/decoder never race & flicker!
+        if (_state.value.streamActive && _state.value.streamDirection == "win_to_android" && now - lastStreamStartMs < 900L) {
+            return
+        }
+        lastStreamStartMs = now
+        DuoLogger.info("video", "Starting remote view of ${_state.value.hostName}", "mode=$mode fps=$fps mbps=$bitrateMbps")
         DuoCaptureService.instance?.stopStreaming()
         decoder.reset()
         if (includeAudio) audioEngine.ensurePlaybackStarted()
@@ -1027,6 +1064,83 @@ class DuoClient(private val context: Context) {
         audioEngine.setVolume(v)
     }
 
+    // ===== HARDWARE SOURCE-DEVICE VOLUME CONTROL (Windows Master Volume <-> Android Media Volume) =====
+    fun readLocalSystemVolumePct(): Int {
+        return runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            ((cur * 100f) / max).toInt().coerceIn(0, 100)
+        }.getOrDefault(80)
+    }
+
+    fun handleLocalHardwareVolumeCommand(action: String, level: Int, muted: Boolean): Pair<Int, Boolean> {
+        return runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val targetIdx = when (action) {
+                "up" -> (cur + 1).coerceAtMost(max)
+                "down" -> (cur - 1).coerceAtLeast(0)
+                "mute" -> if (muted) 0 else maxOf(1, cur)
+                "get" -> cur
+                else -> ((level.coerceIn(0, 100) * max) / 100f).toInt().coerceIn(0, max)
+            }
+            if (action != "get") {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0)
+            }
+            val pct = ((targetIdx * 100f) / max).toInt().coerceIn(0, 100)
+            val isMuted = targetIdx == 0
+            _state.value = _state.value.copy(localSystemVolumePct = pct)
+            DuoLogger.info("audio", "Android Media Volume -> $pct%", "action=$action")
+            pct to isMuted
+        }.getOrDefault(80 to false)
+    }
+
+    fun setLocalSystemVolume(pct: Int) {
+        val (applied, isMuted) = handleLocalHardwareVolumeCommand("set", pct, false)
+        sendControl(
+            JSONObject()
+                .put("type", "source_volume_state")
+                .put("source", "android")
+                .put("level", applied)
+                .put("muted", isMuted)
+        )
+    }
+
+    fun setRemoteSourceVolume(pct: Int) {
+        val clamped = pct.coerceIn(0, 100)
+        _state.value = _state.value.copy(sourceVolumeLevel = clamped, sourceVolumeMuted = clamped == 0)
+        sendControl(
+            JSONObject()
+                .put("type", "source_volume")
+                .put("target", _state.value.remoteOs)
+                .put("action", "set")
+                .put("level", clamped)
+        )
+    }
+
+    fun toggleRemoteSourceMute() {
+        val nextMute = !_state.value.sourceVolumeMuted
+        _state.value = _state.value.copy(sourceVolumeMuted = nextMute)
+        sendControl(
+            JSONObject()
+                .put("type", "source_volume")
+                .put("target", _state.value.remoteOs)
+                .put("action", "mute")
+                .put("muted", nextMute)
+        )
+    }
+
+    fun requestRemoteSourceVolume() {
+        sendControl(
+            JSONObject()
+                .put("type", "source_volume")
+                .put("target", _state.value.remoteOs)
+                .put("action", "get")
+        )
+    }
+
     fun skipTrack(delta: Int) {
         val all = _windowsTracks.value + _androidTracks.value
         if (all.isEmpty()) return
@@ -1203,9 +1317,34 @@ class DuoClient(private val context: Context) {
             "project_mode_state" -> {
                 val m = json.optString("mode", "source_only")
                 val d = json.optString("direction", _state.value.projectDirection)
-                _state.value = _state.value.copy(projectMode = m, projectDirection = d)
+                val receiveHost = d == "win_to_android" && m != "source_only"
+                DuoLogger.info("project", "Host project state: $m ($d)")
+                if (receiveHost) {
+                    audioEngine.ensurePlaybackStarted()
+                }
+                _state.value = _state.value.copy(
+                    projectMode = m,
+                    projectDirection = d,
+                    streamActive = if (receiveHost) true else if (m == "source_only") false else _state.value.streamActive,
+                    streamDirection = if (receiveHost) "win_to_android" else _state.value.streamDirection
+                )
                 if (m == "source_only" && d == "win_to_android") {
                     stopAllStreams(notifyHost = false)
+                }
+            }
+            "stream_status" -> {
+                val act = json.optBoolean("active", false)
+                val dir = json.optString("direction", "win_to_android")
+                val sw = json.optInt("width", _state.value.streamWidth)
+                val sh = json.optInt("height", _state.value.streamHeight)
+                if (dir == "win_to_android" && act) {
+                    audioEngine.ensurePlaybackStarted()
+                    _state.value = _state.value.copy(
+                        streamActive = true,
+                        streamDirection = "win_to_android",
+                        streamWidth = if (sw > 0) sw else _state.value.streamWidth,
+                        streamHeight = if (sh > 0) sh else _state.value.streamHeight
+                    )
                 }
             }
             "set_android_screen_blank" -> {
@@ -1316,7 +1455,25 @@ class DuoClient(private val context: Context) {
                     scheduledStartServerMs = json.optLong("startAtServerMs", 0L)
                 )
             }
-            // Continuous 2-second drift monitor & micro-resync ("Đồng bộ toàn thời gian")!
+            "source_volume_state" -> {
+                val lvl = json.optInt("level", _state.value.sourceVolumeLevel).coerceIn(0, 100)
+                val muted = json.optBoolean("muted", false)
+                _state.value = _state.value.copy(sourceVolumeLevel = lvl, sourceVolumeMuted = muted)
+            }
+            "source_volume" -> {
+                val act = json.optString("action", "set")
+                val lvl = json.optInt("level", 80)
+                val muted = json.optBoolean("muted", false)
+                val (applied, isMuted) = handleLocalHardwareVolumeCommand(act, lvl, muted)
+                sendControl(
+                    JSONObject()
+                        .put("type", "source_volume_state")
+                        .put("source", "android")
+                        .put("level", applied)
+                        .put("muted", isMuted)
+                )
+            }
+            // Smooth Continuous Drift Monitor (micro-speed nudge, ZERO every-2s audio stutter!)
             "music_sync_beacon" -> {
                 val tid = json.optString("trackId")
                 val playing = json.optBoolean("playing", false)
@@ -1329,8 +1486,35 @@ class DuoClient(private val context: Context) {
                     else runCatching { mediaPlayer?.currentPosition?.toLong() }.getOrNull() ?: expectedPosMs
                     val drift = expectedPosMs - actualPosMs
                     _state.value = _state.value.copy(musicSyncDriftMs = drift)
-                    if (abs(drift) > 45L && expectedPosMs > 0L) {
-                        seekMusic(expectedPosMs.toInt())
+
+                    val now = System.currentTimeMillis()
+                    if (abs(drift) > 420L && expectedPosMs > 0L) {
+                        consecutiveDriftHits++
+                        if (consecutiveDriftHits >= 2 && now - lastSyncSeekMs > 8000L) {
+                            consecutiveDriftHits = 0
+                            lastSyncSeekMs = now
+                            DuoLogger.warn("audio", "Music sync large drift (${drift}ms) -> resyncing")
+                            seekMusic(expectedPosMs.toInt())
+                        }
+                    } else {
+                        consecutiveDriftHits = 0
+                        // Gentle click-free micro playback rate nudge (1.02x / 0.98x) instead of choppy seekTo!
+                        if (!usingDsdPlayer && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            val mp = mediaPlayer
+                            if (mp != null) {
+                                runCatching {
+                                    val targetSpeed = when {
+                                        drift > 110L -> 1.02f
+                                        drift < -110L -> 0.98f
+                                        else -> 1.0f
+                                    }
+                                    val curSpeed = mp.playbackParams?.speed ?: 1.0f
+                                    if (abs(curSpeed - targetSpeed) > 0.005f) {
+                                        mp.playbackParams = (mp.playbackParams ?: PlaybackParams()).setSpeed(targetSpeed)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

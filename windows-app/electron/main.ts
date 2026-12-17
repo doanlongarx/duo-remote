@@ -6,11 +6,20 @@ import path from 'path';
 import QRCode from 'qrcode';
 import { enableUsbBridge, listAdbDevices, rotateAndroidScreenViaAdb } from './adbBridge';
 import { AuthChannel, AuthProviderConfig, WindowsAuthStore } from './authStore';
+import { duoLogger, LogCategory, LogLevel } from './duoLogger';
 import { ExtendedDisplayManager, ProjectMode } from './extendedDisplay';
 import { ANDROID_MEDIA_PORT, DuoHubServer, HUB_PORT } from './hubServer';
 import { DuoRelayClient } from './relayClient';
 import { checkOnlineUpdate, downloadUpdateAsset } from './updater';
-import { rotatePrimaryDisplay, wakeWindowsDisplay } from './win32Input';
+import {
+  getWindowsMasterVolume,
+  rotatePrimaryDisplay,
+  setWindowsMasterMute,
+  setWindowsMasterVolume,
+  stepWindowsMasterVolume,
+  stopWindowsVolumeHelper,
+  wakeWindowsDisplay,
+} from './win32Input';
 
 app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport,MediaFoundationHardwareH264Encoding,WebCodecs');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -253,6 +262,28 @@ function registerIpcHandlers(): void {
       return hubServer?.broadcastMusicSyncPlay(opts) || { startAtServerMs: Date.now() + 300 };
     }
   );
+
+  // Live Full-Feature Logs & Real Windows Master System Volume
+  ipcMain.handle('duo:getLogs', (_ev, opts?: { category?: string; level?: string; limit?: number }) =>
+    duoLogger.getLogs(opts)
+  );
+  ipcMain.handle(
+    'duo:addLog',
+    (_ev, level: LogLevel, category: LogCategory, message: string, data?: Record<string, unknown>) =>
+      duoLogger.log(level, category, message, data, 'renderer')
+  );
+  ipcMain.handle('duo:clearLogs', () => {
+    duoLogger.clear();
+    return true;
+  });
+  ipcMain.handle('duo:openLogFile', () => {
+    shell.showItemInFolder(duoLogger.getLogFilePath());
+    return true;
+  });
+  ipcMain.handle('duo:getSystemVolume', () => getWindowsMasterVolume());
+  ipcMain.handle('duo:setSystemVolume', (_ev, level: number) => setWindowsMasterVolume(level));
+  ipcMain.handle('duo:setSystemMute', (_ev, muted: boolean) => setWindowsMasterMute(muted));
+  ipcMain.handle('duo:stepSystemVolume', (_ev, action: 'up' | 'down' | 'mute') => stepWindowsMasterVolume(action));
 
   // Online In-App Auto-Updater (GitHub Releases — Windows .exe priority)
   ipcMain.handle('duo:checkOnlineUpdate', () => checkOnlineUpdate());
@@ -531,10 +562,19 @@ app.whenReady().then(async () => {
 
   try {
     await hubServer.start();
-    console.log(`[DUO v3.0.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
+    console.log(`[DUO v3.1.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
+    duoLogger.info('system', `DUO Windows v3.1.0 ready (Global ID ${authStore.getDeviceId()})`);
   } catch (err) {
     console.error('[DUO] Failed to start hub server:', err);
+    duoLogger.error('system', `Failed to start hub server: ${err instanceof Error ? err.message : String(err)}`);
   }
+
+  process.on('uncaughtException', (err) => {
+    duoLogger.error('system', `Uncaught exception: ${err.message}`, { stack: err.stack?.slice(0, 400) });
+  });
+  process.on('unhandledRejection', (reason) => {
+    duoLogger.error('system', `Unhandled rejection: ${String(reason)}`);
+  });
 
   if (authStore.getRelayUrl()) {
     relayClient.start(authStore.getRelayUrl(), authStore.getDeviceId(), authStore.getSession()?.token || '');
@@ -576,6 +616,7 @@ app.on('will-quit', () => {
 
 app.on('window-all-closed', () => {
   extendedDisplays?.closeAll();
+  stopWindowsVolumeHelper();
   relayClient?.stop();
   hubServer?.stop();
   if (process.platform !== 'darwin') app.quit();

@@ -7,6 +7,7 @@ import { AuthView } from './components/AuthView';
 import { DisplayView } from './components/DisplayView';
 import { FilesView } from './components/FilesView';
 import { HubView } from './components/HubView';
+import { LogsView } from './components/LogsView';
 import { MusicView } from './components/MusicView';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { ProjectDrawer } from './components/ProjectDrawer';
@@ -26,6 +27,7 @@ import {
   AuthStateSnapshot,
   DiscoveredAndroidDevice,
   DisplaySource,
+  DuoLogEntry,
   ExtendedPosition,
   FileTransferItem,
   HostInfo,
@@ -191,6 +193,10 @@ export const App: React.FC = () => {
   const [positionSec, setPositionSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
   const [volume, setVolume] = useState(0.85);
+  const [sourceWinVolume, setSourceWinVolume] = useState(80);
+  const [sourceWinMuted, setSourceWinMuted] = useState(false);
+  const [remoteAndroidVolume, setRemoteAndroidVolume] = useState(80);
+  const [logs, setLogs] = useState<DuoLogEntry[]>([]);
   const [outputTarget, setOutputTarget] = useState<AudioOutputTarget>('both');
   const [qualityMode, setQualityMode] = useState<AudioQualityMode>('bit_perfect');
   const [liveBridgeDirection, setLiveBridgeDirection] = useState<'off' | 'win_to_android' | 'android_to_win'>('off');
@@ -207,6 +213,8 @@ export const App: React.FC = () => {
   const videoReceiverRef = useRef<AndroidVideoReceiver | null>(null);
   const audioBridgeRef = useRef<WindowsAudioBridge | null>(null);
   const remotePcClientRef = useRef<RemoteHostClient | null>(null);
+  const lastWinStartTsRef = useRef(0);
+  const lastAndStartTsRef = useRef(0);
 
   const hostRef = useRef(host);
   const peerRef = useRef(peer);
@@ -255,6 +263,11 @@ export const App: React.FC = () => {
 
   const startWindowsToAndroid = useCallback(
     async (overrideSettings?: StreamSettings) => {
+      const now = performance.now();
+      if (!overrideSettings && telemetryRef.current.active && telemetryRef.current.direction === 'win_to_android' && now - lastWinStartTsRef.current < 800) {
+        return;
+      }
+      lastWinStartTsRef.current = now;
       const cfg = overrideSettings || settingsRef.current;
       const dim = computeTargetResolution(cfg, 'win_to_android', hostRef.current, peerRef.current);
 
@@ -325,6 +338,11 @@ export const App: React.FC = () => {
 
   const startAndroidToWindows = useCallback(
     (overrideSettings?: StreamSettings) => {
+      const now = performance.now();
+      if (!overrideSettings && telemetryRef.current.active && telemetryRef.current.direction === 'android_to_win' && now - lastAndStartTsRef.current < 800) {
+        return;
+      }
+      lastAndStartTsRef.current = now;
       const cfg = overrideSettings || settingsRef.current;
       screenSenderRef.current?.stop();
       videoReceiverRef.current?.reset();
@@ -581,7 +599,7 @@ export const App: React.FC = () => {
         receiver.handleBinaryMessage(buf, true);
       },
       onAudioBinary: (buf) => {
-        void bridge.handleIncomingAudio(buf, setAudioLevel);
+        void bridge.handleIncomingAudio(buf, setAudioLevel, true);
       },
       onFileOffer: (offer) => {
         void window.duo?.downloadRemoteFile?.(offer.downloadUrl, offer.name).then((res) => {
@@ -614,7 +632,7 @@ export const App: React.FC = () => {
 
     const loadInitial = async () => {
       if (!window.duo) return;
-      const [hInfo, aState, qr, disp, tList, mus, adb, upd, osLoc, vdd] = await Promise.all([
+      const [hInfo, aState, qr, disp, tList, mus, adb, upd, osLoc, vdd, initLogs, sysVol] = await Promise.all([
         window.duo.getHostInfo(),
         window.duo.getAuthState(),
         window.duo.getPairingQr(),
@@ -625,10 +643,17 @@ export const App: React.FC = () => {
         window.duo.checkOnlineUpdate(),
         window.duo.getSystemLocale ? window.duo.getSystemLocale() : Promise.resolve(navigator.language || 'en-US'),
         window.duo.getVddStatus ? window.duo.getVddStatus() : Promise.resolve(null),
+        window.duo.getLogs ? window.duo.getLogs({ limit: 400 }) : Promise.resolve([]),
+        window.duo.getSystemVolume ? window.duo.getSystemVolume() : Promise.resolve({ level: 80, muted: false, ok: false }),
       ]);
       if (!alive) return;
       if (osLoc) setSystemLocale(osLoc);
       if (vdd) setVddStatus(vdd);
+      if (Array.isArray(initLogs)) setLogs(initLogs);
+      if (sysVol?.ok) {
+        setSourceWinVolume(sysVol.level);
+        setSourceWinMuted(sysVol.muted);
+      }
       setHost(hInfo);
       setAuthState(aState);
       if (hInfo.peer) setPeer(hInfo.peer);
@@ -691,6 +716,25 @@ export const App: React.FC = () => {
             case 'mesh_state':
               if (msg.mesh) setMesh(msg.mesh as MeshSnapshot);
               break;
+
+            case 'log_entry':
+              if (msg.entry) {
+                const entry = msg.entry as DuoLogEntry;
+                setLogs((prev) => (prev.length >= 600 ? [...prev.slice(-550), entry] : [...prev, entry]));
+              }
+              break;
+
+            case 'source_volume_state': {
+              const lvl = Number(msg.level ?? 80);
+              const muted = Boolean(msg.muted);
+              if (msg.source === 'android') {
+                setRemoteAndroidVolume(lvl);
+              } else {
+                setSourceWinVolume(lvl);
+                setSourceWinMuted(muted);
+              }
+              break;
+            }
 
             case 'pong': {
               const sentAt = Number(msg.t || 0);
@@ -855,17 +899,19 @@ export const App: React.FC = () => {
       }
       const el = audioElRef.current;
       const track = currentTrackRef.current;
+      // Only send drift sync beacons when BOTH PC & Android are actively playing in sync!
       if (
         track &&
         isPlayingRef.current &&
         el &&
-        (outputTargetRef.current === 'android' || outputTargetRef.current === 'both')
+        !el.paused &&
+        outputTargetRef.current === 'both'
       ) {
         sendControl({
           type: 'music_sync_beacon',
           trackId: track.id,
           source: track.source,
-          playing: !el.paused,
+          playing: true,
           positionMs: Math.round(el.currentTime * 1000),
           serverNow: Date.now(),
           broadcast: true,
@@ -1031,6 +1077,31 @@ export const App: React.FC = () => {
     if (audioElRef.current) audioElRef.current.volume = v;
     audioBridgeRef.current?.setPlaybackVolume(v);
     sendControl({ type: 'music_control', action: 'volume', volume: v, broadcast: true });
+  };
+
+  const handleSetSourceWinVolume = (pct: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    setSourceWinVolume(clamped);
+    setSourceWinMuted(clamped === 0);
+    sendControl({ type: 'source_volume', target: 'windows', action: 'set', level: clamped });
+  };
+
+  const handleToggleSourceWinMute = () => {
+    const nextMute = !sourceWinMuted;
+    setSourceWinMuted(nextMute);
+    sendControl({ type: 'source_volume', target: 'windows', action: 'mute', muted: nextMute });
+  };
+
+  const handleSetRemoteAndroidVolume = (pct: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    setRemoteAndroidVolume(clamped);
+    sendControl({
+      type: 'source_volume',
+      target: 'android',
+      targetPeerId: peerRef.current?.peerId,
+      action: 'set',
+      level: clamped,
+    });
   };
 
   const handleOutputChange = (target: AudioOutputTarget) => {
@@ -1240,12 +1311,14 @@ export const App: React.FC = () => {
 
       if (mode === 'extend') {
         if (res?.needsVddDriver || !res?.slot?.sourceId) {
-          // Real OS Monitor #2 doesn't exist yet -> prompt 1-click Virtual Display Driver install (like spacedesk!)
+          void window.duo?.addLog?.('warn', 'project', 'Extend requires Virtual Display Driver (MttVDD) — prompting 1-click install');
+          // Immediately prompt 1-click UAC Virtual Display Driver install once so real Monitor #2 appears like spacedesk!
           setVddAlert(t.vddNeededHint);
           setProjectDrawerOpen(true);
           setSection('display');
           return;
         }
+        void window.duo?.addLog?.('info', 'project', `Extend active on ${res.slot.label || `Monitor #${res.slot.slotIndex}`}`);
         setSection('display');
         await startDedicatedExtendedStream(targetPeer, res.slot);
         return;
@@ -1373,6 +1446,7 @@ export const App: React.FC = () => {
         onOpenGuide={() => setShowGuide(true)}
         projectMode={projectMode}
         onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
+        errorCount={logs.filter((l) => l.level === 'error').length}
       />
 
       {updateBannerMsg && (
@@ -1626,6 +1700,9 @@ export const App: React.FC = () => {
                 positionSec={positionSec}
                 durationSec={durationSec}
                 volume={volume}
+                sourceWinVolume={sourceWinVolume}
+                sourceWinMuted={sourceWinMuted}
+                remoteAndroidVolume={remoteAndroidVolume}
                 outputTarget={outputTarget}
                 qualityMode={qualityMode}
                 liveBridgeDirection={liveBridgeDirection}
@@ -1636,6 +1713,9 @@ export const App: React.FC = () => {
                 onPrev={() => skipTrack(-1)}
                 onSeek={handleSeek}
                 onVolumeChange={handleVolumeChange}
+                onSetSourceWinVolume={handleSetSourceWinVolume}
+                onToggleSourceWinMute={handleToggleSourceWinMute}
+                onSetRemoteAndroidVolume={handleSetRemoteAndroidVolume}
                 onOutputChange={handleOutputChange}
                 onQualityModeChange={setQualityMode}
                 onTogglePeerAudioSync={(pid, en) => void window.duo.setPeerAudioSync(pid, en)}
@@ -1656,6 +1736,23 @@ export const App: React.FC = () => {
                   const res = await window.duo?.rescanMusic();
                   if (res) setWindowsTracks(res.tracks);
                 }}
+              />
+            )}
+
+            {section === 'logs' && (
+              <LogsView
+                t={t}
+                logs={logs}
+                onRefresh={async () => {
+                  const fresh = await window.duo?.getLogs?.({ limit: 400 });
+                  if (Array.isArray(fresh)) setLogs(fresh);
+                }}
+                onClear={async () => {
+                  await window.duo?.clearLogs?.();
+                  const fresh = await window.duo?.getLogs?.({ limit: 400 });
+                  if (Array.isArray(fresh)) setLogs(fresh);
+                }}
+                onOpenLogFile={() => void window.duo?.openLogFile?.()}
               />
             )}
           </>

@@ -1,4 +1,4 @@
-import { execFile } from 'child_process';
+import { ChildProcessWithoutNullStreams, execFile, spawn } from 'child_process';
 import dgram from 'dgram';
 import koffi from 'koffi';
 
@@ -604,4 +604,222 @@ export function triggerWinShortcut(shortcut: string): void {
     default:
       break;
   }
+}
+
+// ===== REAL WINDOWS COREAUDIO MASTER SYSTEM VOLUME (IAudioEndpointVolume) =====
+export interface SystemVolumeState {
+  level: number; // 0..100
+  muted: boolean;
+  ok: boolean;
+}
+
+const CORE_AUDIO_PS_SCRIPT = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {
+  int RegisterControlChangeNotify(IntPtr pNotify);
+  int UnregisterControlChangeNotify(IntPtr pNotify);
+  int GetChannelCount(out uint pnChannelCount);
+  int SetMasterVolumeLevel(float fLevelDB, ref Guid pguidEventContext);
+  int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);
+  int GetMasterVolumeLevel(out float pfLevelDB);
+  int GetMasterVolumeLevelScalar(out float pfLevel);
+  int SetChannelVolumeLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
+  int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, ref Guid pguidEventContext);
+  int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+  int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+  int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid pguidEventContext);
+  int GetMute(out bool pbMute);
+}
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice {
+  int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+}
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator {
+  int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+  int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+}
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+class MMDeviceEnumeratorComObject {}
+public static class DuoCoreAudio {
+  private static IAudioEndpointVolume GetVol() {
+    var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+    IMMDevice dev;
+    Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out dev));
+    var iid = typeof(IAudioEndpointVolume).GUID;
+    object obj;
+    Marshal.ThrowExceptionForHR(dev.Activate(ref iid, 23, IntPtr.Zero, out obj));
+    return (IAudioEndpointVolume)obj;
+  }
+  public static string Get() {
+    var v = GetVol();
+    float lvl; bool muted;
+    v.GetMasterVolumeLevelScalar(out lvl);
+    v.GetMute(out muted);
+    return ((int)Math.Round(lvl * 100.0f)) + ":" + (muted ? "1" : "0");
+  }
+  public static string Set(int pct) {
+    var v = GetVol();
+    float f = Math.Max(0f, Math.Min(1f, pct / 100.0f));
+    var g = Guid.Empty;
+    v.SetMasterVolumeLevelScalar(f, ref g);
+    if (pct > 0) v.SetMute(false, ref g);
+    return Get();
+  }
+  public static string SetMute(bool m) {
+    var v = GetVol();
+    var g = Guid.Empty;
+    v.SetMute(m, ref g);
+    return Get();
+  }
+}
+"@
+[Console]::Out.WriteLine("READY")
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  $cmd = $line.Trim()
+  if ($cmd -eq "EXIT") { break }
+  try {
+    if ($cmd -eq "GET") {
+      [Console]::Out.WriteLine("VOL:" + [DuoCoreAudio]::Get())
+    } elseif ($cmd.StartsWith("SET ")) {
+      $n = [int]$cmd.Substring(4)
+      [Console]::Out.WriteLine("VOL:" + [DuoCoreAudio]::Set($n))
+    } elseif ($cmd.StartsWith("MUTE ")) {
+      $m = ($cmd.Substring(5) -eq "1")
+      [Console]::Out.WriteLine("VOL:" + [DuoCoreAudio]::SetMute($m))
+    }
+  } catch {
+    [Console]::Out.WriteLine("ERR:" + $_.Exception.Message)
+  }
+}
+`;
+
+let volProc: ChildProcessWithoutNullStreams | null = null;
+let volReady = false;
+let volQueue: Array<{ cmd: string; resolve: (st: SystemVolumeState) => void }> = [];
+let volPending: { resolve: (st: SystemVolumeState) => void; timer: NodeJS.Timeout } | null = null;
+let volLastState: SystemVolumeState = { level: 80, muted: false, ok: false };
+let volStdoutBuf = '';
+
+function flushVolQueue(): void {
+  if (!volReady || !volProc || volPending || volQueue.length === 0) return;
+  const next = volQueue.shift()!;
+  const timer = setTimeout(() => {
+    if (volPending && volPending.resolve === next.resolve) {
+      volPending = null;
+      next.resolve({ ...volLastState, ok: false });
+      flushVolQueue();
+    }
+  }, 2500);
+  volPending = { resolve: next.resolve, timer };
+  try {
+    volProc.stdin.write(next.cmd + '\n');
+  } catch {
+    clearTimeout(timer);
+    volPending = null;
+    next.resolve({ ...volLastState, ok: false });
+  }
+}
+
+function ensureVolHelper(): boolean {
+  if (process.platform !== 'win32') return false;
+  if (volProc && !volProc.killed) return true;
+  try {
+    volReady = false;
+    volStdoutBuf = '';
+    const encoded = Buffer.from(CORE_AUDIO_PS_SCRIPT, 'utf16le').toString('base64');
+    const proc = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    volProc = proc;
+    proc.stdout.on('data', (chunk: Buffer) => {
+      volStdoutBuf += chunk.toString('utf8');
+      let nl = volStdoutBuf.indexOf('\n');
+      while (nl >= 0) {
+        const line = volStdoutBuf.slice(0, nl).trim();
+        volStdoutBuf = volStdoutBuf.slice(nl + 1);
+        if (line === 'READY') {
+          volReady = true;
+          flushVolQueue();
+        } else if (line.startsWith('VOL:') && volPending) {
+          const parts = line.slice(4).split(':');
+          const level = Math.max(0, Math.min(100, parseInt(parts[0] || '80', 10) || 0));
+          const muted = parts[1] === '1';
+          volLastState = { level, muted, ok: true };
+          const cur = volPending;
+          clearTimeout(cur.timer);
+          volPending = null;
+          cur.resolve(volLastState);
+          flushVolQueue();
+        } else if (line.startsWith('ERR:') && volPending) {
+          const cur = volPending;
+          clearTimeout(cur.timer);
+          volPending = null;
+          cur.resolve({ ...volLastState, ok: false });
+          flushVolQueue();
+        }
+        nl = volStdoutBuf.indexOf('\n');
+      }
+    });
+    proc.on('exit', () => {
+      if (volProc === proc) {
+        volProc = null;
+        volReady = false;
+      }
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function runVolCommand(cmd: string): Promise<SystemVolumeState> {
+  if (!ensureVolHelper()) return Promise.resolve({ ...volLastState, ok: false });
+  return new Promise((resolve) => {
+    // Coalesce queued SET commands so rapid slider drags stay instant & smooth!
+    if (cmd.startsWith('SET ')) {
+      volQueue = volQueue.filter((q) => !q.cmd.startsWith('SET '));
+    }
+    volQueue.push({ cmd, resolve });
+    flushVolQueue();
+  });
+}
+
+export function getWindowsMasterVolume(): Promise<SystemVolumeState> {
+  return runVolCommand('GET');
+}
+
+export function setWindowsMasterVolume(level: number): Promise<SystemVolumeState> {
+  const clamped = Math.max(0, Math.min(100, Math.round(level)));
+  return runVolCommand(`SET ${clamped}`);
+}
+
+export function setWindowsMasterMute(muted: boolean): Promise<SystemVolumeState> {
+  return runVolCommand(`MUTE ${muted ? 1 : 0}`);
+}
+
+export async function stepWindowsMasterVolume(action: 'up' | 'down' | 'mute'): Promise<SystemVolumeState> {
+  const cur = await getWindowsMasterVolume();
+  if (action === 'mute') {
+    return setWindowsMasterMute(!cur.muted);
+  }
+  const delta = action === 'up' ? 5 : -5;
+  return setWindowsMasterVolume(cur.level + delta);
+}
+
+export function stopWindowsVolumeHelper(): void {
+  try {
+    volProc?.stdin.write('EXIT\n');
+    volProc?.kill();
+  } catch {
+    // ignore
+  }
+  volProc = null;
+  volReady = false;
 }

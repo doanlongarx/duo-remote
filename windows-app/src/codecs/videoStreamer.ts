@@ -30,6 +30,8 @@ export class WindowsScreenSender {
   private seq = 0;
   private forceNextKeyframe = true;
   private lastKeyframeTs = 0;
+  private lastKeyframeReqTs = 0;
+  private cachedSpsPps: Uint8Array | null = null;
   private frameCounter = 0;
   private byteCounter = 0;
   private statsTimer: number | null = null;
@@ -48,6 +50,7 @@ export class WindowsScreenSender {
     this.running = true;
     this.seq = 0;
     this.forceNextKeyframe = true;
+    this.cachedSpsPps = null;
 
     const targetW = alignEven(config.width, 320, 3840);
     const targetH = alignEven(config.height, 240, 3840);
@@ -85,12 +88,23 @@ export class WindowsScreenSender {
     this.encoder = new VideoEncoder({
       output: (chunk) => {
         if (!this.running) return;
-        const data = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(data);
+        const raw = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(raw);
+        let data: Uint8Array = raw;
+        const hasConfig = containsSpsOrPps(data);
         const isKey = chunk.type === 'key' || containsIdr(data);
+        if (hasConfig && !isKey) {
+          this.cachedSpsPps = new Uint8Array(data);
+        } else if (hasConfig && isKey) {
+          // Cache SPS+PPS prefix if present alongside IDR
+          this.cachedSpsPps = new Uint8Array(data.subarray(0, Math.min(data.byteLength, 128)));
+        } else if (isKey && !hasConfig && this.cachedSpsPps) {
+          // Always guarantee SPS+PPS precedes every IDR so receiver decodes frame #1 cleanly without black flash!
+          data = concatUint8(this.cachedSpsPps, data);
+        }
         let flags = VIDEO_FLAG_WIN_TO_AND;
         if (isKey) flags |= VIDEO_FLAG_KEYFRAME;
-        if (containsSpsOrPps(data)) flags |= VIDEO_FLAG_CONFIG;
+        if (hasConfig || containsSpsOrPps(data)) flags |= VIDEO_FLAG_CONFIG;
 
         const packet = packVideoFrame(
           data,
@@ -106,10 +120,12 @@ export class WindowsScreenSender {
       },
       error: (err) => {
         console.error('[WindowsScreenSender] VideoEncoder error:', err);
+        void window.duo?.addLog?.('error', 'video', `WindowsScreenSender VideoEncoder error: ${err.message}`);
       },
     });
 
     this.encoder.configure(chosenConfig);
+    void window.duo?.addLog?.('info', 'video', `WindowsScreenSender started ${encW}x${encH}@${fps}fps (${this.encoderLabel})`);
 
     this.statsTimer = window.setInterval(() => {
       const mbps = Number(((this.byteCounter * 8) / 1_000_000).toFixed(1));
@@ -165,6 +181,10 @@ export class WindowsScreenSender {
   }
 
   public requestKeyframe(): void {
+    const now = performance.now();
+    // Throttle keyframe requests (min 750ms spacing) to prevent keyframe bitrate storms & flashing!
+    if (now - this.lastKeyframeReqTs < 750) return;
+    this.lastKeyframeReqTs = now;
     this.forceNextKeyframe = true;
   }
 
@@ -302,6 +322,7 @@ export class AndroidVideoReceiver {
   private activeWidth = 0;
   private activeHeight = 0;
   private waitingForKeyframe = true;
+  private lastKeyframeReqTs = 0;
 
   private frameCount = 0;
   private byteCount = 0;
@@ -335,6 +356,13 @@ export class AndroidVideoReceiver {
     }, 1000);
   }
 
+  private requestKeyframeThrottled(): void {
+    const now = performance.now();
+    if (now - this.lastKeyframeReqTs < 1500) return;
+    this.lastKeyframeReqTs = now;
+    this.onRequestKeyframe?.();
+  }
+
   public handleBinaryMessage(buffer: ArrayBuffer, acceptHostFrames = false): void {
     const packet = unpackVideoFrame(buffer);
     if (!packet) return;
@@ -347,14 +375,15 @@ export class AndroidVideoReceiver {
 
     if (isConfig) {
       const detectedCodec = extractCodecFromSps(packet.payload);
-      // Pure config packet (SPS+PPS without IDR)
       if (!isKey) {
         this.cachedConfig = new Uint8Array(packet.payload);
         if (
           detectedCodec &&
-          (detectedCodec !== this.activeCodec ||
-            packet.width !== this.activeWidth ||
-            packet.height !== this.activeHeight)
+          (!this.decoder ||
+            this.decoder.state !== 'configured' ||
+            detectedCodec !== this.activeCodec ||
+            (packet.width > 0 && packet.width !== this.activeWidth) ||
+            (packet.height > 0 && packet.height !== this.activeHeight))
         ) {
           this.configureDecoder(detectedCodec, packet.width, packet.height);
         }
@@ -362,9 +391,11 @@ export class AndroidVideoReceiver {
       } else {
         if (
           detectedCodec &&
-          (detectedCodec !== this.activeCodec ||
-            packet.width !== this.activeWidth ||
-            packet.height !== this.activeHeight)
+          (!this.decoder ||
+            this.decoder.state !== 'configured' ||
+            detectedCodec !== this.activeCodec ||
+            (packet.width > 0 && packet.width !== this.activeWidth) ||
+            (packet.height > 0 && packet.height !== this.activeHeight))
         ) {
           this.configureDecoder(detectedCodec, packet.width, packet.height);
         }
@@ -372,12 +403,17 @@ export class AndroidVideoReceiver {
     }
 
     if (!this.decoder || this.decoder.state !== 'configured') {
+      if (!isKey) {
+        this.requestKeyframeThrottled();
+        return;
+      }
       const fallbackCodec = extractCodecFromSps(packet.payload) || 'avc1.42e02a';
       this.configureDecoder(fallbackCodec, packet.width, packet.height);
     }
 
     if (this.waitingForKeyframe) {
       if (!isKey) {
+        this.requestKeyframeThrottled();
         return;
       }
       this.waitingForKeyframe = false;
@@ -402,8 +438,9 @@ export class AndroidVideoReceiver {
       }
     } catch (err) {
       console.warn('[AndroidVideoReceiver] Decode chunk failed, requesting keyframe:', err);
+      void window.duo?.addLog?.('warn', 'video', `Decode chunk failed: ${err instanceof Error ? err.message : String(err)}`);
       this.waitingForKeyframe = true;
-      this.onRequestKeyframe?.();
+      this.requestKeyframeThrottled();
     }
   }
 
@@ -435,8 +472,9 @@ export class AndroidVideoReceiver {
       },
       error: (err) => {
         console.error('[AndroidVideoReceiver] VideoDecoder error:', err);
+        void window.duo?.addLog?.('error', 'video', `VideoDecoder error: ${err.message}`);
         this.waitingForKeyframe = true;
-        this.onRequestKeyframe?.();
+        this.requestKeyframeThrottled();
       },
     });
 
@@ -447,6 +485,7 @@ export class AndroidVideoReceiver {
       hardwareAcceleration: 'prefer-hardware',
       optimizeForLatency: true,
     });
+    void window.duo?.addLog?.('info', 'video', `Windows VideoDecoder configured ${codec} (${width}x${height})`);
   }
 
   private renderPending(): void {

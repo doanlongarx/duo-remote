@@ -13,11 +13,13 @@ import {
   wakeAndroidViaAdb,
 } from './adbBridge';
 import { AuthChannel, WindowsAuthStore } from './authStore';
+import { duoLogger, LogCategory, LogLevel } from './duoLogger';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshSnapshot } from './netMesh';
 import {
   getDisplayOrientation,
   getScreenBounds,
+  getWindowsMasterVolume,
   InputTargetRect,
   keyEvent,
   mouseButton,
@@ -26,6 +28,9 @@ import {
   moveMouseRelative,
   rotatePrimaryDisplay,
   sendWakeOnLanPacket,
+  setWindowsMasterMute,
+  setWindowsMasterVolume,
+  stepWindowsMasterVolume,
   triggerWinShortcut,
   typeUnicodeText,
   wakeWindowsDisplay,
@@ -209,6 +214,11 @@ export class DuoHubServer {
       this.sendToLocal({ type: 'mesh_state', mesh: snap });
     });
 
+    // Forward every live log entry to Windows renderer Logs tab in real time
+    duoLogger.subscribe((entry) => {
+      this.sendToLocal({ type: 'log_entry', entry });
+    });
+
     this.wssControl = new WebSocketServer({ noServer: true, perMessageDeflate: false });
     this.wssVideo = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 16 * 1024 * 1024 });
     this.wssAudio = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
@@ -255,6 +265,7 @@ export class DuoHubServer {
     return new Promise((resolve, reject) => {
       this.server.once('error', reject);
       this.server.listen(HUB_PORT, '0.0.0.0', () => {
+        duoLogger.info('system', `DUO Hub started on :${HUB_PORT}`, { primaryIp: ifaces[0]?.ip || '127.0.0.1' });
         this.startDiscoveryBeacon();
         resolve();
       });
@@ -869,7 +880,24 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '3.0.0',
+      version: '3.1.0',
+    });
+    duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
+      peerId,
+      remoteIp,
+      transport,
+      slot,
+    });
+    void getWindowsMasterVolume().then((vol) => {
+      if (vol.ok) {
+        this.sendToSpecificPeer(conn, {
+          type: 'source_volume_state',
+          source: 'windows',
+          level: vol.level,
+          muted: vol.muted,
+          deviceName: os.hostname(),
+        });
+      }
     });
 
     if (remoteIp !== '127.0.0.1' && remoteIp !== 'global-relay') {
@@ -892,7 +920,9 @@ export class DuoHubServer {
   }
 
   private unregisterPeer(peerId: string): void {
-    if (!this.peers.has(peerId)) return;
+    const existing = this.peers.get(peerId);
+    if (!existing) return;
+    duoLogger.info('network', `Peer disconnected: ${existing.info.deviceName}`, { peerId, ip: existing.info.remoteIp });
     this.peers.delete(peerId);
     this.androidTracks.delete(peerId);
     this.netMesh.removePeerNode(peerId);
@@ -1030,6 +1060,39 @@ export class DuoHubServer {
               this.emitPeersState();
             } else {
               this.broadcastToPeers(msg, false);
+            }
+            return;
+          }
+
+          // Hardware Source Volume Control (Windows Master Volume OR Remote Android Media Volume)
+          if (type === 'source_volume') {
+            const targetOs = String(msg.target || 'windows');
+            if (targetOs === 'windows') {
+              const act = String(msg.action || 'set');
+              const op =
+                act === 'get'
+                  ? getWindowsMasterVolume()
+                  : act === 'mute'
+                    ? setWindowsMasterMute(Boolean(msg.muted))
+                    : act === 'up' || act === 'down'
+                      ? stepWindowsMasterVolume(act)
+                      : setWindowsMasterVolume(Number(msg.level ?? 80));
+              void op.then((st) => {
+                duoLogger.info('audio', `Windows Master Volume -> ${st.level}%${st.muted ? ' (MUTED)' : ''}`, { ok: st.ok });
+                const payload = {
+                  type: 'source_volume_state',
+                  source: 'windows',
+                  level: st.level,
+                  muted: st.muted,
+                  deviceName: os.hostname(),
+                };
+                this.sendToLocal(payload);
+                this.broadcastToPeers(payload, false);
+              });
+            } else {
+              const targetId = String(msg.targetPeerId || this.activePeerId || '');
+              const peer = this.peers.get(targetId);
+              if (peer) this.sendToSpecificPeer(peer, msg);
             }
             return;
           }
@@ -1238,6 +1301,39 @@ export class DuoHubServer {
         this.emitPeersState();
         return;
 
+      case 'source_volume': {
+        const act = String(msg.action || 'set');
+        const op =
+          act === 'get'
+            ? getWindowsMasterVolume()
+            : act === 'mute'
+              ? setWindowsMasterMute(Boolean(msg.muted))
+              : act === 'up' || act === 'down'
+                ? stepWindowsMasterVolume(act)
+                : setWindowsMasterVolume(Number(msg.level ?? 80));
+        void op.then((st) => {
+          duoLogger.info('audio', `Remote peer set Windows Master Volume -> ${st.level}%${st.muted ? ' (MUTED)' : ''}`, {
+            from: peer.info.deviceName,
+            ok: st.ok,
+          });
+          const payload = {
+            type: 'source_volume_state',
+            source: 'windows',
+            level: st.level,
+            muted: st.muted,
+            deviceName: os.hostname(),
+          };
+          this.sendToLocal(payload);
+          this.broadcastToPeers(payload, false);
+        });
+        return;
+      }
+
+      case 'source_volume_state': {
+        this.sendToLocal({ ...msg, fromPeerId: peer.info.peerId, deviceName: peer.info.deviceName });
+        return;
+      }
+
       case 'wake_host': {
         const ok = wakeWindowsDisplay();
         this.sendToSpecificPeer(peer, { type: 'host_awake', ok });
@@ -1419,7 +1515,12 @@ export class DuoHubServer {
   private forwardPeerAudioToLocal(data: unknown): void {
     const target = this.localAudio;
     if (!target || target.readyState !== WebSocket.OPEN) return;
-    if (target.bufferedAmount > 48_000) return;
+    if (target.bufferedAmount > 192_000) {
+      duoLogger.warn('audio', 'Dropped incoming peer audio packet (localAudio queue > 192KB)', {
+        buffered: target.bufferedAmount,
+      });
+      return;
+    }
     target.send(data as Buffer, { binary: true });
   }
 
@@ -1498,7 +1599,12 @@ export class DuoHubServer {
           if (!peer.info.audioSyncEnabled) continue;
           const target = peer.audioWs;
           if (!target || target.readyState !== WebSocket.OPEN) continue;
-          if (target.bufferedAmount > 48_000) continue;
+          if (target.bufferedAmount > 192_000) {
+            duoLogger.warn('audio', `Audio packet dropped for ${peer.info.deviceName} (WS backlog > 192KB)`, {
+              buffered: target.bufferedAmount,
+            });
+            continue;
+          }
           target.send(data, { binary: true });
         }
       });
@@ -1542,6 +1648,54 @@ export class DuoHubServer {
     if (req.method === 'GET' && pathname === '/api/info') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(this.getHostInfo()));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/logs') {
+      const category = parsed.searchParams.get('category') || 'all';
+      const level = parsed.searchParams.get('level') || 'all';
+      const sinceId = Number(parsed.searchParams.get('sinceId') || 0);
+      const limit = Number(parsed.searchParams.get('limit') || 300);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          device: os.hostname(),
+          os: 'windows',
+          version: '3.1.0',
+          logFile: duoLogger.getLogFilePath(),
+          logs: duoLogger.getLogs({ category, level, sinceId, limit }),
+        })
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/logs/clear') {
+      duoLogger.clear();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/logs') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const entry = duoLogger.log(
+            (body.level as LogLevel) || 'info',
+            (body.category as LogCategory) || 'system',
+            String(body.message || ''),
+            body.data as Record<string, unknown> | undefined,
+            (body.source as 'main' | 'renderer' | 'peer') || 'renderer'
+          );
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, entry }));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false }));
+        }
+      });
       return;
     }
 

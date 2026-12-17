@@ -1,10 +1,11 @@
 package com.duo.remote.ui
 
+import android.graphics.SurfaceTexture
 import android.view.InputDevice
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.MotionEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -328,10 +329,12 @@ fun DisplayScreen(
                 .focusable(),
             contentAlignment = Alignment.Center
         ) {
-            val streamAspect = if (state.streamWidth > 0 && state.streamHeight > 0) {
-                state.streamWidth.toFloat() / state.streamHeight.toFloat()
-            } else {
-                16f / 9f
+            val streamAspect = when {
+                state.streamWidth > 0 && state.streamHeight > 0 ->
+                    state.streamWidth.toFloat() / state.streamHeight.toFloat()
+                state.hostWidth > 0 && state.hostHeight > 0 ->
+                    state.hostWidth.toFloat() / state.hostHeight.toFloat()
+                else -> 16f / 9f
             }
             val boxAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
             val fittedModifier = if (boxAspect > streamAspect) {
@@ -349,23 +352,32 @@ fun DisplayScreen(
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
-                            SurfaceView(ctx).apply {
+                            TextureView(ctx).apply {
                                 isFocusable = true
                                 isFocusableInTouchMode = true
+                                isOpaque = true
 
-                                holder.addCallback(object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(holder: SurfaceHolder) {
-                                        client.attachVideoSurface(holder.surface)
+                                var boundSurface: Surface? = null
+                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                        val surf = Surface(st)
+                                        boundSurface = surf
+                                        client.attachVideoSurface(surf)
                                     }
 
-                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                        client.attachVideoSurface(holder.surface)
+                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                        // TextureView scales smoothly in GPU without recreating Surface -> ZERO flicker!
                                     }
 
-                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                         client.attachVideoSurface(null)
+                                        boundSurface?.release()
+                                        boundSurface = null
+                                        return true
                                     }
-                                })
+
+                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                                }
 
                                 val activeMouseButtons = mutableSetOf<String>()
 

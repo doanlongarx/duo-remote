@@ -9,6 +9,7 @@ import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Bundle
 import android.view.Surface
+import com.duo.remote.core.DuoLogger
 import com.duo.remote.core.DuoProtocol
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -28,6 +29,8 @@ class H264HardwareEncoder(
 
     private var currentWidth = 720
     private var currentHeight = 1600
+    private var cachedConfig: ByteArray? = null
+    private var lastKeyframeReqMs = 0L
 
     @Synchronized
     fun start(width: Int, height: Int, fps: Int, bitrateMbps: Float) {
@@ -83,6 +86,8 @@ class H264HardwareEncoder(
 
         currentWidth = chosenW
         currentHeight = chosenH
+        cachedConfig = null
+        DuoLogger.info("video", "Android H264 encoder started ${chosenW}x${chosenH}@${targetFps}fps")
 
         val surface = activeCodec.createInputSurface()
         activeCodec.start()
@@ -118,15 +123,27 @@ class H264HardwareEncoder(
                             outBuf.get(payload)
 
                             var flags = 0 // 0 = Android -> Windows
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
-                                flags = flags or DuoProtocol.VIDEO_FLAG_KEYFRAME
-                            }
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                            val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                            val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            if (isConfig) {
+                                cachedConfig = payload.copyOf()
                                 flags = flags or DuoProtocol.VIDEO_FLAG_CONFIG
+                            }
+                            var finalPayload = payload
+                            if (isKey) {
+                                flags = flags or DuoProtocol.VIDEO_FLAG_KEYFRAME
+                                val cfg = cachedConfig
+                                if (!isConfig && cfg != null) {
+                                    // Always prepend SPS+PPS before IDR so receiver decodes frame #1 with ZERO black flash!
+                                    finalPayload = ByteArray(cfg.size + payload.size)
+                                    System.arraycopy(cfg, 0, finalPayload, 0, cfg.size)
+                                    System.arraycopy(payload, 0, finalPayload, cfg.size, payload.size)
+                                    flags = flags or DuoProtocol.VIDEO_FLAG_CONFIG
+                                }
                             }
 
                             val packet = DuoProtocol.packVideoFrame(
-                                payload = payload,
+                                payload = finalPayload,
                                 width = currentWidth,
                                 height = currentHeight,
                                 seq = seq.getAndIncrement(),
@@ -150,6 +167,9 @@ class H264HardwareEncoder(
     }
 
     fun requestKeyframe() {
+        val now = System.currentTimeMillis()
+        if (now - lastKeyframeReqMs < 750L) return
+        lastKeyframeReqMs = now
         runCatching {
             val params = Bundle().apply {
                 putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)

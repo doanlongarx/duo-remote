@@ -4,10 +4,17 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
 import android.view.Surface
+import com.duo.remote.core.DuoLogger
 import com.duo.remote.core.DuoProtocol
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * Flicker-Free Hardware H.264 Decoder:
+ * - Throttles keyframe requests (min 1500ms spacing) to eliminate initial-connect keyframe storms!
+ * - Caches SPS+PPS config NALs and prepends onto first IDR so frame #1 renders immediately without black flashing!
+ * - Stable surface lifecycle (works cleanly with TextureView inside Jetpack Compose without SurfaceView hole flicker!).
+ */
 class H264HardwareDecoder(
     private val onStats: (width: Int, height: Int, fps: Int, bitrateMbps: Float) -> Unit,
     private val onRequestKeyframe: () -> Unit
@@ -18,6 +25,9 @@ class H264HardwareDecoder(
     private var configuredWidth = 0
     private var configuredHeight = 0
     private var waitingForKeyframe = true
+    private var cachedConfig: ByteArray? = null
+    private var cachedKeyPacket: DuoProtocol.VideoPacket? = null
+    private var lastKeyframeReqMs = 0L
 
     private val framesDecoded = AtomicInteger(0)
     private val bytesReceived = AtomicLong(0)
@@ -27,23 +37,43 @@ class H264HardwareDecoder(
     @Volatile
     private var running = false
 
+    private fun requestKeyframeThrottled() {
+        val now = System.currentTimeMillis()
+        if (now - lastKeyframeReqMs < 1500L) return
+        lastKeyframeReqMs = now
+        onRequestKeyframe()
+    }
+
     fun attachSurface(surface: Surface?) {
+        var pendingKey: DuoProtocol.VideoPacket? = null
         synchronized(lock) {
             if (outputSurface === surface) return
             releaseCodecLocked()
             outputSurface = surface
             waitingForKeyframe = true
-            if (surface != null) {
-                onRequestKeyframe()
+            if (surface != null && surface.isValid) {
+                DuoLogger.info("video", "Decoder output surface attached")
+                lastKeyframeReqMs = 0L
+                pendingKey = cachedKeyPacket
+                requestKeyframeThrottled()
+            } else {
+                DuoLogger.info("video", "Decoder output surface detached")
             }
         }
+        // Replay cached IDR keyframe immediately so Project/Display shows picture in 0ms without black frame!
+        pendingKey?.let { feedPacket(it) }
     }
 
     fun feedPacket(packet: DuoProtocol.VideoPacket) {
-        // Accept H.264 frames from BOTH Windows PC Hosts AND Android-to-Android Peer Hubs!
         bytesReceived.addAndGet(packet.payload.size.toLong())
         val isKey = (packet.flags and DuoProtocol.VIDEO_FLAG_KEYFRAME) != 0
         val isConfig = (packet.flags and DuoProtocol.VIDEO_FLAG_CONFIG) != 0
+
+        if (isConfig && !isKey) {
+            cachedConfig = packet.payload.copyOf()
+        } else if (isKey) {
+            cachedKeyPacket = packet
+        }
 
         synchronized(lock) {
             val surface = outputSurface ?: return
@@ -54,40 +84,52 @@ class H264HardwareDecoder(
 
             if (codec == null || targetW != configuredWidth || targetH != configuredHeight) {
                 if (!isKey && !isConfig) {
-                    onRequestKeyframe()
+                    requestKeyframeThrottled()
                     return
                 }
                 initCodecLocked(surface, targetW, targetH)
             }
 
             if (waitingForKeyframe) {
-                if (!isKey && !isConfig) return
+                if (!isKey && !isConfig) {
+                    requestKeyframeThrottled()
+                    return
+                }
                 if (isKey) waitingForKeyframe = false
             }
 
             val mc = codec ?: return
+            var data = packet.payload
+            val cfg = cachedConfig
+            if (isKey && !isConfig && cfg != null) {
+                data = ByteArray(cfg.size + packet.payload.size)
+                System.arraycopy(cfg, 0, data, 0, cfg.size)
+                System.arraycopy(packet.payload, 0, data, cfg.size, packet.payload.size)
+            }
+
             try {
-                val inputIndex = mc.dequeueInputBuffer(8_000)
+                val inputIndex = mc.dequeueInputBuffer(10_000)
                 if (inputIndex >= 0) {
                     val inputBuf = mc.getInputBuffer(inputIndex) ?: return
                     inputBuf.clear()
-                    if (packet.payload.size <= inputBuf.capacity()) {
-                        inputBuf.put(packet.payload)
+                    if (data.size <= inputBuf.capacity()) {
+                        inputBuf.put(data)
                         val codecFlags = if (isConfig && !isKey) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
-                        mc.queueInputBuffer(inputIndex, 0, packet.payload.size, packet.timestampUs, codecFlags)
+                        mc.queueInputBuffer(inputIndex, 0, data.size, packet.timestampUs, codecFlags)
                     } else {
                         mc.queueInputBuffer(inputIndex, 0, 0, 0, 0)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                DuoLogger.warn("video", "Decoder queue error, re-syncing keyframe", e.message ?: "")
                 releaseCodecLocked()
                 waitingForKeyframe = true
-                onRequestKeyframe()
+                requestKeyframeThrottled()
             }
         }
 
         val now = System.currentTimeMillis()
-        if (now - lastStatsTimeMs >= 1000L) {
+        if (now - lastStatsTimeMs >= 1000L && configuredWidth > 0) {
             val fps = framesDecoded.getAndSet(0)
             val bytes = bytesReceived.getAndSet(0)
             val mbps = (bytes * 8f) / 1_000_000f
@@ -104,7 +146,7 @@ class H264HardwareDecoder(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 }
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(width * height, 1024 * 1024))
             }
             val mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             mc.configure(format, surface, null, 0)
@@ -114,18 +156,22 @@ class H264HardwareDecoder(
             configuredHeight = height
             waitingForKeyframe = true
             running = true
-            onStats(width, height, 0, 0f)
+            DuoLogger.info("video", "Android H264 decoder configured ${width}x${height}")
 
             drainThread = Thread({
                 val info = MediaCodec.BufferInfo()
+                var firstFrameNotified = false
                 while (running) {
                     val active = codec ?: break
                     try {
                         val outIdx = active.dequeueOutputBuffer(info, 12_000)
                         if (outIdx >= 0) {
-                            // Immediate zero-delay GPU surface render!
                             active.releaseOutputBuffer(outIdx, true)
-                            framesDecoded.incrementAndGet()
+                            val n = framesDecoded.incrementAndGet()
+                            if (!firstFrameNotified && n == 1) {
+                                firstFrameNotified = true
+                                onStats(configuredWidth, configuredHeight, 1, 0f)
+                            }
                         }
                     } catch (_: IllegalStateException) {
                         break
@@ -137,7 +183,8 @@ class H264HardwareDecoder(
                 priority = Thread.MAX_PRIORITY
                 start()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DuoLogger.error("video", "Decoder init failed (${width}x${height})", e.message ?: "")
             releaseCodecLocked()
         }
     }
@@ -154,7 +201,11 @@ class H264HardwareDecoder(
     fun reset() {
         synchronized(lock) {
             releaseCodecLocked()
+            configuredWidth = 0
+            configuredHeight = 0
+            cachedConfig = null
             waitingForKeyframe = true
+            lastKeyframeReqMs = 0L
         }
     }
 
@@ -162,6 +213,8 @@ class H264HardwareDecoder(
         synchronized(lock) {
             releaseCodecLocked()
             outputSurface = null
+            cachedConfig = null
+            cachedKeyPacket = null
         }
     }
 }

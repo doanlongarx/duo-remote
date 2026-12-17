@@ -20,6 +20,7 @@ interface TitleBarProps {
   onOpenGuide: () => void;
   projectMode: ProjectMode;
   onOpenProjectDrawer: () => void;
+  errorCount?: number;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -39,6 +40,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onOpenGuide,
   projectMode,
   onOpenProjectDrawer,
+  errorCount = 0,
 }) => {
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
@@ -59,6 +61,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     { id: 'display', num: '02', label: t.navDisplay },
     { id: 'files', num: '03', label: t.navFiles },
     { id: 'music', num: '04', label: t.navMusic },
+    { id: 'logs', num: '05', label: t.navLogs },
   ];
 
   const activeLangPill =
@@ -73,7 +76,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </div>
         <span className="duo-wordmark">DUO</span>
         <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-          v{updateInfo?.currentVersion || '2.4.0'}
+          v{updateInfo?.currentVersion || '3.1.0'}
         </span>
       </div>
 
@@ -86,6 +89,18 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           >
             <span className="duo-nav-num">{item.num}</span>
             <span>{item.label}</span>
+            {item.id === 'logs' && errorCount > 0 && (
+              <span
+                style={{
+                  marginLeft: 4,
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: '#D95D24',
+                  display: 'inline-block',
+                }}
+              />
+            )}
           </button>
         ))}
       </nav>

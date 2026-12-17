@@ -255,6 +255,16 @@ export interface DuoStrings {
   actAsMonitor2: string;
   connectPcByIp: string;
   monitorsCountLabel: string;
+
+  // v3.1.0 Live Feature Logs & Source Hardware Volume
+  navLogs: string;
+  logsTitle: string;
+  copyLogs: string;
+  clearLogs: string;
+  openLogFile: string;
+  sourceVolumeLabel: string;
+  pcMasterVolume: string;
+  androidSourceVolume: string;
 }
 
 const EN: DuoStrings = {
@@ -452,6 +462,15 @@ const EN: DuoStrings = {
   actAsMonitor2: 'Use as Monitor #2',
   connectPcByIp: 'Connect Another PC (IP)',
   monitorsCountLabel: 'Virtual monitors:',
+
+  navLogs: 'Logs',
+  logsTitle: 'System & Feature Logs',
+  copyLogs: 'Copy Logs',
+  clearLogs: 'Clear',
+  openLogFile: 'Log File',
+  sourceVolumeLabel: 'Source Hardware Volume',
+  pcMasterVolume: 'PC Master Volume',
+  androidSourceVolume: 'Android Media Volume',
 };
 
 const VI: DuoStrings = {
@@ -649,6 +668,15 @@ const VI: DuoStrings = {
   actAsMonitor2: 'Làm Màn hình #2',
   connectPcByIp: 'Kết nối PC khác qua IP',
   monitorsCountLabel: 'Số màn hình ảo:',
+
+  navLogs: 'Nhật ký',
+  logsTitle: 'Nhật ký toàn bộ tính năng',
+  copyLogs: 'Sao chép Log',
+  clearLogs: 'Xóa Log',
+  openLogFile: 'Mở file Log',
+  sourceVolumeLabel: 'Âm lượng thiết bị gốc (Hệ thống)',
+  pcMasterVolume: 'Âm lượng gốc Windows',
+  androidSourceVolume: 'Âm lượng gốc Android',
 };
 
 const ZH: DuoStrings = {

@@ -4,7 +4,8 @@ const CAPTURE_WORKLET_CODE = `
 class DuoPcmCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.bufSize = 480; // 10ms @ 48kHz
+    // 960 stereo frames = 20ms @ 48kHz (50 pkt/sec — optimal Wi-Fi cadence, zero micro-packet stalls!)
+    this.bufSize = 960;
     this.left = new Float32Array(this.bufSize);
     this.right = new Float32Array(this.bufSize);
     this.pos = 0;
@@ -14,9 +15,10 @@ class DuoPcmCaptureProcessor extends AudioWorkletProcessor {
     if (!input || input.length === 0) return true;
     const ch0 = input[0];
     const ch1 = input.length > 1 ? input[1] : input[0];
+    if (!ch0) return true;
     for (let i = 0; i < ch0.length; i++) {
       this.left[this.pos] = ch0[i];
-      this.right[this.pos] = ch1[i];
+      this.right[this.pos] = ch1 ? ch1[i] : ch0[i];
       this.pos++;
       if (this.pos >= this.bufSize) {
         const pcm16 = new Int16Array(this.bufSize * 2);
@@ -26,8 +28,8 @@ class DuoPcmCaptureProcessor extends AudioWorkletProcessor {
           const r = Math.max(-1, Math.min(1, this.right[k]));
           const abs = Math.max(Math.abs(l), Math.abs(r));
           if (abs > peak) peak = abs;
-          pcm16[k * 2] = l < 0 ? l * 0x8000 : l * 0x7fff;
-          pcm16[k * 2 + 1] = r < 0 ? r * 0x8000 : r * 0x7fff;
+          pcm16[k * 2] = Math.round(l * 32767);
+          pcm16[k * 2 + 1] = Math.round(r * 32767);
         }
         this.port.postMessage({ pcm: pcm16.buffer, peak }, [pcm16.buffer]);
         this.pos = 0;
@@ -43,30 +45,57 @@ const PLAYBACK_WORKLET_CODE = `
 class DuoPcmPlaybackProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.capacity = 48000; // 1s stereo ring
+    this.capacity = 96000; // 2s stereo ring @ 48kHz
     this.ringL = new Float32Array(this.capacity);
     this.ringR = new Float32Array(this.capacity);
     this.readIdx = 0;
     this.writeIdx = 0;
     this.available = 0;
-    this.maxLatencySamples = 2880; // 60ms hard cap for ultra-low latency
-    this.gain = 1.0;
+
+    // Smooth Studio Jitter Buffer:
+    // - Prime 70ms (3360 frames) before audio starts -> absorbs Wi-Fi bursts with ZERO crackle!
+    // - Cap at 240ms (11520 frames), smoothly crossfade down to 100ms (4800 frames) -> ZERO click!
+    this.primeThreshold = 3360;
+    this.maxLatencySamples = 11520;
+    this.targetAfterTrim = 4800;
+    this.priming = true;
+    this.fadeInRemaining = 0;
+    this.fadeOutRemaining = 0;
+    this.lastL = 0;
+    this.lastR = 0;
+
+    this.targetGain = 1.0;
+    this.curGain = 1.0;
+    this.underruns = 0;
+    this.overflows = 0;
+    this.processTicks = 0;
 
     this.port.onmessage = (ev) => {
       const msg = ev.data;
       if (typeof msg.gain === 'number') {
-        this.gain = msg.gain;
+        this.targetGain = Math.max(0, Math.min(1, msg.gain));
         return;
       }
       if (msg.pcm) {
         const pcm16 = new Int16Array(msg.pcm);
         const frames = pcm16.length >> 1;
         if (this.available + frames > this.maxLatencySamples) {
-          // Drop stale samples to keep latency minimal
-          const skip = this.available + frames - 960;
+          const skip = this.available + frames - this.targetAfterTrim;
           if (skip > 0 && skip <= this.available) {
-            this.readIdx = (this.readIdx + skip) % this.capacity;
+            // Smooth 64-sample crossfade at splice boundary to prevent audible pop
+            const cf = Math.min(64, this.available - skip);
+            const oldIdx = this.readIdx;
+            const newIdx = (this.readIdx + skip) % this.capacity;
+            for (let k = 0; k < cf; k++) {
+              const alpha = k / cf;
+              const o = (oldIdx + k) % this.capacity;
+              const n = (newIdx + k) % this.capacity;
+              this.ringL[n] = this.ringL[o] * (1 - alpha) + this.ringL[n] * alpha;
+              this.ringR[n] = this.ringR[o] * (1 - alpha) + this.ringR[n] * alpha;
+            }
+            this.readIdx = newIdx;
             this.available -= skip;
+            this.overflows++;
           }
         }
         for (let i = 0; i < frames; i++) {
@@ -75,6 +104,10 @@ class DuoPcmPlaybackProcessor extends AudioWorkletProcessor {
           this.writeIdx = (this.writeIdx + 1) % this.capacity;
         }
         this.available = Math.min(this.capacity, this.available + frames);
+        if (this.priming && this.available >= this.primeThreshold) {
+          this.priming = false;
+          this.fadeInRemaining = 64;
+        }
       }
     };
   }
@@ -83,16 +116,59 @@ class DuoPcmPlaybackProcessor extends AudioWorkletProcessor {
     if (!out || out.length === 0) return true;
     const outL = out[0];
     const outR = out.length > 1 ? out[1] : null;
+
     for (let i = 0; i < outL.length; i++) {
+      this.curGain += (this.targetGain - this.curGain) * 0.008;
+
+      if (this.priming) {
+        if (this.fadeOutRemaining > 0) {
+          const k = this.fadeOutRemaining / 64;
+          outL[i] = this.lastL * k * this.curGain;
+          if (outR) outR[i] = this.lastR * k * this.curGain;
+          this.fadeOutRemaining--;
+        } else {
+          outL[i] = 0;
+          if (outR) outR[i] = 0;
+        }
+        continue;
+      }
+
       if (this.available > 0) {
-        outL[i] = this.ringL[this.readIdx] * this.gain;
-        if (outR) outR[i] = this.ringR[this.readIdx] * this.gain;
+        let sL = this.ringL[this.readIdx];
+        let sR = this.ringR[this.readIdx];
         this.readIdx = (this.readIdx + 1) % this.capacity;
         this.available--;
+        if (this.fadeInRemaining > 0) {
+          const alpha = 1 - this.fadeInRemaining / 64;
+          sL *= alpha;
+          sR *= alpha;
+          this.fadeInRemaining--;
+        }
+        this.lastL = sL;
+        this.lastR = sR;
+        outL[i] = sL * this.curGain;
+        if (outR) outR[i] = sR * this.curGain;
       } else {
-        outL[i] = 0;
-        if (outR) outR[i] = 0;
+        // Smooth underrun fade-out -> re-prime 60ms cleanly (zero hiss / pop!)
+        this.priming = true;
+        this.fadeOutRemaining = 64;
+        this.underruns++;
+        outL[i] = this.lastL * this.curGain;
+        if (outR) outR[i] = this.lastR * this.curGain;
       }
+    }
+
+    this.processTicks++;
+    if (this.processTicks >= 1125) { // ~3s @ 48kHz / 128-frame quantum
+      this.processTicks = 0;
+      this.port.postMessage({
+        stats: {
+          bufferMs: Math.round((this.available / sampleRate) * 1000),
+          underruns: this.underruns,
+          overflows: this.overflows,
+          priming: this.priming,
+        },
+      });
     }
     return true;
   }
@@ -107,6 +183,7 @@ export class WindowsAudioBridge {
 
   private playbackCtx: AudioContext | null = null;
   private playbackNode: AudioWorkletNode | null = null;
+  private playbackSampleRate = 48000;
   private playbackReady = false;
   private playbackVolume = 1.0;
 
@@ -123,18 +200,21 @@ export class WindowsAudioBridge {
         video: { width: { ideal: 64 }, height: { ideal: 64 }, frameRate: { ideal: 1 } },
         audio: true,
       });
-      // Immediately stop dummy video track; keep WASAPI loopback audio!
       for (const vt of media.getVideoTracks()) vt.stop();
       track = media.getAudioTracks()[0] || null;
       this.captureStream = media;
     }
 
     if (!track) {
+      void window.duo?.addLog?.('error', 'audio', 'Windows loopback audio track unavailable');
       throw new Error('Windows loopback audio track not available');
     }
 
-    const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'playback' });
     this.captureCtx = ctx;
+    const actualRate = Math.round(ctx.sampleRate || 48000);
+    void window.duo?.addLog?.('info', 'audio', `Started Windows live audio capture @ ${actualRate}Hz (20ms frames)`);
+
     const blobUrl = URL.createObjectURL(new Blob([CAPTURE_WORKLET_CODE], { type: 'application/javascript' }));
     try {
       await ctx.audioWorklet.addModule(blobUrl);
@@ -149,12 +229,11 @@ export class WindowsAudioBridge {
     node.port.onmessage = (ev) => {
       const { pcm, peak } = ev.data as { pcm: ArrayBuffer; peak: number };
       onLevel?.(peak);
-      const packet = packAudioFrame(new Int16Array(pcm), 48000, 2, performance.now() * 1000, true);
+      const packet = packAudioFrame(new Int16Array(pcm), actualRate, 2, performance.now() * 1000, true);
       sendBinary(packet);
     };
 
     source.connect(node);
-    // Keep graph alive silently
     const silentGain = ctx.createGain();
     silentGain.gain.value = 0;
     node.connect(silentGain);
@@ -179,13 +258,20 @@ export class WindowsAudioBridge {
     }
   }
 
-  public async ensurePlaybackReady(): Promise<void> {
-    if (this.playbackReady && this.playbackCtx) {
+  public async ensurePlaybackReady(desiredSampleRate = 48000): Promise<void> {
+    const rate = desiredSampleRate >= 8000 && desiredSampleRate <= 192000 ? desiredSampleRate : 48000;
+    if (this.playbackReady && this.playbackCtx && this.playbackSampleRate === rate) {
       if (this.playbackCtx.state === 'suspended') await this.playbackCtx.resume();
       return;
     }
-    const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    if (this.playbackCtx) {
+      this.stopPlayback();
+    }
+    const ctx = new AudioContext({ sampleRate: rate, latencyHint: 'playback' });
     this.playbackCtx = ctx;
+    this.playbackSampleRate = Math.round(ctx.sampleRate || rate);
+    void window.duo?.addLog?.('info', 'audio', `Windows jitter-buffered audio playback ready @ ${this.playbackSampleRate}Hz`);
+
     const blobUrl = URL.createObjectURL(new Blob([PLAYBACK_WORKLET_CODE], { type: 'application/javascript' }));
     try {
       await ctx.audioWorklet.addModule(blobUrl);
@@ -195,6 +281,12 @@ export class WindowsAudioBridge {
     const node = new AudioWorkletNode(ctx, 'duo-pcm-playback', {
       outputChannelCount: [2],
     });
+    node.port.onmessage = (ev) => {
+      const st = ev.data?.stats as { bufferMs: number; underruns: number; overflows: number; priming: boolean } | undefined;
+      if (st && (st.underruns > 0 || st.overflows > 0)) {
+        void window.duo?.addLog?.('warn', 'audio', `Windows playback jitter stats`, st);
+      }
+    };
     node.connect(ctx.destination);
     node.port.postMessage({ gain: this.playbackVolume });
     this.playbackNode = node;
@@ -207,14 +299,17 @@ export class WindowsAudioBridge {
     this.playbackNode?.port.postMessage({ gain: this.playbackVolume });
   }
 
-  public async handleIncomingAudio(buffer: ArrayBuffer, onLevel?: (level: number) => void): Promise<void> {
+  public async handleIncomingAudio(
+    buffer: ArrayBuffer,
+    onLevel?: (level: number) => void,
+    acceptHostFrames = false
+  ): Promise<void> {
     const packet = unpackAudioFrame(buffer);
     if (!packet) return;
-    // Ignore frames going Win -> Android
-    if (packet.flags === 1) return;
+    if (!acceptHostFrames && packet.flags === 1) return;
 
-    if (!this.playbackReady) {
-      await this.ensurePlaybackReady();
+    if (!this.playbackReady || (packet.sampleRate > 0 && packet.sampleRate !== this.playbackSampleRate)) {
+      await this.ensurePlaybackReady(packet.sampleRate || 48000);
     }
 
     const pcmCopy = packet.pcmBytes.slice().buffer;

@@ -52,7 +52,8 @@ class AndroidPeerHubServer(
     private val onRotateRequested: (String) -> Unit,
     private val onWakeRequested: () -> Unit,
     private val onLanguageSync: (String) -> Unit,
-    private val onScreenBlankChanged: (Boolean) -> Unit
+    private val onScreenBlankChanged: (Boolean) -> Unit,
+    private val onSourceVolumeRequested: (action: String, level: Int, muted: Boolean) -> Pair<Int, Boolean> = { _, l, m -> l to m }
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
@@ -123,10 +124,11 @@ class AndroidPeerHubServer(
             try {
                 val ss = ServerSocket().apply {
                     reuseAddress = true
-                    bind(InetSocketAddress("0.0.0.0", DuoProtocol.HUB_PORT))
+                    bind(InetSocketAddress("0.0.0.0", DuoProtocol.ANDROID_HUB_PORT))
                 }
                 serverSocket = ss
-                Log.i(TAG, "AndroidPeerHubServer listening on :${DuoProtocol.HUB_PORT}")
+                Log.i(TAG, "AndroidPeerHubServer listening on :${DuoProtocol.ANDROID_HUB_PORT}")
+                DuoLogger.info("network", "Android Peer Hub listening on :${DuoProtocol.ANDROID_HUB_PORT}")
                 while (running) {
                     val client = ss.accept()
                     executor.execute { handleConnection(client) }
@@ -382,6 +384,12 @@ class AndroidPeerHubServer(
             "ping" -> client.sendText(JSONObject().put("type", "pong").put("t", json.optLong("t")).put("serverNow", System.currentTimeMillis()).toString())
             "clock_sync_req" -> client.sendText(JSONObject().put("type", "clock_sync_res").put("t0", json.optLong("t0")).put("serverNow", System.currentTimeMillis()).toString())
             "hello" -> {
+                val remotePid = json.optString("peerId", "")
+                if (remotePid.isNotBlank() && remotePid == peerIdProvider()) {
+                    DuoLogger.warn("network", "Closed self-loopback connection on AndroidPeerHubServer")
+                    client.close()
+                    return
+                }
                 client.peerName = json.optString("deviceName", "Remote Device")
                 onPeerStatusChanged(true, client.peerName)
             }
@@ -393,6 +401,20 @@ class AndroidPeerHubServer(
             "set_language" -> {
                 val lang = json.optString("lang", "auto")
                 if (lang.isNotBlank()) onLanguageSync(lang)
+            }
+            "source_volume" -> {
+                val act = json.optString("action", "set")
+                val lvl = json.optInt("level", 80)
+                val muted = json.optBoolean("muted", false)
+                val (applied, isMuted) = onSourceVolumeRequested(act, lvl, muted)
+                broadcastControl(
+                    JSONObject()
+                        .put("type", "source_volume_state")
+                        .put("source", "android")
+                        .put("level", applied)
+                        .put("muted", isMuted)
+                        .put("deviceName", Build.MODEL ?: "Android")
+                )
             }
             "touch" -> {
                 DuoAccessibilityService.instance?.handleTouch(
@@ -534,7 +556,7 @@ class AndroidPeerHubServer(
                 put("os", "android")
                 put("screenWidth", sw)
                 put("screenHeight", sh)
-                put("port", DuoProtocol.HUB_PORT)
+                put("port", DuoProtocol.ANDROID_HUB_PORT)
                 put("displaySlot", 2)
                 put("serverNow", System.currentTimeMillis())
                 put("version", AppUpdater.CURRENT_VERSION)
@@ -582,12 +604,30 @@ class AndroidPeerHubServer(
                     put("deviceName", Build.MODEL ?: "Android")
                     put("peerId", peerIdProvider())
                     put("os", "android")
-                    put("port", DuoProtocol.HUB_PORT)
+                    put("port", DuoProtocol.ANDROID_HUB_PORT)
                     put("screenWidth", sw)
                     put("screenHeight", sh)
                     put("version", AppUpdater.CURRENT_VERSION)
                 }.toString().toByteArray(Charsets.UTF_8)
                 writeJsonResponse(out, 200, body)
+                return
+            }
+
+            if (method == "GET" && path == "/api/logs") {
+                val body = JSONObject().apply {
+                    put("device", Build.MODEL ?: "Android")
+                    put("peerId", peerIdProvider())
+                    put("os", "android")
+                    put("version", AppUpdater.CURRENT_VERSION)
+                    put("logs", DuoLogger.toJsonArray("all", "all", 0L, 300))
+                }.toString().toByteArray(Charsets.UTF_8)
+                writeJsonResponse(out, 200, body)
+                return
+            }
+
+            if (method == "POST" && path == "/api/logs/clear") {
+                DuoLogger.clear()
+                writeJsonResponse(out, 200, """{"ok":true}""".toByteArray(Charsets.UTF_8))
                 return
             }
 

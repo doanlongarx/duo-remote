@@ -7,7 +7,8 @@ import java.nio.ByteOrder
 import javax.net.SocketFactory
 
 object DuoProtocol {
-    const val HUB_PORT = 19840
+    const val HUB_PORT = 19840          // Windows PC Hub port (+ adb reverse USB 0ms)
+    const val ANDROID_HUB_PORT = 19843  // Android-to-Android Hub port (keeps :19840 free for USB adb reverse!)
     const val ANDROID_MEDIA_PORT = 19841
     const val DISCOVERY_PORT = 19842
 

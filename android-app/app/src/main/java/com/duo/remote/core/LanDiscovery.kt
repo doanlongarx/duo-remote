@@ -156,7 +156,7 @@ class LanDiscovery(
                                         val next = DiscoveredHost(
                                             name = json.optString("name", prev?.name ?: "Android"),
                                             ip = ip,
-                                            port = json.optInt("port", DuoProtocol.HUB_PORT),
+                                            port = json.optInt("port", DuoProtocol.ANDROID_HUB_PORT),
                                             screenWidth = json.optInt("screenWidth", 1080),
                                             screenHeight = json.optInt("screenHeight", 1920),
                                             lastSeenMs = System.currentTimeMillis(),
@@ -218,7 +218,7 @@ class LanDiscovery(
                     put("screenWidth", sw)
                     put("screenHeight", sh)
                     put("screenOn", isScreenOn)
-                    put("port", DuoProtocol.HUB_PORT)
+                    put("port", DuoProtocol.ANDROID_HUB_PORT)
                     put("httpPort", DuoProtocol.ANDROID_MEDIA_PORT)
                 }.toString().toByteArray(Charsets.UTF_8)
 
@@ -241,7 +241,7 @@ class LanDiscovery(
                     put("magic", "DUO_WAKE_V1")
                     put("targetPeerId", targetPeerId)
                     put("autoConnect", autoConnect)
-                    put("port", DuoProtocol.HUB_PORT)
+                    put("port", DuoProtocol.ANDROID_HUB_PORT)
                     put("hostName", Build.MODEL ?: "Android")
                 }.toString().toByteArray(Charsets.UTF_8)
                 DatagramSocket().use { ds ->

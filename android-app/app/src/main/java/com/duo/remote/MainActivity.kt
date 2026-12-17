@@ -65,6 +65,7 @@ import com.duo.remote.core.AppUpdateInfo
 import com.duo.remote.core.AppUpdater
 import com.duo.remote.core.DUO_LANG_OPTIONS
 import com.duo.remote.core.DuoClient
+import com.duo.remote.core.DuoLogger
 import com.duo.remote.core.DuoPreferencesStore
 import com.duo.remote.core.DuoProtocol
 import com.duo.remote.core.PendingAndroidStreamReq
@@ -76,6 +77,7 @@ import com.duo.remote.ui.DuoColors
 import com.duo.remote.ui.DuoLogoMark
 import com.duo.remote.ui.DuoTheme
 import com.duo.remote.ui.FilesScreen
+import com.duo.remote.ui.LogsScreen
 import com.duo.remote.ui.MusicScreen
 import com.duo.remote.ui.OnboardingOverlay
 import com.duo.remote.ui.ProjectDialog
@@ -302,6 +304,7 @@ private fun DuoAndroidApp(
     val transfers by client.transfers.collectAsState()
     val windowsTracks by client.windowsTracks.collectAsState()
     val androidTracks by client.androidTracks.collectAsState()
+    val logEntries by DuoLogger.entries.collectAsState()
     val accessibilityEnabled by DuoAccessibilityService.isServiceEnabled.collectAsState()
     val langPref by client.prefsStore.langPref.collectAsState()
     val onboardingDone by client.prefsStore.onboardingDone.collectAsState()
@@ -637,6 +640,10 @@ private fun DuoAndroidApp(
                         windowsTracks = windowsTracks,
                         androidTracks = androidTracks
                     )
+                    4 -> LogsScreen(
+                        strings = strings,
+                        entries = logEntries
+                    )
                 }
             }
 
@@ -654,7 +661,8 @@ private fun DuoAndroidApp(
                         0 to ("01" to strings.navConnect),
                         1 to ("02" to strings.navDisplay),
                         2 to ("03" to strings.navFiles),
-                        3 to ("04" to strings.navMusic)
+                        3 to ("04" to strings.navMusic),
+                        4 to ("05" to strings.navLogs)
                     ).forEach { (idx, pair) ->
                         val active = tab == idx
                         Row(

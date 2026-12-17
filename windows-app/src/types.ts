@@ -1,4 +1,14 @@
-export type NavSection = 'connect' | 'display' | 'files' | 'music';
+export type NavSection = 'connect' | 'display' | 'files' | 'music' | 'logs';
+
+export interface DuoLogEntry {
+  id: number;
+  ts: number;
+  level: 'info' | 'warn' | 'error' | 'debug';
+  category: 'audio' | 'video' | 'control' | 'project' | 'files' | 'network' | 'system';
+  source: 'main' | 'renderer' | 'peer';
+  message: string;
+  data?: Record<string, unknown>;
+}
 
 export type AuthChannel = 'email' | 'phone' | 'telegram' | 'zalo';
 export type StreamDirection = 'android_to_win' | 'win_to_android';
@@ -309,6 +319,14 @@ export interface DuoBridgeApi {
   }) => Promise<{ startAtServerMs: number }>;
 
   checkOnlineUpdate: () => Promise<OnlineUpdateInfo>;
+  getLogs: (opts?: { category?: string; level?: string; limit?: number }) => Promise<DuoLogEntry[]>;
+  addLog: (level: string, category: string, message: string, data?: Record<string, unknown>) => Promise<DuoLogEntry>;
+  clearLogs: () => Promise<boolean>;
+  openLogFile: () => Promise<boolean>;
+  getSystemVolume: () => Promise<{ level: number; muted: boolean; ok: boolean }>;
+  setSystemVolume: (level: number) => Promise<{ level: number; muted: boolean; ok: boolean }>;
+  setSystemMute: (muted: boolean) => Promise<{ level: number; muted: boolean; ok: boolean }>;
+  stepSystemVolume: (action: 'up' | 'down' | 'mute') => Promise<{ level: number; muted: boolean; ok: boolean }>;
   downloadUpdate: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   downloadAndInstallUpdate: (
     url: string,
