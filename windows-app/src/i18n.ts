@@ -222,6 +222,24 @@ export interface DuoStrings {
   projectPosTop: string;
   projectPosBottom: string;
   projectEscHint: string;
+
+  // v2.4.0 Auto-Discovery, Wake & Ultra-Simple 1-Click UI
+  wakeBtn: string;
+  wakingBtn: string;
+  connectNowBtn: string;
+  connectingBtn: string;
+  deviceStatusConnected: string;
+  deviceStatusReady: string;
+  deviceStatusSleeping: string;
+  nearbyDevicesTitle: string;
+  nearbyDevicesHint: string;
+  moreConnectOptions: string;
+  hideConnectOptions: string;
+  advancedSettings: string;
+  openExtendedWinBtn: string;
+  castingExtendDesc: string;
+  castingSecondOnlyDesc: string;
+  controlNowBtn: string;
 }
 
 const EN: DuoStrings = {
@@ -388,6 +406,23 @@ const EN: DuoStrings = {
   projectPosTop: 'Top',
   projectPosBottom: 'Bottom',
   projectEscHint: 'Press Esc anytime to wake primary screen',
+
+  wakeBtn: 'Wake',
+  wakingBtn: 'Waking...',
+  connectNowBtn: 'Connect',
+  connectingBtn: 'Connecting...',
+  deviceStatusConnected: 'Connected',
+  deviceStatusReady: 'Ready nearby',
+  deviceStatusSleeping: 'Asleep / Saved',
+  nearbyDevicesTitle: 'Your Devices',
+  nearbyDevicesHint: 'Open DUO on any Android device on the same Wi-Fi — it appears here automatically.',
+  moreConnectOptions: 'QR · USB · Global ID',
+  hideConnectOptions: 'Hide Options',
+  advancedSettings: 'Quality & Resolution',
+  openExtendedWinBtn: 'Show Extended Window',
+  castingExtendDesc: 'Drag any app window into the Extended window to show it on your second screen.',
+  castingSecondOnlyDesc: 'PC screen is darkened for privacy. Press Esc anytime to restore.',
+  controlNowBtn: 'Control',
 };
 
 const VI: DuoStrings = {
@@ -554,6 +589,23 @@ const VI: DuoStrings = {
   projectPosTop: 'Trên',
   projectPosBottom: 'Dưới',
   projectEscHint: 'Nhấn Esc bất kỳ lúc nào để bật lại màn hình chính',
+
+  wakeBtn: 'Đánh thức',
+  wakingBtn: 'Đang gọi...',
+  connectNowBtn: 'Kết nối ngay',
+  connectingBtn: 'Đang kết nối...',
+  deviceStatusConnected: 'Đã kết nối',
+  deviceStatusReady: 'Sẵn sàng gần đây',
+  deviceStatusSleeping: 'Đang ngủ / Đã lưu',
+  nearbyDevicesTitle: 'Thiết bị của bạn',
+  nearbyDevicesHint: 'Chỉ cần mở DUO trên thiết bị Android cùng Wi-Fi — máy sẽ tự tìm thấy nhau và hiện ở đây.',
+  moreConnectOptions: 'Mã QR · USB · ID toàn cầu',
+  hideConnectOptions: 'Thu gọn',
+  advancedSettings: 'Độ phân giải & Chất lượng',
+  openExtendedWinBtn: 'Mở cửa sổ Màn hình phụ',
+  castingExtendDesc: 'Kéo cửa sổ ứng dụng vào khung Màn hình phụ để hiển thị độc lập trên thiết bị kia.',
+  castingSecondOnlyDesc: 'Màn hình PC đang tắt đen riêng tư. Nhấn phím Esc bất cứ lúc nào để bật lại.',
+  controlNowBtn: 'Điều khiển',
 };
 
 const ZH: DuoStrings = {
@@ -630,6 +682,18 @@ const ZH: DuoStrings = {
   projectPosLeft: '左',
   projectPosTop: '上',
   projectPosBottom: '下',
+  wakeBtn: '唤醒',
+  wakingBtn: '唤醒中...',
+  connectNowBtn: '立即连接',
+  connectingBtn: '连接中...',
+  deviceStatusConnected: '已连接',
+  deviceStatusReady: '附近可用',
+  deviceStatusSleeping: '休眠 / 已保存',
+  nearbyDevicesTitle: '我的设备',
+  moreConnectOptions: '二维码 · USB · 全球 ID',
+  advancedSettings: '画质与分辨率',
+  openExtendedWinBtn: '显示扩展窗口',
+  controlNowBtn: '控制',
 };
 
 const JA: DuoStrings = {
@@ -706,6 +770,18 @@ const JA: DuoStrings = {
   projectPosLeft: '左',
   projectPosTop: '上',
   projectPosBottom: '下',
+  wakeBtn: 'スリープ解除',
+  wakingBtn: '起動中...',
+  connectNowBtn: '今すぐ接続',
+  connectingBtn: '接続中...',
+  deviceStatusConnected: '接続中',
+  deviceStatusReady: '近くで検出',
+  deviceStatusSleeping: 'スリープ中',
+  nearbyDevicesTitle: '検出されたデバイス',
+  moreConnectOptions: 'QR · USB · グローバルID',
+  advancedSettings: '画質・解像度設定',
+  openExtendedWinBtn: '拡張ウィンドウを表示',
+  controlNowBtn: '操作',
 };
 
 const KO: DuoStrings = {
@@ -782,6 +858,18 @@ const KO: DuoStrings = {
   projectPosLeft: '왼쪽',
   projectPosTop: '위쪽',
   projectPosBottom: '아래쪽',
+  wakeBtn: '깨우기',
+  wakingBtn: '깨우는 중...',
+  connectNowBtn: '바로 연결',
+  connectingBtn: '연결 중...',
+  deviceStatusConnected: '연결됨',
+  deviceStatusReady: '주변 기기',
+  deviceStatusSleeping: '절전 / 저장됨',
+  nearbyDevicesTitle: '내 기기',
+  moreConnectOptions: 'QR · USB · 글로벌 ID',
+  advancedSettings: '해상도 및 화질',
+  openExtendedWinBtn: '확장 창 열기',
+  controlNowBtn: '제어',
 };
 
 const DICT: Record<AppLangCode, DuoStrings> = { en: EN, vi: VI, zh: ZH, ja: JA, ko: KO };

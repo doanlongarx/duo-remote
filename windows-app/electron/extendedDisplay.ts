@@ -245,6 +245,17 @@ export class ExtendedDisplayManager {
     return slot;
   }
 
+  public focusVirtualWindow(peerId: string): boolean {
+    const win = this.virtualWindows.get(peerId);
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      return true;
+    }
+    return false;
+  }
+
   private async ensureVirtualExtendedWindow(
     peerId: string,
     slotIndex: number,
@@ -254,23 +265,23 @@ export class ExtendedDisplayManager {
     position: 'right' | 'left' | 'top' | 'bottom'
   ): Promise<string> {
     let win = this.virtualWindows.get(peerId);
-    const title = `DUO Extended Monitor #${slotIndex} — ${peerName}`;
+    const title = `DUO Monitor #${slotIndex} — ${peerName}`;
 
     if (!win || win.isDestroyed()) {
       const primary = screen.getPrimaryDisplay().workArea;
-      const winW = Math.min(1280, Math.max(640, Math.round(width * 0.65)));
-      const winH = Math.min(760, Math.max(400, Math.round(height * 0.65)));
+      const winW = Math.min(1180, Math.max(640, Math.round(width * 0.56)));
+      const winH = Math.min(700, Math.max(400, Math.round(height * 0.56)));
       const posX =
         position === 'left'
-          ? primary.x + 24
+          ? primary.x + 16
           : position === 'right'
-            ? Math.max(primary.x + 24, primary.x + primary.width - winW - 24)
+            ? Math.max(primary.x + 16, primary.x + primary.width - winW - 16)
             : primary.x + Math.round((primary.width - winW) / 2);
       const posY =
         position === 'top'
-          ? primary.y + 24
+          ? primary.y + 16
           : position === 'bottom'
-            ? Math.max(primary.y + 24, primary.y + primary.height - winH - 24)
+            ? Math.max(primary.y + 16, primary.y + primary.height - winH - 16)
             : primary.y + Math.round((primary.height - winH) / 2);
 
       win = new BrowserWindow({
@@ -288,27 +299,21 @@ export class ExtendedDisplayManager {
           backgroundThrottling: false,
         },
       });
+      const safeName = peerName.replace(/[<>&"']/g, '');
       const html = `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
       <style>
-        html,body{margin:0;height:100%;font-family:Inter,'Segoe UI',sans-serif;background:#F6F4F0;color:#0A0A0A;display:flex;flex-direction:column;overflow:hidden}
-        header{height:44px;padding:0 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #E4E0D8;background:#FFF}
-        .kicker{font-size:11px;font-weight:600;letter-spacing:.1em;color:#D95D24;text-transform:uppercase}
-        main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}
-        .badge{width:136px;height:136px;border-radius:50%;background:#0A0A0A;color:#FFF;display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:0 20px 50px rgba(0,0,0,.15)}
-        .num{font-size:44px;font-weight:700;line-height:1}
-        .sub{font-size:11px;color:#D95D24;letter-spacing:.14em;margin-top:4px}
-        p{max-width:440px;color:#5F5C57;font-size:13.5px;line-height:1.55;margin:0}
-        textarea{width:min(680px,90%);height:220px;border-radius:16px;border:1px solid #E4E0D8;padding:16px;font-family:inherit;font-size:14px;background:#FFF;color:#0A0A0A;outline:none;resize:both}
+        html,body{margin:0;height:100%;font-family:Inter,'Segoe UI',sans-serif;background:#F6F4F0;color:#0A0A0A;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;user-select:none;overflow:hidden}
+        .pill{display:inline-flex;align-items:center;gap:8px;padding:7px 16px;border-radius:999px;background:#0A0A0A;color:#FFF;font-size:12px;font-weight:600;letter-spacing:.04em}
+        .dot{width:8px;height:8px;border-radius:50%;background:#D95D24}
+        h2{margin:0;font-size:22px;font-weight:600;letter-spacing:-0.02em}
+        p{margin:0;max-width:360px;font-size:13px;color:#5F5C57;line-height:1.5}
       </style></head><body>
-      <header><span class="kicker">◂ DUO Extended Display #${slotIndex} (${position.toUpperCase()}) ▸</span><span style="font-size:12px;color:#5F5C57">${peerName} · ${width}×${height}</span></header>
-      <main>
-        <div class="badge"><div class="num">0${slotIndex}</div><div class="sub">MONITOR #${slotIndex}</div></div>
-        <h2 style="margin:0;font-weight:300;font-size:26px">Extended <b>Display #${slotIndex}</b> Active</h2>
-        <p>Drag apps, browser tabs, or documents onto this workspace — streamed independently at 60fps to <b>${peerName}</b>.</p>
-        <textarea placeholder="Quick Extended Monitor #${slotIndex} Scratchpad (test typing/touch/mouse/D-Pad right here)..."></textarea>
-      </main></body></html>`;
+        <div class="pill"><span class="dot"></span><span>Màn hình phụ #${slotIndex} · ${safeName}</span></div>
+        <h2>Kéo cửa sổ ứng dụng vào đây</h2>
+        <p>Mọi cửa sổ đặt trong khung này được chiếu độc lập sang <b>${safeName}</b>.</p>
+      </body></html>`;
       await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-      await new Promise((r) => setTimeout(r, 180));
+      await new Promise((r) => setTimeout(r, 150));
       win.on('closed', () => {
         this.virtualWindows.delete(peerId);
         this.slots.delete(peerId);
@@ -319,7 +324,7 @@ export class ExtendedDisplayManager {
     const winSources = await desktopCapturer.getSources({ types: ['window'] });
     const found =
       winSources.find((s) => s.name.includes(`Monitor #${slotIndex}`)) ||
-      winSources.find((s) => s.name.includes('DUO Extended')) ||
+      winSources.find((s) => s.name.includes('DUO Monitor')) ||
       winSources[0];
     return found?.id || '';
   }

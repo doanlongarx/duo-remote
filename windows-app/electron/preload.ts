@@ -17,6 +17,15 @@ contextBridge.exposeInMainWorld('duo', {
     height: number;
     position?: 'right' | 'left' | 'top' | 'bottom';
   }): Promise<unknown> => ipcRenderer.invoke('duo:assignExtendedDisplay', opts),
+  // Auto-Discovery & Remote Device Wake-Up
+  getDiscoveredDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getDiscoveredDevices'),
+  wakeDevice: (targetIdOrIp: string): Promise<{ ok: boolean; method?: string }> =>
+    ipcRenderer.invoke('duo:wakeDevice', targetIdOrIp),
+  inviteDevice: (ip: string, peerId?: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('duo:inviteDevice', ip, peerId),
+  wakeHostDisplay: (): Promise<boolean> => ipcRenderer.invoke('duo:wakeHostDisplay'),
+  focusExtendedWindow: (peerId: string): Promise<boolean> => ipcRenderer.invoke('duo:focusExtendedWindow', peerId),
+
   getExtendedSlots: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getExtendedSlots'),
   setProjectMode: (opts: {
     peerId: string;

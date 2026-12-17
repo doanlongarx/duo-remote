@@ -81,7 +81,16 @@ data class DuoAndroidStrings(
     val projectSecondOnly: String,
     val projectSecondOnlyDesc: String,
     val projectDirectionPcToAnd: String,
-    val projectDirectionAndToPc: String
+    val projectDirectionAndToPc: String,
+    val wakePcBtn: String,
+    val wakingPcText: String,
+    val tapToConnect: String,
+    val pcOnline: String,
+    val pcSleeping: String,
+    val searchingDevices: String,
+    val moreConnectOptions: String,
+    val hideOptions: String,
+    val yourDevicesTitle: String
 )
 
 private val EN_STRINGS = DuoAndroidStrings(
@@ -148,7 +157,16 @@ private val EN_STRINGS = DuoAndroidStrings(
     projectSecondOnly = "Second screen only",
     projectSecondOnlyDesc = "Show exclusively on the second screen & dim primary.",
     projectDirectionPcToAnd = "PC → Android",
-    projectDirectionAndToPc = "Android → PC"
+    projectDirectionAndToPc = "Android → PC",
+    wakePcBtn = "Wake PC",
+    wakingPcText = "Sending Wake signal...",
+    tapToConnect = "Tap to connect",
+    pcOnline = "Ready",
+    pcSleeping = "Asleep",
+    searchingDevices = "Looking for nearby PCs automatically...",
+    moreConnectOptions = "More options (USB / P2P / Global ID)",
+    hideOptions = "Hide options",
+    yourDevicesTitle = "Nearby & Saved PCs"
 )
 
 private val VI_STRINGS = DuoAndroidStrings(
@@ -215,7 +233,16 @@ private val VI_STRINGS = DuoAndroidStrings(
     projectSecondOnly = "Chỉ màn hình phụ",
     projectSecondOnlyDesc = "Chỉ chiếu sang màn hình phụ & tắt đen màn hình chính.",
     projectDirectionPcToAnd = "PC → Android",
-    projectDirectionAndToPc = "Android → PC"
+    projectDirectionAndToPc = "Android → PC",
+    wakePcBtn = "Đánh thức PC",
+    wakingPcText = "Đang gửi tín hiệu đánh thức...",
+    tapToConnect = "Chạm để kết nối",
+    pcOnline = "Sẵn sàng",
+    pcSleeping = "Đang ngủ",
+    searchingDevices = "Đang tự động tìm máy tính cùng mạng...",
+    moreConnectOptions = "Kết nối khác (USB / P2P / ID toàn cầu)",
+    hideOptions = "Thu gọn",
+    yourDevicesTitle = "Máy tính tự tìm thấy"
 )
 
 private val ZH_STRINGS = EN_STRINGS.copy(
@@ -241,7 +268,10 @@ private val ZH_STRINGS = EN_STRINGS.copy(
     projectAndroidOnly = "仅 Android 屏幕", projectAndroidOnlyDesc = "仅在 Android 显示。",
     projectDuplicate = "复制 (Duplicate)", projectDuplicateDesc = "双屏同步镜像显示。",
     projectExtend = "扩展 (Extend)", projectExtendDesc = "作为独立扩展屏 #2 / #3 使用。",
-    projectSecondOnly = "仅第二屏幕", projectSecondOnlyDesc = "仅在第二屏显示并暗屏主设备。"
+    projectSecondOnly = "仅第二屏幕", projectSecondOnlyDesc = "仅在第二屏显示并暗屏主设备。",
+    wakePcBtn = "唤醒电脑", tapToConnect = "点击连接", pcOnline = "在线", pcSleeping = "休眠",
+    searchingDevices = "正在自动搜索附近设备...", moreConnectOptions = "更多连接方式 (USB / P2P / 全球)",
+    hideOptions = "收起", yourDevicesTitle = "附近的电脑"
 )
 
 private val JA_STRINGS = EN_STRINGS.copy(
@@ -267,7 +297,10 @@ private val JA_STRINGS = EN_STRINGS.copy(
     projectAndroidOnly = "Android 画面のみ", projectAndroidOnlyDesc = "Androidのみ表示。",
     projectDuplicate = "複製 (Duplicate)", projectDuplicateDesc = "両方の画面に同じ内容を表示。",
     projectExtend = "拡張 (Extend)", projectExtendDesc = "独立した拡張モニター #2/#3 として使用。",
-    projectSecondOnly = "セカンドスクリーンのみ", projectSecondOnlyDesc = "サブ画面のみ表示してメイン画面を暗転。"
+    projectSecondOnly = "セカンドスクリーンのみ", projectSecondOnlyDesc = "サブ画面のみ表示してメイン画面を暗転。",
+    wakePcBtn = "PCを起こす", tapToConnect = "タップして接続", pcOnline = "オンライン", pcSleeping = "スリープ",
+    searchingDevices = "近くのPCを自動検索中...", moreConnectOptions = "その他の接続 (USB / P2P / WAN)",
+    hideOptions = "閉じる", yourDevicesTitle = "検出されたPC"
 )
 
 private val KO_STRINGS = EN_STRINGS.copy(
@@ -293,7 +326,10 @@ private val KO_STRINGS = EN_STRINGS.copy(
     projectAndroidOnly = "Android 화면만", projectAndroidOnlyDesc = "Android 기기에만 표시합니다.",
     projectDuplicate = "복제 (Duplicate)", projectDuplicateDesc = "두 화면에 동일한 화면을 미러링합니다.",
     projectExtend = "확장 (Extend)", projectExtendDesc = "독립 확장 모니터 #2 / #3로 사용합니다.",
-    projectSecondOnly = "두 번째 화면만", projectSecondOnlyDesc = "보조 화면만 표시하고 메인 화면을 어둡게 합니다."
+    projectSecondOnly = "두 번째 화면만", projectSecondOnlyDesc = "보조 화면만 표시하고 메인 화면을 어둡게 합니다.",
+    wakePcBtn = "PC 깨우기", tapToConnect = "탭하여 연결", pcOnline = "준비됨", pcSleeping = "절전 중",
+    searchingDevices = "주변 PC 자동 검색 중...", moreConnectOptions = "기타 연결 (USB / P2P / 글로벌)",
+    hideOptions = "접기", yourDevicesTitle = "검색된 PC"
 )
 
 class DuoPreferencesStore(context: Context) {

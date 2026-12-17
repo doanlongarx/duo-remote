@@ -55,6 +55,8 @@ const KeybdInputStruct = koffi.struct('DUO_KEYBD_INPUT', {
 const INPUT_SIZE = koffi.sizeof(MouseInputStruct); // 40 on x64
 
 let user32: ReturnType<typeof koffi.load> | null = null;
+let kernel32: ReturnType<typeof koffi.load> | null = null;
+let SetThreadExecutionStateFn: ((esFlags: number) => number) | null = null;
 let SendInputMouse: ((cInputs: number, pInputs: unknown[], cbSize: number) => number) | null = null;
 let SendInputKeybd: ((cInputs: number, pInputs: unknown[], cbSize: number) => number) | null = null;
 let GetSystemMetricsFn: ((nIndex: number) => number) | null = null;
@@ -78,6 +80,12 @@ function initWin32(): boolean {
     EnumDisplaySettingsWFn = user32.func('int __stdcall EnumDisplaySettingsW(const str16 lpszDeviceName, uint32 iModeNum, uint8_t *lpDevMode)');
     ChangeDisplaySettingsWFn = user32.func('int __stdcall ChangeDisplaySettingsW(uint8_t *lpDevMode, uint32 dwFlags)');
     SetWindowDisplayAffinityFn = user32.func('bool __stdcall SetWindowDisplayAffinity(uintptr hWnd, uint32 dwAffinity)');
+    try {
+      kernel32 = koffi.load('kernel32.dll');
+      SetThreadExecutionStateFn = kernel32.func('uint32 __stdcall SetThreadExecutionState(uint32 esFlags)');
+    } catch {
+      SetThreadExecutionStateFn = null;
+    }
     return true;
   } catch (err) {
     console.error('[Win32Input] Failed to initialize user32.dll:', err);
@@ -99,6 +107,23 @@ export function setWindowExcludeFromCapture(hwndBuf: Buffer, exclude: boolean): 
     return Boolean(SetWindowDisplayAffinityFn(hwnd, exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE));
   } catch (err) {
     console.error('[Win32Input] SetWindowDisplayAffinity failed:', err);
+    return false;
+  }
+}
+
+/**
+ * Wakes a sleeping / dimmed Windows display immediately using kernel32 SetThreadExecutionState
+ * (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) plus a 1px zero-net cursor pulse.
+ */
+export function wakeWindowsDisplay(): boolean {
+  if (!initWin32()) return false;
+  try {
+    // ES_SYSTEM_REQUIRED (0x1) | ES_DISPLAY_REQUIRED (0x2)
+    SetThreadExecutionStateFn?.(0x00000003);
+    moveMouseRelative(1, 0);
+    moveMouseRelative(-1, 0);
+    return true;
+  } catch {
     return false;
   }
 }

@@ -4,15 +4,18 @@ import {
   ArrowLeftRight,
   Bell,
   Circle,
+  ExternalLink,
   Maximize2,
   Minimize2,
   Monitor,
   Play,
   RotateCw,
+  SlidersHorizontal,
   Square,
   Volume1,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
 import { DuoStrings } from '../i18n';
 import {
@@ -33,6 +36,9 @@ interface DisplayViewProps {
   peers: PeerInfo[];
   projectMode: ProjectMode;
   onOpenProjectDrawer: () => void;
+  onQuickProjectMode: (mode: ProjectMode) => void;
+  onFocusExtendedWindow: (peerId: string) => void;
+  onWakePeer: (peerId: string) => void;
   onSelectPeer: (peerId: string) => void;
   onAssignExtended: (peer: PeerInfo, mode: 'mirror' | 'extend') => void;
   onRotateControlled: () => void;
@@ -57,8 +63,10 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   peers,
   projectMode,
   onOpenProjectDrawer,
+  onQuickProjectMode,
+  onFocusExtendedWindow,
+  onWakePeer,
   onSelectPeer,
-  onAssignExtended,
   onRotateControlled,
   displays,
   selectedDisplayId,
@@ -77,6 +85,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const pointerDownRef = useRef(false);
   const lastMoveTsRef = useRef(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [touchRipple, setTouchRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
 
   const sendToPeer = (msg: Record<string, unknown>) => {
@@ -91,11 +100,8 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
 
   const toggleFullscreen = () => {
     if (!stageRef.current) return;
-    if (document.fullscreenElement) {
-      void document.exitFullscreen();
-    } else {
-      void stageRef.current.requestFullscreen();
-    }
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void stageRef.current.requestFullscreen();
   };
 
   const getNormalizedCoords = (ev: React.PointerEvent<HTMLCanvasElement> | React.WheelEvent<HTMLCanvasElement>) => {
@@ -107,7 +113,6 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     let contentW = Math.max(1, rect.width);
     let contentH = Math.max(1, rect.height);
 
-    // Account for `object-fit: contain` letterboxing inside <canvas> so clicks are always pixel-exact
     if (el.width > 0 && el.height > 0 && rect.width > 0 && rect.height > 0) {
       const srcAspect = el.width / el.height;
       const boxAspect = rect.width / rect.height;
@@ -132,8 +137,11 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     setTouchRipple({ left: ev.clientX - sr.left, top: ev.clientY - sr.top, dragging });
   };
 
+  const isControllingAndroid = telemetry.active && direction === 'android_to_win' && telemetry.direction === 'android_to_win';
+  const isCastingWindows = direction === 'win_to_android' && (telemetry.active || projectMode === 'extend' || projectMode === 'duplicate' || projectMode === 'second_only');
+
   const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!telemetry.active || telemetry.direction !== 'android_to_win') return;
+    if (!isControllingAndroid) return;
     ev.currentTarget.focus();
     if (ev.button === 2) {
       ev.preventDefault();
@@ -148,9 +156,9 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   };
 
   const handlePointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!pointerDownRef.current || !telemetry.active || telemetry.direction !== 'android_to_win') return;
+    if (!pointerDownRef.current || !isControllingAndroid) return;
     const now = performance.now();
-    if (now - lastMoveTsRef.current < 16) return; // ~60Hz smooth live drag
+    if (now - lastMoveTsRef.current < 16) return;
     lastMoveTsRef.current = now;
     const { x, y } = getNormalizedCoords(ev);
     updateRipple(ev, true);
@@ -160,11 +168,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const handlePointerUp = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     if (!pointerDownRef.current) return;
     pointerDownRef.current = false;
-    try {
-      ev.currentTarget.releasePointerCapture(ev.pointerId);
-    } catch {
-      // ignore
-    }
+    try { ev.currentTarget.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
     const { x, y } = getNormalizedCoords(ev);
     updateRipple(ev, false);
     setTimeout(() => setTouchRipple((prev) => (prev && !prev.dragging ? null : prev)), 220);
@@ -172,7 +176,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   };
 
   const handleWheel = (ev: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!telemetry.active || telemetry.direction !== 'android_to_win') return;
+    if (!isControllingAndroid) return;
     ev.preventDefault();
     const { x, y } = getNormalizedCoords(ev);
     const dx = Math.abs(ev.deltaX) > 2 ? (ev.deltaX > 0 ? -1 : 1) : 0;
@@ -181,7 +185,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   };
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (!telemetry.active || telemetry.direction !== 'android_to_win') return;
+    if (!isControllingAndroid) return;
     if (ev.key === 'Escape') {
       ev.preventDefault();
       sendToPeer({ type: 'android_action', action: 'back' });
@@ -198,25 +202,28 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     }
   };
 
-  const setMode = (mode: ResolutionMode) => {
-    const next = { ...settings, mode };
-    onUpdateSettings(next, telemetry.active);
+  const handleSwitchDirectionInstant = (nextDir: StreamDirection) => {
+    onChangeDirection(nextDir);
+    if (peer) {
+      setTimeout(() => onStartStream(nextDir), 30);
+    }
   };
 
   return (
     <div className="display-layout">
-      <div className="control-strip">
+      {/* Ultra-Clean Minimal Top Bar — ZERO technical dropdown clutter! */}
+      <div className="control-strip" style={{ position: 'relative' }}>
         <div className="control-group">
           <div className="segmented">
             <button
               className={direction === 'android_to_win' ? 'active' : ''}
-              onClick={() => onChangeDirection('android_to_win')}
+              onClick={() => handleSwitchDirectionInstant('android_to_win')}
             >
               {t.controlAndroid}
             </button>
             <button
               className={direction === 'win_to_android' ? 'active' : ''}
-              onClick={() => onChangeDirection('win_to_android')}
+              onClick={() => handleSwitchDirectionInstant('win_to_android')}
             >
               {t.shareWindows}
             </button>
@@ -227,11 +234,10 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               className="minimal-select"
               value={peer.peerId}
               onChange={(e) => onSelectPeer(e.target.value)}
-              title="Select Connected Device"
             >
               {peers.map((p) => (
                 <option key={p.peerId} value={p.peerId}>
-                  Monitor #{p.displaySlot} · {p.deviceName} ({p.remoteIp})
+                  #{p.displaySlot} · {p.deviceName}
                 </option>
               ))}
             </select>
@@ -239,150 +245,34 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
 
           {peer && (
             <button
-              className={`btn-pill ${projectMode !== 'source_only' ? 'btn-accent' : 'btn-dark'}`}
-              style={{ height: 34, padding: '0 13px', fontSize: 11.5 }}
+              className={`btn-pill ${projectMode !== 'source_only' ? 'btn-accent' : 'btn-light'}`}
+              style={{ height: 34, padding: '0 13px', fontSize: 12 }}
               onClick={onOpenProjectDrawer}
-              title={`${t.projectTitle} (Ctrl+Shift+P)`}
             >
               <Monitor size={13} />
-              <span>
-                {t.projectBtn}:{' '}
-                {projectMode === 'extend'
-                  ? 'Extend'
-                  : projectMode === 'second_only'
-                    ? '2nd Only'
-                    : projectMode === 'duplicate'
-                      ? 'Duplicate'
-                      : direction === 'win_to_android'
-                        ? 'PC Only'
-                        : 'Android Only'}
-              </span>
+              <span>{t.projectBtn} (Win+P)</span>
             </button>
-          )}
-
-          {direction === 'win_to_android' && displays.length > 1 && (
-            <select
-              className="minimal-select"
-              value={selectedDisplayId}
-              onChange={(e) => onSelectDisplay(e.target.value)}
-            >
-              {displays.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name} ({d.width}×{d.height})
-                </option>
-              ))}
-            </select>
           )}
         </div>
 
         <div className="control-group">
-          {/* Resolution Auto or Custom (Supports ALL Landscape & Portrait resolutions!) */}
-          <select
-            className="minimal-select"
-            value={settings.mode}
-            onChange={(e) => setMode(e.target.value as ResolutionMode)}
-            title="Resolution Mode"
-          >
-            <option value="auto">Resolution: Auto (Exact Aspect)</option>
-            <option value="720p">Landscape 720p (1280×720)</option>
-            <option value="1080p">Landscape 1080p (1920×1080)</option>
-            <option value="1440p">Landscape 1440p (2560×1440)</option>
-            <option value="4k">Landscape 4K (3840×2160)</option>
-            <option value="portrait_720">Portrait 720×1280</option>
-            <option value="portrait_1080">Portrait 1080×1920</option>
-            <option value="native">Native Device</option>
-            <option value="custom">Custom W × H</option>
-          </select>
-
-          {settings.mode === 'custom' && (
-            <>
-              <input
-                type="number"
-                className="minimal-input"
-                style={{ width: 74 }}
-                min={320}
-                max={3840}
-                step={2}
-                value={settings.customWidth}
-                onChange={(e) =>
-                  onUpdateSettings({ ...settings, customWidth: Number(e.target.value) || 1280 }, false)
-                }
-                placeholder="Width"
-              />
-              <button
-                className="win-btn"
-                style={{ width: 26, height: 26 }}
-                title="Swap Portrait ↔ Landscape (W ↔ H)"
-                onClick={() =>
-                  onUpdateSettings(
-                    {
-                      ...settings,
-                      customWidth: settings.customHeight,
-                      customHeight: settings.customWidth,
-                    },
-                    telemetry.active
-                  )
-                }
-              >
-                <ArrowLeftRight size={12} />
-              </button>
-              <input
-                type="number"
-                className="minimal-input"
-                style={{ width: 74 }}
-                min={240}
-                max={3840}
-                step={2}
-                value={settings.customHeight}
-                onChange={(e) =>
-                  onUpdateSettings({ ...settings, customHeight: Number(e.target.value) || 720 }, false)
-                }
-                placeholder="Height"
-              />
-              {telemetry.active && (
-                <button
-                  className="btn-pill btn-light"
-                  style={{ height: 34, padding: '0 12px', fontSize: 11.5 }}
-                  onClick={() => onUpdateSettings(settings, true)}
-                >
-                  Apply
-                </button>
-              )}
-            </>
+          {peer && (
+            <button
+              className="btn-pill btn-light"
+              style={{ height: 34, padding: '0 11px', fontSize: 11.5 }}
+              onClick={() => onWakePeer(peer.peerId)}
+              title={t.wakeBtn}
+            >
+              <Zap size={13} color="#D95D24" />
+              <span>{t.wakeBtn}</span>
+            </button>
           )}
-
-          <select
-            className="minimal-select"
-            value={settings.fps}
-            onChange={(e) => onUpdateSettings({ ...settings, fps: Number(e.target.value) }, telemetry.active)}
-            title="Target Frame Rate"
-          >
-            <option value={30}>30 FPS</option>
-            <option value={60}>60 FPS</option>
-            <option value={90}>90 FPS</option>
-            <option value={120}>120 FPS</option>
-          </select>
-
-          <select
-            className="minimal-select"
-            value={settings.bitrateMbps}
-            onChange={(e) =>
-              onUpdateSettings({ ...settings, bitrateMbps: Number(e.target.value) }, telemetry.active)
-            }
-            title="Video Bitrate"
-          >
-            <option value={4}>4 Mbps</option>
-            <option value={10}>10 Mbps</option>
-            <option value={18}>18 Mbps</option>
-            <option value={30}>30 Mbps</option>
-          </select>
 
           <button
             className="btn-pill btn-light"
             style={{ height: 34, padding: '0 11px', fontSize: 11.5 }}
             disabled={!peer}
             onClick={onRotateControlled}
-            title="Rotate Controlled Screen 90°"
           >
             <RotateCw size={13} />
             <span>{t.rotateBtn}</span>
@@ -390,46 +280,168 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
 
           <button
             className={`btn-pill ${settings.includeAudio ? 'btn-dark' : 'btn-light'}`}
-            style={{ height: 34, padding: '0 12px', fontSize: 11.5 }}
+            style={{ height: 34, padding: '0 11px', fontSize: 11.5 }}
             onClick={() => onUpdateSettings({ ...settings, includeAudio: !settings.includeAudio }, false)}
-            title="Stream system audio alongside screen"
           >
-            {settings.includeAudio ? <Volume2 size={14} /> : <VolumeX size={14} />}
+            {settings.includeAudio ? <Volume2 size={13} /> : <VolumeX size={13} />}
             <span>{t.audioBtn}</span>
           </button>
 
-          {!telemetry.active ? (
+          {/* Advanced Resolution/FPS/Bitrate tucked cleanly behind 1 icon! */}
+          <button
+            className={`btn-pill ${showAdvanced ? 'btn-dark' : 'btn-light'}`}
+            style={{ height: 34, padding: '0 10px' }}
+            onClick={() => setShowAdvanced((v) => !v)}
+            title={t.advancedSettings}
+          >
+            <SlidersHorizontal size={13} />
+          </button>
+
+          {telemetry.active || isCastingWindows ? (
             <button
-              className="btn-pill btn-accent"
-              style={{ height: 34, padding: '0 16px' }}
-              disabled={!peer}
-              onClick={() => onStartStream(direction)}
+              className="btn-pill btn-dark"
+              style={{ height: 34, padding: '0 15px' }}
+              onClick={onStopStream}
             >
-              <Play size={13} fill="currentColor" />
-              <span>{t.startBtn}</span>
+              <Square size={11} fill="currentColor" />
+              <span>{t.stopBtn}</span>
             </button>
           ) : (
             <button
-              className="btn-pill btn-dark"
-              style={{ height: 34, padding: '0 16px' }}
-              onClick={onStopStream}
+              className="btn-pill btn-accent"
+              style={{ height: 34, padding: '0 15px' }}
+              disabled={!peer}
+              onClick={() => onStartStream(direction)}
             >
-              <Square size={12} fill="currentColor" />
-              <span>{t.stopBtn}</span>
+              <Play size={12} fill="currentColor" />
+              <span>{t.startBtn}</span>
             </button>
           )}
         </div>
+
+        {/* Clean Collapsible Advanced Quality Popover (Hidden by default!) */}
+        {showAdvanced && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 'calc(100% + 8px)',
+              right: 0,
+              zIndex: 40,
+              background: '#FFFFFF',
+              border: '1px solid var(--border-hairline)',
+              borderRadius: 18,
+              padding: 16,
+              boxShadow: '0 18px 48px rgba(0,0,0,0.14)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              minWidth: 300,
+            }}
+          >
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-primary)' }}>{t.advancedSettings}</div>
+
+            {direction === 'win_to_android' && displays.length > 1 && (
+              <select
+                className="minimal-select"
+                value={selectedDisplayId}
+                onChange={(e) => onSelectDisplay(e.target.value)}
+              >
+                {displays.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} ({d.width}×{d.height})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              className="minimal-select"
+              value={settings.mode}
+              onChange={(e) => onUpdateSettings({ ...settings, mode: e.target.value as ResolutionMode }, telemetry.active)}
+            >
+              <option value="auto">Auto</option>
+              <option value="720p">720p (1280×720)</option>
+              <option value="1080p">1080p (1920×1080)</option>
+              <option value="1440p">1440p (2560×1440)</option>
+              <option value="4k">4K (3840×2160)</option>
+              <option value="portrait_720">Portrait 720×1280</option>
+              <option value="portrait_1080">Portrait 1080×1920</option>
+              <option value="native">Native</option>
+              <option value="custom">Custom W × H</option>
+            </select>
+
+            {settings.mode === 'custom' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  type="number"
+                  className="minimal-input"
+                  style={{ flex: 1 }}
+                  value={settings.customWidth}
+                  onChange={(e) => onUpdateSettings({ ...settings, customWidth: Number(e.target.value) || 1280 }, false)}
+                />
+                <button
+                  className="win-btn"
+                  onClick={() =>
+                    onUpdateSettings(
+                      { ...settings, customWidth: settings.customHeight, customHeight: settings.customWidth },
+                      telemetry.active
+                    )
+                  }
+                >
+                  <ArrowLeftRight size={12} />
+                </button>
+                <input
+                  type="number"
+                  className="minimal-input"
+                  style={{ flex: 1 }}
+                  value={settings.customHeight}
+                  onChange={(e) => onUpdateSettings({ ...settings, customHeight: Number(e.target.value) || 720 }, false)}
+                />
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <select
+                className="minimal-select"
+                value={settings.fps}
+                onChange={(e) => onUpdateSettings({ ...settings, fps: Number(e.target.value) }, telemetry.active)}
+              >
+                <option value={30}>30 FPS</option>
+                <option value={60}>60 FPS</option>
+                <option value={90}>90 FPS</option>
+                <option value={120}>120 FPS</option>
+              </select>
+              <select
+                className="minimal-select"
+                value={settings.bitrateMbps}
+                onChange={(e) => onUpdateSettings({ ...settings, bitrateMbps: Number(e.target.value) }, telemetry.active)}
+              >
+                <option value={4}>4 Mbps</option>
+                <option value={10}>10 Mbps</option>
+                <option value={18}>18 Mbps</option>
+                <option value={30}>30 Mbps</option>
+              </select>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Main Viewport Stage */}
-      <div className="stage-viewport" ref={stageRef}>
-        {/* Android Mirror Canvas — preserves exact Portrait or Landscape aspect ratio! */}
+      {/* Main Viewport Stage — Crystal-Clear, Zero Confusion! */}
+      <div
+        className="stage-viewport"
+        ref={stageRef}
+        style={{
+          background: isControllingAndroid ? '#0D0D0D' : '#FFFFFF',
+          border: '1px solid var(--border-hairline)',
+        }}
+      >
+        {/* Live Android Screen Canvas (ONLY shown when actively controlling Android!) */}
         <canvas
           ref={canvasRef}
           tabIndex={0}
           className="remote-canvas"
           style={{
-            display: telemetry.active && telemetry.direction === 'android_to_win' ? 'block' : 'none',
+            display: isControllingAndroid ? 'block' : 'none',
             aspectRatio:
               telemetry.width > 0 && telemetry.height > 0
                 ? `${telemetry.width} / ${telemetry.height}`
@@ -444,78 +456,113 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           onKeyDown={handleKeyDown}
         />
 
-        {/* Sharing Windows -> Android Live Minimal Visual */}
-        {telemetry.active && telemetry.direction === 'win_to_android' && (
-          <div style={{ textAlign: 'center', color: '#F6F4F0', padding: 32, maxWidth: 440 }}>
+        {/* Clean Warm Visual Card when Casting Windows -> Android (Duplicate / Extend / Second Screen Only) */}
+        {isCastingWindows && peer && (
+          <div style={{ textAlign: 'center', color: '#0B0B0B', padding: 32, maxWidth: 580, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 }}>
             <div
               style={{
-                width: 112,
-                height: 112,
+                width: 82,
+                height: 82,
                 borderRadius: '50%',
-                margin: '0 auto 24px',
-                border: '1.5px solid rgba(255,255,255,0.18)',
+                background: '#0A0A0A',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                position: 'relative',
+                boxShadow: '0 16px 40px rgba(0,0,0,0.12)',
               }}
             >
-              <div
-                style={{
-                  width: 16,
-                  height: 16,
-                  borderRadius: '50%',
-                  background: 'var(--accent)',
-                  boxShadow: '0 0 28px var(--accent)',
-                }}
-              />
+              <Monitor size={30} color="#D95D24" />
             </div>
-            <div className="editorial-kicker" style={{ color: '#F6F4F0', marginBottom: 10 }}>
-              <span className="tri-left" />
-              <span>{t.liveDesktopCast}</span>
-              <span className="tri-right" />
+
+            <div>
+              <div className="editorial-kicker" style={{ marginBottom: 8 }}>
+                <span className="tri-left" />
+                <span>
+                  {projectMode === 'extend'
+                    ? `${t.projectExtendTitle} · #${peer.displaySlot}`
+                    : projectMode === 'second_only'
+                      ? t.projectSecondOnlyTitle
+                      : t.projectDuplicateTitle}
+                </span>
+                <span className="tri-right" />
+              </div>
+              <h2 style={{ margin: 0, fontSize: 24, fontWeight: 700, letterSpacing: '-0.02em' }}>
+                {host?.deviceName || 'Windows'} → {peer.deviceName}
+              </h2>
+              <p style={{ margin: '8px 0 0', fontSize: 13.5, color: 'var(--ink-secondary)', lineHeight: 1.55 }}>
+                {projectMode === 'extend'
+                  ? t.castingExtendDesc
+                  : projectMode === 'second_only'
+                    ? t.castingSecondOnlyDesc
+                    : t.liveDesktopDesc}
+              </p>
             </div>
-            <h2 style={{ margin: '0 0 10px', fontSize: 24, fontWeight: 400 }}>
-              <strong>{host?.deviceName || 'Windows'}</strong> → <strong>{peer?.deviceName}</strong>
-            </h2>
-            <p style={{ margin: 0, fontSize: 13, color: '#9F9C96', lineHeight: 1.55 }}>
-              {t.liveDesktopDesc}
-            </p>
+
+            {/* Direct 1-Click 4-Mode Project Switcher Pills right inside the stage! */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 4 }}>
+              {(
+                [
+                  ['source_only', t.projectPcOnlyTitle],
+                  ['duplicate', t.projectDuplicateTitle],
+                  ['extend', t.projectExtendTitle],
+                  ['second_only', t.projectSecondOnlyTitle],
+                ] as [ProjectMode, string][]
+              ).map(([m, label]) => (
+                <button
+                  key={m}
+                  className={`btn-pill ${projectMode === m ? 'btn-accent' : 'btn-light'}`}
+                  style={{ height: 38, padding: '0 16px', fontSize: 12.5 }}
+                  onClick={() => onQuickProjectMode(m)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {projectMode === 'extend' && (
+              <button
+                className="btn-pill btn-dark"
+                style={{ height: 40, padding: '0 18px' }}
+                onClick={() => onFocusExtendedWindow(peer.peerId)}
+              >
+                <ExternalLink size={14} />
+                <span>{t.openExtendedWinBtn}</span>
+              </button>
+            )}
           </div>
         )}
 
-        {/* Standby State */}
-        {!telemetry.active && (
-          <div style={{ textAlign: 'center', color: '#F6F4F0', padding: 32, maxWidth: 460 }}>
-            <div className="editorial-kicker" style={{ color: '#F6F4F0', marginBottom: 14 }}>
+        {/* Simple Standby Stage — Just 2 Big 1-Click Buttons! */}
+        {!isControllingAndroid && !isCastingWindows && (
+          <div style={{ textAlign: 'center', color: '#0B0B0B', padding: 32, maxWidth: 460 }}>
+            <div className="editorial-kicker" style={{ marginBottom: 12 }}>
               <span className="tri-left" />
-              <span>Zero-Latency Display</span>
+              <span>{t.navDisplay}</span>
               <span className="tri-right" />
             </div>
-            <h2 style={{ margin: '0 0 10px', fontSize: 26, fontWeight: 300 }}>
-              {t.displayStandbyTitle1}
-              <strong>{t.displayStandbyBold1}</strong>
-              {t.displayStandbyTitle2}
-              <strong>{t.displayStandbyBold2}</strong>
+            <h2 style={{ margin: '0 0 10px', fontSize: 26, fontWeight: 700, letterSpacing: '-0.02em' }}>
+              {peer ? peer.deviceName : t.awaitingDevices}
             </h2>
-            <p style={{ margin: '0 0 22px', fontSize: 13, color: '#9D9A94', lineHeight: 1.55 }}>
-              {peer ? `${peer.deviceName} · ${t.displayStandbyConnected}` : t.displayStandbyDisconnected}
+            <p style={{ margin: '0 0 22px', fontSize: 13.5, color: 'var(--ink-secondary)', lineHeight: 1.55 }}>
+              {peer ? t.displayStandbyConnected : t.displayStandbyDisconnected}
             </p>
             {peer && (
-              <div style={{ display: 'inline-flex', gap: 10 }}>
-                <button className="btn-pill btn-accent" onClick={() => onStartStream('android_to_win')}>
-                  {t.controlAndroid} ({peer.deviceName})
+              <div style={{ display: 'inline-flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button className="btn-pill btn-dark" style={{ height: 44, padding: '0 22px' }} onClick={() => onStartStream('android_to_win')}>
+                  <Play size={14} fill="currentColor" />
+                  <span>{t.controlAndroid}</span>
                 </button>
-                <button className="btn-pill btn-light" onClick={() => onStartStream('win_to_android')}>
-                  {t.shareWindows}
+                <button className="btn-pill btn-accent" style={{ height: 44, padding: '0 22px' }} onClick={onOpenProjectDrawer}>
+                  <Monitor size={14} />
+                  <span>{t.shareWindows} (Win+P)</span>
                 </button>
               </div>
             )}
           </div>
         )}
 
-        {/* Live subtle click / drag ripple indicator */}
-        {touchRipple && telemetry.active && telemetry.direction === 'android_to_win' && (
+        {/* Click ripple while controlling Android */}
+        {touchRipple && isControllingAndroid && (
           <div
             style={{
               position: 'absolute',
@@ -528,103 +575,70 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               background: touchRipple.dragging ? 'rgba(217, 93, 36, 0.28)' : 'rgba(217, 93, 36, 0.12)',
               pointerEvents: 'none',
               zIndex: 11,
-              transition: 'transform 0.12s ease',
-              transform: touchRipple.dragging ? 'scale(1.05)' : 'scale(1.35)',
             }}
           />
         )}
 
-        {/* Top Telemetry HUD */}
-        <div className="stage-hud-top">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'none' }}>
-            <div className="hud-pill">
-              <span
-                className={`status-dot ${telemetry.active ? 'online' : ''}`}
-                style={{ width: 6, height: 6 }}
-              />
-              <span>
-                {telemetry.active
-                  ? `${telemetry.width}×${telemetry.height} · ${telemetry.fps} fps · ${telemetry.bitrateMbps} Mbps · ${telemetry.encoderLabel}`
-                  : t.standbyLabel}
-              </span>
-              {telemetry.rttMs > 0 && <span style={{ color: 'var(--accent)' }}>{telemetry.rttMs} ms</span>}
+        {/* Minimal Top HUD (ONLY shown during live Android control!) */}
+        {isControllingAndroid && (
+          <div className="stage-hud-top">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'none' }}>
+              <div className="hud-pill">
+                <span className="status-dot online" style={{ width: 6, height: 6 }} />
+                <span>{peer?.deviceName || 'Android'}</span>
+                {telemetry.rttMs > 0 && <span style={{ color: 'var(--accent)' }}>{telemetry.rttMs} ms</span>}
+              </div>
+
+              {peer && peer.accessibilityEnabled === false && (
+                <button
+                  className="hud-pill"
+                  style={{
+                    cursor: 'pointer',
+                    background: 'rgba(217, 93, 36, 0.94)',
+                    color: '#FFFFFF',
+                    fontWeight: 600,
+                  }}
+                  onClick={() => sendToPeer({ type: 'enable_accessibility' })}
+                >
+                  <span>{t.touchControlOff}</span>
+                </button>
+              )}
             </div>
 
-            {telemetry.active && telemetry.direction === 'android_to_win' && peer && peer.accessibilityEnabled === false && (
-              <button
-                className="hud-pill"
-                style={{
-                  cursor: 'pointer',
-                  background: 'rgba(217, 93, 36, 0.92)',
-                  borderColor: 'rgba(255,255,255,0.28)',
-                  color: '#FFFFFF',
-                  fontWeight: 600,
-                }}
-                onClick={() => sendToPeer({ type: 'enable_accessibility' })}
-                title={t.touchControlOff}
-              >
-                <span>{t.touchControlOff}</span>
-              </button>
-            )}
+            <button className="hud-pill" style={{ cursor: 'pointer' }} onClick={toggleFullscreen}>
+              {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              <span>{isFullscreen ? t.exitBtn : t.fullscreenBtn}</span>
+            </button>
           </div>
+        )}
 
-          <button className="hud-pill" style={{ cursor: 'pointer' }} onClick={toggleFullscreen}>
-            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-            <span>{isFullscreen ? t.exitBtn : t.fullscreenBtn}</span>
-          </button>
-        </div>
-
-        {/* Bottom Android System Navigation Bar (when controlling Android) */}
-        {telemetry.active && telemetry.direction === 'android_to_win' && (
+        {/* Bottom Android System Navigation Bar (STRICTLY ONLY when controlling Android!) */}
+        {isControllingAndroid && (
           <div className="stage-hud-bottom">
-            <button
-              className="nav-key-btn"
-              onClick={() => sendToPeer({ type: 'android_action', action: 'back' })}
-            >
+            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'back' })}>
               <ArrowLeft size={13} />
               <span>{t.backKey}</span>
             </button>
-            <button
-              className="nav-key-btn"
-              onClick={() => sendToPeer({ type: 'android_action', action: 'home' })}
-            >
+            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'home' })}>
               <Circle size={12} />
               <span>{t.homeKey}</span>
             </button>
-            <button
-              className="nav-key-btn"
-              onClick={() => sendToPeer({ type: 'android_action', action: 'recents' })}
-            >
+            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'recents' })}>
               <Square size={11} />
               <span>{t.recentsKey}</span>
             </button>
-            <button
-              className="nav-key-btn"
-              onClick={() => sendToPeer({ type: 'android_action', action: 'notifications' })}
-            >
+            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'notifications' })}>
               <Bell size={13} />
               <span>{t.shadeKey}</span>
             </button>
-            <button
-              className="nav-key-btn"
-              onClick={onRotateControlled}
-              title={t.rotateBtn}
-            >
+            <button className="nav-key-btn" onClick={onRotateControlled}>
               <RotateCw size={13} />
               <span>{t.rotateBtn}</span>
             </button>
-            <button
-              className="nav-key-btn"
-              onClick={() => sendToPeer({ type: 'android_action', action: 'volume_down' })}
-              title="Volume Down"
-            >
+            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'volume_down' })}>
               <Volume1 size={13} />
             </button>
-            <button
-              className="nav-key-btn"
-              onClick={() => sendToPeer({ type: 'android_action', action: 'volume_up' })}
-              title="Volume Up"
-            >
+            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'volume_up' })}>
               <Volume2 size={13} />
             </button>
           </div>

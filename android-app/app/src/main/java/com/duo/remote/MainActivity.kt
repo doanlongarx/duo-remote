@@ -139,6 +139,9 @@ class MainActivity : ComponentActivity() {
             onScreenBlankChanged = { blank ->
                 runOnUiThread { applyScreenDimMode(blank) }
             }
+            onWakeScreenRequested = {
+                runOnUiThread { wakeActivityWindow() }
+            }
         }
 
         requestAppPermissions()
@@ -221,6 +224,21 @@ class MainActivity : ComponentActivity() {
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeActivityWindow() {
+        applyScreenDimMode(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+            )
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -596,6 +614,13 @@ private fun DuoAndroidApp(
                                     includeAudio = true
                                 )
                             )
+                        },
+                        onOpenProjectDialog = {
+                            projectDirectionDraft = state.projectDirection
+                            showProjectDialog = true
+                        },
+                        onWakeHost = { host ->
+                            client.wakeWindowsHost(host)
                         }
                     )
                     1 -> DisplayScreen(

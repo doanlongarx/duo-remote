@@ -9,7 +9,7 @@ import { ExtendedDisplayManager, ProjectMode } from './extendedDisplay';
 import { ANDROID_MEDIA_PORT, DuoHubServer, HUB_PORT } from './hubServer';
 import { DuoRelayClient } from './relayClient';
 import { checkOnlineUpdate, downloadUpdateAsset } from './updater';
-import { rotatePrimaryDisplay } from './win32Input';
+import { rotatePrimaryDisplay, wakeWindowsDisplay } from './win32Input';
 
 app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport,MediaFoundationHardwareH264Encoding,WebCodecs');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -129,6 +129,15 @@ function registerIpcHandlers(): void {
       return slot;
     }
   );
+
+  // Auto-Discovery & Remote Device Wake-Up (Windows <-> Android)
+  ipcMain.handle('duo:getDiscoveredDevices', () => hubServer?.getDiscoveredDevices() || []);
+  ipcMain.handle('duo:wakeDevice', (_ev, targetIdOrIp: string) => hubServer?.wakeDevice(targetIdOrIp) || { ok: false });
+  ipcMain.handle('duo:inviteDevice', (_ev, ip: string, peerId?: string) =>
+    hubServer?.inviteDeviceToConnect(ip, peerId) || { ok: false }
+  );
+  ipcMain.handle('duo:wakeHostDisplay', () => wakeWindowsDisplay());
+  ipcMain.handle('duo:focusExtendedWindow', (_ev, peerId: string) => extendedDisplays?.focusVirtualWindow(peerId) || false);
 
   ipcMain.handle('duo:getExtendedSlots', () => extendedDisplays?.getSlots() || []);
 
@@ -463,7 +472,7 @@ app.whenReady().then(async () => {
 
   try {
     await hubServer.start();
-    console.log(`[DUO v2.3.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
+    console.log(`[DUO v2.4.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
   } catch (err) {
     console.error('[DUO] Failed to start hub server:', err);
   }

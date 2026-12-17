@@ -23,6 +23,7 @@ import {
   AudioOutputTarget,
   AudioQualityMode,
   AuthStateSnapshot,
+  DiscoveredAndroidDevice,
   DisplaySource,
   ExtendedPosition,
   FileTransferItem,
@@ -122,6 +123,7 @@ export const App: React.FC = () => {
   const [host, setHost] = useState<HostInfo | null>(null);
   const [peer, setPeer] = useState<PeerInfo | null>(null);
   const [peers, setPeers] = useState<PeerInfo[]>([]);
+  const [discoveredDevices, setDiscoveredDevices] = useState<DiscoveredAndroidDevice[]>([]);
   const [mesh, setMesh] = useState<MeshSnapshot | null>(null);
   const [updateInfo, setUpdateInfo] = useState<OnlineUpdateInfo | null>(null);
   const [updateBannerMsg, setUpdateBannerMsg] = useState<string>('');
@@ -519,6 +521,7 @@ export const App: React.FC = () => {
       setAuthState(aState);
       if (hInfo.peer) setPeer(hInfo.peer);
       if (Array.isArray(hInfo.peers)) setPeers(hInfo.peers);
+      if (Array.isArray(hInfo.discoveredDevices)) setDiscoveredDevices(hInfo.discoveredDevices);
       if (hInfo.mesh) setMesh(hInfo.mesh);
       setQrDataUrl(qr.dataUrl);
       setDisplays(disp);
@@ -543,9 +546,14 @@ export const App: React.FC = () => {
               if (msg.host) setHost(msg.host as HostInfo);
               setPeer((msg.peer as PeerInfo) || null);
               if (Array.isArray(msg.peers)) setPeers(msg.peers as PeerInfo[]);
+              if (Array.isArray(msg.discoveredDevices)) setDiscoveredDevices(msg.discoveredDevices as DiscoveredAndroidDevice[]);
               if (msg.mesh) setMesh(msg.mesh as MeshSnapshot);
               if (Array.isArray(msg.transfers)) setTransfers(msg.transfers as FileTransferItem[]);
               if (Array.isArray(msg.androidTracks)) setAndroidTracks(msg.androidTracks as MusicTrack[]);
+              break;
+
+            case 'discovered_devices':
+              if (Array.isArray(msg.devices)) setDiscoveredDevices(msg.devices as DiscoveredAndroidDevice[]);
               break;
 
             case 'peers_state':
@@ -554,6 +562,7 @@ export const App: React.FC = () => {
               const list = Array.isArray(msg.peers) ? (msg.peers as PeerInfo[]) : p ? [p] : [];
               setPeer(p);
               setPeers(list);
+              if (Array.isArray(msg.discoveredDevices)) setDiscoveredDevices(msg.discoveredDevices as DiscoveredAndroidDevice[]);
               if (msg.mesh) setMesh(msg.mesh as MeshSnapshot);
               if (list.length === 0) {
                 setRttMs(0);
@@ -1151,7 +1160,10 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleLaunchDirection = (dir: StreamDirection) => {
+  const handleLaunchDirection = (dir: StreamDirection, peerId?: string) => {
+    if (peerId && peerId !== peerRef.current?.peerId) {
+      void window.duo.setActivePeer(peerId);
+    }
     setDirection(dir);
     setSection('display');
     setTimeout(() => handleStartStream(dir), 60);
@@ -1274,8 +1286,12 @@ export const App: React.FC = () => {
                 host={host}
                 peer={peer}
                 peers={peers}
+                discoveredDevices={discoveredDevices}
                 projectMode={projectMode}
-                onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
+                onOpenProjectDrawer={(pid) => {
+                  if (pid) void window.duo.setActivePeer(pid);
+                  setProjectDrawerOpen(true);
+                }}
                 mesh={mesh}
                 authState={authState}
                 rttMs={rttMs}
@@ -1296,6 +1312,12 @@ export const App: React.FC = () => {
                   await refreshAuthState();
                 }}
                 onLaunchDirection={handleLaunchDirection}
+                onWakeDevice={async (target) => {
+                  await window.duo.wakeDevice(target);
+                }}
+                onInviteDevice={async (ip, pid) => {
+                  await window.duo.inviteDevice(ip, pid);
+                }}
               />
             )}
 
@@ -1307,6 +1329,9 @@ export const App: React.FC = () => {
                 peers={peers}
                 projectMode={projectMode}
                 onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
+                onQuickProjectMode={(m) => void handleApplyProjectMode(m, 'win_to_android', peer)}
+                onFocusExtendedWindow={(pid) => void window.duo.focusExtendedWindow(pid)}
+                onWakePeer={(pid) => void window.duo.wakeDevice(pid)}
                 onSelectPeer={(pid) => void window.duo.setActivePeer(pid)}
                 onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
                 onRotateControlled={handleRotateControlled}

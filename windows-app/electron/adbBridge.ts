@@ -322,3 +322,38 @@ export async function rotateAndroidScreenViaAdb(
     return { ok: false };
   }
 }
+
+/**
+ * Wakes a sleeping / screen-off Android device over LAN/USB ADB and brings DUO to the foreground
+ * auto-connecting back to the Windows Hub!
+ */
+export async function wakeAndroidViaAdb(
+  remoteIpOrSerial: string,
+  hostIp?: string
+): Promise<{ ok: boolean; serial?: string }> {
+  try {
+    let serial = await resolveSerialForPeer(remoteIpOrSerial);
+    if (!serial && remoteIpOrSerial && /^\d+\.\d+\.\d+\.\d+$/.test(remoteIpOrSerial)) {
+      try {
+        await runAdb(['connect', `${remoteIpOrSerial}:5555`], 3000);
+        serial = await resolveSerialForPeer(remoteIpOrSerial);
+      } catch {
+        // ignore
+      }
+    }
+    if (!serial) return { ok: false };
+    await runAdb(['-s', serial, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], 3000);
+    await runAdb(['-s', serial, 'shell', 'wm', 'dismiss-keyguard'], 3000);
+    if (hostIp) {
+      await runAdb(
+        ['-s', serial, 'shell', 'am', 'start', '-n', 'com.duo.remote/.MainActivity', '--es', 'host', hostIp],
+        3500
+      );
+    } else {
+      await runAdb(['-s', serial, 'shell', 'am', 'start', '-n', 'com.duo.remote/.MainActivity'], 3500);
+    }
+    return { ok: true, serial };
+  } catch {
+    return { ok: false };
+  }
+}

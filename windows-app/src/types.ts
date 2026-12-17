@@ -100,6 +100,19 @@ export interface PeerInfo {
   connectedAt: number;
 }
 
+export interface DiscoveredAndroidDevice {
+  id: string;
+  name: string;
+  ip: string;
+  os: 'android';
+  screenWidth: number;
+  screenHeight: number;
+  screenOn: boolean;
+  online: boolean;
+  connected: boolean;
+  lastSeenMs: number;
+}
+
 export interface HostInfo {
   deviceName: string;
   deviceId: string;
@@ -109,12 +122,14 @@ export interface HostInfo {
   androidMediaPort: number;
   ips: string[];
   primaryIp: string;
+  mac?: string;
   screenWidth: number;
   screenHeight: number;
   orientation?: number;
   downloadsDir: string;
   peer: PeerInfo | null;
   peers: PeerInfo[];
+  discoveredDevices?: DiscoveredAndroidDevice[];
   activePeerId: string | null;
   mesh?: MeshSnapshot;
   droppedVideoFrames: number;
@@ -222,6 +237,11 @@ export interface DuoBridgeApi {
     position?: 'right' | 'left' | 'top' | 'bottom';
   }) => Promise<{ slotIndex: number; sourceId: string } | null>;
   getExtendedSlots: () => Promise<unknown[]>;
+  getDiscoveredDevices: () => Promise<DiscoveredAndroidDevice[]>;
+  wakeDevice: (targetIdOrIp: string) => Promise<{ ok: boolean; method?: string }>;
+  inviteDevice: (ip: string, peerId?: string) => Promise<{ ok: boolean }>;
+  wakeHostDisplay: () => Promise<boolean>;
+  focusExtendedWindow: (peerId: string) => Promise<boolean>;
   setProjectMode: (opts: {
     peerId: string;
     peerName: string;

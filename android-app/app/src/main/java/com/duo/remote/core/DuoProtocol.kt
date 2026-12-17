@@ -136,7 +136,9 @@ data class DiscoveredHost(
     val port: Int,
     val screenWidth: Int,
     val screenHeight: Int,
-    val lastSeenMs: Long
+    val lastSeenMs: Long,
+    val mac: String = "",
+    val online: Boolean = true
 )
 
 data class TransferRecord(

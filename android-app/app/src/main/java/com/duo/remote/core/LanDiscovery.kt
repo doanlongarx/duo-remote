@@ -1,6 +1,8 @@
 package com.duo.remote.core
 
+import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -10,19 +12,86 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 
-class LanDiscovery(private val scope: CoroutineScope) {
+class LanDiscovery(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val peerIdProvider: () -> String,
+    private val resolutionProvider: () -> Pair<Int, Int>,
+    private val onWakeOrInvite: (hostIp: String, port: Int, wakeOnly: Boolean) -> Unit
+) {
+    private val prefs = context.applicationContext.getSharedPreferences("duo_known_hosts_v1", Context.MODE_PRIVATE)
+
     private val _hosts = MutableStateFlow<List<DiscoveredHost>>(emptyList())
     val hosts: StateFlow<List<DiscoveredHost>> = _hosts.asStateFlow()
 
+    private val knownMap = LinkedHashMap<String, DiscoveredHost>()
     private var listenJob: Job? = null
     private var probeJob: Job? = null
     private var socket: DatagramSocket? = null
+
+    init {
+        loadSavedHosts()
+    }
+
+    private fun loadSavedHosts() {
+        runCatching {
+            val raw = prefs.getString("hosts", "[]") ?: "[]"
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val ip = o.optString("ip")
+                if (ip.isBlank()) continue
+                knownMap[ip] = DiscoveredHost(
+                    name = o.optString("name", "Windows PC"),
+                    ip = ip,
+                    port = o.optInt("port", DuoProtocol.HUB_PORT),
+                    screenWidth = o.optInt("screenWidth", 1920),
+                    screenHeight = o.optInt("screenHeight", 1080),
+                    lastSeenMs = o.optLong("lastSeenMs", 0L),
+                    mac = o.optString("mac", ""),
+                    online = false
+                )
+            }
+            emitHosts()
+        }
+    }
+
+    private fun saveHosts() {
+        runCatching {
+            val arr = JSONArray()
+            synchronized(knownMap) {
+                knownMap.values.take(12).forEach { h ->
+                    arr.put(JSONObject().apply {
+                        put("name", h.name)
+                        put("ip", h.ip)
+                        put("port", h.port)
+                        put("screenWidth", h.screenWidth)
+                        put("screenHeight", h.screenHeight)
+                        put("lastSeenMs", h.lastSeenMs)
+                        put("mac", h.mac)
+                    })
+                }
+            }
+            prefs.edit().putString("hosts", arr.toString()).apply()
+        }
+    }
+
+    private fun emitHosts() {
+        val now = System.currentTimeMillis()
+        val list = synchronized(knownMap) {
+            knownMap.values.map { h ->
+                h.copy(online = now - h.lastSeenMs < 10_000L)
+            }.sortedWith(compareByDescending<DiscoveredHost> { it.online }.thenByDescending { it.lastSeenMs })
+        }
+        _hosts.value = list
+    }
 
     fun start() {
         stop()
@@ -36,7 +105,6 @@ class LanDiscovery(private val scope: CoroutineScope) {
                 }
                 socket = sock
                 val buf = ByteArray(4096)
-                val map = LinkedHashMap<String, DiscoveredHost>()
 
                 while (isActive) {
                     try {
@@ -44,31 +112,49 @@ class LanDiscovery(private val scope: CoroutineScope) {
                         sock.receive(packet)
                         val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
                         val json = JSONObject(text)
-                        if (json.optString("magic") == "DUO_DISCOVER_V1") {
-                            val ip = json.optString("primaryIp").ifBlank { packet.address.hostAddress ?: "" }
-                            if (ip.isNotBlank()) {
-                                val host = DiscoveredHost(
-                                    name = json.optString("name", "Windows PC"),
-                                    ip = ip,
-                                    port = json.optInt("port", DuoProtocol.HUB_PORT),
-                                    screenWidth = json.optInt("screenWidth", 1920),
-                                    screenHeight = json.optInt("screenHeight", 1080),
-                                    lastSeenMs = System.currentTimeMillis()
-                                )
-                                map[ip] = host
+                        val magic = json.optString("magic")
+
+                        when (magic) {
+                            "DUO_DISCOVER_V1" -> {
+                                val ip = json.optString("primaryIp").ifBlank { packet.address.hostAddress ?: "" }
+                                if (ip.isNotBlank()) {
+                                    var changed = false
+                                    synchronized(knownMap) {
+                                        val prev = knownMap[ip]
+                                        val next = DiscoveredHost(
+                                            name = json.optString("name", prev?.name ?: "Windows PC"),
+                                            ip = ip,
+                                            port = json.optInt("port", DuoProtocol.HUB_PORT),
+                                            screenWidth = json.optInt("screenWidth", 1920),
+                                            screenHeight = json.optInt("screenHeight", 1080),
+                                            lastSeenMs = System.currentTimeMillis(),
+                                            mac = json.optString("mac", prev?.mac ?: ""),
+                                            online = true
+                                        )
+                                        changed = prev == null || prev.name != next.name || prev.mac != next.mac || !prev.online
+                                        knownMap[ip] = next
+                                    }
+                                    if (changed) saveHosts()
+                                }
+                            }
+
+                            "DUO_WAKE_V1", "DUO_CONNECT_ME" -> {
+                                val targetPid = json.optString("targetPeerId")
+                                val myPid = peerIdProvider()
+                                if (targetPid.isBlank() || targetPid == myPid) {
+                                    val hostIp = json.optString("hostIp").ifBlank { packet.address.hostAddress ?: "" }
+                                    val port = json.optInt("port", DuoProtocol.HUB_PORT)
+                                    if (hostIp.isNotBlank()) {
+                                        onWakeOrInvite(hostIp, port, magic == "DUO_WAKE_V1")
+                                    }
+                                }
                             }
                         }
                     } catch (_: Exception) {
                         // timeout or malformed packet
                     }
 
-                    // Expire stale entries (> 8s)
-                    val now = System.currentTimeMillis()
-                    val iter = map.entries.iterator()
-                    while (iter.hasNext()) {
-                        if (now - iter.next().value.lastSeenMs > 8000) iter.remove()
-                    }
-                    _hosts.value = map.values.toList()
+                    emitHosts()
                 }
             } catch (_: Exception) {
                 // ignore socket bind errors
@@ -78,7 +164,7 @@ class LanDiscovery(private val scope: CoroutineScope) {
         probeJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 sendProbe()
-                delay(2500)
+                delay(2200)
             }
         }
     }
@@ -86,10 +172,17 @@ class LanDiscovery(private val scope: CoroutineScope) {
     fun sendProbe() {
         scope.launch(Dispatchers.IO) {
             runCatching {
+                val (sw, sh) = resolutionProvider()
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val isScreenOn = pm?.isInteractive ?: true
                 val payload = JSONObject().apply {
-                    put("magic", "DUO_HELLO_V1")
+                    put("magic", "DUO_ANDROID_V1")
+                    put("peerId", peerIdProvider())
                     put("name", Build.MODEL ?: "Android")
                     put("os", "android")
+                    put("screenWidth", sw)
+                    put("screenHeight", sh)
+                    put("screenOn", isScreenOn)
                     put("httpPort", DuoProtocol.ANDROID_MEDIA_PORT)
                 }.toString().toByteArray(Charsets.UTF_8)
 
@@ -97,6 +190,42 @@ class LanDiscovery(private val scope: CoroutineScope) {
                     ds.broadcast = true
                     val bcast = InetAddress.getByName("255.255.255.255")
                     ds.send(DatagramPacket(payload, payload.size, bcast, DuoProtocol.DISCOVERY_PORT))
+                }
+            }
+        }
+    }
+
+    /**
+     * Real IEEE Wake-on-LAN Magic Packet (6x 0xFF + 16x MAC) sent to UDP port 9 & 7
+     * to wake a sleeping / hibernating Windows PC on the LAN!
+     */
+    fun sendWakeOnLan(mac: String, targetIp: String = "") {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val clean = mac.replace(Regex("[^0-9A-Fa-f]"), "")
+                if (clean.length != 12) return@runCatching
+                val macBytes = ByteArray(6) { idx ->
+                    clean.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+                }
+                val magic = ByteArray(6 + 16 * 6)
+                for (i in 0 until 6) magic[i] = 0xFF.toByte()
+                for (i in 0 until 16) {
+                    System.arraycopy(macBytes, 0, magic, 6 + i * 6, 6)
+                }
+
+                val targets = mutableSetOf("255.255.255.255")
+                if (targetIp.count { it == '.' } == 3) {
+                    val parts = targetIp.split('.')
+                    targets.add("${parts[0]}.${parts[1]}.${parts[2]}.255")
+                    targets.add(targetIp)
+                }
+                DatagramSocket().use { ds ->
+                    ds.broadcast = true
+                    for (t in targets) {
+                        val addr = InetAddress.getByName(t)
+                        ds.send(DatagramPacket(magic, magic.size, addr, 9))
+                        ds.send(DatagramPacket(magic, magic.size, addr, 7))
+                    }
                 }
             }
         }

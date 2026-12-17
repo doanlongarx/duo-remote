@@ -8,6 +8,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -116,7 +117,25 @@ class DuoClient(private val context: Context) {
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
-    val discovery = LanDiscovery(scope)
+    @SuppressLint("HardwareIds")
+    val stablePeerId: String = run {
+        val aid = runCatching { Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) }.getOrNull()
+            ?: UUID.randomUUID().toString()
+        "and-${aid.takeLast(8)}"
+    }
+
+    val discovery = LanDiscovery(
+        context = context,
+        scope = scope,
+        peerIdProvider = { stablePeerId },
+        resolutionProvider = { getDeviceResolution() },
+        onWakeOrInvite = { hostIp, port, _ ->
+            wakeAndroidScreen()
+            if (!_state.value.connected && !_state.value.connecting) {
+                connect(hostIp, port)
+            }
+        }
+    )
     val authManager = AuthManager(context)
     val audioEngine = LowLatencyAudioEngine()
     val androidMusicServer = AndroidMusicServer(context)
@@ -126,13 +145,6 @@ class DuoClient(private val context: Context) {
     val netMesh = NetMeshEngine(context)
     val appUpdater = AppUpdater(context)
     val prefsStore = DuoPreferencesStore(context)
-
-    @SuppressLint("HardwareIds")
-    val stablePeerId: String = run {
-        val aid = runCatching { Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) }.getOrNull()
-            ?: UUID.randomUUID().toString()
-        "and-${aid.takeLast(8)}"
-    }
 
     private val _state = MutableStateFlow(DuoUiState())
     val state: StateFlow<DuoUiState> = _state.asStateFlow()
@@ -164,6 +176,7 @@ class DuoClient(private val context: Context) {
     var onRotateScreenRequested: ((rotation: String) -> Unit)? = null
     var onOpenAccessibilityRequested: (() -> Unit)? = null
     var onScreenBlankChanged: ((Boolean) -> Unit)? = null
+    var onWakeScreenRequested: (() -> Unit)? = null
 
     val decoder = H264HardwareDecoder(
         onStats = { w, h, fps, mbps ->
@@ -361,7 +374,7 @@ class DuoClient(private val context: Context) {
                             put("netInterfaces", JSONArray(netTel.interfaces))
                             put("estimatedMbps", netTel.estimatedMbps)
                             put("accessibilityEnabled", DuoAccessibilityService.isServiceEnabled.value)
-                            put("version", "2.3.0")
+                            put("version", "2.4.0")
                         }
                     )
                     syncAndroidMusicToHost()
@@ -518,6 +531,36 @@ class DuoClient(private val context: Context) {
         if (_state.value.screenBlanked) {
             _state.value = _state.value.copy(screenBlanked = false)
             onScreenBlankChanged?.invoke(false)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun wakeAndroidScreen() {
+        restoreAndroidScreenBrightness()
+        runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val wl = pm?.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "duo:remote_wake"
+            )
+            wl?.acquire(4000L)
+        }
+        onWakeScreenRequested?.invoke()
+    }
+
+    fun wakeWindowsHost(host: DiscoveredHost) {
+        if (host.mac.isNotBlank()) {
+            discovery.sendWakeOnLan(host.mac, host.ip)
+        }
+        if (_state.value.connected && _state.value.hostIp == host.ip) {
+            sendControl(JSONObject().put("type", "wake_host"))
+        } else {
+            scope.launch {
+                delay(1500)
+                if (!_state.value.connected && host.ip.isNotBlank()) {
+                    connect(host.ip, host.port)
+                }
+            }
         }
     }
 
@@ -1090,6 +1133,9 @@ class DuoClient(private val context: Context) {
                 val blank = json.optBoolean("blank", false)
                 _state.value = _state.value.copy(screenBlanked = blank)
                 onScreenBlankChanged?.invoke(blank)
+            }
+            "wake_device" -> {
+                wakeAndroidScreen()
             }
             "stream_start", "stream_config" -> {
                 val dir = json.optString("direction", _state.value.streamDirection)
