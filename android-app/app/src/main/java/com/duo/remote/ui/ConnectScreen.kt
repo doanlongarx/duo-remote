@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Wifi
@@ -175,7 +176,12 @@ fun ConnectScreen(
                                     .background(Color(0xFF1F1F1F)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.Computer, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(20.dp))
+                                Icon(
+                                    if (state.remoteOs == "android") Icons.Default.Smartphone else Icons.Default.Computer,
+                                    contentDescription = null,
+                                    tint = DuoColors.Accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                             Column {
                                 Text(
@@ -185,7 +191,7 @@ fun ConnectScreen(
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "#${state.displaySlot} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}",
+                                    text = "${if (state.remoteOs == "android") "Android ↔ Android" else "#${state.displaySlot} · PC"} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}",
                                     fontSize = 11.5.sp,
                                     color = Color(0xFFA7A39D)
                                 )
@@ -237,7 +243,11 @@ fun ConnectScreen(
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = DuoColors.InkPrimary)
                         ) {
-                            Text(strings.controlPc, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                if (state.remoteOs == "android") "Android" else strings.controlPc,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                             Spacer(Modifier.width(5.dp))
                             Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(15.dp))
                         }
@@ -355,7 +365,7 @@ fun ConnectScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        Icons.Default.Computer,
+                                        if (host.os == "android") Icons.Default.Smartphone else Icons.Default.Computer,
                                         contentDescription = null,
                                         tint = if (host.online) Color.White else DuoColors.InkMuted,
                                         modifier = Modifier.size(18.dp)
@@ -369,7 +379,7 @@ fun ConnectScreen(
                                         color = DuoColors.InkPrimary
                                     )
                                     Text(
-                                        text = "${if (host.online) strings.pcOnline else strings.pcSleeping} · ${host.ip}",
+                                        text = "${if (host.os == "android") "Android" else "Windows PC"} · ${if (host.online) strings.pcOnline else strings.pcSleeping} · ${host.ip}",
                                         fontSize = 11.5.sp,
                                         color = if (host.online) DuoColors.Accent else DuoColors.InkMuted
                                     )

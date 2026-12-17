@@ -1,5 +1,6 @@
-import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, screen, session, shell } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, session, shell } from 'electron';
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import QRCode from 'qrcode';
@@ -109,6 +110,19 @@ function registerIpcHandlers(): void {
     hubServer?.setPeerAudioSync(peerId, enabled) || []
   );
 
+  // True Windows OS Multi-Display Driver (MttVDD — identical to spacedesk!)
+  ipcMain.handle('duo:getVddStatus', () => extendedDisplays?.getVddStatus() || null);
+  ipcMain.handle('duo:installVddDriver', (_ev, count?: number) =>
+    extendedDisplays?.installVddDriver(count ?? 2) || { ok: false, error: 'Unavailable' }
+  );
+  ipcMain.handle('duo:setVddMonitorCount', (_ev, count: number) =>
+    extendedDisplays?.setVddMonitorCount(count) || { ok: false }
+  );
+  ipcMain.handle('duo:openWindowsDisplaySettings', () => {
+    extendedDisplays?.openWindowsDisplaySettings();
+    return true;
+  });
+
   ipcMain.handle(
     'duo:assignExtendedDisplay',
     async (
@@ -124,24 +138,34 @@ function registerIpcHandlers(): void {
     ) => {
       if (!extendedDisplays || !hubServer) return null;
       hubServer.setPeerDisplayMode(opts.peerId, opts.mode);
-      const slot = await extendedDisplays.assignDisplayToPeer(opts);
-      if (slot.sourceId) selectedDisplaySourceId = slot.sourceId;
-      return slot;
+      const res = await extendedDisplays.applyWindowsProject({
+        peerId: opts.peerId,
+        peerName: opts.peerName,
+        mode: opts.mode === 'extend' ? 'extend' : 'duplicate',
+        width: opts.width,
+        height: opts.height,
+        position: opts.position,
+        onRestoreRequested: () => {
+          hubServer?.setPeerProjectMode(opts.peerId, 'duplicate');
+          mainWindow?.webContents.send('duo:projectCurtainRestored', { peerId: opts.peerId });
+        },
+      });
+      if (res.slot?.sourceId) selectedDisplaySourceId = res.slot.sourceId;
+      return res.slot;
     }
   );
 
-  // Auto-Discovery & Remote Device Wake-Up (Windows <-> Android)
+  // Auto-Discovery & Remote Device Wake-Up (PC-PC & PC-Android)
   ipcMain.handle('duo:getDiscoveredDevices', () => hubServer?.getDiscoveredDevices() || []);
   ipcMain.handle('duo:wakeDevice', (_ev, targetIdOrIp: string) => hubServer?.wakeDevice(targetIdOrIp) || { ok: false });
   ipcMain.handle('duo:inviteDevice', (_ev, ip: string, peerId?: string) =>
     hubServer?.inviteDeviceToConnect(ip, peerId) || { ok: false }
   );
   ipcMain.handle('duo:wakeHostDisplay', () => wakeWindowsDisplay());
-  ipcMain.handle('duo:focusExtendedWindow', (_ev, peerId: string) => extendedDisplays?.focusVirtualWindow(peerId) || false);
 
   ipcMain.handle('duo:getExtendedSlots', () => extendedDisplays?.getSlots() || []);
 
-  // Windows-Style 4-Mode Project Switcher (PC/Android Screen Only, Duplicate, Extend, Second Screen Only)
+  // Real Windows Win+P 4-Mode Project Switcher (uses Win32 SetDisplayConfig + MttVDD real OS monitors!)
   ipcMain.handle(
     'duo:setProjectMode',
     async (
@@ -160,66 +184,33 @@ function registerIpcHandlers(): void {
       hubServer.setPeerProjectMode(opts.peerId, opts.mode);
 
       if (opts.direction === 'win_to_android') {
-        if (opts.mode === 'source_only') {
-          extendedDisplays.disablePrimaryBlankCurtain();
-          extendedDisplays.removePeer(opts.peerId);
-          return { mode: opts.mode, slot: null, curtainActive: false, excludedFromCapture: false };
-        }
-        if (opts.mode === 'duplicate') {
-          extendedDisplays.disablePrimaryBlankCurtain();
-          const slot = await extendedDisplays.assignDisplayToPeer({
-            peerId: opts.peerId,
-            peerName: opts.peerName,
-            mode: 'mirror',
-            projectMode: 'duplicate',
-            width: opts.width,
-            height: opts.height,
-            position: opts.position,
-          });
-          if (slot.sourceId) selectedDisplaySourceId = slot.sourceId;
-          return { mode: opts.mode, slot, curtainActive: false, excludedFromCapture: false };
-        }
-        if (opts.mode === 'extend') {
-          extendedDisplays.disablePrimaryBlankCurtain();
-          const slot = await extendedDisplays.assignDisplayToPeer({
-            peerId: opts.peerId,
-            peerName: opts.peerName,
-            mode: 'extend',
-            projectMode: 'extend',
-            width: opts.width,
-            height: opts.height,
-            position: opts.position,
-          });
-          if (slot.sourceId) selectedDisplaySourceId = slot.sourceId;
-          return { mode: opts.mode, slot, curtainActive: false, excludedFromCapture: false };
-        }
-        if (opts.mode === 'second_only') {
-          const slot = await extendedDisplays.assignDisplayToPeer({
-            peerId: opts.peerId,
-            peerName: opts.peerName,
-            mode: 'mirror',
-            projectMode: 'second_only',
-            width: opts.width,
-            height: opts.height,
-            position: opts.position,
-          });
-          if (slot.sourceId) selectedDisplaySourceId = slot.sourceId;
-          const curtain = await extendedDisplays.enablePrimaryBlankCurtain(opts.peerName, () => {
+        const res = await extendedDisplays.applyWindowsProject({
+          peerId: opts.peerId,
+          peerName: opts.peerName,
+          mode: opts.mode,
+          width: opts.width,
+          height: opts.height,
+          position: opts.position,
+          onRestoreRequested: () => {
             hubServer?.setPeerProjectMode(opts.peerId, 'duplicate');
             mainWindow?.webContents.send('duo:projectCurtainRestored', { peerId: opts.peerId });
-          });
-          return {
-            mode: opts.mode,
-            slot,
-            curtainActive: curtain.active,
-            excludedFromCapture: curtain.excludedFromCapture,
-          };
-        }
+          },
+        });
+        if (res.slot?.sourceId) selectedDisplaySourceId = res.slot.sourceId;
+        return res;
       }
 
       // When Android is source (android_to_win), always ensure PC curtain is off
       extendedDisplays.disablePrimaryBlankCurtain();
-      return { mode: opts.mode, slot: null, curtainActive: false, excludedFromCapture: false };
+      return {
+        mode: opts.mode,
+        slot: null,
+        curtainActive: false,
+        excludedFromCapture: false,
+        needsVddDriver: false,
+        nativeTopologyApplied: false,
+        osDisplayCount: (await extendedDisplays.getOsDisplays()).length,
+      };
     }
   );
 
@@ -345,27 +336,26 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:getRelayStatus', () => relayClient?.getStatus() || null);
 
   ipcMain.handle('duo:getDisplays', async () => {
-    const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-    const displays = screen.getAllDisplays();
-    const screenSources = sources.filter((s) => s.id.startsWith('screen:'));
-    const extendedWinSources = sources.filter((s) => s.name.includes('DUO Extended Monitor'));
-    return [
-      ...screenSources.map((s, idx) => {
-        const d = displays[idx] || screen.getPrimaryDisplay();
-        return {
-          id: s.id,
-          name: s.name || `Display ${idx + 1}`,
-          width: Math.round(d.size.width * d.scaleFactor),
-          height: Math.round(d.size.height * d.scaleFactor),
-        };
-      }),
-      ...extendedWinSources.map((s) => ({
-        id: s.id,
-        name: s.name,
-        width: 1920,
-        height: 1080,
-      })),
-    ];
+    if (extendedDisplays) {
+      const osDisplays = await extendedDisplays.getOsDisplays();
+      return osDisplays.map((d) => ({
+        id: d.sourceId,
+        name: d.label,
+        width: d.width,
+        height: d.height,
+        index: d.index,
+        isPrimary: d.isPrimary,
+      }));
+    }
+    const sources = await desktopCapturer.getSources({ types: ['screen'] });
+    return sources.map((s, idx) => ({
+      id: s.id,
+      name: s.name || `Monitor #${idx + 1}`,
+      width: 1920,
+      height: 1080,
+      index: idx + 1,
+      isPrimary: idx === 0,
+    }));
   });
 
   ipcMain.handle('duo:selectDisplay', (_ev, displayId: string) => {
@@ -391,6 +381,75 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:sendFilePaths', (_ev, filePaths: string[]) => {
     if (!hubServer || !Array.isArray(filePaths)) return [];
     return filePaths.map((fp) => hubServer!.queueOutgoingFile(fp)).filter(Boolean);
+  });
+
+  // PC-to-PC Direct File Upload & Download (streams directly over HTTP :19840 to/from Remote PC!)
+  const uploadFileToRemoteHost = (hostIp: string, port: number, filePath: string): Promise<{ ok: boolean; name: string; bytes?: number; error?: string }> =>
+    new Promise((resolve) => {
+      if (!fs.existsSync(filePath)) {
+        resolve({ ok: false, name: path.basename(filePath), error: 'File not found' });
+        return;
+      }
+      const stat = fs.statSync(filePath);
+      const name = path.basename(filePath);
+      const req = http.request(
+        {
+          hostname: hostIp,
+          port: port || HUB_PORT,
+          path: '/api/files/upload',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': stat.size,
+            'X-File-Name': encodeURIComponent(name),
+            'X-File-Size': String(stat.size),
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve({ ok: (res.statusCode || 500) < 300, name, bytes: stat.size });
+        }
+      );
+      req.on('error', (err) => resolve({ ok: false, name, error: err.message }));
+      fs.createReadStream(filePath, { highWaterMark: 256 * 1024 }).pipe(req);
+    });
+
+  ipcMain.handle('duo:pickAndSendFilesToRemoteHost', async (_ev, hostIp: string, port: number) => {
+    if (!mainWindow) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: `Send Files to ${hostIp}`,
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return [];
+    const results = [];
+    for (const fp of res.filePaths) {
+      results.push(await uploadFileToRemoteHost(hostIp, port || HUB_PORT, fp));
+    }
+    return results;
+  });
+
+  ipcMain.handle('duo:uploadFilePathsToRemoteHost', async (_ev, hostIp: string, port: number, filePaths: string[]) => {
+    const results = [];
+    for (const fp of filePaths || []) {
+      results.push(await uploadFileToRemoteHost(hostIp, port || HUB_PORT, fp));
+    }
+    return results;
+  });
+
+  ipcMain.handle('duo:downloadRemoteFile', async (_ev, downloadUrl: string, fileName: string) => {
+    try {
+      const dir = hubServer?.downloadsDir || path.join(os.homedir(), 'Downloads', 'DUO');
+      fs.mkdirSync(dir, { recursive: true });
+      const safeName = path.basename((fileName || `duo_${Date.now()}`).replace(/[/\\:*?"<>|]/g, '_'));
+      const dest = path.join(dir, safeName);
+      const res = await fetch(downloadUrl);
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const buf = Buffer.from(await res.arrayBuffer());
+      fs.writeFileSync(dest, buf);
+      return { ok: true, filePath: dest, name: safeName, bytes: buf.length };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Download failed' };
+    }
   });
 
   ipcMain.handle('duo:getTransfers', () => hubServer?.getTransfers() || []);
@@ -472,7 +531,7 @@ app.whenReady().then(async () => {
 
   try {
     await hubServer.start();
-    console.log(`[DUO v2.4.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
+    console.log(`[DUO v3.0.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
   } catch (err) {
     console.error('[DUO] Failed to start hub server:', err);
   }

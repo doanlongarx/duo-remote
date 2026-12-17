@@ -138,7 +138,9 @@ data class DiscoveredHost(
     val screenHeight: Int,
     val lastSeenMs: Long,
     val mac: String = "",
-    val online: Boolean = true
+    val online: Boolean = true,
+    val os: String = "windows", // "windows" | "android"
+    val peerId: String = ""
 )
 
 data class TransferRecord(

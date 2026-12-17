@@ -335,11 +335,11 @@ export class AndroidVideoReceiver {
     }, 1000);
   }
 
-  public handleBinaryMessage(buffer: ArrayBuffer): void {
+  public handleBinaryMessage(buffer: ArrayBuffer, acceptHostFrames = false): void {
     const packet = unpackVideoFrame(buffer);
     if (!packet) return;
-    // Ignore frames going Win -> Android
-    if ((packet.flags & VIDEO_FLAG_WIN_TO_AND) !== 0) return;
+    // Ignore local Win -> Android loopback frames unless explicitly receiving from a Remote Windows PC Host
+    if (!acceptHostFrames && (packet.flags & VIDEO_FLAG_WIN_TO_AND) !== 0) return;
 
     this.byteCount += packet.payload.byteLength;
     const isConfig = (packet.flags & VIDEO_FLAG_CONFIG) !== 0 || containsSpsOrPps(packet.payload);

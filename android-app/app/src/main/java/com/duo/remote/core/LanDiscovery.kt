@@ -24,7 +24,7 @@ class LanDiscovery(
     private val scope: CoroutineScope,
     private val peerIdProvider: () -> String,
     private val resolutionProvider: () -> Pair<Int, Int>,
-    private val onWakeOrInvite: (hostIp: String, port: Int, wakeOnly: Boolean) -> Unit
+    private val onWakeOrInvite: (hostIp: String, port: Int, wakeOnly: Boolean, autoConnect: Boolean) -> Unit
 ) {
     private val prefs = context.applicationContext.getSharedPreferences("duo_known_hosts_v1", Context.MODE_PRIVATE)
 
@@ -56,7 +56,9 @@ class LanDiscovery(
                     screenHeight = o.optInt("screenHeight", 1080),
                     lastSeenMs = o.optLong("lastSeenMs", 0L),
                     mac = o.optString("mac", ""),
-                    online = false
+                    online = false,
+                    os = o.optString("os", "windows"),
+                    peerId = o.optString("peerId", "")
                 )
             }
             emitHosts()
@@ -76,6 +78,8 @@ class LanDiscovery(
                         put("screenHeight", h.screenHeight)
                         put("lastSeenMs", h.lastSeenMs)
                         put("mac", h.mac)
+                        put("os", h.os)
+                        put("peerId", h.peerId)
                     })
                 }
             }
@@ -129,9 +133,39 @@ class LanDiscovery(
                                             screenHeight = json.optInt("screenHeight", 1080),
                                             lastSeenMs = System.currentTimeMillis(),
                                             mac = json.optString("mac", prev?.mac ?: ""),
-                                            online = true
+                                            online = true,
+                                            os = "windows",
+                                            peerId = json.optString("deviceId", prev?.peerId ?: "")
                                         )
-                                        changed = prev == null || prev.name != next.name || prev.mac != next.mac || !prev.online
+                                        changed = prev == null || prev.name != next.name || prev.mac != next.mac || prev.os != next.os || !prev.online
+                                        knownMap[ip] = next
+                                    }
+                                    if (changed) saveHosts()
+                                }
+                            }
+
+                            // Android-to-Android Direct Auto-Discovery (no PC needed!)
+                            "DUO_ANDROID_V1" -> {
+                                val remotePid = json.optString("peerId")
+                                val myPid = peerIdProvider()
+                                val ip = packet.address.hostAddress ?: ""
+                                if (ip.isNotBlank() && remotePid.isNotBlank() && remotePid != myPid) {
+                                    var changed = false
+                                    synchronized(knownMap) {
+                                        val prev = knownMap[ip]
+                                        val next = DiscoveredHost(
+                                            name = json.optString("name", prev?.name ?: "Android"),
+                                            ip = ip,
+                                            port = json.optInt("port", DuoProtocol.HUB_PORT),
+                                            screenWidth = json.optInt("screenWidth", 1080),
+                                            screenHeight = json.optInt("screenHeight", 1920),
+                                            lastSeenMs = System.currentTimeMillis(),
+                                            mac = prev?.mac ?: "",
+                                            online = true,
+                                            os = "android",
+                                            peerId = remotePid
+                                        )
+                                        changed = prev == null || prev.name != next.name || prev.os != "android" || !prev.online
                                         knownMap[ip] = next
                                     }
                                     if (changed) saveHosts()
@@ -144,8 +178,9 @@ class LanDiscovery(
                                 if (targetPid.isBlank() || targetPid == myPid) {
                                     val hostIp = json.optString("hostIp").ifBlank { packet.address.hostAddress ?: "" }
                                     val port = json.optInt("port", DuoProtocol.HUB_PORT)
+                                    val autoConnect = json.optBoolean("autoConnect", true)
                                     if (hostIp.isNotBlank()) {
-                                        onWakeOrInvite(hostIp, port, magic == "DUO_WAKE_V1")
+                                        onWakeOrInvite(hostIp, port, magic == "DUO_WAKE_V1", autoConnect)
                                     }
                                 }
                             }
@@ -183,6 +218,7 @@ class LanDiscovery(
                     put("screenWidth", sw)
                     put("screenHeight", sh)
                     put("screenOn", isScreenOn)
+                    put("port", DuoProtocol.HUB_PORT)
                     put("httpPort", DuoProtocol.ANDROID_MEDIA_PORT)
                 }.toString().toByteArray(Charsets.UTF_8)
 
@@ -190,6 +226,30 @@ class LanDiscovery(
                     ds.broadcast = true
                     val bcast = InetAddress.getByName("255.255.255.255")
                     ds.send(DatagramPacket(payload, payload.size, bcast, DuoProtocol.DISCOVERY_PORT))
+                }
+            }
+        }
+    }
+
+    /**
+     * Direct UDP Wake packet for waking another Android device (or awake Windows PC) on the LAN.
+     */
+    fun sendWakeUdp(targetIp: String, targetPeerId: String = "", autoConnect: Boolean = false) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().apply {
+                    put("magic", "DUO_WAKE_V1")
+                    put("targetPeerId", targetPeerId)
+                    put("autoConnect", autoConnect)
+                    put("port", DuoProtocol.HUB_PORT)
+                    put("hostName", Build.MODEL ?: "Android")
+                }.toString().toByteArray(Charsets.UTF_8)
+                DatagramSocket().use { ds ->
+                    ds.broadcast = true
+                    if (targetIp.isNotBlank()) {
+                        ds.send(DatagramPacket(payload, payload.size, InetAddress.getByName(targetIp), DuoProtocol.DISCOVERY_PORT))
+                    }
+                    ds.send(DatagramPacket(payload, payload.size, InetAddress.getByName("255.255.255.255"), DuoProtocol.DISCOVERY_PORT))
                 }
             }
         }

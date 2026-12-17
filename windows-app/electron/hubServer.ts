@@ -25,6 +25,7 @@ import {
   moveMouseNormalized,
   moveMouseRelative,
   rotatePrimaryDisplay,
+  sendWakeOnLanPacket,
   triggerWinShortcut,
   typeUnicodeText,
   wakeWindowsDisplay,
@@ -38,7 +39,7 @@ export interface PeerInfo {
   peerId: string;
   connected: boolean;
   deviceName: string;
-  os: 'android';
+  os: 'android' | 'windows';
   screenWidth: number;
   screenHeight: number;
   rotation: number; // 0, 1, 2, 3
@@ -79,11 +80,13 @@ export interface FileTransferRecord {
   error?: string;
 }
 
-export interface DiscoveredAndroidDevice {
-  id: string; // peerId or ip
+export interface DiscoveredDevice {
+  id: string; // peerId or deviceId or ip
   name: string;
   ip: string;
-  os: 'android';
+  port: number;
+  os: 'android' | 'windows';
+  mac?: string;
   screenWidth: number;
   screenHeight: number;
   screenOn: boolean;
@@ -91,6 +94,7 @@ export interface DiscoveredAndroidDevice {
   connected: boolean;
   lastSeenMs: number;
 }
+export type DiscoveredAndroidDevice = DiscoveredDevice;
 
 function getLocalNetworkInterfaces(): { ip: string; broadcast: string; name: string; mac: string }[] {
   const result: { ip: string; broadcast: string; name: string; mac: string }[] = [];
@@ -167,7 +171,7 @@ export class DuoHubServer {
   // True Multi-Device Peer Registry (supports Monitor #2, #3, ..., #N + Multi-Room Sync simultaneously!)
   private peers = new Map<string, PeerConnection>();
   private activePeerId: string | null = null;
-  private discoveredDevices = new Map<string, DiscoveredAndroidDevice>();
+  private discoveredDevices = new Map<string, DiscoveredDevice>();
   private knownDevicesPath = path.join(os.homedir(), '.duo-known-devices.json');
 
   // Global Cloud Relay uplink sockets
@@ -223,10 +227,11 @@ export class DuoHubServer {
       const role = parsed.searchParams.get('role') === 'local' ? 'local' : 'peer';
       const remoteIp = normalizeRemoteIp(req.socket.remoteAddress);
       const paramPeerId = parsed.searchParams.get('peerId') || parsed.searchParams.get('clientId') || '';
+      const paramOs: 'android' | 'windows' = parsed.searchParams.get('os') === 'windows' ? 'windows' : 'android';
 
       if (parsed.pathname === '/ws/control') {
         this.wssControl.handleUpgrade(req, socket, head, (ws) =>
-          this.handleControlSocket(ws, role, remoteIp, paramPeerId)
+          this.handleControlSocket(ws, role, remoteIp, paramPeerId, paramOs)
         );
       } else if (parsed.pathname === '/ws/video') {
         this.wssVideo.handleUpgrade(req, socket, head, (ws) =>
@@ -325,11 +330,11 @@ export class DuoHubServer {
     return this.getPeers();
   }
 
-  public getDiscoveredDevices(): DiscoveredAndroidDevice[] {
+  public getDiscoveredDevices(): DiscoveredDevice[] {
     const now = Date.now();
     const connectedIds = new Set(Array.from(this.peers.keys()));
     const connectedIps = new Set(Array.from(this.peers.values()).map((p) => p.info.remoteIp));
-    const list: DiscoveredAndroidDevice[] = [];
+    const list: DiscoveredDevice[] = [];
     for (const dev of this.discoveredDevices.values()) {
       const isConn = connectedIds.has(dev.id) || (dev.ip !== '127.0.0.1' && connectedIps.has(dev.ip));
       const isOnline = isConn || now - dev.lastSeenMs < 14_000;
@@ -349,13 +354,16 @@ export class DuoHubServer {
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
           if (item && item.id && item.ip) {
+            const devOs: 'android' | 'windows' = item.os === 'windows' ? 'windows' : 'android';
             this.discoveredDevices.set(String(item.id), {
               id: String(item.id),
-              name: String(item.name || 'Android'),
+              name: String(item.name || (devOs === 'windows' ? 'Windows PC' : 'Android')),
               ip: String(item.ip),
-              os: 'android',
-              screenWidth: Number(item.screenWidth || 1080),
-              screenHeight: Number(item.screenHeight || 2400),
+              port: Number(item.port || HUB_PORT),
+              os: devOs,
+              mac: item.mac ? String(item.mac) : undefined,
+              screenWidth: Number(item.screenWidth || (devOs === 'windows' ? 1920 : 1080)),
+              screenHeight: Number(item.screenHeight || (devOs === 'windows' ? 1080 : 2400)),
               screenOn: false,
               online: false,
               connected: false,
@@ -382,6 +390,9 @@ export class DuoHubServer {
     id: string;
     name: string;
     ip: string;
+    os?: 'android' | 'windows';
+    port?: number;
+    mac?: string;
     screenWidth?: number;
     screenHeight?: number;
     screenOn?: boolean;
@@ -389,19 +400,23 @@ export class DuoHubServer {
     if (!dev.ip || dev.ip === 'global-relay') return;
     const key = dev.id || `ip-${dev.ip}`;
     const prev = this.discoveredDevices.get(key);
+    const resolvedOs: 'android' | 'windows' = dev.os || prev?.os || 'android';
     const changed =
       !prev ||
       prev.name !== dev.name ||
       prev.ip !== dev.ip ||
+      prev.os !== resolvedOs ||
       prev.screenOn !== (dev.screenOn ?? true) ||
       !prev.online;
     this.discoveredDevices.set(key, {
       id: key,
-      name: dev.name || prev?.name || 'Android',
+      name: dev.name || prev?.name || (resolvedOs === 'windows' ? 'Windows PC' : 'Android'),
       ip: dev.ip,
-      os: 'android',
-      screenWidth: dev.screenWidth || prev?.screenWidth || 1080,
-      screenHeight: dev.screenHeight || prev?.screenHeight || 2400,
+      port: dev.port || prev?.port || HUB_PORT,
+      os: resolvedOs,
+      mac: dev.mac || prev?.mac,
+      screenWidth: dev.screenWidth || prev?.screenWidth || (resolvedOs === 'windows' ? 1920 : 1080),
+      screenHeight: dev.screenHeight || prev?.screenHeight || (resolvedOs === 'windows' ? 1080 : 2400),
       screenOn: dev.screenOn ?? true,
       online: true,
       connected: this.peers.has(key),
@@ -414,7 +429,7 @@ export class DuoHubServer {
   }
 
   /**
-   * 1-Click Wake Android Device (WS + UDP Wake Packet + ADB Wakeup Fallback) & Auto-Connect!
+   * 1-Click Wake ANY Device (PC-PC via IEEE Wake-on-LAN + UDP + WS; PC-Android via WS + UDP + ADB)!
    */
   public async wakeDevice(targetIdOrIp: string): Promise<{ ok: boolean; method: string }> {
     const ifaces = getLocalNetworkInterfaces();
@@ -422,6 +437,35 @@ export class DuoHubServer {
     const peer = this.peers.get(targetIdOrIp) || Array.from(this.peers.values()).find((p) => p.info.remoteIp === targetIdOrIp);
     const known = this.discoveredDevices.get(targetIdOrIp) || Array.from(this.discoveredDevices.values()).find((d) => d.ip === targetIdOrIp);
     const targetIp = peer?.info.remoteIp || known?.ip || targetIdOrIp;
+    const targetOs: 'android' | 'windows' = peer?.info.os || known?.os || 'android';
+
+    if (targetOs === 'windows') {
+      let wolOk = false;
+      if (known?.mac) {
+        wolOk = await sendWakeOnLanPacket(known.mac, targetIp);
+      }
+      if (peer) {
+        this.sendToSpecificPeer(peer, { type: 'wake_host', hostIp, port: HUB_PORT });
+      }
+      try {
+        const wakeBuf = Buffer.from(
+          JSON.stringify({
+            magic: 'DUO_WAKE_V1',
+            hostIp,
+            port: HUB_PORT,
+            hostName: os.hostname(),
+            targetOs: 'windows',
+            targetPeerId: known?.id || '',
+          })
+        );
+        if (this.udpSocket && targetIp && targetIp !== '127.0.0.1') {
+          this.udpSocket.send(wakeBuf, DISCOVERY_PORT, targetIp);
+        }
+      } catch {
+        // ignore
+      }
+      return { ok: Boolean(wolOk || peer || targetIp), method: wolOk ? 'wol+udp' : 'udp' };
+    }
 
     // 1. Live WebSocket wake if already connected
     if (peer) {
@@ -749,7 +793,8 @@ export class DuoHubServer {
     peerId: string,
     remoteIp: string,
     transport: 'usb' | 'lan' | 'p2p' | 'cloud',
-    controlWs: WebSocket
+    controlWs: WebSocket,
+    peerOs: 'android' | 'windows' = 'android'
   ): PeerConnection {
     const existing = this.peers.get(peerId);
     if (existing && existing.controlWs && existing.controlWs !== controlWs) {
@@ -757,13 +802,20 @@ export class DuoHubServer {
     }
 
     const slot = existing?.info.displaySlot || this.nextDisplaySlot();
+    const resolvedOs: 'android' | 'windows' = existing?.info.os || peerOs;
+    const defaultName =
+      transport === 'cloud'
+        ? 'Remote Device (Global)'
+        : resolvedOs === 'windows'
+          ? `Windows PC (${remoteIp})`
+          : `Android (${remoteIp})`;
     const info: PeerInfo = {
       peerId,
       connected: true,
-      deviceName: existing?.info.deviceName || (transport === 'cloud' ? 'Remote Android (Global)' : `Android (${remoteIp})`),
-      os: 'android',
-      screenWidth: existing?.info.screenWidth || 1080,
-      screenHeight: existing?.info.screenHeight || 2400,
+      deviceName: existing?.info.deviceName || defaultName,
+      os: resolvedOs,
+      screenWidth: existing?.info.screenWidth || (resolvedOs === 'windows' ? 1920 : 1080),
+      screenHeight: existing?.info.screenHeight || (resolvedOs === 'windows' ? 1080 : 2400),
       rotation: existing?.info.rotation || 0,
       remoteIp,
       androidHttpPort: existing?.info.androidHttpPort || ANDROID_MEDIA_PORT,
@@ -778,7 +830,7 @@ export class DuoHubServer {
       rttMs: 0,
       netInterfaces: existing?.info.netInterfaces || [],
       estimatedMbps: existing?.info.estimatedMbps || 300,
-      accessibilityEnabled: existing?.info.accessibilityEnabled || false,
+      accessibilityEnabled: resolvedOs === 'windows' ? true : existing?.info.accessibilityEnabled || false,
       connectedAt: Date.now(),
     };
 
@@ -817,7 +869,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '2.4.0',
+      version: '3.0.0',
     });
 
     if (remoteIp !== '127.0.0.1' && remoteIp !== 'global-relay') {
@@ -825,6 +877,8 @@ export class DuoHubServer {
         id: peerId,
         name: info.deviceName,
         ip: remoteIp,
+        os: info.os,
+        port: HUB_PORT,
         screenWidth: info.screenWidth,
         screenHeight: info.screenHeight,
         screenOn: true,
@@ -889,7 +943,13 @@ export class DuoHubServer {
     }
   }
 
-  private handleControlSocket(ws: WebSocket, role: 'local' | 'peer', remoteIp: string, paramPeerId: string): void {
+  private handleControlSocket(
+    ws: WebSocket,
+    role: 'local' | 'peer',
+    remoteIp: string,
+    paramPeerId: string,
+    paramOs: 'android' | 'windows' = 'android'
+  ): void {
     if (role === 'local') {
       this.localControls.add(ws);
 
@@ -915,14 +975,16 @@ export class DuoHubServer {
           const msg = JSON.parse(text) as Record<string, unknown>;
           const type = String(msg.type || '');
 
-          // Handle Windows -> Android remote screen rotation (via Control WS + ADB system rotation!)
+          // Handle remote screen rotation (Windows -> Android via Control WS + ADB; Windows -> Windows via WS)
           if (type === 'rotate_screen') {
             const targetId = String(msg.targetPeerId || this.activePeerId || '');
             const peer = this.peers.get(targetId);
             if (peer) {
               this.sendToSpecificPeer(peer, msg);
-              const rot = msg.rotation === 'next' ? 'next' : Number(msg.rotation ?? 'next');
-              void rotateAndroidScreenViaAdb(peer.info.remoteIp, rot);
+              if (peer.info.os === 'android') {
+                const rot = msg.rotation === 'next' ? 'next' : Number(msg.rotation ?? 'next');
+                void rotateAndroidScreenViaAdb(peer.info.remoteIp, rot);
+              }
             }
             return;
           }
@@ -1000,6 +1062,7 @@ export class DuoHubServer {
             this.sendToSpecificPeer(peer, msg);
             // Seamless ADB fallback if Accessibility Service is not yet active on a local/USB Android peer
             if (
+              peer.info.os === 'android' &&
               !peer.info.accessibilityEnabled &&
               peer.info.transport !== 'cloud' &&
               (type === 'touch' ||
@@ -1027,11 +1090,11 @@ export class DuoHubServer {
       return;
     }
 
-    // Peer (Android) connected! Keep ALL simultaneous devices alive in `this.peers`!
+    // Peer (Android OR another Windows PC!) connected! Keep ALL simultaneous devices alive in `this.peers`!
     const peerId = this.resolvePeerKey(remoteIp, paramPeerId);
     const transport: 'usb' | 'lan' | 'p2p' =
       remoteIp === '127.0.0.1' ? 'usb' : remoteIp.startsWith('192.168.49.') ? 'p2p' : 'lan';
-    const peer = this.registerPeer(peerId, remoteIp, transport, ws);
+    const peer = this.registerPeer(peerId, remoteIp, transport, ws, paramOs);
 
     ws.on('message', (data) => {
       const text = data.toString();
@@ -1079,6 +1142,9 @@ export class DuoHubServer {
 
       case 'hello':
         peer.info.deviceName = String(msg.deviceName || peer.info.deviceName);
+        if (msg.os === 'windows' || msg.os === 'android') {
+          peer.info.os = msg.os;
+        }
         peer.info.screenWidth = Number(msg.screenWidth || peer.info.screenWidth);
         peer.info.screenHeight = Number(msg.screenHeight || peer.info.screenHeight);
         peer.info.androidHttpPort = Number(msg.androidHttpPort || ANDROID_MEDIA_PORT);
@@ -1089,19 +1155,26 @@ export class DuoHubServer {
         if (typeof msg.estimatedMbps === 'number' && msg.estimatedMbps > 0) {
           peer.info.estimatedMbps = Math.round(msg.estimatedMbps);
         }
-        if (typeof msg.accessibilityEnabled === 'boolean') {
+        if (peer.info.os === 'windows') {
+          peer.info.accessibilityEnabled = true;
+        } else if (typeof msg.accessibilityEnabled === 'boolean') {
           peer.info.accessibilityEnabled = msg.accessibilityEnabled;
         }
-        this.upsertDiscoveredDevice({
-          id: peer.info.peerId,
-          name: peer.info.deviceName,
-          ip: peer.info.remoteIp !== '127.0.0.1' ? peer.info.remoteIp : String(msg.localIp || peer.info.remoteIp),
-          screenWidth: peer.info.screenWidth,
-          screenHeight: peer.info.screenHeight,
-          screenOn: true,
-        });
-        // Automatically enable DUO Accessibility Service via ADB if connected locally/USB and currently OFF!
-        if (!peer.info.accessibilityEnabled && peer.info.transport !== 'cloud') {
+        if (peer.info.remoteIp !== '127.0.0.1' || msg.localIp) {
+          this.upsertDiscoveredDevice({
+            id: peer.info.peerId,
+            name: peer.info.deviceName,
+            ip: peer.info.remoteIp !== '127.0.0.1' ? peer.info.remoteIp : String(msg.localIp || peer.info.remoteIp),
+            os: peer.info.os,
+            port: Number(msg.port || HUB_PORT),
+            mac: msg.mac ? String(msg.mac) : undefined,
+            screenWidth: peer.info.screenWidth,
+            screenHeight: peer.info.screenHeight,
+            screenOn: true,
+          });
+        }
+        // Automatically enable DUO Accessibility Service via ADB if Android connected locally/USB and currently OFF!
+        if (peer.info.os === 'android' && !peer.info.accessibilityEnabled && peer.info.transport !== 'cloud') {
           void ensureAndroidAccessibilityViaAdb(peer.info.remoteIp);
         }
         this.netMesh.upsertPeerNode({
@@ -1760,11 +1833,38 @@ export class DuoHubServer {
               id: String(parsed.peerId || `ip-${rinfo.address}`),
               name: String(parsed.name || `Android (${rinfo.address})`),
               ip: rinfo.address,
+              os: 'android',
+              port: Number(parsed.port || HUB_PORT),
               screenWidth: Number(parsed.screenWidth || 1080),
               screenHeight: Number(parsed.screenHeight || 2400),
               screenOn: parsed.screenOn !== false,
             });
             sock.send(this.buildBeaconPayload(), rinfo.port, rinfo.address);
+          } else if (parsed.magic === 'DUO_DISCOVER_V1') {
+            // PC-to-PC Auto-Discovery! Ignore self packets via own IPs & deviceId
+            const selfIps = new Set(getLocalNetworkInterfaces().map((i) => i.ip));
+            const selfId = this.authStore?.getDeviceId() || '';
+            const remoteId = String(parsed.deviceId || '');
+            const isSelf =
+              rinfo.address === '127.0.0.1' ||
+              selfIps.has(rinfo.address) ||
+              (selfId && remoteId && selfId === remoteId);
+            if (!isSelf) {
+              this.upsertDiscoveredDevice({
+                id: remoteId ? `win-${remoteId}` : `win-${rinfo.address}`,
+                name: String(parsed.name || `Windows PC (${rinfo.address})`),
+                ip: rinfo.address,
+                os: 'windows',
+                port: Number(parsed.port || HUB_PORT),
+                mac: parsed.mac ? String(parsed.mac) : undefined,
+                screenWidth: Number(parsed.screenWidth || 1920),
+                screenHeight: Number(parsed.screenHeight || 1080),
+                screenOn: true,
+              });
+            }
+          } else if (parsed.magic === 'DUO_WAKE_V1') {
+            // Another PC or Android asked to wake this Windows display!
+            wakeWindowsDisplay();
           }
         } catch { /* ignore */ }
       });

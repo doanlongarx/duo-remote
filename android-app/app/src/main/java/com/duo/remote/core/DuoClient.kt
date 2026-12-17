@@ -70,8 +70,11 @@ data class DuoUiState(
     val httpBaseUrl: String = "",
     val remoteDeviceId: String = "",
     val hostName: String = "Windows PC",
+    val remoteOs: String = "windows", // "windows" | "android"
     val hostWidth: Int = 1920,
     val hostHeight: Int = 1080,
+    val incomingPeerConnected: Boolean = false,
+    val incomingPeerName: String = "",
     val displaySlot: Int = 2,
     val transport: String = "LAN",
     val rttMs: Int = 0,
@@ -129,9 +132,9 @@ class DuoClient(private val context: Context) {
         scope = scope,
         peerIdProvider = { stablePeerId },
         resolutionProvider = { getDeviceResolution() },
-        onWakeOrInvite = { hostIp, port, _ ->
+        onWakeOrInvite = { hostIp, port, _, autoConnect ->
             wakeAndroidScreen()
-            if (!_state.value.connected && !_state.value.connecting) {
+            if (autoConnect && !_state.value.connected && !_state.value.connecting) {
                 connect(hostIp, port)
             }
         }
@@ -145,6 +148,49 @@ class DuoClient(private val context: Context) {
     val netMesh = NetMeshEngine(context)
     val appUpdater = AppUpdater(context)
     val prefsStore = DuoPreferencesStore(context)
+
+    val peerHubServer = AndroidPeerHubServer(
+        context = context,
+        peerIdProvider = { stablePeerId },
+        resolutionProvider = { getDeviceResolution() },
+        musicServer = androidMusicServer,
+        tracksProvider = { _androidTracks.value },
+        onPeerStatusChanged = { connected, peerName ->
+            _state.value = _state.value.copy(
+                incomingPeerConnected = connected,
+                incomingPeerName = peerName
+            )
+        },
+        onStartScreenShareRequested = { req, sendVideo, sendAudio ->
+            val launchHostCapture = {
+                val svc = DuoCaptureService.instance
+                if (svc != null && svc.hasProjection()) {
+                    svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
+                        sendVideo(pkt)
+                    }
+                    if (req.includeAudio) {
+                        svc.startAudioCapture(audioEngine) { audioPkt -> sendAudio(audioPkt) }
+                    }
+                }
+            }
+            val svc = DuoCaptureService.instance
+            if (svc != null && svc.hasProjection()) launchHostCapture()
+            else onRequestMediaProjection?.invoke(launchHostCapture)
+        },
+        onStopScreenShareRequested = {
+            DuoCaptureService.instance?.stopStreaming()
+        },
+        onIncomingVideoPacket = { pkt -> decoder.feedPacket(pkt) },
+        onIncomingAudioPacket = { pkt -> audioEngine.writeIncomingAudio(pkt) },
+        onIncomingFileReceived = { rec -> upsertTransfer(rec) },
+        onRotateRequested = { rot -> onRotateScreenRequested?.invoke(rot) },
+        onWakeRequested = { wakeAndroidScreen() },
+        onLanguageSync = { lang -> prefsStore.setLangPref(lang) },
+        onScreenBlankChanged = { blank ->
+            _state.value = _state.value.copy(screenBlanked = blank)
+            onScreenBlankChanged?.invoke(blank)
+        }
+    )
 
     private val _state = MutableStateFlow(DuoUiState())
     val state: StateFlow<DuoUiState> = _state.asStateFlow()
@@ -197,6 +243,7 @@ class DuoClient(private val context: Context) {
     init {
         discovery.start()
         androidMusicServer.start()
+        peerHubServer.start()
         refreshAndroidMusic()
         startMusicTicker()
         refreshNetTelemetry()
@@ -374,7 +421,7 @@ class DuoClient(private val context: Context) {
                             put("netInterfaces", JSONArray(netTel.interfaces))
                             put("estimatedMbps", netTel.estimatedMbps)
                             put("accessibilityEnabled", DuoAccessibilityService.isServiceEnabled.value)
-                            put("version", "2.4.0")
+                            put("version", AppUpdater.CURRENT_VERSION)
                         }
                     )
                     syncAndroidMusicToHost()
@@ -549,9 +596,24 @@ class DuoClient(private val context: Context) {
     }
 
     fun wakeWindowsHost(host: DiscoveredHost) {
+        if (host.os == "android") {
+            discovery.sendWakeUdp(host.ip, host.peerId, autoConnect = false)
+            if (_state.value.connected && _state.value.hostIp == host.ip) {
+                sendControl(JSONObject().put("type", "wake_host"))
+            } else {
+                scope.launch {
+                    delay(900)
+                    if (!_state.value.connected && host.ip.isNotBlank()) {
+                        connect(host.ip, host.port)
+                    }
+                }
+            }
+            return
+        }
         if (host.mac.isNotBlank()) {
             discovery.sendWakeOnLan(host.mac, host.ip)
         }
+        discovery.sendWakeUdp(host.ip, host.peerId, autoConnect = false)
         if (_state.value.connected && _state.value.hostIp == host.ip) {
             sendControl(JSONObject().put("type", "wake_host"))
         } else {
@@ -760,6 +822,21 @@ class DuoClient(private val context: Context) {
 
     fun sendWinShortcut(shortcut: String) {
         sendControl(JSONObject().put("type", "win_shortcut").put("shortcut", shortcut))
+    }
+
+    // Remote Input -> Android (Android-to-Android direct control!)
+    fun sendTouchToRemote(action: String, nx: Float, ny: Float) {
+        sendControl(
+            JSONObject()
+                .put("type", "touch")
+                .put("action", action)
+                .put("x", nx.toDouble())
+                .put("y", ny.toDouble())
+        )
+    }
+
+    fun sendRemoteAndroidAction(action: String) {
+        sendControl(JSONObject().put("type", "android_action").put("action", action))
     }
 
     // ===== HI-RES PRE-CACHED & SYNCHRONIZED MULTI-ROOM AUDIO PLAYBACK (DSD, FLAC, WAV, LOSSLESS) =====
@@ -1106,8 +1183,10 @@ class DuoClient(private val context: Context) {
                 _state.value = _state.value.copy(errorMsg = "Target PC (${_state.value.remoteDeviceId}) is offline on Cloud Relay.")
             }
             "hello" -> {
+                val rOs = json.optString("os", "windows")
                 _state.value = _state.value.copy(
-                    hostName = json.optString("deviceName", "Windows PC"),
+                    hostName = json.optString("deviceName", if (rOs == "android") "Android" else "Windows PC"),
+                    remoteOs = rOs,
                     hostWidth = json.optInt("screenWidth", 1920),
                     hostHeight = json.optInt("screenHeight", 1080),
                     displaySlot = json.optInt("displaySlot", 2)
@@ -1378,6 +1457,7 @@ class DuoClient(private val context: Context) {
 
     fun release() {
         disconnect()
+        peerHubServer.stop()
         discovery.stop()
         androidMusicServer.stop()
         wifiDirect.release()

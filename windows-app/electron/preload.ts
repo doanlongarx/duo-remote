@@ -17,6 +17,14 @@ contextBridge.exposeInMainWorld('duo', {
     height: number;
     position?: 'right' | 'left' | 'top' | 'bottom';
   }): Promise<unknown> => ipcRenderer.invoke('duo:assignExtendedDisplay', opts),
+  // Real Windows OS Virtual Display Driver (MttVDD — identical to spacedesk!)
+  getVddStatus: (): Promise<unknown> => ipcRenderer.invoke('duo:getVddStatus'),
+  installVddDriver: (count?: number): Promise<{ ok: boolean; error?: string; status?: unknown }> =>
+    ipcRenderer.invoke('duo:installVddDriver', count),
+  setVddMonitorCount: (count: number): Promise<{ ok: boolean; status?: unknown }> =>
+    ipcRenderer.invoke('duo:setVddMonitorCount', count),
+  openWindowsDisplaySettings: (): Promise<boolean> => ipcRenderer.invoke('duo:openWindowsDisplaySettings'),
+
   // Auto-Discovery & Remote Device Wake-Up
   getDiscoveredDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getDiscoveredDevices'),
   wakeDevice: (targetIdOrIp: string): Promise<{ ok: boolean; method?: string }> =>
@@ -24,7 +32,6 @@ contextBridge.exposeInMainWorld('duo', {
   inviteDevice: (ip: string, peerId?: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('duo:inviteDevice', ip, peerId),
   wakeHostDisplay: (): Promise<boolean> => ipcRenderer.invoke('duo:wakeHostDisplay'),
-  focusExtendedWindow: (peerId: string): Promise<boolean> => ipcRenderer.invoke('duo:focusExtendedWindow', peerId),
 
   getExtendedSlots: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getExtendedSlots'),
   setProjectMode: (opts: {
@@ -101,6 +108,12 @@ contextBridge.exposeInMainWorld('duo', {
 
   pickAndSendFiles: (): Promise<unknown[]> => ipcRenderer.invoke('duo:pickAndSendFiles'),
   sendFilePaths: (filePaths: string[]): Promise<unknown[]> => ipcRenderer.invoke('duo:sendFilePaths', filePaths),
+  pickAndSendFilesToRemoteHost: (hostIp: string, port?: number): Promise<unknown[]> =>
+    ipcRenderer.invoke('duo:pickAndSendFilesToRemoteHost', hostIp, port),
+  uploadFilePathsToRemoteHost: (hostIp: string, port: number, filePaths: string[]): Promise<unknown[]> =>
+    ipcRenderer.invoke('duo:uploadFilePathsToRemoteHost', hostIp, port, filePaths),
+  downloadRemoteFile: (url: string, fileName: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:downloadRemoteFile', url, fileName),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   getTransfers: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getTransfers'),
   openDownloadsFolder: (): Promise<void> => ipcRenderer.invoke('duo:openDownloadsFolder'),

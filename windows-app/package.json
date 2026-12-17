@@ -1,6 +1,6 @@
 {
   "name": "duo-windows",
-  "version": "2.4.0",
+  "version": "3.0.0",
   "description": "DUO — Ultra-Low-Latency Bidirectional Windows <-> Android Remote Desktop, File Bridge & Music Streamer",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -30,6 +30,12 @@
     ],
     "asarUnpack": [
       "**/koffi/**"
+    ],
+    "extraResources": [
+      {
+        "from": "build/vdd",
+        "to": "vdd"
+      }
     ],
     "win": {
       "icon": "build/icon.ico",

@@ -1,0 +1,345 @@
+import { MusicTrack, ProjectMode } from '../types';
+
+export interface RemotePcSession {
+  connected: boolean;
+  connecting: boolean;
+  hostIp: string;
+  port: number;
+  hostName: string;
+  screenWidth: number;
+  screenHeight: number;
+  displaySlot: number;
+  projectMode: ProjectMode;
+  rttMs: number;
+  streamActive: boolean;
+  remoteTracks: MusicTrack[];
+  lastError?: string;
+}
+
+export interface RemoteHostClientCallbacks {
+  onStateChange: (session: RemotePcSession | null) => void;
+  onVideoBinary: (buf: ArrayBuffer) => void;
+  onAudioBinary: (buf: ArrayBuffer) => void;
+  onFileOffer: (offer: { id: string; name: string; size: number; downloadUrl: string }) => void;
+  onLanguageSync: (lang: string) => void;
+  onMusicSyncPlay?: (msg: Record<string, unknown>) => void;
+  onMusicControl?: (msg: Record<string, unknown>) => void;
+}
+
+/**
+ * Ultra-low-latency PC-to-PC Client Engine:
+ * Connects THIS Windows PC directly to another Windows PC running DUO Hub (:19840).
+ * Supports full Remote Desktop control, Acting as Extended Monitor #2/#3 of the remote PC,
+ * Project 4 Modes (PC screen only / Duplicate / Extend / Second screen only),
+ * direct File Bridge, Hi-Res Music Sync, Wake-on-LAN, and Fleet Language Sync!
+ */
+export class RemoteHostClient {
+  private controlWs: WebSocket | null = null;
+  private videoWs: WebSocket | null = null;
+  private audioWs: WebSocket | null = null;
+  private pingTimer: number | null = null;
+  private session: RemotePcSession | null = null;
+  private callbacks: RemoteHostClientCallbacks;
+
+  constructor(callbacks: RemoteHostClientCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  public getSession(): RemotePcSession | null {
+    return this.session;
+  }
+
+  public connect(opts: {
+    hostIp: string;
+    port?: number;
+    hostName?: string;
+    selfDeviceId: string;
+    selfDeviceName: string;
+    selfIp: string;
+    autoStartStream?: boolean;
+    initialProjectMode?: ProjectMode;
+  }): void {
+    this.disconnect();
+    const port = opts.port || 19840;
+    const peerId = `win-${(opts.selfDeviceId || 'pc').replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    const baseWs = `ws://${opts.hostIp}:${port}`;
+    const query = `role=peer&peerId=${encodeURIComponent(peerId)}&os=windows`;
+
+    this.session = {
+      connected: false,
+      connecting: true,
+      hostIp: opts.hostIp,
+      port,
+      hostName: opts.hostName || `Windows PC (${opts.hostIp})`,
+      screenWidth: 1920,
+      screenHeight: 1080,
+      displaySlot: 2,
+      projectMode: opts.initialProjectMode || 'duplicate',
+      rttMs: 0,
+      streamActive: false,
+      remoteTracks: [],
+    };
+    this.emit();
+
+    const cws = new WebSocket(`${baseWs}/ws/control?${query}`);
+    const vws = new WebSocket(`${baseWs}/ws/video?${query}`);
+    const aws = new WebSocket(`${baseWs}/ws/audio?${query}`);
+    vws.binaryType = 'arraybuffer';
+    aws.binaryType = 'arraybuffer';
+
+    this.controlWs = cws;
+    this.videoWs = vws;
+    this.audioWs = aws;
+
+    cws.onopen = () => {
+      if (!this.session || this.controlWs !== cws) return;
+      this.session = { ...this.session, connected: true, connecting: false, lastError: undefined };
+      const sw = Math.round((window.screen.width || 1920) * (window.devicePixelRatio || 1));
+      const sh = Math.round((window.screen.height || 1080) * (window.devicePixelRatio || 1));
+      this.send({
+        type: 'hello',
+        deviceName: opts.selfDeviceName || 'Windows PC',
+        os: 'windows',
+        screenWidth: sw,
+        screenHeight: sh,
+        port: 19840,
+        localIp: opts.selfIp,
+        accessibilityEnabled: true,
+      });
+
+      if (opts.initialProjectMode && opts.initialProjectMode !== 'source_only') {
+        setTimeout(() => {
+          this.requestProjectMode(opts.initialProjectMode!, 'right');
+        }, 180);
+      } else if (opts.autoStartStream !== false) {
+        setTimeout(() => {
+          this.requestStreamStart('auto', sw, sh, 60, 14);
+        }, 180);
+      }
+
+      if (this.pingTimer !== null) clearInterval(this.pingTimer);
+      this.pingTimer = window.setInterval(() => {
+        if (this.controlWs?.readyState === WebSocket.OPEN) {
+          this.send({ type: 'ping', t: Date.now() });
+        }
+      }, 2000);
+      this.emit();
+    };
+
+    cws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        this.handleControlMessage(msg);
+      } catch {
+        // ignore
+      }
+    };
+
+    cws.onerror = () => {
+      if (this.session && this.controlWs === cws) {
+        this.session = { ...this.session, connecting: false, lastError: `Cannot reach ${opts.hostIp}:${port}` };
+        this.emit();
+      }
+    };
+
+    cws.onclose = () => {
+      if (this.controlWs === cws) {
+        this.cleanupSockets();
+        this.session = null;
+        this.emit();
+      }
+    };
+
+    vws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        this.callbacks.onVideoBinary(ev.data);
+      }
+    };
+
+    aws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        this.callbacks.onAudioBinary(ev.data);
+      }
+    };
+  }
+
+  private handleControlMessage(msg: Record<string, unknown>): void {
+    if (!this.session) return;
+    const type = String(msg.type || '');
+    switch (type) {
+      case 'hello':
+        this.session = {
+          ...this.session,
+          hostName: String(msg.deviceName || this.session.hostName),
+          screenWidth: Number(msg.screenWidth || this.session.screenWidth),
+          screenHeight: Number(msg.screenHeight || this.session.screenHeight),
+          displaySlot: Number(msg.displaySlot || this.session.displaySlot),
+        };
+        this.emit();
+        return;
+
+      case 'pong': {
+        const sent = Number(msg.t || 0);
+        if (sent > 0) {
+          this.session = { ...this.session, rttMs: Math.max(1, Math.round(Date.now() - sent)) };
+          this.emit();
+        }
+        return;
+      }
+
+      case 'ping':
+        this.send({ type: 'pong', t: msg.t });
+        return;
+
+      case 'stream_status':
+        this.session = {
+          ...this.session,
+          streamActive: Boolean(msg.active),
+          screenWidth: Number(msg.width || this.session.screenWidth),
+          screenHeight: Number(msg.height || this.session.screenHeight),
+          displaySlot: Number(msg.displaySlot || this.session.displaySlot),
+        };
+        this.emit();
+        return;
+
+      case 'stream_stop':
+        this.session = { ...this.session, streamActive: false };
+        this.emit();
+        return;
+
+      case 'project_mode_state': {
+        const mode = String(msg.mode || 'duplicate') as ProjectMode;
+        this.session = { ...this.session, projectMode: mode };
+        this.emit();
+        return;
+      }
+
+      case 'file_offer': {
+        const downloadPath = String(msg.downloadPath || '');
+        if (downloadPath) {
+          const baseHttp = `http://${this.session.hostIp}:${this.session.port}`;
+          this.callbacks.onFileOffer({
+            id: String(msg.id || ''),
+            name: String(msg.name || 'file'),
+            size: Number(msg.size || 0),
+            downloadUrl: `${baseHttp}${downloadPath}`,
+          });
+        }
+        return;
+      }
+
+      case 'music_library_sync': {
+        if (Array.isArray(msg.tracks)) {
+          const baseHttp = `http://${this.session.hostIp}:${this.session.port}`;
+          const tracks = (msg.tracks as MusicTrack[]).map((tr) => ({
+            ...tr,
+            streamPath: tr.streamPath.startsWith('http') ? tr.streamPath : `${baseHttp}${tr.streamPath}`,
+            pcmStreamPath: tr.pcmStreamPath
+              ? tr.pcmStreamPath.startsWith('http')
+                ? tr.pcmStreamPath
+                : `${baseHttp}${tr.pcmStreamPath}`
+              : undefined,
+          }));
+          this.session = { ...this.session, remoteTracks: tracks };
+          this.emit();
+        }
+        return;
+      }
+
+      case 'music_sync_play':
+        this.callbacks.onMusicSyncPlay?.(msg);
+        return;
+
+      case 'music_control':
+        this.callbacks.onMusicControl?.(msg);
+        return;
+
+      case 'set_language':
+        if (msg.lang) this.callbacks.onLanguageSync(String(msg.lang));
+        return;
+
+      case 'wake_host':
+      case 'wake_device':
+        void window.duo?.wakeHostDisplay?.();
+        return;
+
+      default:
+        return;
+    }
+  }
+
+  public send(payload: Record<string, unknown>): void {
+    if (this.controlWs && this.controlWs.readyState === WebSocket.OPEN) {
+      this.controlWs.send(JSON.stringify(payload));
+    }
+  }
+
+  public requestStreamStart(mode = 'auto', width = 1920, height = 1080, fps = 60, bitrateMbps = 14): void {
+    this.send({
+      type: 'stream_start',
+      direction: 'win_to_android',
+      mode,
+      width,
+      height,
+      fps,
+      bitrateMbps,
+      includeAudio: true,
+    });
+  }
+
+  public requestStreamStop(): void {
+    this.send({ type: 'stream_stop' });
+  }
+
+  public requestKeyframe(): void {
+    this.send({ type: 'request_keyframe' });
+  }
+
+  public requestProjectMode(mode: ProjectMode, position: 'right' | 'left' | 'top' | 'bottom' = 'right'): void {
+    if (this.session) {
+      this.session = { ...this.session, projectMode: mode };
+      this.emit();
+    }
+    this.send({
+      type: 'project_mode_request',
+      mode,
+      direction: 'win_to_android',
+      position,
+    });
+  }
+
+  public rotateRemotePc(): void {
+    this.send({ type: 'rotate_screen', rotation: 'next' });
+  }
+
+  public wakeRemotePc(): void {
+    this.send({ type: 'wake_host' });
+  }
+
+  public syncLanguage(lang: string): void {
+    this.send({ type: 'set_language', lang, broadcast: true });
+  }
+
+  public disconnect(): void {
+    this.cleanupSockets();
+    this.session = null;
+    this.emit();
+  }
+
+  private cleanupSockets(): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    try { this.controlWs?.close(); } catch { /* ignore */ }
+    try { this.videoWs?.close(); } catch { /* ignore */ }
+    try { this.audioWs?.close(); } catch { /* ignore */ }
+    this.controlWs = null;
+    this.videoWs = null;
+    this.audioWs = null;
+  }
+
+  private emit(): void {
+    this.callbacks.onStateChange(this.session ? { ...this.session } : null);
+  }
+}

@@ -1,3 +1,5 @@
+import { execFile } from 'child_process';
+import dgram from 'dgram';
 import koffi from 'koffi';
 
 // Win32 Constants
@@ -64,9 +66,15 @@ let SetCursorPosFn: ((x: number, y: number) => boolean) | null = null;
 let EnumDisplaySettingsWFn: ((devName: string | null, modeNum: number, devMode: Uint8Array) => number) | null = null;
 let ChangeDisplaySettingsWFn: ((devMode: Uint8Array, flags: number) => number) | null = null;
 let SetWindowDisplayAffinityFn: ((hWnd: bigint, dwAffinity: number) => boolean) | null = null;
+let SetDisplayConfigFn: ((numPaths: number, paths: unknown, numModes: number, modes: unknown, flags: number) => number) | null = null;
 
 const WDA_NONE = 0x00000000;
 const WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+const SDC_TOPOLOGY_INTERNAL = 0x00000001;
+const SDC_TOPOLOGY_CLONE = 0x00000002;
+const SDC_TOPOLOGY_EXTEND = 0x00000004;
+const SDC_TOPOLOGY_EXTERNAL = 0x00000008;
+const SDC_APPLY = 0x00000080;
 
 function initWin32(): boolean {
   if (user32) return true;
@@ -80,6 +88,11 @@ function initWin32(): boolean {
     EnumDisplaySettingsWFn = user32.func('int __stdcall EnumDisplaySettingsW(const str16 lpszDeviceName, uint32 iModeNum, uint8_t *lpDevMode)');
     ChangeDisplaySettingsWFn = user32.func('int __stdcall ChangeDisplaySettingsW(uint8_t *lpDevMode, uint32 dwFlags)');
     SetWindowDisplayAffinityFn = user32.func('bool __stdcall SetWindowDisplayAffinity(uintptr hWnd, uint32 dwAffinity)');
+    try {
+      SetDisplayConfigFn = user32.func('int __stdcall SetDisplayConfig(uint32 numPathArrayElements, void *pathArray, uint32 numModeInfoArrayElements, void *modeInfoArray, uint32 flags)');
+    } catch {
+      SetDisplayConfigFn = null;
+    }
     try {
       kernel32 = koffi.load('kernel32.dll');
       SetThreadExecutionStateFn = kernel32.func('uint32 __stdcall SetThreadExecutionState(uint32 esFlags)');
@@ -122,6 +135,85 @@ export function wakeWindowsDisplay(): boolean {
     SetThreadExecutionStateFn?.(0x00000003);
     moveMouseRelative(1, 0);
     moveMouseRelative(-1, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Applies REAL Windows OS display projection topology — literally the exact Win32 API
+ * used by Windows Win+P (SetDisplayConfig + DisplaySwitch.exe fallback):
+ *  - 'internal' = PC screen only
+ *  - 'clone'    = Duplicate
+ *  - 'extend'   = Extend (Monitor #1 + #2 + #3 with native cursor edge gliding!)
+ *  - 'external' = Second screen only (turns off primary laptop panel natively!)
+ */
+export async function applyWindowsDisplayTopology(
+  topology: 'internal' | 'clone' | 'extend' | 'external'
+): Promise<{ ok: boolean; method: string; code?: number }> {
+  const flagMap: Record<typeof topology, number> = {
+    internal: SDC_TOPOLOGY_INTERNAL,
+    clone: SDC_TOPOLOGY_CLONE,
+    extend: SDC_TOPOLOGY_EXTEND,
+    external: SDC_TOPOLOGY_EXTERNAL,
+  };
+  const switchArgMap: Record<typeof topology, string> = {
+    internal: '/internal',
+    clone: '/clone',
+    extend: '/extend',
+    external: '/external',
+  };
+
+  if (initWin32() && SetDisplayConfigFn) {
+    try {
+      const rc = SetDisplayConfigFn(0, null, 0, null, flagMap[topology] | SDC_APPLY);
+      if (rc === 0) {
+        return { ok: true, method: 'SetDisplayConfig', code: 0 };
+      }
+    } catch {
+      // fallback to DisplaySwitch.exe
+    }
+  }
+
+  return new Promise((resolve) => {
+    execFile('DisplaySwitch.exe', [switchArgMap[topology]], { timeout: 5000, windowsHide: true }, (err) => {
+      resolve({ ok: !err, method: 'DisplaySwitch.exe' });
+    });
+  });
+}
+
+/**
+ * Sends a genuine 102-byte IEEE Wake-on-LAN Magic Packet (6x 0xFF + 16x MAC)
+ * over UDP port 9 & 7 to wake another sleeping Windows PC on the LAN!
+ */
+export function sendWakeOnLanPacket(mac: string, targetIp?: string): boolean {
+  const clean = (mac || '').replace(/[^0-9A-Fa-f]/g, '');
+  if (clean.length !== 12) return false;
+  try {
+    const macBytes = Buffer.from(clean, 'hex');
+    const magic = Buffer.alloc(6 + 16 * 6);
+    magic.fill(0xff, 0, 6);
+    for (let i = 0; i < 16; i++) {
+      macBytes.copy(magic, 6 + i * 6);
+    }
+    const targets = new Set<string>(['255.255.255.255']);
+    if (targetIp && targetIp.split('.').length === 4) {
+      const p = targetIp.split('.');
+      targets.add(`${p[0]}.${p[1]}.${p[2]}.255`);
+      targets.add(targetIp);
+    }
+    const sock = dgram.createSocket('udp4');
+    sock.bind(() => {
+      try { sock.setBroadcast(true); } catch { /* ignore */ }
+      for (const t of targets) {
+        try {
+          sock.send(magic, 9, t);
+          sock.send(magic, 7, t);
+        } catch { /* ignore */ }
+      }
+      setTimeout(() => { try { sock.close(); } catch { /* ignore */ } }, 250);
+    });
     return true;
   } catch {
     return false;

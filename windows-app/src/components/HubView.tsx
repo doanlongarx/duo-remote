@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Copy,
   Globe,
+  Laptop,
   LogOut,
   Monitor,
   Network,
@@ -13,9 +14,11 @@ import {
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  Unplug,
   Usb,
   Zap,
 } from 'lucide-react';
+import { RemotePcSession } from '../codecs/remotePcClient';
 import { DuoStrings } from '../i18n';
 import {
   AdbDevice,
@@ -34,6 +37,7 @@ interface HubViewProps {
   peer: PeerInfo | null;
   peers: PeerInfo[];
   discoveredDevices: DiscoveredAndroidDevice[];
+  remotePcSession: RemotePcSession | null;
   projectMode: ProjectMode;
   onOpenProjectDrawer: (peerId?: string) => void;
   mesh: MeshSnapshot | null;
@@ -52,6 +56,9 @@ interface HubViewProps {
   onLaunchDirection: (direction: StreamDirection, peerId?: string) => void;
   onWakeDevice: (targetIdOrIp: string) => Promise<void>;
   onInviteDevice: (ip: string, peerId?: string) => Promise<void>;
+  onConnectRemotePc: (ip: string, port?: number, name?: string, asMonitor2?: boolean) => void;
+  onDisconnectRemotePc: () => void;
+  onOpenRemotePcDisplay: () => void;
 }
 
 export const HubView: React.FC<HubViewProps> = ({
@@ -60,6 +67,7 @@ export const HubView: React.FC<HubViewProps> = ({
   peer,
   peers,
   discoveredDevices,
+  remotePcSession,
   onOpenProjectDrawer,
   mesh,
   authState,
@@ -74,11 +82,15 @@ export const HubView: React.FC<HubViewProps> = ({
   onLaunchDirection,
   onWakeDevice,
   onInviteDevice,
+  onConnectRemotePc,
+  onDisconnectRemotePc,
+  onOpenRemotePcDisplay,
 }) => {
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [relayInput, setRelayInput] = useState(authState?.relayUrl || '');
+  const [manualPcIp, setManualPcIp] = useState('');
   const [relaySaving, setRelaySaving] = useState(false);
   const [busyWakeId, setBusyWakeId] = useState<string>('');
   const [busyConnectId, setBusyConnectId] = useState<string>('');
@@ -88,12 +100,15 @@ export const HubView: React.FC<HubViewProps> = ({
   const deviceId = authState?.deviceId || host?.deviceId || '000-000-000';
   const relayConnected = Boolean(authState?.relayStatus?.connected);
 
-  // Merge connected peers + auto-discovered / saved nearby Android devices into one clean unified list!
+  // Merge connected peers + auto-discovered Android & Windows PC devices into one unified 1-click list!
   const connectedPeerIds = new Set(peers.map((p) => p.peerId));
   const connectedIps = new Set(peers.map((p) => p.remoteIp).filter((ip) => ip !== '127.0.0.1'));
+  if (remotePcSession?.connected) connectedIps.add(remotePcSession.hostIp);
+
   const nearbyOnly = discoveredDevices.filter(
     (d) => !connectedPeerIds.has(d.id) && !connectedIps.has(d.ip)
   );
+  const totalCount = peers.length + nearbyOnly.length + (remotePcSession?.connected ? 1 : 0);
 
   const handleWake = async (idOrIp: string) => {
     setBusyWakeId(idOrIp);
@@ -101,7 +116,11 @@ export const HubView: React.FC<HubViewProps> = ({
     setTimeout(() => setBusyWakeId(''), 1400);
   };
 
-  const handleInvite = async (dev: DiscoveredAndroidDevice) => {
+  const handleConnectNearby = async (dev: DiscoveredAndroidDevice) => {
+    if (dev.os === 'windows') {
+      onConnectRemotePc(dev.ip, dev.port || 19840, dev.name, false);
+      return;
+    }
     setBusyConnectId(dev.id);
     await onInviteDevice(dev.ip, dev.id);
     setTimeout(() => setBusyConnectId(''), 2500);
@@ -125,7 +144,7 @@ export const HubView: React.FC<HubViewProps> = ({
         <div>
           <div className="editorial-kicker" style={{ marginBottom: 10 }}>
             <span className="tri-left" />
-            <span>{host?.deviceName || 'Windows PC'} · {addressText}</span>
+            <span>{host?.deviceName || 'Windows PC'} · {addressText} · PC↔PC · PC↔Android</span>
             <span className="tri-right" />
           </div>
           <h1 className="editorial-headline" style={{ fontSize: 32 }}>
@@ -163,11 +182,11 @@ export const HubView: React.FC<HubViewProps> = ({
         </div>
       </div>
 
-      {/* Unified Auto-Discovered & Connected Devices Grid — 1 Click & Use! */}
+      {/* Unified Auto-Discovered & Connected Devices Grid (Android + Windows PC!) — 1 Click & Use! */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--ink-primary)' }}>
-            {t.nearbyDevicesTitle} ({peers.length + nearbyOnly.length})
+            {t.nearbyDevicesTitle} ({totalCount})
           </span>
           <button
             className="btn-pill btn-light"
@@ -179,7 +198,7 @@ export const HubView: React.FC<HubViewProps> = ({
           </button>
         </div>
 
-        {peers.length === 0 && nearbyOnly.length === 0 ? (
+        {totalCount === 0 ? (
           <div
             style={{
               background: '#FFFFFF',
@@ -209,7 +228,7 @@ export const HubView: React.FC<HubViewProps> = ({
               <Smartphone size={28} strokeWidth={1.6} />
             </div>
             <div style={{ fontSize: 17, fontWeight: 600 }}>{t.awaitingDevices}</div>
-            <div style={{ fontSize: 13, color: 'var(--ink-secondary)', maxWidth: 420, lineHeight: 1.55 }}>
+            <div style={{ fontSize: 13, color: 'var(--ink-secondary)', maxWidth: 460, lineHeight: 1.55 }}>
               {t.nearbyDevicesHint}
             </div>
           </div>
@@ -221,9 +240,88 @@ export const HubView: React.FC<HubViewProps> = ({
               gap: 16,
             }}
           >
-            {/* Connected Devices — Instant 1-Click Control, Project & Wake */}
+            {/* Active Outgoing PC-to-PC Session Card */}
+            {remotePcSession && (
+              <div
+                style={{
+                  background: '#0B0B0B',
+                  color: '#FFFFFF',
+                  border: '1.5px solid #0B0B0B',
+                  borderRadius: 22,
+                  padding: 20,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 16,
+                  boxShadow: '0 14px 36px rgba(0, 0, 0, 0.16)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: '50%',
+                        background: '#D95D24',
+                        color: '#FFFFFF',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Laptop size={20} />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 16, fontWeight: 700 }}>{remotePcSession.hostName}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#B4B0A8', marginTop: 2 }}>
+                        <span className={`status-dot ${remotePcSession.connected ? 'online' : ''}`} />
+                        <span>
+                          PC ↔ PC · {remotePcSession.connected ? t.deviceStatusConnected : t.connectingBtn}
+                          {remotePcSession.rttMs > 0 ? ` · ${remotePcSession.rttMs}ms` : ''}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    className="btn-pill"
+                    style={{ height: 32, padding: '0 11px', fontSize: 11, background: '#1E1E1E', color: '#E0DCD4', border: '1px solid #333' }}
+                    onClick={onDisconnectRemotePc}
+                  >
+                    <Unplug size={12} />
+                    <span>{t.disconnectRemotePc}</span>
+                  </button>
+                </div>
+
+                {remotePcSession.lastError && (
+                  <div style={{ fontSize: 11.5, color: '#FF9B71' }}>{remotePcSession.lastError}</div>
+                )}
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <button
+                    className="btn-pill btn-light"
+                    style={{ height: 42, fontSize: 13, background: '#FFFFFF', color: '#0B0B0B' }}
+                    onClick={onOpenRemotePcDisplay}
+                  >
+                    <Play size={13} fill="currentColor" />
+                    <span>{t.connectPcNow}</span>
+                  </button>
+                  <button
+                    className="btn-pill btn-accent"
+                    style={{ height: 42, fontSize: 13 }}
+                    onClick={() => onOpenProjectDrawer()}
+                  >
+                    <Monitor size={14} />
+                    <span>{t.projectBtn}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Connected Incoming Peers (Android OR Another Windows PC connected as Monitor #2/#3!) */}
             {peers.map((p) => {
               const waking = busyWakeId === p.peerId;
+              const isWinPeer = p.os === 'windows';
               return (
                 <div
                   key={p.peerId}
@@ -258,7 +356,12 @@ export const HubView: React.FC<HubViewProps> = ({
                         #{p.displaySlot}
                       </div>
                       <div>
-                        <div style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>{p.deviceName}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>{p.deviceName}</span>
+                          <span className="mono-badge" style={{ fontSize: 10, padding: '1px 6px' }}>
+                            {isWinPeer ? 'PC' : 'Android'}
+                          </span>
+                        </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
                           <span className="status-dot online" />
                           <span>
@@ -286,7 +389,10 @@ export const HubView: React.FC<HubViewProps> = ({
                     <button
                       className="btn-pill btn-dark"
                       style={{ height: 42, fontSize: 13 }}
-                      onClick={() => onLaunchDirection('android_to_win', p.peerId)}
+                      onClick={() => {
+                        if (isWinPeer) onConnectRemotePc(p.remoteIp, 19840, p.deviceName, false);
+                        else onLaunchDirection('android_to_win', p.peerId);
+                      }}
                     >
                       <Play size={13} fill="currentColor" />
                       <span>{t.controlNowBtn}</span>
@@ -304,10 +410,11 @@ export const HubView: React.FC<HubViewProps> = ({
               );
             })}
 
-            {/* Auto-Discovered / Saved Nearby Devices — 1-Click Connect or Wake! */}
+            {/* Auto-Discovered / Saved Nearby Devices (BOTH Android AND Windows PCs!) */}
             {nearbyOnly.map((dev) => {
               const waking = busyWakeId === dev.id;
               const connecting = busyConnectId === dev.id;
+              const isPc = dev.os === 'windows';
               return (
                 <div
                   key={dev.id}
@@ -337,10 +444,15 @@ export const HubView: React.FC<HubViewProps> = ({
                           flexShrink: 0,
                         }}
                       >
-                        <Smartphone size={19} />
+                        {isPc ? <Laptop size={19} /> : <Smartphone size={19} />}
                       </div>
                       <div>
-                        <div style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>{dev.name}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>{dev.name}</span>
+                          <span className="mono-badge" style={{ fontSize: 10, padding: '1px 6px' }}>
+                            {isPc ? 'Windows PC' : 'Android'}
+                          </span>
+                        </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
                           <span className={`status-dot ${dev.online ? 'online' : ''}`} />
                           <span>
@@ -351,25 +463,53 @@ export const HubView: React.FC<HubViewProps> = ({
                     </div>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                    <button
-                      className="btn-pill btn-dark"
-                      style={{ height: 40, fontSize: 12.5 }}
-                      disabled={connecting}
-                      onClick={() => void handleInvite(dev)}
-                    >
-                      <span>{connecting ? t.connectingBtn : t.connectNowBtn}</span>
-                    </button>
-                    <button
-                      className="btn-pill btn-light"
-                      style={{ height: 40, fontSize: 12.5 }}
-                      disabled={waking}
-                      onClick={() => void handleWake(dev.id)}
-                    >
-                      <Zap size={13} color="#D95D24" />
-                      <span>{waking ? t.wakingBtn : t.wakeBtn}</span>
-                    </button>
-                  </div>
+                  {isPc ? (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8 }}>
+                      <button
+                        className="btn-pill btn-dark"
+                        style={{ height: 40, fontSize: 12 }}
+                        onClick={() => onConnectRemotePc(dev.ip, dev.port || 19840, dev.name, false)}
+                      >
+                        <span>{t.connectPcNow}</span>
+                      </button>
+                      <button
+                        className="btn-pill btn-accent"
+                        style={{ height: 40, fontSize: 12 }}
+                        onClick={() => onConnectRemotePc(dev.ip, dev.port || 19840, dev.name, true)}
+                      >
+                        <span>{t.actAsMonitor2}</span>
+                      </button>
+                      <button
+                        className="btn-pill btn-light"
+                        style={{ height: 40, padding: '0 12px', fontSize: 12 }}
+                        disabled={waking}
+                        onClick={() => void handleWake(dev.id)}
+                        title={t.wakeBtn}
+                      >
+                        <Zap size={13} color="#D95D24" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                      <button
+                        className="btn-pill btn-dark"
+                        style={{ height: 40, fontSize: 12.5 }}
+                        disabled={connecting}
+                        onClick={() => void handleConnectNearby(dev)}
+                      >
+                        <span>{connecting ? t.connectingBtn : t.connectNowBtn}</span>
+                      </button>
+                      <button
+                        className="btn-pill btn-light"
+                        style={{ height: 40, fontSize: 12.5 }}
+                        disabled={waking}
+                        onClick={() => void handleWake(dev.id)}
+                      >
+                        <Zap size={13} color="#D95D24" />
+                        <span>{waking ? t.wakingBtn : t.wakeBtn}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -377,7 +517,7 @@ export const HubView: React.FC<HubViewProps> = ({
         )}
       </div>
 
-      {/* Compact Utility Strip: 1-Click Network Bonding + Collapsible QR / USB / Global ID */}
+      {/* Compact Utility Strip: 1-Click Network Bonding + Collapsible QR / USB / Manual PC IP / Global ID */}
       <div
         style={{
           marginTop: 'auto',
@@ -419,17 +559,42 @@ export const HubView: React.FC<HubViewProps> = ({
           </button>
         </div>
 
-        {/* Optional Collapsible Drawer for QR, USB ADB & Global WAN Relay */}
+        {/* Optional Collapsible Drawer for Manual PC-to-PC IP, QR, USB ADB & Global WAN Relay */}
         {showMoreOptions && (
           <div
             style={{
               borderTop: '1px solid var(--border-hairline)',
               paddingTop: 14,
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
               gap: 16,
             }}
           >
+            {/* Direct PC-to-PC Manual IP Connect */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Laptop size={13} color="var(--accent)" />
+                <span>{t.connectPcByIp}</span>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  className="minimal-input"
+                  style={{ flex: 1, height: 32, fontSize: 11.5 }}
+                  value={manualPcIp}
+                  onChange={(e) => setManualPcIp(e.target.value)}
+                  placeholder="192.168.1.50"
+                />
+                <button
+                  className="btn-pill btn-dark"
+                  style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
+                  disabled={!manualPcIp.trim()}
+                  onClick={() => onConnectRemotePc(manualPcIp.trim(), 19840)}
+                >
+                  {t.connectNowBtn}
+                </button>
+              </div>
+            </div>
+
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               {qrDataUrl && <img src={qrDataUrl} alt="QR" className="qr-img" style={{ width: 80, height: 80 }} />}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

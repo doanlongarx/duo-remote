@@ -40,9 +40,7 @@ class H264HardwareDecoder(
     }
 
     fun feedPacket(packet: DuoProtocol.VideoPacket) {
-        // Only decode Windows -> Android frames
-        if ((packet.flags and DuoProtocol.VIDEO_FLAG_WIN_TO_AND) == 0) return
-
+        // Accept H.264 frames from BOTH Windows PC Hosts AND Android-to-Android Peer Hubs!
         bytesReceived.addAndGet(packet.payload.size.toLong())
         val isKey = (packet.flags and DuoProtocol.VIDEO_FLAG_KEYFRAME) != 0
         val isConfig = (packet.flags and DuoProtocol.VIDEO_FLAG_CONFIG) != 0

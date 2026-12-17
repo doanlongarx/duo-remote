@@ -75,11 +75,34 @@ export interface MeshSnapshot {
   nodes: MeshNodeInfo[];
 }
 
+export interface OsDisplayInfo {
+  id: string;
+  electronId: number;
+  index: number;
+  label: string;
+  isPrimary: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scaleFactor: number;
+  sourceId: string;
+}
+
+export interface VddStatusSnapshot {
+  driverInstalled: boolean;
+  driverActive: boolean;
+  driverName: string;
+  osDisplayCount: number;
+  osDisplays: OsDisplayInfo[];
+  scriptAvailable: boolean;
+}
+
 export interface PeerInfo {
   peerId: string;
   connected: boolean;
   deviceName: string;
-  os: 'android';
+  os: 'android' | 'windows';
   screenWidth: number;
   screenHeight: number;
   rotation: number;
@@ -104,7 +127,9 @@ export interface DiscoveredAndroidDevice {
   id: string;
   name: string;
   ip: string;
-  os: 'android';
+  port?: number;
+  os: 'android' | 'windows';
+  mac?: string;
   screenWidth: number;
   screenHeight: number;
   screenOn: boolean;
@@ -237,11 +262,14 @@ export interface DuoBridgeApi {
     position?: 'right' | 'left' | 'top' | 'bottom';
   }) => Promise<{ slotIndex: number; sourceId: string } | null>;
   getExtendedSlots: () => Promise<unknown[]>;
+  getVddStatus: () => Promise<VddStatusSnapshot | null>;
+  installVddDriver: (count?: number) => Promise<{ ok: boolean; error?: string; status?: VddStatusSnapshot }>;
+  setVddMonitorCount: (count: number) => Promise<{ ok: boolean; status?: VddStatusSnapshot }>;
+  openWindowsDisplaySettings: () => Promise<boolean>;
   getDiscoveredDevices: () => Promise<DiscoveredAndroidDevice[]>;
   wakeDevice: (targetIdOrIp: string) => Promise<{ ok: boolean; method?: string }>;
   inviteDevice: (ip: string, peerId?: string) => Promise<{ ok: boolean }>;
   wakeHostDisplay: () => Promise<boolean>;
-  focusExtendedWindow: (peerId: string) => Promise<boolean>;
   setProjectMode: (opts: {
     peerId: string;
     peerName: string;
@@ -252,9 +280,12 @@ export interface DuoBridgeApi {
     position?: ExtendedPosition;
   }) => Promise<{
     mode: ProjectMode;
-    slot: { slotIndex: number; sourceId: string } | null;
+    slot: { slotIndex: number; sourceId: string; width?: number; height?: number; label?: string; isRealOsMonitor?: boolean } | null;
     curtainActive: boolean;
     excludedFromCapture: boolean;
+    needsVddDriver?: boolean;
+    nativeTopologyApplied?: boolean;
+    osDisplayCount?: number;
   } | null>;
   disablePrimaryBlank: () => Promise<boolean>;
   onToggleProjectDrawer: (cb: () => void) => () => void;
@@ -312,6 +343,9 @@ export interface DuoBridgeApi {
   enableUsbBridge: (serial?: string) => Promise<{ ok: boolean; serial?: string; error?: string }>;
   pickAndSendFiles: () => Promise<FileTransferItem[]>;
   sendFilePaths: (filePaths: string[]) => Promise<FileTransferItem[]>;
+  pickAndSendFilesToRemoteHost: (hostIp: string, port?: number) => Promise<{ ok: boolean; name: string; bytes?: number; error?: string }[]>;
+  uploadFilePathsToRemoteHost: (hostIp: string, port: number, filePaths: string[]) => Promise<{ ok: boolean; name: string; bytes?: number; error?: string }[]>;
+  downloadRemoteFile: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; name?: string; bytes?: number; error?: string }>;
   getPathForFile: (file: File) => string;
   getTransfers: () => Promise<FileTransferItem[]>;
   openDownloadsFolder: () => Promise<void>;

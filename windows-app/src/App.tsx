@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { WindowsAudioBridge } from './codecs/audioBridge';
 import { alignEven } from './codecs/h264Utils';
+import { RemoteHostClient, RemotePcSession } from './codecs/remotePcClient';
 import { AndroidVideoReceiver, WindowsScreenSender } from './codecs/videoStreamer';
 import { AuthView } from './components/AuthView';
 import { DisplayView } from './components/DisplayView';
@@ -37,6 +38,7 @@ import {
   StreamDirection,
   StreamSettings,
   StreamTelemetry,
+  VddStatusSnapshot,
 } from './types';
 
 const HUB_HTTP = 'http://127.0.0.1:19840';
@@ -157,6 +159,10 @@ export const App: React.FC = () => {
   const [projectDirection, setProjectDirection] = useState<StreamDirection>('win_to_android');
   const [projectPosition, setProjectPosition] = useState<ExtendedPosition>('right');
   const [projectDrawerOpen, setProjectDrawerOpen] = useState<boolean>(false);
+  const [vddStatus, setVddStatus] = useState<VddStatusSnapshot | null>(null);
+  const [installingVdd, setInstallingVdd] = useState<boolean>(false);
+  const [vddAlert, setVddAlert] = useState<string>('');
+  const [remotePcSession, setRemotePcSession] = useState<RemotePcSession | null>(null);
   const [settings, setSettings] = useState<StreamSettings>({
     mode: 'auto',
     customWidth: 1280,
@@ -200,6 +206,7 @@ export const App: React.FC = () => {
   const extendedSendersRef = useRef<Map<string, { sender: WindowsScreenSender; ws: WebSocket }>>(new Map());
   const videoReceiverRef = useRef<AndroidVideoReceiver | null>(null);
   const audioBridgeRef = useRef<WindowsAudioBridge | null>(null);
+  const remotePcClientRef = useRef<RemoteHostClient | null>(null);
 
   const hostRef = useRef(host);
   const peerRef = useRef(peer);
@@ -443,10 +450,73 @@ export const App: React.FC = () => {
       saveLangPref(nextPref);
       if (syncLangAllRef.current) {
         sendControl({ type: 'set_language', lang: nextPref, broadcast: true });
+        remotePcClientRef.current?.syncLanguage(nextPref);
       }
     },
     [sendControl]
   );
+
+  const refreshVddStatus = useCallback(async () => {
+    if (!window.duo?.getVddStatus) return;
+    const st = await window.duo.getVddStatus();
+    if (st) setVddStatus(st);
+    const disp = await window.duo.getDisplays();
+    if (disp) setDisplays(disp);
+  }, []);
+
+  const handleInstallVdd = useCallback(
+    async (count = 2) => {
+      if (!window.duo?.installVddDriver) return;
+      setInstallingVdd(true);
+      setVddAlert('');
+      const res = await window.duo.installVddDriver(count);
+      setInstallingVdd(false);
+      if (res.status) setVddStatus(res.status);
+      const disp = await window.duo.getDisplays();
+      if (disp) setDisplays(disp);
+      if (!res.ok) {
+        setVddAlert(res.error || 'Driver installation requires Windows Administrator approval (UAC).');
+      }
+    },
+    []
+  );
+
+  const handleSetVddCount = useCallback(async (count: number) => {
+    if (!window.duo?.setVddMonitorCount) return;
+    setInstallingVdd(true);
+    const res = await window.duo.setVddMonitorCount(count);
+    setInstallingVdd(false);
+    if (res.status) setVddStatus(res.status);
+    const disp = await window.duo.getDisplays();
+    if (disp) setDisplays(disp);
+  }, []);
+
+  const handleConnectRemotePc = useCallback(
+    (ip: string, port = 19840, name?: string, asMonitor2 = false) => {
+      const client = remotePcClientRef.current;
+      if (!client) return;
+      videoReceiverRef.current?.reset();
+      void audioBridgeRef.current?.ensurePlaybackReady();
+      client.connect({
+        hostIp: ip,
+        port,
+        hostName: name,
+        selfDeviceId: hostRef.current?.deviceId || 'win-pc',
+        selfDeviceName: hostRef.current?.deviceName || 'Windows PC',
+        selfIp: hostRef.current?.primaryIp || '127.0.0.1',
+        autoStartStream: true,
+        initialProjectMode: asMonitor2 ? 'extend' : 'duplicate',
+      });
+      setSection('display');
+    },
+    []
+  );
+
+  const handleDisconnectRemotePc = useCallback(() => {
+    remotePcClientRef.current?.disconnect();
+    videoReceiverRef.current?.reset();
+    setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+  }, []);
 
   const handleCloseGuide = useCallback(() => {
     setShowGuide(false);
@@ -502,9 +572,49 @@ export const App: React.FC = () => {
     audioBridgeRef.current = bridge;
     videoReceiverRef.current = receiver;
 
+    const remoteClient = new RemoteHostClient({
+      onStateChange: (sess) => {
+        if (!alive) return;
+        setRemotePcSession(sess);
+      },
+      onVideoBinary: (buf) => {
+        receiver.handleBinaryMessage(buf, true);
+      },
+      onAudioBinary: (buf) => {
+        void bridge.handleIncomingAudio(buf, setAudioLevel);
+      },
+      onFileOffer: (offer) => {
+        void window.duo?.downloadRemoteFile?.(offer.downloadUrl, offer.name).then((res) => {
+          if (res?.ok) {
+            setTransfers((prev) => [
+              {
+                id: offer.id || `rpc-${Date.now()}`,
+                name: res.name || offer.name,
+                size: res.bytes || offer.size,
+                transferred: res.bytes || offer.size,
+                direction: 'incoming',
+                status: 'done',
+                localPath: res.filePath || '',
+                speedBps: 0,
+                createdAt: Date.now(),
+              },
+              ...prev,
+            ]);
+          }
+        });
+      },
+      onLanguageSync: (incoming) => {
+        if (['auto', 'vi', 'en', 'zh', 'ja', 'ko'].includes(incoming)) {
+          setLangPref(incoming as AppLangPref);
+          saveLangPref(incoming as AppLangPref);
+        }
+      },
+    });
+    remotePcClientRef.current = remoteClient;
+
     const loadInitial = async () => {
       if (!window.duo) return;
-      const [hInfo, aState, qr, disp, tList, mus, adb, upd, osLoc] = await Promise.all([
+      const [hInfo, aState, qr, disp, tList, mus, adb, upd, osLoc, vdd] = await Promise.all([
         window.duo.getHostInfo(),
         window.duo.getAuthState(),
         window.duo.getPairingQr(),
@@ -514,9 +624,11 @@ export const App: React.FC = () => {
         window.duo.listAdbDevices(),
         window.duo.checkOnlineUpdate(),
         window.duo.getSystemLocale ? window.duo.getSystemLocale() : Promise.resolve(navigator.language || 'en-US'),
+        window.duo.getVddStatus ? window.duo.getVddStatus() : Promise.resolve(null),
       ]);
       if (!alive) return;
       if (osLoc) setSystemLocale(osLoc);
+      if (vdd) setVddStatus(vdd);
       setHost(hInfo);
       setAuthState(aState);
       if (hInfo.peer) setPeer(hInfo.peer);
@@ -777,6 +889,7 @@ export const App: React.FC = () => {
       }
       extendedSendersRef.current.clear();
       receiver.destroy();
+      remoteClient.disconnect();
       bridge.stopCapture();
       bridge.stopPlayback();
       controlWsRef.current?.close();
@@ -801,12 +914,18 @@ export const App: React.FC = () => {
             encoderLabel: stats.encoderLabel,
           }));
         },
-        () => sendControl({ type: 'request_keyframe' })
+        () => {
+          if (remotePcClientRef.current?.getSession()?.connected) {
+            remotePcClientRef.current.requestKeyframe();
+          } else {
+            sendControl({ type: 'request_keyframe' });
+          }
+        }
       );
     }
   }, [section, sendControl]);
 
-  const allTracks = [...windowsTracks, ...androidTracks];
+  const allTracks = [...windowsTracks, ...androidTracks, ...(remotePcSession?.remoteTracks || [])];
 
   const playTrack = useCallback(
     async (track: MusicTrack, targetOverride?: AudioOutputTarget) => {
@@ -824,7 +943,8 @@ export const App: React.FC = () => {
 
       const el = audioElRef.current;
       // Use PCM transcoded stream for .dsf/.dff DSD tracks on Windows Chromium; lossless native stream for FLAC/WAV/etc.
-      const localUrl = `${HUB_HTTP}${track.isDsd && track.pcmStreamPath ? track.pcmStreamPath : track.streamPath}`;
+      const rawPath = track.isDsd && track.pcmStreamPath ? track.pcmStreamPath : track.streamPath;
+      const localUrl = rawPath.startsWith('http://') || rawPath.startsWith('https://') ? rawPath : `${HUB_HTTP}${rawPath}`;
 
       if (target === 'android' || target === 'both') {
         const { startAtServerMs } = await window.duo.syncPlayMusic({
@@ -952,6 +1072,74 @@ export const App: React.FC = () => {
     }
   };
 
+  const startDedicatedExtendedStream = async (
+    targetPeer: PeerInfo,
+    slot: { slotIndex: number; sourceId: string; width?: number; height?: number }
+  ) => {
+    stopExtendedSender(targetPeer.peerId);
+    await window.duo.selectDisplay(slot.sourceId);
+    const extWs = new WebSocket(`${HUB_WS}/ws/video?role=local&peerId=${encodeURIComponent(targetPeer.peerId)}`);
+    extWs.binaryType = 'arraybuffer';
+    await new Promise<void>((resolve) => {
+      extWs.onopen = () => resolve();
+      extWs.onerror = () => resolve();
+      setTimeout(() => resolve(), 1500);
+    });
+    const extSender = new WindowsScreenSender();
+    const cfg = settingsRef.current;
+    const targetW = alignEven(Math.min(2560, Math.max(640, slot.width || targetPeer.screenWidth || 1920)), 320, 3840);
+    const targetH = alignEven(Math.min(2560, Math.max(480, slot.height || targetPeer.screenHeight || 1080)), 240, 3840);
+    extendedSendersRef.current.set(targetPeer.peerId, { sender: extSender, ws: extWs });
+    try {
+      await extSender.start(
+        {
+          width: targetW,
+          height: targetH,
+          fps: cfg.fps,
+          bitrateMbps: cfg.bitrateMbps,
+          includeAudio: false,
+        },
+        (buf) => {
+          if (extWs.readyState === WebSocket.OPEN) extWs.send(buf);
+        },
+        (stats) => {
+          if (peerRef.current?.peerId === targetPeer.peerId) {
+            setTelemetry((prev) => ({
+              ...prev,
+              active: true,
+              direction: 'win_to_android',
+              width: stats.width,
+              height: stats.height,
+              fps: stats.fps,
+              bitrateMbps: stats.bitrateMbps,
+              encoderLabel: `Monitor #${slot.slotIndex} · ${stats.encoderLabel}`,
+            }));
+          }
+        }
+      );
+      sendControl({
+        type: 'stream_status',
+        targetPeerId: targetPeer.peerId,
+        active: true,
+        direction: 'win_to_android',
+        width: targetW,
+        height: targetH,
+        fps: cfg.fps,
+        bitrateMbps: cfg.bitrateMbps,
+        displayMode: 'extend',
+        displaySlot: slot.slotIndex,
+      });
+    } catch (err) {
+      console.error('[DUO] Extended monitor stream error:', err);
+      stopExtendedSender(targetPeer.peerId);
+    }
+    const refreshed = await window.duo.getDisplays();
+    setDisplays(refreshed);
+    if (refreshed[0]?.id) {
+      await window.duo.selectDisplay(refreshed[0].id);
+    }
+  };
+
   const handleAssignExtended = async (
     targetPeer: PeerInfo,
     mode: 'mirror' | 'extend',
@@ -965,8 +1153,7 @@ export const App: React.FC = () => {
       height: targetPeer.screenHeight,
       position: pos,
     });
-    const refreshed = await window.duo.getDisplays();
-    setDisplays(refreshed);
+    await refreshVddStatus();
 
     if (mode === 'mirror') {
       stopExtendedSender(targetPeer.peerId);
@@ -980,74 +1167,15 @@ export const App: React.FC = () => {
       return;
     }
 
-    // TRUE INDEPENDENT MULTI-MONITOR (#2, #3, ..., #N):
-    // Dedicated WindowsScreenSender + dedicated /ws/video?role=local&peerId=<peerId> per Extended Monitor!
     if (slot?.sourceId) {
-      stopExtendedSender(targetPeer.peerId);
-      await window.duo.selectDisplay(slot.sourceId);
-      const extWs = new WebSocket(`${HUB_WS}/ws/video?role=local&peerId=${encodeURIComponent(targetPeer.peerId)}`);
-      extWs.binaryType = 'arraybuffer';
-      await new Promise<void>((resolve) => {
-        extWs.onopen = () => resolve();
-        extWs.onerror = () => resolve();
-        setTimeout(() => resolve(), 1500);
-      });
-      const extSender = new WindowsScreenSender();
-      const cfg = settingsRef.current;
-      const targetW = alignEven(Math.min(1920, Math.max(640, targetPeer.screenWidth || 1280)), 320, 3840);
-      const targetH = alignEven(Math.min(1920, Math.max(480, targetPeer.screenHeight || 720)), 240, 3840);
-      extendedSendersRef.current.set(targetPeer.peerId, { sender: extSender, ws: extWs });
-      try {
-        await extSender.start(
-          {
-            width: targetW,
-            height: targetH,
-            fps: cfg.fps,
-            bitrateMbps: cfg.bitrateMbps,
-            includeAudio: false,
-          },
-          (buf) => {
-            if (extWs.readyState === WebSocket.OPEN) extWs.send(buf);
-          },
-          (stats) => {
-            if (peerRef.current?.peerId === targetPeer.peerId) {
-              setTelemetry((prev) => ({
-                ...prev,
-                active: true,
-                direction: 'win_to_android',
-                width: stats.width,
-                height: stats.height,
-                fps: stats.fps,
-                bitrateMbps: stats.bitrateMbps,
-                encoderLabel: `Extended #${slot.slotIndex} · ${stats.encoderLabel}`,
-              }));
-            }
-          }
-        );
-        sendControl({
-          type: 'stream_status',
-          targetPeerId: targetPeer.peerId,
-          active: true,
-          direction: 'win_to_android',
-          width: targetW,
-          height: targetH,
-          fps: cfg.fps,
-          bitrateMbps: cfg.bitrateMbps,
-          displayMode: 'extend',
-          displaySlot: slot.slotIndex,
-        });
-      } catch (err) {
-        console.error('[DUO] Extended monitor stream error:', err);
-        stopExtendedSender(targetPeer.peerId);
-      }
-      // Restore primary display selection for main Mirror stream
-      if (refreshed[0]?.id) {
-        await window.duo.selectDisplay(refreshed[0].id);
-      }
+      await startDedicatedExtendedStream(targetPeer, slot);
+    } else {
+      setVddAlert(t.vddNeededHint);
+      setProjectDrawerOpen(true);
     }
   };
 
-  // Windows Win+P style 4-mode Project controller (PC/Android only, Duplicate, Extend, Second screen only)
+  // True Windows Win+P 4-Mode Project Controller (uses Win32 SetDisplayConfig + Real OS Monitors!)
   const handleApplyProjectMode = async (
     mode: ProjectMode,
     dirOverride?: StreamDirection,
@@ -1061,6 +1189,7 @@ export const App: React.FC = () => {
     setProjectDirection(targetDir);
     setProjectMode(mode);
     setDirection(targetDir);
+    setVddAlert('');
 
     if (!targetPeer) {
       await window.duo?.disablePrimaryBlank();
@@ -1077,6 +1206,7 @@ export const App: React.FC = () => {
       height: targetPeer.screenHeight,
       position: pos,
     });
+    await refreshVddStatus();
 
     sendControl({
       type: 'project_mode_state',
@@ -1109,8 +1239,15 @@ export const App: React.FC = () => {
       }
 
       if (mode === 'extend') {
+        if (res?.needsVddDriver || !res?.slot?.sourceId) {
+          // Real OS Monitor #2 doesn't exist yet -> prompt 1-click Virtual Display Driver install (like spacedesk!)
+          setVddAlert(t.vddNeededHint);
+          setProjectDrawerOpen(true);
+          setSection('display');
+          return;
+        }
         setSection('display');
-        await handleAssignExtended(targetPeer, 'extend', pos);
+        await startDedicatedExtendedStream(targetPeer, res.slot);
         return;
       }
     } else {
@@ -1188,6 +1325,10 @@ export const App: React.FC = () => {
         position={projectPosition}
         peer={peer}
         peers={peers}
+        vddStatus={vddStatus}
+        installingVdd={installingVdd}
+        vddAlert={vddAlert}
+        remotePcSession={remotePcSession}
         onSelectPeer={(pid) => void window.duo.setActivePeer(pid)}
         onChangeDirection={(d) => {
           setProjectDirection(d);
@@ -1201,8 +1342,17 @@ export const App: React.FC = () => {
         }}
         onSelectMode={(m) => {
           void handleApplyProjectMode(m);
+          if (m !== 'extend' || (vddStatus && (vddStatus.driverInstalled || vddStatus.osDisplayCount >= 2))) {
+            setProjectDrawerOpen(false);
+          }
+        }}
+        onRemotePcSelectMode={(m) => {
+          remotePcClientRef.current?.requestProjectMode(m, projectPosition);
           setProjectDrawerOpen(false);
         }}
+        onInstallVdd={(cnt) => void handleInstallVdd(cnt)}
+        onSetVddCount={(cnt) => void handleSetVddCount(cnt)}
+        onOpenWinDisplaySettings={() => void window.duo?.openWindowsDisplaySettings?.()}
         onClose={() => setProjectDrawerOpen(false)}
       />
 
@@ -1287,9 +1437,11 @@ export const App: React.FC = () => {
                 peer={peer}
                 peers={peers}
                 discoveredDevices={discoveredDevices}
+                remotePcSession={remotePcSession}
                 projectMode={projectMode}
                 onOpenProjectDrawer={(pid) => {
                   if (pid) void window.duo.setActivePeer(pid);
+                  void refreshVddStatus();
                   setProjectDrawerOpen(true);
                 }}
                 mesh={mesh}
@@ -1318,6 +1470,9 @@ export const App: React.FC = () => {
                 onInviteDevice={async (ip, pid) => {
                   await window.duo.inviteDevice(ip, pid);
                 }}
+                onConnectRemotePc={handleConnectRemotePc}
+                onDisconnectRemotePc={handleDisconnectRemotePc}
+                onOpenRemotePcDisplay={() => setSection('display')}
               />
             )}
 
@@ -1328,9 +1483,17 @@ export const App: React.FC = () => {
                 peer={peer}
                 peers={peers}
                 projectMode={projectMode}
-                onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
+                vddStatus={vddStatus}
+                installingVdd={installingVdd}
+                vddAlert={vddAlert}
+                remotePcSession={remotePcSession}
+                onOpenProjectDrawer={() => {
+                  void refreshVddStatus();
+                  setProjectDrawerOpen(true);
+                }}
                 onQuickProjectMode={(m) => void handleApplyProjectMode(m, 'win_to_android', peer)}
-                onFocusExtendedWindow={(pid) => void window.duo.focusExtendedWindow(pid)}
+                onInstallVdd={(cnt) => void handleInstallVdd(cnt)}
+                onOpenWinDisplaySettings={() => void window.duo?.openWindowsDisplaySettings?.()}
                 onWakePeer={(pid) => void window.duo.wakeDevice(pid)}
                 onSelectPeer={(pid) => void window.duo.setActivePeer(pid)}
                 onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
@@ -1352,6 +1515,9 @@ export const App: React.FC = () => {
                 onStartStream={handleStartStream}
                 onStopStream={() => stopStream(true)}
                 onSendControl={sendControl}
+                onSendRemotePcControl={(msg) => remotePcClientRef.current?.send(msg)}
+                onRemotePcProjectMode={(m) => remotePcClientRef.current?.requestProjectMode(m, projectPosition)}
+                onDisconnectRemotePc={handleDisconnectRemotePc}
                 canvasRef={canvasRef}
               />
             )}
@@ -1359,11 +1525,90 @@ export const App: React.FC = () => {
             {section === 'files' && (
               <FilesView
                 t={t}
-                peer={peer}
+                peer={
+                  peer ||
+                  (remotePcSession?.connected
+                    ? {
+                        peerId: 'remote-pc',
+                        connected: true,
+                        deviceName: remotePcSession.hostName,
+                        os: 'windows',
+                        screenWidth: remotePcSession.screenWidth,
+                        screenHeight: remotePcSession.screenHeight,
+                        rotation: 0,
+                        remoteIp: remotePcSession.hostIp,
+                        androidHttpPort: 19841,
+                        meshProxyPort: 19845,
+                        transport: 'lan',
+                        displaySlot: 2,
+                        displayMode: 'mirror',
+                        audioSyncEnabled: true,
+                        cachedTracks: {},
+                        clockOffsetMs: 0,
+                        rttMs: remotePcSession.rttMs,
+                        netInterfaces: [],
+                        estimatedMbps: 500,
+                        connectedAt: Date.now(),
+                      }
+                    : null)
+                }
                 downloadsDir={host?.downloadsDir || 'Downloads/DUO'}
                 transfers={transfers}
-                onPickAndSend={() => void window.duo?.pickAndSendFiles()}
-                onDropFiles={(paths) => void window.duo?.sendFilePaths(paths)}
+                onPickAndSend={async () => {
+                  if (remotePcSession?.connected && !peer) {
+                    const res = await window.duo?.pickAndSendFilesToRemoteHost?.(
+                      remotePcSession.hostIp,
+                      remotePcSession.port
+                    );
+                    if (Array.isArray(res)) {
+                      setTransfers((prev) => [
+                        ...res.map((r, i) => ({
+                          id: `rpc-out-${Date.now()}-${i}`,
+                          name: r.name,
+                          size: r.bytes || 0,
+                          transferred: r.ok ? r.bytes || 0 : 0,
+                          direction: 'outgoing' as const,
+                          status: r.ok ? ('done' as const) : ('error' as const),
+                          localPath: '',
+                          speedBps: 0,
+                          createdAt: Date.now(),
+                          error: r.error,
+                        })),
+                        ...prev,
+                      ]);
+                    }
+                  } else {
+                    void window.duo?.pickAndSendFiles();
+                  }
+                }}
+                onDropFiles={async (paths) => {
+                  if (remotePcSession?.connected && !peer) {
+                    const res = await window.duo?.uploadFilePathsToRemoteHost?.(
+                      remotePcSession.hostIp,
+                      remotePcSession.port,
+                      paths
+                    );
+                    if (Array.isArray(res)) {
+                      setTransfers((prev) => [
+                        ...res.map((r, i) => ({
+                          id: `rpc-drop-${Date.now()}-${i}`,
+                          name: r.name,
+                          size: r.bytes || 0,
+                          transferred: r.ok ? r.bytes || 0 : 0,
+                          direction: 'outgoing' as const,
+                          status: r.ok ? ('done' as const) : ('error' as const),
+                          localPath: '',
+                          speedBps: 0,
+                          createdAt: Date.now(),
+                          error: r.error,
+                        })),
+                        ...prev,
+                      ]);
+                    }
+                  } else {
+                    void window.duo?.sendFilePaths(paths);
+                  }
+                }}
                 onOpenDownloads={() => void window.duo?.openDownloadsFolder()}
                 onRevealFile={(fp) => void window.duo?.revealFile(fp)}
               />
@@ -1375,7 +1620,7 @@ export const App: React.FC = () => {
                 peer={peer}
                 peers={peers}
                 windowsTracks={windowsTracks}
-                androidTracks={androidTracks}
+                androidTracks={[...androidTracks, ...(remotePcSession?.remoteTracks || [])]}
                 currentTrack={currentTrack}
                 isPlaying={isPlaying}
                 positionSec={positionSec}

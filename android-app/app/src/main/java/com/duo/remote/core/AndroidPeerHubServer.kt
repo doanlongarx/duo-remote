@@ -1,0 +1,750 @@
+package com.duo.remote.core
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import android.util.Log
+import com.duo.remote.control.DuoAccessibilityService
+import com.duo.remote.media.AndroidMusicServer
+import com.duo.remote.media.DuoCaptureService
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+/**
+ * Embedded Pure-Kotlin HTTP + RFC 6455 WebSocket Hub Server running on Android (:19840).
+ * Enables direct Android <-> Android (and PC -> Android direct connect) with ZERO PC intermediary!
+ * Supports:
+ * - Live H.264 Screen Streaming & Touch/Scroll/Nav/Key Remote Control
+ * - Windows-style Project 4 Modes (Android screen only / Duplicate / Extend / Second screen only)
+ * - Bidirectional Direct File Transfer (POST /api/files/upload)
+ * - Hi-Res Music Library Listing & HTTP Range Streaming (/api/music/list, /api/music/stream/<id>)
+ * - Remote Wake, Remote Rotate, and Live Fleet Language Sync
+ */
+class AndroidPeerHubServer(
+    private val context: Context,
+    private val peerIdProvider: () -> String,
+    private val resolutionProvider: () -> Pair<Int, Int>,
+    private val musicServer: AndroidMusicServer,
+    private val tracksProvider: () -> List<TrackInfo>,
+    private val onPeerStatusChanged: (connected: Boolean, peerName: String) -> Unit,
+    private val onStartScreenShareRequested: (req: PendingAndroidStreamReq, sendPacket: (ByteArray) -> Unit, sendAudio: (ByteArray) -> Unit) -> Unit,
+    private val onStopScreenShareRequested: () -> Unit,
+    private val onIncomingVideoPacket: (DuoProtocol.VideoPacket) -> Unit,
+    private val onIncomingAudioPacket: (DuoProtocol.AudioPacket) -> Unit,
+    private val onIncomingFileReceived: (TransferRecord) -> Unit,
+    private val onRotateRequested: (String) -> Unit,
+    private val onWakeRequested: () -> Unit,
+    private val onLanguageSync: (String) -> Unit,
+    private val onScreenBlankChanged: (Boolean) -> Unit
+) {
+    companion object {
+        private const val TAG = "DuoAndroidHub"
+        private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    }
+
+    private class WsClient(val socket: Socket, val out: OutputStream, val channel: String, var peerName: String = "Android Peer") {
+        private val writeLock = Any()
+
+        fun sendText(text: String) {
+            sendFrame(0x1, text.toByteArray(Charsets.UTF_8))
+        }
+
+        fun sendBinary(bytes: ByteArray) {
+            sendFrame(0x2, bytes)
+        }
+
+        fun sendPong(payload: ByteArray) {
+            sendFrame(0xA, payload)
+        }
+
+        private fun sendFrame(opcode: Int, payload: ByteArray) {
+            synchronized(writeLock) {
+                runCatching {
+                    val len = payload.size
+                    val header = ByteArrayOutputStream(10)
+                    header.write(0x80 or (opcode and 0x0F))
+                    when {
+                        len <= 125 -> header.write(len)
+                        len <= 65535 -> {
+                            header.write(126)
+                            header.write((len shr 8) and 0xFF)
+                            header.write(len and 0xFF)
+                        }
+                        else -> {
+                            header.write(127)
+                            val l = len.toLong()
+                            for (shift in 56 downTo 0 step 8) {
+                                header.write(((l shr shift) and 0xFF).toInt())
+                            }
+                        }
+                    }
+                    out.write(header.toByteArray())
+                    out.write(payload)
+                    out.flush()
+                }
+            }
+        }
+
+        fun close() {
+            runCatching { socket.close() }
+        }
+    }
+
+    private val executor = Executors.newCachedThreadPool()
+    private val controlClients = CopyOnWriteArrayList<WsClient>()
+    private val videoClients = CopyOnWriteArrayList<WsClient>()
+    private val audioClients = CopyOnWriteArrayList<WsClient>()
+
+    @Volatile
+    private var running = false
+    private var serverSocket: ServerSocket? = null
+
+    fun start() {
+        if (running) return
+        running = true
+        executor.execute {
+            try {
+                val ss = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress("0.0.0.0", DuoProtocol.HUB_PORT))
+                }
+                serverSocket = ss
+                Log.i(TAG, "AndroidPeerHubServer listening on :${DuoProtocol.HUB_PORT}")
+                while (running) {
+                    val client = ss.accept()
+                    executor.execute { handleConnection(client) }
+                }
+            } catch (e: Exception) {
+                if (running) Log.w(TAG, "AndroidPeerHubServer stopped: ${e.message}")
+            }
+        }
+    }
+
+    fun stop() {
+        running = false
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        controlClients.forEach { it.close() }
+        videoClients.forEach { it.close() }
+        audioClients.forEach { it.close() }
+        controlClients.clear()
+        videoClients.clear()
+        audioClients.clear()
+    }
+
+    fun broadcastControl(json: JSONObject) {
+        val text = json.toString()
+        controlClients.forEach { it.sendText(text) }
+    }
+
+    fun broadcastVideoPacket(bytes: ByteArray) {
+        videoClients.forEach { it.sendBinary(bytes) }
+    }
+
+    fun broadcastAudioPacket(bytes: ByteArray) {
+        audioClients.forEach { it.sendBinary(bytes) }
+    }
+
+    private fun handleConnection(socket: Socket) {
+        runCatching {
+            socket.tcpNoDelay = true
+            socket.keepAlive = true
+            val bis = BufferedInputStream(socket.getInputStream(), 64 * 1024)
+            val out = socket.getOutputStream()
+
+            val headerBytes = readHttpHeaders(bis) ?: run {
+                socket.close()
+                return
+            }
+            val headerText = String(headerBytes, Charsets.ISO_8859_1)
+            val lines = headerText.split("\r\n")
+            if (lines.isEmpty()) {
+                socket.close()
+                return
+            }
+            val reqParts = lines[0].split(" ")
+            if (reqParts.size < 2) {
+                socket.close()
+                return
+            }
+            val method = reqParts[0].uppercase()
+            val fullTarget = reqParts[1]
+            val pathOnly = fullTarget.substringBefore("?")
+            val headers = HashMap<String, String>()
+            for (i in 1 until lines.size) {
+                val idx = lines[i].indexOf(':')
+                if (idx > 0) {
+                    headers[lines[i].substring(0, idx).trim().lowercase()] = lines[i].substring(idx + 1).trim()
+                }
+            }
+
+            val upgrade = headers["upgrade"]?.lowercase()
+            val wsKey = headers["sec-websocket-key"]
+            if (upgrade == "websocket" && !wsKey.isNullOrBlank()) {
+                handleWebSocket(socket, bis, out, pathOnly, wsKey)
+                return
+            }
+
+            handleHttp(socket, bis, out, method, pathOnly, headers)
+        }.onFailure {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun readHttpHeaders(input: BufferedInputStream): ByteArray? {
+        val baos = ByteArrayOutputStream(1024)
+        var state = 0
+        while (baos.size() < 16384) {
+            val b = input.read()
+            if (b == -1) return null
+            baos.write(b)
+            state = when (state) {
+                0 -> if (b == '\r'.code) 1 else 0
+                1 -> if (b == '\n'.code) 2 else if (b == '\r'.code) 1 else 0
+                2 -> if (b == '\r'.code) 3 else 0
+                3 -> if (b == '\n'.code) return baos.toByteArray() else 0
+                else -> 0
+            }
+        }
+        return null
+    }
+
+    private fun handleWebSocket(
+        socket: Socket,
+        input: BufferedInputStream,
+        out: OutputStream,
+        path: String,
+        wsKey: String
+    ) {
+        val acceptHash = MessageDigest.getInstance("SHA-1").digest((wsKey + WS_GUID).toByteArray(Charsets.ISO_8859_1))
+        val accept = Base64.encodeToString(acceptHash, Base64.NO_WRAP)
+        val handshake = "HTTP/1.1 101 Switching Protocols\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Accept: $accept\r\n\r\n"
+        out.write(handshake.toByteArray(Charsets.ISO_8859_1))
+        out.flush()
+
+        val channel = when {
+            path.startsWith("/ws/video") -> "video"
+            path.startsWith("/ws/audio") -> "audio"
+            else -> "control"
+        }
+        val client = WsClient(socket, out, channel)
+
+        when (channel) {
+            "control" -> {
+                controlClients.add(client)
+                sendHelloToPeer(client)
+                syncMusicListToPeer(client)
+                onPeerStatusChanged(true, client.peerName)
+            }
+            "video" -> videoClients.add(client)
+            "audio" -> audioClients.add(client)
+        }
+
+        try {
+            readWebSocketLoop(input, client)
+        } finally {
+            controlClients.remove(client)
+            videoClients.remove(client)
+            audioClients.remove(client)
+            client.close()
+            if (channel == "control") {
+                if (controlClients.isEmpty()) {
+                    onStopScreenShareRequested()
+                    onScreenBlankChanged(false)
+                    onPeerStatusChanged(false, "")
+                } else {
+                    onPeerStatusChanged(true, controlClients.first().peerName)
+                }
+            }
+        }
+    }
+
+    private fun readWebSocketLoop(input: BufferedInputStream, client: WsClient) {
+        val fragBuffer = ByteArrayOutputStream()
+        var fragOpcode = 0
+
+        while (running && !client.socket.isClosed) {
+            val b0 = input.read()
+            if (b0 == -1) break
+            val b1 = input.read()
+            if (b1 == -1) break
+
+            val fin = (b0 and 0x80) != 0
+            val opcode = b0 and 0x0F
+            val masked = (b1 and 0x80) != 0
+            var payloadLen = (b1 and 0x7F).toLong()
+
+            if (payloadLen == 126L) {
+                val hi = input.read()
+                val lo = input.read()
+                if (hi == -1 || lo == -1) break
+                payloadLen = ((hi shl 8) or lo).toLong()
+            } else if (payloadLen == 127L) {
+                payloadLen = 0L
+                for (i in 0 until 8) {
+                    val b = input.read()
+                    if (b == -1) return
+                    payloadLen = (payloadLen shl 8) or (b.toLong() and 0xFF)
+                }
+            }
+
+            if (payloadLen > 16L * 1024L * 1024L) break // safety limit 16MB
+
+            val maskKey = if (masked) {
+                val mk = ByteArray(4)
+                if (!readFully(input, mk)) break
+                mk
+            } else null
+
+            val payload = ByteArray(payloadLen.toInt())
+            if (payload.isNotEmpty() && !readFully(input, payload)) break
+            if (maskKey != null) {
+                for (i in payload.indices) {
+                    payload[i] = (payload[i].toInt() xor maskKey[i and 3].toInt()).toByte()
+                }
+            }
+
+            when (opcode) {
+                0x8 -> break // Close
+                0x9 -> client.sendPong(payload) // Ping -> Pong
+                0xA -> { /* Pong */ }
+                0x0 -> { // Continuation
+                    fragBuffer.write(payload)
+                    if (fin) {
+                        val full = fragBuffer.toByteArray()
+                        fragBuffer.reset()
+                        dispatchWsMessage(client, fragOpcode, full)
+                    }
+                }
+                0x1, 0x2 -> {
+                    if (fin) {
+                        dispatchWsMessage(client, opcode, payload)
+                    } else {
+                        fragOpcode = opcode
+                        fragBuffer.reset()
+                        fragBuffer.write(payload)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readFully(input: InputStream, dest: ByteArray): Boolean {
+        var off = 0
+        while (off < dest.size) {
+            val n = input.read(dest, off, dest.size - off)
+            if (n <= 0) return false
+            off += n
+        }
+        return true
+    }
+
+    private fun dispatchWsMessage(client: WsClient, opcode: Int, payload: ByteArray) {
+        if (opcode == 0x2) {
+            when (client.channel) {
+                "video" -> {
+                    val pkt = DuoProtocol.unpackVideoFrame(payload) ?: return
+                    onIncomingVideoPacket(pkt)
+                }
+                "audio" -> {
+                    val pkt = DuoProtocol.unpackAudioFrame(payload) ?: return
+                    onIncomingAudioPacket(pkt)
+                }
+            }
+            return
+        }
+
+        if (opcode != 0x1 || client.channel != "control") return
+        val json = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return
+        val type = json.optString("type")
+
+        when (type) {
+            "ping" -> client.sendText(JSONObject().put("type", "pong").put("t", json.optLong("t")).put("serverNow", System.currentTimeMillis()).toString())
+            "clock_sync_req" -> client.sendText(JSONObject().put("type", "clock_sync_res").put("t0", json.optLong("t0")).put("serverNow", System.currentTimeMillis()).toString())
+            "hello" -> {
+                client.peerName = json.optString("deviceName", "Remote Device")
+                onPeerStatusChanged(true, client.peerName)
+            }
+            "wake_host", "wake_device" -> {
+                onWakeRequested()
+                client.sendText(JSONObject().put("type", "host_awake").put("ok", true).toString())
+            }
+            "rotate_screen" -> onRotateRequested(json.optString("rotation", "next"))
+            "set_language" -> {
+                val lang = json.optString("lang", "auto")
+                if (lang.isNotBlank()) onLanguageSync(lang)
+            }
+            "touch" -> {
+                DuoAccessibilityService.instance?.handleTouch(
+                    json.optString("action", "up"),
+                    json.optDouble("x", 0.5).toFloat(),
+                    json.optDouble("y", 0.5).toFloat()
+                )
+            }
+            "mouse_button" -> {
+                val btn = json.optString("button", "left")
+                val act = json.optString("action", "click")
+                val nx = json.optDouble("x", 0.5).toFloat()
+                val ny = json.optDouble("y", 0.5).toFloat()
+                if (btn == "right") {
+                    if (act == "click" || act == "up") {
+                        DuoAccessibilityService.instance?.handleSystemAction("back")
+                    }
+                } else {
+                    when (act) {
+                        "down" -> DuoAccessibilityService.instance?.handleTouch("down", nx, ny)
+                        "up" -> DuoAccessibilityService.instance?.handleTouch("up", nx, ny)
+                        "click", "dblclick" -> {
+                            DuoAccessibilityService.instance?.handleTouch("down", nx, ny)
+                            DuoAccessibilityService.instance?.handleTouch("up", nx, ny)
+                        }
+                    }
+                }
+            }
+            "mouse_move" -> {
+                if (!json.optBoolean("relative", false)) {
+                    DuoAccessibilityService.instance?.handleTouch(
+                        "move",
+                        json.optDouble("x", 0.5).toFloat(),
+                        json.optDouble("y", 0.5).toFloat()
+                    )
+                }
+            }
+            "mouse_scroll" -> {
+                DuoAccessibilityService.instance?.handleScroll(
+                    json.optDouble("dx", 0.0).toFloat(),
+                    json.optDouble("dy", 0.0).toFloat(),
+                    json.optDouble("x", 0.5).toFloat(),
+                    json.optDouble("y", 0.5).toFloat()
+                )
+            }
+            "android_action" -> DuoAccessibilityService.instance?.handleSystemAction(json.optString("action"))
+            "key" -> DuoAccessibilityService.instance?.handleSpecialKey(json.optString("key"))
+            "text" -> DuoAccessibilityService.instance?.handleTextInput(json.optString("text"))
+            "request_keyframe" -> DuoCaptureService.instance?.requestKeyframe()
+
+            "stream_start", "stream_config" -> {
+                val (sw, sh) = resolutionProvider()
+                val aspect = sw.toFloat() / sh.coerceAtLeast(1).toFloat()
+                val maxLong = 1280
+                val (defW, defH) = if (sw >= sh) {
+                    val w = sw.coerceAtMost(maxLong)
+                    DuoProtocol.alignEven(w) to DuoProtocol.alignEven((w / aspect).toInt())
+                } else {
+                    val h = sh.coerceAtMost(maxLong)
+                    DuoProtocol.alignEven((h * aspect).toInt()) to DuoProtocol.alignEven(h)
+                }
+                val fps = json.optInt("fps", 60).coerceIn(15, 120)
+                val mbps = json.optDouble("bitrateMbps", 8.0).toFloat().coerceIn(2f, 30f)
+                val incAudio = json.optBoolean("includeAudio", true)
+                startStreamingToPeers(PendingAndroidStreamReq(defW, defH, fps, mbps, incAudio))
+            }
+
+            "stream_stop" -> {
+                onStopScreenShareRequested()
+                onScreenBlankChanged(false)
+            }
+
+            "project_mode_request" -> {
+                val mode = json.optString("mode", "duplicate")
+                val dir = json.optString("direction", "win_to_android")
+                broadcastControl(JSONObject().put("type", "project_mode_state").put("mode", mode).put("direction", dir))
+                when (mode) {
+                    "source_only" -> {
+                        onScreenBlankChanged(false)
+                        onStopScreenShareRequested()
+                    }
+                    "duplicate", "extend" -> {
+                        onScreenBlankChanged(false)
+                        val (sw, sh) = resolutionProvider()
+                        startStreamingToPeers(
+                            PendingAndroidStreamReq(
+                                width = DuoProtocol.alignEven(sw.coerceAtMost(1280)),
+                                height = DuoProtocol.alignEven(sh.coerceAtMost(1280)),
+                                fps = 60,
+                                bitrateMbps = 8f,
+                                includeAudio = true
+                            )
+                        )
+                    }
+                    "second_only" -> {
+                        onScreenBlankChanged(true)
+                        val (sw, sh) = resolutionProvider()
+                        startStreamingToPeers(
+                            PendingAndroidStreamReq(
+                                width = DuoProtocol.alignEven(sw.coerceAtMost(1280)),
+                                height = DuoProtocol.alignEven(sh.coerceAtMost(1280)),
+                                fps = 60,
+                                bitrateMbps = 8f,
+                                includeAudio = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startStreamingToPeers(req: PendingAndroidStreamReq) {
+        onStartScreenShareRequested(
+            req,
+            { videoPkt -> broadcastVideoPacket(videoPkt) },
+            { audioPkt -> broadcastAudioPacket(audioPkt) }
+        )
+        broadcastControl(
+            JSONObject().apply {
+                put("type", "stream_status")
+                put("active", true)
+                put("direction", "win_to_android")
+                put("width", req.width)
+                put("height", req.height)
+                put("fps", req.fps)
+                put("bitrateMbps", req.bitrateMbps)
+            }
+        )
+    }
+
+    private fun sendHelloToPeer(client: WsClient) {
+        val (sw, sh) = resolutionProvider()
+        client.sendText(
+            JSONObject().apply {
+                put("type", "hello")
+                put("peerId", peerIdProvider())
+                put("deviceName", Build.MODEL ?: "Android")
+                put("os", "android")
+                put("screenWidth", sw)
+                put("screenHeight", sh)
+                put("port", DuoProtocol.HUB_PORT)
+                put("displaySlot", 2)
+                put("serverNow", System.currentTimeMillis())
+                put("version", AppUpdater.CURRENT_VERSION)
+            }.toString()
+        )
+    }
+
+    private fun syncMusicListToPeer(client: WsClient) {
+        val arr = JSONArray()
+        for (t in tracksProvider()) {
+            arr.put(JSONObject().apply {
+                put("id", t.id)
+                put("title", t.title)
+                put("artist", t.artist)
+                put("album", t.album)
+                put("ext", t.ext)
+                put("size", t.size)
+                put("durationMs", t.durationMs)
+                put("source", "windows") // lets client play via HTTP streamPath seamlessly!
+                put("streamPath", "/api/music/stream/${t.id}")
+                put("formatBadge", t.formatBadge.ifBlank { t.ext.removePrefix(".").uppercase() })
+            })
+        }
+        client.sendText(JSONObject().put("type", "music_library_sync").put("source", "windows").put("tracks", arr).toString())
+    }
+
+    private fun handleHttp(
+        socket: Socket,
+        input: BufferedInputStream,
+        out: OutputStream,
+        method: String,
+        path: String,
+        headers: Map<String, String>
+    ) {
+        try {
+            if (method == "OPTIONS") {
+                out.write("HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nConnection: close\r\n\r\n".toByteArray())
+                out.flush()
+                return
+            }
+
+            if (method == "GET" && path == "/api/info") {
+                val (sw, sh) = resolutionProvider()
+                val body = JSONObject().apply {
+                    put("deviceName", Build.MODEL ?: "Android")
+                    put("peerId", peerIdProvider())
+                    put("os", "android")
+                    put("port", DuoProtocol.HUB_PORT)
+                    put("screenWidth", sw)
+                    put("screenHeight", sh)
+                    put("version", AppUpdater.CURRENT_VERSION)
+                }.toString().toByteArray(Charsets.UTF_8)
+                writeJsonResponse(out, 200, body)
+                return
+            }
+
+            if (method == "GET" && path == "/api/music/list") {
+                val arr = JSONArray()
+                for (t in tracksProvider()) {
+                    arr.put(JSONObject().apply {
+                        put("id", t.id)
+                        put("title", t.title)
+                        put("artist", t.artist)
+                        put("album", t.album)
+                        put("ext", t.ext)
+                        put("size", t.size)
+                        put("durationMs", t.durationMs)
+                        put("streamPath", "/api/music/stream/${t.id}")
+                    })
+                }
+                val body = JSONObject().put("tracks", arr).toString().toByteArray(Charsets.UTF_8)
+                writeJsonResponse(out, 200, body)
+                return
+            }
+
+            if (method == "GET" && (path.startsWith("/api/music/stream/") || path.startsWith("/api/android-music/stream/"))) {
+                val rawId = path.substringAfterLast('/')
+                val id = URLDecoder.decode(rawId, "UTF-8")
+                val uri = musicServer.getUriForTrack(id)
+                if (uri == null) {
+                    out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.flush()
+                    return
+                }
+                streamTrackUri(out, uri, headers["range"])
+                return
+            }
+
+            if (method == "POST" && path == "/api/files/upload") {
+                handleFileUpload(input, out, headers)
+                return
+            }
+
+            out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            out.flush()
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun writeJsonResponse(out: OutputStream, status: Int, body: ByteArray) {
+        val statusText = if (status == 200) "OK" else "Error"
+        val hdr = "HTTP/1.1 $status $statusText\r\n" +
+            "Content-Type: application/json\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+        out.write(body)
+        out.flush()
+    }
+
+    private fun streamTrackUri(out: OutputStream, uri: android.net.Uri, rangeHeader: String?) {
+        val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return
+        pfd.use { fd ->
+            val total = fd.statSize
+            var start = 0L
+            var end = total - 1
+            var isPartial = false
+            if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=")) {
+                val spec = rangeHeader.removePrefix("bytes=").split("-")
+                start = spec.getOrNull(0)?.toLongOrNull() ?: 0L
+                end = spec.getOrNull(1)?.toLongOrNull()?.coerceAtMost(total - 1) ?: (total - 1)
+                isPartial = true
+            }
+            val contentLen = (end - start + 1).coerceAtLeast(0L)
+            val hdr = buildString {
+                append(if (isPartial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+                append("Content-Type: audio/mpeg\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Accept-Ranges: bytes\r\n")
+                append("Content-Length: $contentLen\r\n")
+                if (isPartial) append("Content-Range: bytes $start-$end/$total\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+            context.contentResolver.openInputStream(uri)?.use { ins ->
+                if (start > 0) ins.skip(start)
+                val buf = ByteArray(64 * 1024)
+                var rem = contentLen
+                while (rem > 0) {
+                    val n = ins.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    rem -= n
+                }
+            }
+            out.flush()
+        }
+    }
+
+    private fun handleFileUpload(input: BufferedInputStream, out: OutputStream, headers: Map<String, String>) {
+        val rawName = headers["x-file-name"] ?: "duo_${System.currentTimeMillis()}"
+        val decodedName = runCatching { URLDecoder.decode(rawName, "UTF-8") }.getOrDefault(rawName)
+        val safeName = decodedName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "duo_${System.currentTimeMillis()}" }
+        val contentLen = headers["content-length"]?.toLongOrNull() ?: headers["x-file-size"]?.toLongOrNull() ?: 0L
+        val transferId = headers["x-transfer-id"] ?: UUID.randomUUID().toString().take(12)
+        val startTs = System.currentTimeMillis()
+        var received = 0L
+
+        val fileOut: OutputStream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DUO")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Unable to create Downloads/DUO entry")
+            context.contentResolver.openOutputStream(uri) ?: throw IllegalStateException("Cannot open output stream")
+        } else {
+            val pubDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DUO")
+            val dir = if (pubDir.exists() || pubDir.mkdirs()) pubDir
+            else File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "DUO").apply { mkdirs() }
+            FileOutputStream(File(dir, safeName))
+        }
+
+        fileOut.use { fos ->
+            val buf = ByteArray(64 * 1024)
+            if (contentLen > 0) {
+                var rem = contentLen
+                while (rem > 0) {
+                    val n = input.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
+                    if (n <= 0) break
+                    fos.write(buf, 0, n)
+                    received += n
+                    rem -= n
+                }
+            } else {
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    fos.write(buf, 0, n)
+                    received += n
+                }
+            }
+        }
+
+        val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
+        onIncomingFileReceived(
+            TransferRecord(
+                id = transferId,
+                name = safeName,
+                size = contentLen.coerceAtLeast(received),
+                transferred = received,
+                direction = "incoming",
+                status = "done",
+                speedBps = (received / elapsed).toLong()
+            )
+        )
+        val resp = JSONObject().put("ok", true).put("id", transferId).put("savedAs", safeName).put("bytes", received)
+            .toString().toByteArray(Charsets.UTF_8)
+        writeJsonResponse(out, 200, resp)
+    }
+}

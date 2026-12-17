@@ -240,6 +240,21 @@ export interface DuoStrings {
   castingExtendDesc: string;
   castingSecondOnlyDesc: string;
   controlNowBtn: string;
+
+  // v3.0.0 True Windows OS Multi-Display (MttVDD / spacedesk) & PC-PC Mode
+  vddReady: string;
+  vddNotInstalled: string;
+  installVddBtn: string;
+  installingVddBtn: string;
+  openWinDisplayBtn: string;
+  vddMonitorsDetected: string;
+  vddNeededHint: string;
+  remotePcModeLabel: string;
+  disconnectRemotePc: string;
+  connectPcNow: string;
+  actAsMonitor2: string;
+  connectPcByIp: string;
+  monitorsCountLabel: string;
 }
 
 const EN: DuoStrings = {
@@ -419,10 +434,24 @@ const EN: DuoStrings = {
   moreConnectOptions: 'QR · USB · Global ID',
   hideConnectOptions: 'Hide Options',
   advancedSettings: 'Quality & Resolution',
-  openExtendedWinBtn: 'Show Extended Window',
-  castingExtendDesc: 'Drag any app window into the Extended window to show it on your second screen.',
-  castingSecondOnlyDesc: 'PC screen is darkened for privacy. Press Esc anytime to restore.',
+  openExtendedWinBtn: 'Open Windows Display Settings',
+  castingExtendDesc: 'Move your mouse smoothly across the screen edge and drag any app onto Monitor #2/#3 — works natively like spacedesk.',
+  castingSecondOnlyDesc: 'Primary display is off. Press Esc or Ctrl+Shift+P anytime to restore.',
   controlNowBtn: 'Control',
+
+  vddReady: 'Virtual Display Driver: Ready',
+  vddNotInstalled: 'Virtual Display Driver not installed',
+  installVddBtn: 'Install Virtual Display Driver (1-Click)',
+  installingVddBtn: 'Installing driver (approve UAC)...',
+  openWinDisplayBtn: 'Windows Display Settings',
+  vddMonitorsDetected: 'Windows displays',
+  vddNeededHint: 'Install the signed Virtual Display Driver once (no reboot) so Windows creates real Monitor #2/#3 — mouse & apps glide across screens just like spacedesk.',
+  remotePcModeLabel: 'Connected to Remote PC',
+  disconnectRemotePc: 'Disconnect PC',
+  connectPcNow: 'Control PC',
+  actAsMonitor2: 'Use as Monitor #2',
+  connectPcByIp: 'Connect Another PC (IP)',
+  monitorsCountLabel: 'Virtual monitors:',
 };
 
 const VI: DuoStrings = {
@@ -598,14 +627,28 @@ const VI: DuoStrings = {
   deviceStatusReady: 'Sẵn sàng gần đây',
   deviceStatusSleeping: 'Đang ngủ / Đã lưu',
   nearbyDevicesTitle: 'Thiết bị của bạn',
-  nearbyDevicesHint: 'Chỉ cần mở DUO trên thiết bị Android cùng Wi-Fi — máy sẽ tự tìm thấy nhau và hiện ở đây.',
-  moreConnectOptions: 'Mã QR · USB · ID toàn cầu',
+  nearbyDevicesHint: 'Chỉ cần mở DUO trên thiết bị Android hoặc Windows PC khác cùng Wi-Fi — các máy sẽ tự tìm thấy nhau và hiện ở đây.',
+  moreConnectOptions: 'Mã QR · USB · PC khác · ID toàn cầu',
   hideConnectOptions: 'Thu gọn',
   advancedSettings: 'Độ phân giải & Chất lượng',
-  openExtendedWinBtn: 'Mở cửa sổ Màn hình phụ',
-  castingExtendDesc: 'Kéo cửa sổ ứng dụng vào khung Màn hình phụ để hiển thị độc lập trên thiết bị kia.',
-  castingSecondOnlyDesc: 'Màn hình PC đang tắt đen riêng tư. Nhấn phím Esc bất cứ lúc nào để bật lại.',
+  openExtendedWinBtn: 'Cài đặt hiển thị Windows',
+  castingExtendDesc: 'Di chuột mượt qua mép màn hình và kéo thả trực tiếp mọi cửa sổ ứng dụng sang Màn hình #2/#3 — hoạt động y như màn hình rời Windows / spacedesk.',
+  castingSecondOnlyDesc: 'Màn hình chính đang tắt. Nhấn phím Esc hoặc Ctrl+Shift+P bất cứ lúc nào để bật lại.',
   controlNowBtn: 'Điều khiển',
+
+  vddReady: 'Driver Màn hình ảo: Đã sẵn sàng',
+  vddNotInstalled: 'Chưa cài Driver Màn hình ảo (giống spacedesk)',
+  installVddBtn: 'Cài Driver Màn hình ảo (1 chạm)',
+  installingVddBtn: 'Đang cài driver (bấm Yes trên UAC)...',
+  openWinDisplayBtn: 'Cài đặt hiển thị Windows',
+  vddMonitorsDetected: 'màn hình Windows',
+  vddNeededHint: 'Cần cài Driver Màn hình ảo 1 lần (không cần khởi động lại) để Windows tạo Màn hình #2, #3 thật — chuột & bàn phím chạy qua lại mượt như spacedesk.',
+  remotePcModeLabel: 'Đang kết nối PC từ xa',
+  disconnectRemotePc: 'Ngắt kết nối PC',
+  connectPcNow: 'Điều khiển PC này',
+  actAsMonitor2: 'Làm Màn hình #2',
+  connectPcByIp: 'Kết nối PC khác qua IP',
+  monitorsCountLabel: 'Số màn hình ảo:',
 };
 
 const ZH: DuoStrings = {

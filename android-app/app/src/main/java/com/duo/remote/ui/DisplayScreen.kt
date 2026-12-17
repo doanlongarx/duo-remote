@@ -102,6 +102,7 @@ fun DisplayScreen(
     val latestInputMode by rememberUpdatedState(inputMode)
     val latestStreamActive by rememberUpdatedState(state.streamActive)
     val latestStreamDirection by rememberUpdatedState(state.streamDirection)
+    val latestRemoteOs by rememberUpdatedState(state.remoteOs)
 
     fun cycleInputMode() {
         val idx = INPUT_MODES.indexOfFirst { it.first == inputMode }
@@ -460,6 +461,23 @@ fun DisplayScreen(
                                         return@setOnTouchListener true
                                     }
 
+                                    // Android-to-Android direct 1:1 native touch forwarding!
+                                    if (latestRemoteOs == "android") {
+                                        when (ev.actionMasked) {
+                                            MotionEvent.ACTION_DOWN -> {
+                                                v.requestFocus()
+                                                client.sendTouchToRemote("down", nx, ny)
+                                            }
+                                            MotionEvent.ACTION_MOVE -> {
+                                                client.sendTouchToRemote("move", nx, ny)
+                                            }
+                                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                                client.sendTouchToRemote("up", nx, ny)
+                                            }
+                                        }
+                                        return@setOnTouchListener true
+                                    }
+
                                     // Touchscreen handling (Trackpad vs Direct Touch)
                                     val isDirectTouch = latestInputMode == "touch"
                                     if (ev.pointerCount > maxPointers) maxPointers = ev.pointerCount
@@ -712,31 +730,42 @@ fun DisplayScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                QuickChip(
-                    label = "Input: $currentInputLabel",
-                    active = true,
-                    onClick = {
-                        cycleInputMode()
-                        if (inputMode.startsWith("dpad")) {
-                            runCatching { stageFocusRequester.requestFocus() }
+                if (state.remoteOs == "android") {
+                    QuickChip("Keyboard", showKeyboardBar) { showKeyboardBar = !showKeyboardBar }
+                    QuickChip("← Back", false) { client.sendRemoteAndroidAction("back") }
+                    QuickChip("Home", false) { client.sendRemoteAndroidAction("home") }
+                    QuickChip("Recents", false) { client.sendRemoteAndroidAction("recents") }
+                    QuickChip("Shade", false) { client.sendRemoteAndroidAction("notifications") }
+                    QuickChip("Rotate ↻", false) { client.sendRotateWindows("next") }
+                    QuickChip("Vol-", false) { client.sendRemoteAndroidAction("volume_down") }
+                    QuickChip("Vol+", false) { client.sendRemoteAndroidAction("volume_up") }
+                } else {
+                    QuickChip(
+                        label = "Input: $currentInputLabel",
+                        active = true,
+                        onClick = {
+                            cycleInputMode()
+                            if (inputMode.startsWith("dpad")) {
+                                runCatching { stageFocusRequester.requestFocus() }
+                            }
                         }
-                    }
-                )
-                QuickChip(
-                    label = "Keyboard",
-                    active = showKeyboardBar,
-                    onClick = { showKeyboardBar = !showKeyboardBar }
-                )
-                QuickChip("Rotate PC ↻", false) { client.sendRotateWindows("next") }
-                QuickChip("Right Click", false) { client.sendMouseButton("right", "click") }
-                QuickChip("Enter", false) { client.sendKeyToWindows("Enter") }
-                QuickChip("Backspace", false) { client.sendKeyToWindows("Backspace") }
-                QuickChip("Esc", false) { client.sendWinShortcut("esc") }
-                QuickChip("Win", false) { client.sendWinShortcut("win") }
-                QuickChip("Alt+Tab", false) { client.sendWinShortcut("alt_tab") }
-                QuickChip("Ctrl+C", false) { client.sendWinShortcut("copy") }
-                QuickChip("Ctrl+V", false) { client.sendWinShortcut("paste") }
-                QuickChip("Task Mgr", false) { client.sendWinShortcut("task_manager") }
+                    )
+                    QuickChip(
+                        label = "Keyboard",
+                        active = showKeyboardBar,
+                        onClick = { showKeyboardBar = !showKeyboardBar }
+                    )
+                    QuickChip("Rotate PC ↻", false) { client.sendRotateWindows("next") }
+                    QuickChip("Right Click", false) { client.sendMouseButton("right", "click") }
+                    QuickChip("Enter", false) { client.sendKeyToWindows("Enter") }
+                    QuickChip("Backspace", false) { client.sendKeyToWindows("Backspace") }
+                    QuickChip("Esc", false) { client.sendWinShortcut("esc") }
+                    QuickChip("Win", false) { client.sendWinShortcut("win") }
+                    QuickChip("Alt+Tab", false) { client.sendWinShortcut("alt_tab") }
+                    QuickChip("Ctrl+C", false) { client.sendWinShortcut("copy") }
+                    QuickChip("Ctrl+V", false) { client.sendWinShortcut("paste") }
+                    QuickChip("Task Mgr", false) { client.sendWinShortcut("task_manager") }
+                }
             }
         }
     }

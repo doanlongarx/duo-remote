@@ -158,15 +158,15 @@ private val EN_STRINGS = DuoAndroidStrings(
     projectSecondOnlyDesc = "Show exclusively on the second screen & dim primary.",
     projectDirectionPcToAnd = "PC → Android",
     projectDirectionAndToPc = "Android → PC",
-    wakePcBtn = "Wake PC",
+    wakePcBtn = "Wake",
     wakingPcText = "Sending Wake signal...",
-    tapToConnect = "Tap to connect",
+    tapToConnect = "Connect",
     pcOnline = "Ready",
     pcSleeping = "Asleep",
-    searchingDevices = "Looking for nearby PCs automatically...",
+    searchingDevices = "Looking for nearby PCs & Android devices...",
     moreConnectOptions = "More options (USB / P2P / Global ID)",
     hideOptions = "Hide options",
-    yourDevicesTitle = "Nearby & Saved PCs"
+    yourDevicesTitle = "Nearby Devices (PC & Android)"
 )
 
 private val VI_STRINGS = DuoAndroidStrings(
@@ -234,15 +234,15 @@ private val VI_STRINGS = DuoAndroidStrings(
     projectSecondOnlyDesc = "Chỉ chiếu sang màn hình phụ & tắt đen màn hình chính.",
     projectDirectionPcToAnd = "PC → Android",
     projectDirectionAndToPc = "Android → PC",
-    wakePcBtn = "Đánh thức PC",
+    wakePcBtn = "Đánh thức",
     wakingPcText = "Đang gửi tín hiệu đánh thức...",
-    tapToConnect = "Chạm để kết nối",
+    tapToConnect = "Kết nối",
     pcOnline = "Sẵn sàng",
     pcSleeping = "Đang ngủ",
-    searchingDevices = "Đang tự động tìm máy tính cùng mạng...",
+    searchingDevices = "Đang tự tìm PC & Android cùng mạng...",
     moreConnectOptions = "Kết nối khác (USB / P2P / ID toàn cầu)",
     hideOptions = "Thu gọn",
-    yourDevicesTitle = "Máy tính tự tìm thấy"
+    yourDevicesTitle = "Thiết bị tự tìm thấy (PC & Android)"
 )
 
 private val ZH_STRINGS = EN_STRINGS.copy(

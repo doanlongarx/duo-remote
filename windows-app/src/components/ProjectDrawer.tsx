@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react';
-import { Check, Monitor, X } from 'lucide-react';
+import { Check, Download, ExternalLink, Monitor, ShieldCheck, X } from 'lucide-react';
+import { RemotePcSession } from '../codecs/remotePcClient';
 import { DuoStrings } from '../i18n';
-import { ExtendedPosition, PeerInfo, ProjectMode, StreamDirection } from '../types';
+import { ExtendedPosition, PeerInfo, ProjectMode, StreamDirection, VddStatusSnapshot } from '../types';
 
 interface ProjectDrawerProps {
   open: boolean;
@@ -11,10 +12,18 @@ interface ProjectDrawerProps {
   position: ExtendedPosition;
   peer: PeerInfo | null;
   peers: PeerInfo[];
+  vddStatus: VddStatusSnapshot | null;
+  installingVdd: boolean;
+  vddAlert: string;
+  remotePcSession: RemotePcSession | null;
   onSelectPeer: (peerId: string) => void;
   onChangeDirection: (d: StreamDirection) => void;
   onChangePosition: (pos: ExtendedPosition) => void;
   onSelectMode: (mode: ProjectMode) => void;
+  onRemotePcSelectMode: (mode: ProjectMode) => void;
+  onInstallVdd: (count?: number) => void;
+  onSetVddCount: (count: number) => void;
+  onOpenWinDisplaySettings: () => void;
   onClose: () => void;
 }
 
@@ -22,13 +31,10 @@ function ProjectModeSchematic({ mode, active }: { mode: ProjectMode; active: boo
   const accent = '#D95D24';
   const strokeMain = active ? '#FFFFFF' : '#0B0B0B';
   const muted = active ? 'rgba(255,255,255,0.28)' : '#CFC9BE';
-  const fillPrimary =
-    mode === 'second_only' ? 'none' : active ? '#FFFFFF' : '#0B0B0B';
-  const fillSecondary =
-    mode === 'source_only' ? 'none' : mode === 'second_only' ? accent : active ? accent : '#D95D24';
+  const fillPrimary = mode === 'second_only' ? 'none' : active ? '#FFFFFF' : '#0B0B0B';
+  const fillSecondary = mode === 'source_only' ? 'none' : accent;
 
   if (mode === 'source_only') {
-    // 1 Primary Monitor lit, second outline muted/off
     return (
       <svg width="56" height="36" viewBox="0 0 56 36" fill="none" aria-hidden="true">
         <rect x="3" y="5" width="24" height="19" rx="3" fill={fillPrimary} stroke={strokeMain} strokeWidth="1.8" />
@@ -39,7 +45,6 @@ function ProjectModeSchematic({ mode, active }: { mode: ProjectMode; active: boo
   }
 
   if (mode === 'duplicate') {
-    // 2 Overlapping identical monitors
     return (
       <svg width="56" height="36" viewBox="0 0 56 36" fill="none" aria-hidden="true">
         <rect x="5" y="4" width="27" height="19" rx="3" fill={fillPrimary} stroke={strokeMain} strokeWidth="1.7" />
@@ -50,7 +55,6 @@ function ProjectModeSchematic({ mode, active }: { mode: ProjectMode; active: boo
   }
 
   if (mode === 'extend') {
-    // 2 Side-by-side Extended Monitors (#1 | #2)
     return (
       <svg width="56" height="36" viewBox="0 0 56 36" fill="none" aria-hidden="true">
         <rect x="2" y="6" width="24" height="19" rx="3" fill={fillPrimary} stroke={strokeMain} strokeWidth="1.7" />
@@ -63,7 +67,6 @@ function ProjectModeSchematic({ mode, active }: { mode: ProjectMode; active: boo
     );
   }
 
-  // second_only: Primary dimmed/off dashed, Second screen bright terracotta
   return (
     <svg width="56" height="36" viewBox="0 0 56 36" fill="none" aria-hidden="true">
       <rect x="3" y="8" width="20" height="16" rx="3" stroke={muted} strokeWidth="1.5" strokeDasharray="3 2.5" />
@@ -79,13 +82,19 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
   t,
   direction,
   activeMode,
-  position,
   peer,
   peers,
+  vddStatus,
+  installingVdd,
+  vddAlert,
+  remotePcSession,
   onSelectPeer,
   onChangeDirection,
-  onChangePosition,
   onSelectMode,
+  onRemotePcSelectMode,
+  onInstallVdd,
+  onSetVddCount,
+  onOpenWinDisplaySettings,
   onClose,
 }) => {
   useEffect(() => {
@@ -102,7 +111,10 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
 
   if (!open) return null;
 
-  const isPcSource = direction === 'win_to_android';
+  const isRemotePcMode = Boolean(remotePcSession?.connected && !peer);
+  const effectiveMode = isRemotePcMode ? remotePcSession!.projectMode : activeMode;
+  const isPcSource = isRemotePcMode || direction === 'win_to_android';
+  const hasRealMultiDisplay = Boolean(vddStatus && (vddStatus.driverInstalled || vddStatus.osDisplayCount >= 2));
 
   const options: { id: ProjectMode; title: string; desc: string }[] = [
     {
@@ -127,13 +139,6 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
     },
   ];
 
-  const posOptions: { id: ExtendedPosition; label: string }[] = [
-    { id: 'right', label: t.projectPosRight },
-    { id: 'left', label: t.projectPosLeft },
-    { id: 'top', label: t.projectPosTop },
-    { id: 'bottom', label: t.projectPosBottom },
-  ];
-
   return (
     <div
       role="dialog"
@@ -154,7 +159,7 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
         onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',
-          maxWidth: 420,
+          maxWidth: 430,
           height: '100%',
           background: '#F6F4F0',
           borderLeft: '1px solid #E4E0D8',
@@ -162,7 +167,7 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
           display: 'flex',
           flexDirection: 'column',
           padding: 24,
-          gap: 16,
+          gap: 14,
           overflowY: 'auto',
         }}
       >
@@ -171,14 +176,14 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
           <div>
             <div className="editorial-kicker" style={{ marginBottom: 6 }}>
               <span className="tri-left" />
-              <span>WIN + P</span>
+              <span>WIN + P · NATIVE OS DISPLAY</span>
               <span className="tri-right" />
             </div>
             <h2 style={{ margin: 0, fontSize: 22, fontWeight: 700, letterSpacing: '-0.02em' }}>
               {t.projectTitle}
             </h2>
             <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', marginTop: 3 }}>
-              {t.projectSubtitle}
+              {isRemotePcMode ? `${remotePcSession?.hostName} → This PC` : t.projectSubtitle}
             </div>
           </div>
           <button
@@ -191,24 +196,93 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
           </button>
         </div>
 
-        {/* Source Direction Toggle (PC -> Android vs Android -> PC) */}
-        <div className="segmented" style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
-          <button
-            className={isPcSource ? 'active' : ''}
-            onClick={() => onChangeDirection('win_to_android')}
+        {/* Real Windows OS Multi-Display Driver Status Card (spacedesk-identical!) */}
+        {!isRemotePcMode && (
+          <div
+            style={{
+              background: hasRealMultiDisplay ? '#FFFFFF' : '#FFF7F3',
+              border: hasRealMultiDisplay ? '1px solid #E4E0D8' : '1.5px solid #D95D24',
+              borderRadius: 16,
+              padding: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
           >
-            {t.projectSourcePc}
-          </button>
-          <button
-            className={!isPcSource ? 'active' : ''}
-            onClick={() => onChangeDirection('android_to_win')}
-          >
-            {t.projectSourceAndroid}
-          </button>
-        </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <ShieldCheck size={16} color={hasRealMultiDisplay ? '#2F8A4E' : '#D95D24'} />
+                <span style={{ fontSize: 12.5, fontWeight: 700, color: '#0B0B0B' }}>
+                  {hasRealMultiDisplay
+                    ? `${t.vddReady} (${vddStatus?.osDisplayCount || 2} ${t.vddMonitorsDetected})`
+                    : t.vddNotInstalled}
+                </span>
+              </div>
+              <button
+                className="btn-pill btn-light"
+                style={{ height: 26, padding: '0 9px', fontSize: 10.5 }}
+                onClick={onOpenWinDisplaySettings}
+                title={t.openWinDisplayBtn}
+              >
+                <ExternalLink size={11} />
+                <span>Windows</span>
+              </button>
+            </div>
 
-        {/* Target Device Selector (when 2+ Android devices connected!) */}
-        {peers.length > 0 && (
+            {!hasRealMultiDisplay ? (
+              <>
+                <div style={{ fontSize: 11.5, lineHeight: 1.45, color: '#5F5C57' }}>
+                  {vddAlert || t.vddNeededHint}
+                </div>
+                <button
+                  className="btn-pill btn-accent"
+                  style={{ height: 38, width: '100%', fontSize: 12.5 }}
+                  disabled={installingVdd}
+                  onClick={() => onInstallVdd(2)}
+                >
+                  <Download size={14} />
+                  <span>{installingVdd ? t.installingVddBtn : t.installVddBtn}</span>
+                </button>
+              </>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                  {vddStatus?.osDisplays.map((d) => `#${d.index} (${d.width}×${d.height})`).join(' · ')}
+                </span>
+                {vddStatus?.driverInstalled && (
+                  <div className="segmented" style={{ flexShrink: 0 }}>
+                    {[1, 2, 3].map((cnt) => (
+                      <button
+                        key={cnt}
+                        style={{ padding: '3px 8px', fontSize: 10.5 }}
+                        disabled={installingVdd}
+                        onClick={() => onSetVddCount(cnt)}
+                        title={`${t.monitorsCountLabel} ${cnt}`}
+                      >
+                        +{cnt}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Source Direction Toggle (only when local peer is Android) */}
+        {!isRemotePcMode && peer?.os !== 'windows' && (
+          <div className="segmented" style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
+            <button className={isPcSource ? 'active' : ''} onClick={() => onChangeDirection('win_to_android')}>
+              {t.projectSourcePc}
+            </button>
+            <button className={!isPcSource ? 'active' : ''} onClick={() => onChangeDirection('android_to_win')}>
+              {t.projectSourceAndroid}
+            </button>
+          </div>
+        )}
+
+        {/* Target Device Selector */}
+        {!isRemotePcMode && peers.length > 0 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Monitor size={14} color="var(--accent)" />
             <select
@@ -219,23 +293,26 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
             >
               {peers.map((p) => (
                 <option key={p.peerId} value={p.peerId}>
-                  Monitor #{p.displaySlot} · {p.deviceName} ({p.remoteIp})
+                  Monitor #{p.displaySlot} · {p.deviceName} ({p.os === 'windows' ? 'PC' : 'Android'})
                 </option>
               ))}
             </select>
           </div>
         )}
 
-        {/* 4 Classic Windows Project Mode Cards */}
+        {/* 4 Real Windows Win+P Project Mode Cards */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {options.map((opt) => {
-            const active = activeMode === opt.id;
-            const disabled = !peer && opt.id !== 'source_only';
+            const active = effectiveMode === opt.id;
+            const disabled = !isRemotePcMode && !peer && opt.id !== 'source_only';
             return (
               <button
                 key={opt.id}
                 disabled={disabled}
-                onClick={() => onSelectMode(opt.id)}
+                onClick={() => {
+                  if (isRemotePcMode) onRemotePcSelectMode(opt.id);
+                  else onSelectMode(opt.id);
+                }}
                 style={{
                   width: '100%',
                   display: 'flex',
@@ -276,38 +353,6 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
             );
           })}
         </div>
-
-        {/* Extended Monitor Placement (Right / Left / Top / Bottom) */}
-        {isPcSource && (
-          <div
-            style={{
-              background: '#FFFFFF',
-              border: '1px solid #E4E0D8',
-              borderRadius: 14,
-              padding: '10px 12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-            }}
-          >
-            <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ink-secondary)' }}>
-              {t.projectPositionLabel}
-            </span>
-            <div className="segmented">
-              {posOptions.map((p) => (
-                <button
-                  key={p.id}
-                  className={position === p.id ? 'active' : ''}
-                  style={{ padding: '4px 9px', fontSize: 11 }}
-                  onClick={() => onChangePosition(p.id)}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
 
         <div style={{ marginTop: 'auto', fontSize: 11, color: 'var(--ink-muted)', textAlign: 'center' }}>
           {t.projectEscHint}
