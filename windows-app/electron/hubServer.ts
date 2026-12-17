@@ -941,7 +941,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '3.3.0',
+      version: '3.4.0',
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1722,7 +1722,7 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '3.3.0',
+          version: '3.4.0',
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })
@@ -1972,7 +1972,7 @@ export class DuoHubServer {
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(record.name)}`,
       });
 
-      const stream = fs.createReadStream(record.localPath, { highWaterMark: 256 * 1024 });
+      const stream = fs.createReadStream(record.localPath, { highWaterMark: 1024 * 1024 });
       stream.on('data', (chunk: string | Buffer) => {
         record.transferred += Buffer.byteLength(chunk);
         const now = Date.now();
@@ -2023,7 +2023,7 @@ export class DuoHubServer {
       this.transfers.set(id, record);
       this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
 
-      const out = fs.createWriteStream(destPath, { highWaterMark: 256 * 1024 });
+      const out = fs.createWriteStream(destPath, { highWaterMark: 1024 * 1024 });
       const startTs = Date.now();
       let lastNotify = 0;
 
@@ -2092,14 +2092,14 @@ export class DuoHubServer {
         'Content-Length': end - start + 1,
         'Content-Type': mime,
       });
-      fs.createReadStream(filePath, { start, end, highWaterMark: 128 * 1024 }).pipe(res);
+      fs.createReadStream(filePath, { start, end, highWaterMark: 512 * 1024 }).pipe(res);
     } else {
       res.writeHead(200, {
         'Accept-Ranges': 'bytes',
         'Content-Length': total,
         'Content-Type': mime,
       });
-      fs.createReadStream(filePath, { highWaterMark: 128 * 1024 }).pipe(res);
+      fs.createReadStream(filePath, { highWaterMark: 512 * 1024 }).pipe(res);
     }
   }
 

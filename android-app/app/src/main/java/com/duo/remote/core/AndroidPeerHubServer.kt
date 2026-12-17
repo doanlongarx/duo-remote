@@ -13,6 +13,7 @@ import com.duo.remote.media.DuoCaptureService
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -168,7 +169,11 @@ class AndroidPeerHubServer(
         runCatching {
             socket.tcpNoDelay = true
             socket.keepAlive = true
-            val bis = BufferedInputStream(socket.getInputStream(), 64 * 1024)
+            runCatching {
+                socket.receiveBufferSize = 1024 * 1024
+                socket.sendBufferSize = 1024 * 1024
+            }
+            val bis = BufferedInputStream(socket.getInputStream(), 512 * 1024)
             val out = socket.getOutputStream()
 
             val headerBytes = readHttpHeaders(bis) ?: run {
@@ -713,16 +718,17 @@ class AndroidPeerHubServer(
             out.write(hdr.toByteArray(Charsets.ISO_8859_1))
             context.contentResolver.openInputStream(uri)?.use { ins ->
                 if (start > 0) ins.skip(start)
-                val buf = ByteArray(64 * 1024)
+                val bos = BufferedOutputStream(out, 256 * 1024)
+                val buf = ByteArray(256 * 1024)
                 var rem = contentLen
                 while (rem > 0) {
                     val n = ins.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
                     if (n <= 0) break
-                    out.write(buf, 0, n)
+                    bos.write(buf, 0, n)
                     rem -= n
                 }
+                bos.flush()
             }
-            out.flush()
         }
     }
 
@@ -750,8 +756,8 @@ class AndroidPeerHubServer(
             FileOutputStream(File(dir, safeName))
         }
 
-        fileOut.use { fos ->
-            val buf = ByteArray(64 * 1024)
+        BufferedOutputStream(fileOut, 512 * 1024).use { fos ->
+            val buf = ByteArray(512 * 1024)
             if (contentLen > 0) {
                 var rem = contentLen
                 while (rem > 0) {
@@ -769,9 +775,15 @@ class AndroidPeerHubServer(
                     received += n
                 }
             }
+            fos.flush()
         }
 
-        val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
+        val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(10L)) / 1000.0
+        val speedBps = (received / elapsed).toLong()
+        DuoLogger.info(
+            "files",
+            "Received $safeName (${String.format(java.util.Locale.US, "%.2f", received / 1048576.0)} MB @ ${String.format(java.util.Locale.US, "%.1f", speedBps / 1048576.0)} MB/s)"
+        )
         onIncomingFileReceived(
             TransferRecord(
                 id = transferId,
@@ -780,7 +792,7 @@ class AndroidPeerHubServer(
                 transferred = received,
                 direction = "incoming",
                 status = "done",
-                speedBps = (received / elapsed).toLong()
+                speedBps = speedBps
             )
         )
         val resp = JSONObject().put("ok", true).put("id", transferId).put("savedAs", safeName).put("bytes", received)

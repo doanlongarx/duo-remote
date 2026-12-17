@@ -317,6 +317,7 @@ private fun DuoAndroidApp(
 
     var showLangDialog by remember { mutableStateOf(false) }
     var showProjectDialog by remember { mutableStateOf(false) }
+    var showAuthScreen by rememberSaveable { mutableStateOf(false) }
     var projectDirectionDraft by rememberSaveable { mutableStateOf("win_to_android") }
     var syncAllDevicesLang by rememberSaveable { mutableStateOf(true) }
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
@@ -502,6 +503,9 @@ private fun DuoAndroidApp(
                                 .clip(CircleShape)
                                 .background(DuoColors.Surface)
                                 .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) {
+                                    if (authSession == null) showAuthScreen = !showAuthScreen
+                                }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -575,13 +579,20 @@ private fun DuoAndroidApp(
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(DuoColors.Hairline))
         }
 
-        if (authSession == null) {
+        if (showAuthScreen && authSession == null) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 AuthScreen(
                     authManager = client.authManager,
                     discoveredHosts = discovered,
                     defaultRelayUrl = savedRelayUrl,
-                    onVerified = { tab = 0 }
+                    onVerified = {
+                        showAuthScreen = false
+                        tab = 0
+                    },
+                    onSkipToLan = {
+                        showAuthScreen = false
+                        tab = 0
+                    }
                 )
             }
         } else {
@@ -713,6 +724,8 @@ private fun DuoAndroidApp(
                                 text = pair.first,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
                                 color = if (active) DuoColors.Accent else DuoColors.InkMuted
                             )
                             Spacer(Modifier.width(5.dp))
@@ -720,6 +733,8 @@ private fun DuoAndroidApp(
                                 text = pair.second,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
                                 color = if (active) Color.White else DuoColors.InkSecondary
                             )
                         }

@@ -459,6 +459,8 @@ class DuoClient(private val context: Context) {
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    // Ignore callbacks from already-closed or superseded WebSockets (e.g. intentional disconnect / peer switch)
+                    if (webSocket !== controlWs) return
                     DuoLogger.error("network", "WebSocket connection failed: ${t.message ?: "unknown"}", hostLabel)
                     _state.value = _state.value.copy(
                         connected = false,
@@ -469,6 +471,7 @@ class DuoClient(private val context: Context) {
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (webSocket !== controlWs) return
                     DuoLogger.info("network", "Connection closed ($code)", reason)
                     _state.value = _state.value.copy(connected = false, connecting = false, streamActive = false)
                 }
@@ -672,12 +675,15 @@ class DuoClient(private val context: Context) {
         decoder.reset()
         audioEngine.stopPlayback()
         netMesh.stopProxy()
-        runCatching { controlWs?.close(1000, "disconnect") }
-        runCatching { videoWs?.close(1000, "disconnect") }
-        runCatching { audioWs?.close(1000, "disconnect") }
+        val oldControl = controlWs
+        val oldVideo = videoWs
+        val oldAudio = audioWs
         controlWs = null
         videoWs = null
         audioWs = null
+        runCatching { oldControl?.close(1000, "disconnect") }
+        runCatching { oldVideo?.close(1000, "disconnect") }
+        runCatching { oldAudio?.close(1000, "disconnect") }
         _state.value = _state.value.copy(
             connected = false,
             connecting = false,
@@ -1179,7 +1185,7 @@ class DuoClient(private val context: Context) {
                         override fun contentLength() = if (fileSize > 0) fileSize else -1L
                         override fun writeTo(sink: BufferedSink) {
                             context.contentResolver.openInputStream(uri)?.use { ins ->
-                                val buf = ByteArray(128 * 1024)
+                                val buf = ByteArray(512 * 1024)
                                 var sent = 0L
                                 var lastNotify = 0L
                                 while (true) {
@@ -1234,8 +1240,8 @@ class DuoClient(private val context: Context) {
                 fileHttp.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                     val ins = resp.body?.byteStream() ?: throw IllegalStateException("Empty body")
-                    openDownloadOutputStream(name).use { out ->
-                        val buf = ByteArray(128 * 1024)
+                    java.io.BufferedOutputStream(openDownloadOutputStream(name), 512 * 1024).use { out ->
+                        val buf = ByteArray(512 * 1024)
                         var received = 0L
                         var lastNotify = 0L
                         while (true) {

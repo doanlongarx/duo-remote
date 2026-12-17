@@ -274,7 +274,7 @@ export class DuoLogExporter {
   }> {
     const deviceName = opts?.deviceName || os.hostname();
     const osName = opts?.os || 'windows';
-    const version = opts?.version || '3.3.0';
+    const version = opts?.version || '3.4.0';
 
     let mainText = '';
     let errorCount = opts?.errorCount ?? 0;

@@ -1358,6 +1358,8 @@ export const App: React.FC = () => {
           return;
         }
         void window.duo?.addLog?.('info', 'project', `Extend active on ${res.slot.label || `Monitor #${res.slot.slotIndex}`}`);
+        // Stop primary Monitor #1 mirror encoder so GPU focuses 100% on crisp Monitor #2 encoding!
+        screenSenderRef.current?.stop();
         setSection('display');
         await startDedicatedExtendedStream(targetPeer, res.slot);
         return;

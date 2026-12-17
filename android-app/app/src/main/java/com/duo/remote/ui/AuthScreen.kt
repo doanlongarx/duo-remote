@@ -58,10 +58,12 @@ fun AuthScreen(
     authManager: AuthManager,
     discoveredHosts: List<DiscoveredHost>,
     defaultRelayUrl: String,
-    onVerified: () -> Unit
+    onVerified: () -> Unit,
+    onSkipToLan: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
-    val firstLanUrl = discoveredHosts.firstOrNull()?.let { "http://${it.ip}:${it.port}" } ?: ""
+    val firstLanUrl = (discoveredHosts.firstOrNull { it.os == "windows" } ?: discoveredHosts.firstOrNull())
+        ?.let { "http://${it.ip}:${it.port}" } ?: ""
     var serverUrl by remember(firstLanUrl, defaultRelayUrl) {
         mutableStateOf(
             when {
@@ -110,7 +112,29 @@ fun AuthScreen(
                         fontSizeSp = metrics.headlineSizeSp
                     )
                 }
-                EditorialIndexRule("00", "AUTH")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (onSkipToLan != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { onSkipToLan() }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "← Dùng LAN / USB ngay",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DuoColors.InkPrimary
+                            )
+                        }
+                    }
+                    EditorialIndexRule("00", "AUTH")
+                }
             }
 
             val heroContent: @Composable () -> Unit = {

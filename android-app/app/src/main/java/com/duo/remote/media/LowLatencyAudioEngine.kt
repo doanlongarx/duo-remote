@@ -251,7 +251,7 @@ class LowLatencyAudioEngine {
             val bufMs = (available * 1000L) / (activeSampleRate * BYTES_PER_FRAME).coerceAtLeast(1)
             val u = underrunCount.getAndSet(0)
             val o = overflowCount.getAndSet(0)
-            if (u > 0 || o > 0) {
+            if (u >= 6 || o >= 6) {
                 DuoLogger.warn("audio", "Android AudioTrack jitter stats", "sr=${activeSampleRate}Hz buf=${bufMs}ms underruns=$u overflows=$o pkts=${packetsRx.get()}")
             }
         }
