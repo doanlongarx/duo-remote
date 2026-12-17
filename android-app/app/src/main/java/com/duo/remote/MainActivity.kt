@@ -312,6 +312,7 @@ private fun DuoAndroidApp(
     val incomingInstallerOffer by client.incomingInstallerOffer.collectAsState()
     val installerProgress by client.installerProgress.collectAsState()
     val installerStatusBanner by client.installerStatusBanner.collectAsState()
+    val identifyOverlay by client.identifyOverlay.collectAsState()
     val accessibilityEnabled by DuoAccessibilityService.isServiceEnabled.collectAsState()
     val langPref by client.prefsStore.langPref.collectAsState()
     val onboardingDone by client.prefsStore.onboardingDone.collectAsState()
@@ -870,6 +871,45 @@ private fun DuoAndroidApp(
                             Text("✓ Đồng ý & Cài đặt", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
+                }
+            }
+        }
+
+        // 3-Second Identify Display Overlay (shows huge display number + custom alias even in Fullscreen Monitor mode!)
+        val idOverlay = identifyOverlay
+        if (idOverlay != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC0B0B0B)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(DuoColors.InkPrimary)
+                        .border(2.dp, DuoColors.Accent, RoundedCornerShape(28.dp))
+                        .padding(horizontal = 48.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "${idOverlay.displayIndex}",
+                        fontSize = 96.sp,
+                        fontWeight = FontWeight.Black,
+                        color = DuoColors.Accent
+                    )
+                    Text(
+                        text = idOverlay.customName,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "${idOverlay.width} × ${idOverlay.height} · ${idOverlay.refreshRate} Hz",
+                        fontSize = 14.sp,
+                        color = Color(0xFFCBC6BE)
+                    )
                 }
             }
         }

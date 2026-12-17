@@ -6,6 +6,7 @@ import {
   Circle,
   Download,
   ExternalLink,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   Monitor,
@@ -22,6 +23,7 @@ import {
 import { RemotePcSession } from '../codecs/remotePcClient';
 import { DuoStrings } from '../i18n';
 import {
+  DisplayNode,
   DisplaySource,
   HostInfo,
   PeerInfo,
@@ -33,6 +35,8 @@ import {
   VddStatusSnapshot,
 } from '../types';
 
+import { DisplayArrangementPanel } from './DisplayArrangementPanel';
+
 interface DisplayViewProps {
   t: DuoStrings;
   host: HostInfo | null;
@@ -40,11 +44,17 @@ interface DisplayViewProps {
   peers: PeerInfo[];
   projectMode: ProjectMode;
   vddStatus: VddStatusSnapshot | null;
+  displayNodes: DisplayNode[];
   installingVdd: boolean;
   vddAlert: string;
   remotePcSession: RemotePcSession | null;
   onOpenProjectDrawer: () => void;
   onQuickProjectMode: (mode: ProjectMode) => void;
+  onApplyDisplayLayout: (nodes: DisplayNode[]) => Promise<void>;
+  onRenameDisplayAlias: (deviceId: string, customName: string) => Promise<void>;
+  onIdentifyDisplays: () => Promise<void>;
+  onSetDeviceProjectMode: (deviceId: string, mode: ProjectMode) => Promise<void>;
+  onExtendAllPeers: () => Promise<void>;
   onInstallVdd: (count?: number) => void;
   onOpenWinDisplaySettings: () => void;
   onWakePeer: (peerId: string) => void;
@@ -75,11 +85,17 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   peers,
   projectMode,
   vddStatus,
+  displayNodes,
   installingVdd,
   vddAlert,
   remotePcSession,
   onOpenProjectDrawer,
   onQuickProjectMode,
+  onApplyDisplayLayout,
+  onRenameDisplayAlias,
+  onIdentifyDisplays,
+  onSetDeviceProjectMode,
+  onExtendAllPeers,
   onInstallVdd,
   onOpenWinDisplaySettings,
   onWakePeer,
@@ -107,6 +123,8 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const lastMoveTsRef = useRef(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showArrangement, setShowArrangement] = useState(true);
+  const [selectedArrangeId, setSelectedArrangeId] = useState('windows-host');
   const [touchRipple, setTouchRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
 
   const sendToPeer = (msg: Record<string, unknown>) => {
@@ -352,6 +370,16 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                   <span>{t.projectBtn} (Win+P)</span>
                 </button>
               )}
+
+              <button
+                className={`btn-pill ${showArrangement ? 'btn-dark' : 'btn-light'}`}
+                style={{ height: 34, padding: '0 12px', fontSize: 11.5 }}
+                onClick={() => setShowArrangement((v) => !v)}
+                title="Sắp xếp đa màn hình (Display Arrangement)"
+              >
+                <LayoutGrid size={13} />
+                <span>Sắp xếp ({Math.max(1, displayNodes.length)})</span>
+              </button>
             </>
           )}
         </div>
@@ -548,6 +576,45 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Windows Settings-Style Interactive Multi-Display Arrangement Canvas (Drag & Drop + Snap-to-Edge + Custom Alias + Identify) */}
+      {showArrangement && !isFullscreen && !isControllingRemotePc && (
+        <DisplayArrangementPanel
+          nodes={
+            displayNodes.length > 0
+              ? displayNodes
+              : [
+                  {
+                    deviceId: 'windows-host',
+                    customName: host?.deviceName || 'Windows PC',
+                    deviceName: host?.deviceName || 'Windows PC',
+                    displayIndex: 1,
+                    width: host?.screenWidth || 1920,
+                    height: host?.screenHeight || 1080,
+                    refreshRate: 60,
+                    x: 0,
+                    y: 0,
+                    platform: 'windows',
+                    isPrimary: true,
+                    connected: true,
+                    mode: 'source_only',
+                    backingType: 'os_monitor',
+                  },
+                ]
+          }
+          selectedDeviceId={selectedArrangeId}
+          onSelectDevice={(id) => {
+            setSelectedArrangeId(id);
+            if (id !== 'windows-host') onSelectPeer(id);
+          }}
+          onApplyLayout={onApplyDisplayLayout}
+          onRenameAlias={onRenameDisplayAlias}
+          onIdentify={onIdentifyDisplays}
+          onSetDeviceMode={onSetDeviceProjectMode}
+          onExtendAll={onExtendAllPeers}
+          onClose={() => setShowArrangement(false)}
+        />
+      )}
 
       {/* Main Viewport Stage */}
       <div

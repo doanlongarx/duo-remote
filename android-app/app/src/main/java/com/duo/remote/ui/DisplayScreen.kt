@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -44,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +90,8 @@ fun DisplayScreen(
 ) {
     var inputMode by remember { mutableStateOf("trackpad") }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showArrangement by remember { mutableStateOf(false) }
+    val displayLayout by client.displayLayout.collectAsState()
     var showKeyboardBar by remember { mutableStateOf(false) }
     var keyboardText by remember { mutableStateOf("") }
     var stageFocused by remember { mutableStateOf(false) }
@@ -236,6 +240,26 @@ fun DisplayScreen(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
+                            .background(if (showArrangement) DuoColors.InkPrimary else DuoColors.Canvas)
+                            .border(1.dp, if (showArrangement) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) {
+                                showArrangement = !showArrangement
+                                if (showArrangement) client.refreshDisplayLayout()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.GridView,
+                            contentDescription = "Arrange Displays",
+                            tint = if (showArrangement) Color.White else DuoColors.InkPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
                             .background(DuoColors.Canvas)
                             .border(1.dp, DuoColors.Hairline, CircleShape)
                             .duoInteractive(CircleShape) { client.sendRotateWindows("next") },
@@ -305,6 +329,16 @@ fun DisplayScreen(
                     }
                 }
             }
+        }
+
+        if (!isFullscreen && showArrangement) {
+            DisplayArrangementCard(
+                displays = displayLayout,
+                onApply = { nodes -> client.applyDisplayLayout(nodes) },
+                onRename = { id, name -> client.setDisplayAlias(id, name) },
+                onIdentify = { client.triggerIdentifyDisplays(3000L) },
+                onClose = { showArrangement = false }
+            )
         }
 
         // Main Video Stage — Exact Aspect Ratio for ANY Portrait / Landscape / Ultrawide Resolution!

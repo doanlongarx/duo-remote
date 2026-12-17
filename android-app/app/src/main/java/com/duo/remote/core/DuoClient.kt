@@ -19,6 +19,7 @@ import android.util.DisplayMetrics
 import android.view.Surface
 import android.view.WindowManager
 import com.duo.remote.control.DuoAccessibilityService
+import com.duo.remote.media.AndroidMultiDisplayManager
 import com.duo.remote.media.AndroidMusicServer
 import com.duo.remote.media.DuoCaptureService
 import com.duo.remote.media.H264HardwareDecoder
@@ -157,12 +158,18 @@ class DuoClient(private val context: Context) {
     val netMesh = NetMeshEngine(context)
     val appUpdater = AppUpdater(context)
     val prefsStore = DuoPreferencesStore(context)
+    val multiDisplayManager = AndroidMultiDisplayManager(
+        context = context,
+        hostPeerIdProvider = { stablePeerId },
+        hostResolutionProvider = { getDeviceResolution() }
+    )
 
     val peerHubServer = AndroidPeerHubServer(
         context = context,
         peerIdProvider = { stablePeerId },
         resolutionProvider = { getDeviceResolution() },
         musicServer = androidMusicServer,
+        multiDisplayManager = multiDisplayManager,
         tracksProvider = { _androidTracks.value },
         onPeerStatusChanged = { connected, peerName ->
             _state.value = _state.value.copy(
@@ -226,6 +233,14 @@ class DuoClient(private val context: Context) {
             }
             DuoLogger.info("system", "Installer push decision from $devName: $status")
             postInstallerStatusBanner(msg)
+        },
+        onIdentifyHostDisplay = { overlay ->
+            showIdentifyOverlay(overlay)
+        },
+        onHostLayoutChanged = { nodes ->
+            if (!_state.value.connected) {
+                _displayLayout.value = nodes
+            }
         }
     )
 
@@ -252,6 +267,78 @@ class DuoClient(private val context: Context) {
 
     private val _installerStatusBanner = MutableStateFlow<String?>(null)
     val installerStatusBanner: StateFlow<String?> = _installerStatusBanner.asStateFlow()
+
+    private val _displayLayout = MutableStateFlow<List<DisplayNode>>(emptyList())
+    val displayLayout: StateFlow<List<DisplayNode>> = _displayLayout.asStateFlow()
+
+    private val _identifyOverlay = MutableStateFlow<IdentifyOverlayState?>(null)
+    val identifyOverlay: StateFlow<IdentifyOverlayState?> = _identifyOverlay.asStateFlow()
+
+    private var identifyDismissJob: Job? = null
+
+    fun showIdentifyOverlay(overlay: IdentifyOverlayState) {
+        _identifyOverlay.value = overlay
+        identifyDismissJob?.cancel()
+        val waitMs = (overlay.expiresAtMs - System.currentTimeMillis()).coerceIn(1000L, 10000L)
+        identifyDismissJob = scope.launch {
+            delay(waitMs)
+            if (_identifyOverlay.value?.expiresAtMs == overlay.expiresAtMs) {
+                _identifyOverlay.value = null
+            }
+        }
+    }
+
+    fun refreshDisplayLayout() {
+        if (_state.value.connected) {
+            sendControl(JSONObject().put("type", "get_display_layout"))
+        } else {
+            _displayLayout.value = multiDisplayManager.buildDisplayLayout()
+        }
+    }
+
+    fun applyDisplayLayout(nodes: List<DisplayNode>) {
+        if (_state.value.connected) {
+            val arr = JSONArray()
+            nodes.forEach { n ->
+                arr.put(
+                    JSONObject()
+                        .put("deviceId", n.deviceId)
+                        .put("x", n.x)
+                        .put("y", n.y)
+                        .put("width", n.width)
+                        .put("height", n.height)
+                        .put("isPrimary", n.isPrimary)
+                )
+            }
+            sendControl(JSONObject().put("type", "apply_display_layout").put("displays", arr))
+        } else {
+            val updates = nodes.map { it.toJson() }
+            multiDisplayManager.applyDisplayLayout(updates)
+            _displayLayout.value = peerHubServer.broadcastDisplayLayout()
+        }
+    }
+
+    fun setDisplayAlias(deviceId: String, customName: String) {
+        if (_state.value.connected) {
+            sendControl(
+                JSONObject()
+                    .put("type", "set_display_alias")
+                    .put("deviceId", deviceId)
+                    .put("customName", customName)
+            )
+        } else {
+            multiDisplayManager.setCustomAlias(deviceId, customName)
+            _displayLayout.value = peerHubServer.broadcastDisplayLayout()
+        }
+    }
+
+    fun triggerIdentifyDisplays(durationMs: Long = 3000L) {
+        if (_state.value.connected) {
+            sendControl(JSONObject().put("type", "identify_displays").put("durationMs", durationMs))
+        } else {
+            peerHubServer.triggerIdentifyDisplays(durationMs)
+        }
+    }
 
     private val seenOfferIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
@@ -352,6 +439,7 @@ class DuoClient(private val context: Context) {
         discovery.start()
         androidMusicServer.start()
         peerHubServer.start()
+        _displayLayout.value = multiDisplayManager.buildDisplayLayout()
         refreshAndroidMusic()
         startMusicTicker()
         refreshNetTelemetry()
@@ -1425,6 +1513,36 @@ class DuoClient(private val context: Context) {
                     hostHeight = json.optInt("screenHeight", 1080),
                     displaySlot = json.optInt("displaySlot", 2)
                 )
+                sendControl(JSONObject().put("type", "get_display_layout"))
+            }
+            "display_layout_state" -> {
+                val arr = json.optJSONArray("displays") ?: json.optJSONArray("nodes")
+                val nodes = DisplayNode.listFromJsonArray(arr)
+                if (nodes.isNotEmpty()) {
+                    _displayLayout.value = nodes
+                    nodes.firstOrNull { it.deviceId == stablePeerId }?.let { me ->
+                        _state.value = _state.value.copy(displaySlot = me.displayIndex)
+                    }
+                }
+            }
+            "identify_display" -> {
+                val dur = json.optLong("durationMs", 3000L).coerceIn(1000L, 10000L)
+                val (sw, sh) = getDeviceResolution()
+                val idx = json.optInt("displayIndex", _state.value.displaySlot)
+                val devName = json.optString("deviceName", Build.MODEL ?: "Android").ifBlank { Build.MODEL ?: "Android" }
+                val alias = json.optString("customName", devName).ifBlank { devName }
+                wakeAndroidScreen()
+                showIdentifyOverlay(
+                    IdentifyOverlayState(
+                        displayIndex = idx,
+                        customName = alias,
+                        deviceName = devName,
+                        width = json.optInt("width", sw),
+                        height = json.optInt("height", sh),
+                        refreshRate = json.optInt("refreshRate", 60),
+                        expiresAtMs = System.currentTimeMillis() + dur
+                    )
+                )
             }
             "rotate_screen" -> {
                 val rot = json.optString("rotation", "next")
@@ -1445,13 +1563,14 @@ class DuoClient(private val context: Context) {
             "project_mode_state" -> {
                 val m = json.optString("mode", "source_only")
                 val d = json.optString("direction", _state.value.projectDirection)
+                val slot = json.optInt("displaySlot", _state.value.displaySlot)
                 val receiveHost = d == "win_to_android" && m != "source_only"
-                DuoLogger.info("project", "Host project state: $m ($d)")
+                DuoLogger.info("project", "Host project state: $m ($d) slot=#$slot")
                 if (receiveHost) {
                     audioEngine.ensurePlaybackStarted()
                     wakeAndroidScreen()
-                    // Bring DUO MainActivity to foreground automatically so HTC 5G Hub immediately
-                    // transforms into Monitor #2 even if it was on the Home Screen or another app!
+                    // Bring DUO MainActivity to foreground automatically so HTC 5G Hub / Pad 5 Pro immediately
+                    // transforms into its independent Monitor #N even if it was on the Home Screen!
                     runCatching {
                         val intent = android.content.Intent(
                             context,
@@ -1467,6 +1586,7 @@ class DuoClient(private val context: Context) {
                 _state.value = _state.value.copy(
                     projectMode = m,
                     projectDirection = d,
+                    displaySlot = slot,
                     streamActive = if (receiveHost) true else if (m == "source_only") false else _state.value.streamActive,
                     streamDirection = if (receiveHost) "win_to_android" else _state.value.streamDirection
                 )
@@ -1479,11 +1599,13 @@ class DuoClient(private val context: Context) {
                 val dir = json.optString("direction", "win_to_android")
                 val sw = json.optInt("width", _state.value.streamWidth)
                 val sh = json.optInt("height", _state.value.streamHeight)
+                val slot = json.optInt("displaySlot", _state.value.displaySlot)
                 if (dir == "win_to_android" && act) {
                     audioEngine.ensurePlaybackStarted()
                     _state.value = _state.value.copy(
                         streamActive = true,
                         streamDirection = "win_to_android",
+                        displaySlot = slot,
                         streamWidth = if (sw > 0) sw else _state.value.streamWidth,
                         streamHeight = if (sh > 0) sh else _state.value.streamHeight
                     )
@@ -1783,6 +1905,7 @@ class DuoClient(private val context: Context) {
 
     fun release() {
         disconnect()
+        multiDisplayManager.releaseAll()
         peerHubServer.stop()
         discovery.stop()
         androidMusicServer.stop()

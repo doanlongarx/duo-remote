@@ -1,0 +1,589 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Eye,
+  Laptop,
+  Layers,
+  Monitor,
+  Pencil,
+  RotateCcw,
+  Smartphone,
+  X,
+} from 'lucide-react';
+import { DisplayNode, ProjectMode } from '../types';
+import {
+  normalizeDisplayLayout,
+  snapDisplayPosition,
+  validateDisplayLayout,
+} from '../utils/displayLayoutMath';
+
+interface DisplayArrangementPanelProps {
+  nodes: DisplayNode[];
+  selectedDeviceId: string;
+  onSelectDevice: (deviceId: string) => void;
+  onApplyLayout: (nodes: DisplayNode[]) => Promise<void>;
+  onRenameAlias: (deviceId: string, customName: string) => Promise<void>;
+  onIdentify: () => Promise<void>;
+  onSetDeviceMode: (deviceId: string, mode: ProjectMode) => Promise<void>;
+  onExtendAll?: () => Promise<void>;
+  onClose?: () => void;
+}
+
+export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = ({
+  nodes,
+  selectedDeviceId,
+  onSelectDevice,
+  onApplyLayout,
+  onRenameAlias,
+  onIdentify,
+  onSetDeviceMode,
+  onExtendAll,
+  onClose,
+}) => {
+  const [draft, setDraft] = useState<DisplayNode[]>(() => normalizeDisplayLayout(nodes));
+  const [dirty, setDirty] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [identifying, setIdentifying] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [editingAliasId, setEditingAliasId] = useState<string | null>(null);
+  const [aliasInput, setAliasInput] = useState('');
+
+  // Dragging state
+  const canvasBoxRef = useRef<HTMLDivElement | null>(null);
+  const [canvasSize, setCanvasSize] = useState({ w: 860, h: 320 });
+  const dragRef = useRef<{
+    deviceId: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+    scale: number;
+  } | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [snappedTargetId, setSnappedTargetId] = useState<string | null>(null);
+
+  // Sync incoming nodes when not actively editing/dirty
+  useEffect(() => {
+    if (!dirty && !dragRef.current) {
+      setDraft(normalizeDisplayLayout(nodes));
+    }
+  }, [nodes, dirty]);
+
+  useEffect(() => {
+    const el = canvasBoxRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect;
+      if (r && r.width > 100 && r.height > 100) {
+        setCanvasSize({ w: r.width, h: r.height });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Compute bounding box & uniform scale so all monitors stay proportional & centered with generous drag room
+  const viewTransform = useMemo(() => {
+    const list = draft.length > 0 ? draft : nodes;
+    if (list.length === 0) return { scale: 0.08, offsetX: 0, offsetY: 0 };
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of list) {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + n.width);
+      maxY = Math.max(maxY, n.y + n.height);
+    }
+    const padVirt = 900;
+    const spanW = Math.max(1920, maxX - minX + padVirt * 2);
+    const spanH = Math.max(1200, maxY - minY + padVirt * 2);
+    const scale = Math.min(canvasSize.w / spanW, canvasSize.h / spanH, 0.14);
+    const midVirtX = (minX + maxX) / 2;
+    const midVirtY = (minY + maxY) / 2;
+    return {
+      scale,
+      offsetX: canvasSize.w / 2 - midVirtX * scale,
+      offsetY: canvasSize.h / 2 - midVirtY * scale,
+    };
+  }, [draft, nodes, canvasSize]);
+
+  const activeNode =
+    draft.find((n) => n.deviceId === selectedDeviceId) || draft[0] || null;
+  const validation = useMemo(() => validateDisplayLayout(draft), [draft]);
+
+  const handlePointerDownCard = (ev: React.PointerEvent, node: DisplayNode) => {
+    if ((ev.target as HTMLElement).closest('button,input')) return;
+    ev.stopPropagation();
+    onSelectDevice(node.deviceId);
+    if (draft.length <= 1) return;
+    (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+    dragRef.current = {
+      deviceId: node.deviceId,
+      startClientX: ev.clientX,
+      startClientY: ev.clientY,
+      origX: node.x,
+      origY: node.y,
+      scale: viewTransform.scale,
+    };
+    setDraggingId(node.deviceId);
+  };
+
+  const handlePointerMoveCard = (ev: React.PointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const dxVirt = (ev.clientX - drag.startClientX) / Math.max(0.01, drag.scale);
+    const dyVirt = (ev.clientY - drag.startClientY) / Math.max(0.01, drag.scale);
+    const rawX = drag.origX + dxVirt;
+    const rawY = drag.origY + dyVirt;
+
+    setDraft((prev) => {
+      const target = prev.find((n) => n.deviceId === drag.deviceId);
+      if (!target) return prev;
+      const others = prev.filter((n) => n.deviceId !== drag.deviceId);
+      const snapped = snapDisplayPosition(target, rawX, rawY, others, 180);
+      setSnappedTargetId(snapped.snappedToDeviceId);
+      return prev.map((n) =>
+        n.deviceId === drag.deviceId ? { ...n, x: snapped.x, y: snapped.y } : n
+      );
+    });
+    setDirty(true);
+  };
+
+  const handlePointerUpCard = (ev: React.PointerEvent) => {
+    if (!dragRef.current) return;
+    try {
+      (ev.currentTarget as HTMLElement).releasePointerCapture(ev.pointerId);
+    } catch {
+      // ignore
+    }
+    dragRef.current = null;
+    setDraggingId(null);
+    setSnappedTargetId(null);
+    // Re-normalize cleanly so Primary stays at (0,0) with zero gaps or overlaps!
+    setDraft((prev) => normalizeDisplayLayout(prev));
+  };
+
+  const handleApply = async () => {
+    setApplying(true);
+    setStatusMsg('');
+    try {
+      const normalized = normalizeDisplayLayout(draft);
+      setDraft(normalized);
+      await onApplyLayout(normalized);
+      setDirty(false);
+      setStatusMsg('✓ Đã áp dụng bố cục đa màn hình & cập nhật tọa độ ảo!');
+      setTimeout(() => setStatusMsg(''), 3500);
+    } catch (err) {
+      setStatusMsg(`Lỗi: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleCancel = () => {
+    setDraft(normalizeDisplayLayout(nodes));
+    setDirty(false);
+    setStatusMsg('');
+  };
+
+  const handleIdentifyClick = async () => {
+    setIdentifying(true);
+    try {
+      await onIdentify();
+      setStatusMsg('Đang hiển thị số thứ tự & tên lên từng màn hình trong 3 giây...');
+      setTimeout(() => {
+        setIdentifying(false);
+        setStatusMsg('');
+      }, 3000);
+    } catch {
+      setIdentifying(false);
+    }
+  };
+
+  const startEditAlias = (n: DisplayNode) => {
+    setEditingAliasId(n.deviceId);
+    setAliasInput(n.customName || n.deviceName);
+  };
+
+  const commitAlias = async () => {
+    if (!editingAliasId) return;
+    const id = editingAliasId;
+    const val = aliasInput.trim();
+    setEditingAliasId(null);
+    await onRenameAlias(id, val);
+    setDraft((prev) =>
+      prev.map((n) => (n.deviceId === id ? { ...n, customName: val || n.deviceName } : n))
+    );
+  };
+
+  const secondaryCount = draft.filter((n) => !n.isPrimary).length;
+
+  return (
+    <div
+      style={{
+        background: '#FFFFFF',
+        border: '1px solid var(--border-hairline)',
+        borderRadius: 22,
+        padding: 18,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 14,
+      }}
+    >
+      {/* Header Row */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+        <div>
+          <div className="editorial-kicker" style={{ marginBottom: 4 }}>
+            <span className="tri-left" />
+            <span>DISPLAY ARRANGEMENT · {draft.length} MÀN HÌNH ĐỘC LẬP</span>
+            <span className="tri-right" />
+          </div>
+          <div style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>
+            Kéo thả sắp xếp vị trí màn hình (Snap-to-Edge)
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {secondaryCount >= 2 && onExtendAll && (
+            <button
+              className="btn-pill btn-accent"
+              style={{ height: 32, padding: '0 12px', fontSize: 11.5, fontWeight: 700 }}
+              onClick={() => void onExtendAll()}
+              title="Bật mở rộng độc lập Display #2, #3, #4... cho mọi thiết bị đang kết nối"
+            >
+              <Layers size={13} />
+              <span>Mở rộng tất cả ({secondaryCount} màn phụ)</span>
+            </button>
+          )}
+          <button
+            className="btn-pill btn-light"
+            style={{ height: 32, padding: '0 12px', fontSize: 11.5, fontWeight: 600 }}
+            disabled={identifying}
+            onClick={() => void handleIdentifyClick()}
+          >
+            <Eye size={13} color="var(--accent)" />
+            <span>{identifying ? 'Đang hiển thị (3s)...' : 'Identify'}</span>
+          </button>
+          <button
+            className="btn-pill btn-light"
+            style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
+            disabled={!dirty || applying}
+            onClick={handleCancel}
+          >
+            <RotateCcw size={12} />
+            <span>Cancel</span>
+          </button>
+          <button
+            className="btn-pill btn-dark"
+            style={{ height: 32, padding: '0 14px', fontSize: 11.5, fontWeight: 700 }}
+            disabled={!dirty || applying || !validation.valid}
+            onClick={() => void handleApply()}
+          >
+            <Check size={13} />
+            <span>{applying ? 'Applying...' : 'Apply'}</span>
+          </button>
+          {onClose && (
+            <button
+              className="btn-pill btn-light"
+              style={{ width: 32, height: 32, padding: 0, justifyContent: 'center' }}
+              onClick={onClose}
+              title="Thu gọn"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Interactive Drag & Drop Canvas */}
+      <div
+        ref={canvasBoxRef}
+        style={{
+          position: 'relative',
+          height: 290,
+          borderRadius: 18,
+          background: '#F6F4F0',
+          backgroundImage: 'radial-gradient(rgba(11,11,11,0.10) 1px, transparent 1px)',
+          backgroundSize: '20px 20px',
+          border: '1px solid #E4E0D8',
+          overflow: 'hidden',
+          userSelect: 'none',
+          touchAction: 'none',
+        }}
+      >
+        {draft.map((node) => {
+          const left = node.x * viewTransform.scale + viewTransform.offsetX;
+          const top = node.y * viewTransform.scale + viewTransform.offsetY;
+          const wPx = Math.max(96, node.width * viewTransform.scale);
+          const hPx = Math.max(66, node.height * viewTransform.scale);
+          const isSelected = activeNode?.deviceId === node.deviceId;
+          const isDragging = draggingId === node.deviceId;
+          const isSnappedAnchor = snappedTargetId === node.deviceId;
+          const isEditing = editingAliasId === node.deviceId;
+
+          return (
+            <div
+              key={node.deviceId}
+              onPointerDown={(e) => handlePointerDownCard(e, node)}
+              onPointerMove={handlePointerMoveCard}
+              onPointerUp={handlePointerUpCard}
+              onPointerCancel={handlePointerUpCard}
+              style={{
+                position: 'absolute',
+                left,
+                top,
+                width: wPx,
+                height: hPx,
+                borderRadius: 14,
+                background: node.isPrimary
+                  ? '#0B0B0B'
+                  : isSelected
+                    ? '#1C1B1A'
+                    : '#FFFFFF',
+                color: node.isPrimary || isSelected ? '#FFFFFF' : '#0B0B0B',
+                border: isDragging
+                  ? '2.5px solid #D95D24'
+                  : isSnappedAnchor
+                    ? '2px dashed #D95D24'
+                    : isSelected
+                      ? '2px solid #D95D24'
+                      : '1.5px solid #CFC9BE',
+                boxShadow: isDragging
+                  ? '0 18px 40px rgba(217,93,36,0.28)'
+                  : isSelected
+                    ? '0 10px 26px rgba(0,0,0,0.18)'
+                    : '0 4px 12px rgba(0,0,0,0.06)',
+                cursor: draft.length > 1 ? (isDragging ? 'grabbing' : 'grab') : 'default',
+                zIndex: isDragging ? 40 : isSelected ? 20 : 10,
+                padding: '8px 10px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                transition: isDragging ? 'none' : 'left 120ms ease, top 120ms ease, box-shadow 140ms ease',
+                overflow: 'hidden',
+              }}
+            >
+              {/* Top row: Platform icon + status + rename button */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                  {node.platform === 'windows' ? (
+                    <Laptop size={12} color={node.isPrimary || isSelected ? '#D95D24' : '#0B0B0B'} />
+                  ) : (
+                    <Smartphone size={12} color="#D95D24" />
+                  )}
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: node.connected ? '#34C759' : '#9E9A92',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span
+                    style={{
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      letterSpacing: '0.04em',
+                      color: node.isPrimary || isSelected ? '#B8B4AC' : '#706D67',
+                      textTransform: 'uppercase',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {node.isPrimary
+                      ? 'PRIMARY'
+                      : node.mode === 'extend'
+                        ? node.backingType === 'os_monitor'
+                          ? 'OS EXTEND'
+                          : 'WORKSPACE'
+                        : node.mode === 'duplicate'
+                          ? 'DUPLICATE'
+                          : 'STANDBY'}
+                  </span>
+                </div>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    startEditAlias(node);
+                  }}
+                  title="Đổi tên thiết bị (Custom Alias)"
+                  style={{
+                    border: 'none',
+                    background: node.isPrimary || isSelected ? 'rgba(255,255,255,0.14)' : 'rgba(11,11,11,0.07)',
+                    color: node.isPrimary || isSelected ? '#FFFFFF' : '#0B0B0B',
+                    width: 20,
+                    height: 20,
+                    borderRadius: 99,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Pencil size={10} />
+                </button>
+              </div>
+
+              {/* Center: Huge Display Number + Device Name / Custom Alias */}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, textAlign: 'center' }}>
+                <div
+                  style={{
+                    fontSize: hPx > 120 ? 34 : 24,
+                    fontWeight: 800,
+                    lineHeight: 1,
+                    color: node.isPrimary || isSelected ? '#D95D24' : '#0B0B0B',
+                  }}
+                >
+                  {node.displayIndex}
+                </div>
+                {isEditing ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, width: '100%' }}>
+                    <input
+                      autoFocus
+                      value={aliasInput}
+                      onChange={(e) => setAliasInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void commitAlias();
+                        if (e.key === 'Escape') setEditingAliasId(null);
+                      }}
+                      onBlur={() => void commitAlias()}
+                      style={{
+                        width: '100%',
+                        fontSize: 11,
+                        padding: '2px 6px',
+                        borderRadius: 6,
+                        border: '1px solid #D95D24',
+                        background: '#FFFFFF',
+                        color: '#0B0B0B',
+                        outline: 'none',
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      maxWidth: '100%',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={`${node.customName} (${node.deviceName})`}
+                  >
+                    {node.customName}
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom specs: Resolution + Refresh Rate */}
+              <div
+                style={{
+                  fontSize: 9.5,
+                  fontFamily: 'var(--font-mono)',
+                  color: node.isPrimary || isSelected ? '#B8B4AC' : '#6A6760',
+                  textAlign: 'center',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {node.width}×{node.height} · {node.refreshRate}Hz
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Selected Display Inspector & Independent Mode Switcher */}
+      {activeNode && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            padding: '10px 14px',
+            borderRadius: 14,
+            background: '#F6F4F0',
+            border: '1px solid #E4E0D8',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: '50%',
+                background: activeNode.isPrimary ? '#0B0B0B' : '#D95D24',
+                color: '#FFFFFF',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: 800,
+                fontSize: 13,
+              }}
+            >
+              {activeNode.displayIndex}
+            </div>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 700, color: '#0B0B0B', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>{activeNode.customName}</span>
+                {activeNode.customName !== activeNode.deviceName && (
+                  <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--ink-muted)' }}>
+                    ({activeNode.deviceName})
+                  </span>
+                )}
+                <button
+                  className="btn-pill btn-light"
+                  style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                  onClick={() => startEditAlias(activeNode)}
+                >
+                  <Pencil size={10} />
+                  <span>Đổi tên</span>
+                </button>
+              </div>
+              <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--ink-secondary)' }}>
+                {activeNode.width}×{activeNode.height} · {activeNode.refreshRate}Hz · Pos ({activeNode.x}, {activeNode.y}) · ID: {activeNode.deviceId}
+              </div>
+            </div>
+          </div>
+
+          {!activeNode.isPrimary && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Monitor size={13} color="var(--accent)" />
+              <div className="segmented">
+                {(
+                  [
+                    ['extend', `Extend #${activeNode.displayIndex}`],
+                    ['duplicate', 'Duplicate'],
+                    ['source_only', 'Tắt'],
+                  ] as Array<[ProjectMode, string]>
+                ).map(([m, label]) => (
+                  <button
+                    key={m}
+                    className={activeNode.mode === m ? 'active' : ''}
+                    style={{ padding: '4px 10px', fontSize: 11 }}
+                    onClick={() => void onSetDeviceMode(activeNode.deviceId, m)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {statusMsg && (
+        <div style={{ fontSize: 12, fontWeight: 600, color: '#D95D24' }}>{statusMsg}</div>
+      )}
+    </div>
+  );
+};

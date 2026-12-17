@@ -251,7 +251,7 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
                 </span>
                 {vddStatus?.driverInstalled && (
                   <div className="segmented" style={{ flexShrink: 0 }}>
-                    {[1, 2, 3].map((cnt) => (
+                    {[1, 2, 3, 4].map((cnt) => (
                       <button
                         key={cnt}
                         style={{ padding: '3px 8px', fontSize: 10.5 }}

@@ -15,6 +15,7 @@ import {
 } from './adbBridge';
 import { AuthChannel, WindowsAuthStore } from './authStore';
 import { duoLogger, LogCategory, LogLevel } from './duoLogger';
+import { DisplayNode, ExtendedDisplayManager } from './extendedDisplay';
 import {
   buildInstallerOffer,
   InstallerPushOffer,
@@ -203,9 +204,57 @@ export class DuoHubServer {
   private droppedVideoFrames = 0;
   private onStateChanged?: () => void;
   private extendedRectResolver?: (peerId: string) => InputTargetRect | undefined;
+  private displayManager?: ExtendedDisplayManager;
+  private onPeerDisconnectedCb?: (peerId: string) => void;
   private logExporter?: DuoLogExporter;
   private onIncomingInstallerOffer?: (offer: InstallerPushOffer) => void;
   private pendingInstallerOffers = new Map<string, InstallerPushOffer>();
+
+  public setDisplayManager(dm: ExtendedDisplayManager): void {
+    this.displayManager = dm;
+  }
+
+  public setPeerDisconnectedHandler(cb: (peerId: string) => void): void {
+    this.onPeerDisconnectedCb = cb;
+  }
+
+  public async getDisplayLayoutNodes(): Promise<DisplayNode[]> {
+    if (!this.displayManager) return [];
+    const peers = this.getPeers();
+    return this.displayManager.buildDisplayLayout(peers);
+  }
+
+  public async broadcastDisplayLayout(): Promise<DisplayNode[]> {
+    const nodes = await this.getDisplayLayoutNodes();
+    const payload = { type: 'display_layout_state', nodes, displays: nodes };
+    this.sendToLocal(payload);
+    for (const p of this.peers.values()) {
+      this.sendToSpecificPeer(p, payload);
+    }
+    return nodes;
+  }
+
+  public async identifyAllDisplays(durationMs = 3000): Promise<DisplayNode[]> {
+    const nodes = await this.getDisplayLayoutNodes();
+    if (this.displayManager) {
+      await this.displayManager.showIdentifyOverlays(nodes, durationMs);
+    }
+    for (const p of this.peers.values()) {
+      const node = nodes.find((n) => n.deviceId === p.info.peerId);
+      this.sendToSpecificPeer(p, {
+        type: 'identify_display',
+        displayIndex: node?.displayIndex ?? p.info.displaySlot,
+        customName: node?.customName || p.info.deviceName,
+        deviceName: p.info.deviceName,
+        width: node?.width ?? p.info.screenWidth,
+        height: node?.height ?? p.info.screenHeight,
+        refreshRate: node?.refreshRate ?? 60,
+        durationMs,
+      });
+    }
+    duoLogger.info('project', `Identify overlay triggered across ${nodes.length} displays (${durationMs}ms)`);
+    return nodes;
+  }
 
   public setIncomingInstallerOfferHandler(cb: (offer: InstallerPushOffer) => void): void {
     this.onIncomingInstallerOffer = cb;
@@ -799,6 +848,7 @@ export class DuoHubServer {
       deviceId: this.authStore?.getDeviceId() || '000-000-000',
       relayUrl: this.authStore?.getRelayUrl() || '',
       os: 'windows' as const,
+      version: '4.0.0',
       port: HUB_PORT,
       androidMediaPort: ANDROID_MEDIA_PORT,
       ips: ifaces.map((i) => i.ip),
@@ -1134,7 +1184,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '3.5.0',
+      version: '4.0.0',
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1180,10 +1230,25 @@ export class DuoHubServer {
     this.peers.delete(peerId);
     this.androidTracks.delete(peerId);
     this.netMesh.removePeerNode(peerId);
+
+    // Release ONLY this peer's dedicated video socket & display slot — NEVER touch other extended displays!
+    const dedicatedLocalVideo = this.localVideoSockets.get(peerId);
+    if (dedicatedLocalVideo) {
+      this.localVideoSockets.delete(peerId);
+      try {
+        dedicatedLocalVideo.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.onPeerDisconnectedCb?.(peerId);
+    this.sendToLocal({ type: 'peer_stream_cleanup', peerId });
+
     if (this.activePeerId === peerId) {
       this.activePeerId = this.getPeers()[0]?.peerId || null;
     }
     this.emitPeersState();
+    void this.broadcastDisplayLayout();
     this.onStateChanged?.();
   }
 
@@ -1611,6 +1676,46 @@ export class DuoHubServer {
         return;
       }
 
+      // Cross-platform Display Arrangement & Custom Alias & Identify commands from remote peers!
+      case 'get_display_layout': {
+        void this.getDisplayLayoutNodes().then((nodes) => {
+          this.sendToSpecificPeer(peer, { type: 'display_layout_state', nodes, displays: nodes });
+        });
+        return;
+      }
+
+      case 'apply_display_layout': {
+        const rawNodes = Array.isArray(msg.nodes) ? msg.nodes : Array.isArray(msg.displays) ? msg.displays : [];
+        if (this.displayManager && rawNodes.length > 0) {
+          void this.displayManager
+            .applyDisplayLayout(
+              rawNodes.map((n: Record<string, unknown>) => ({
+                deviceId: String(n.deviceId || ''),
+                x: Number(n.x || 0),
+                y: Number(n.y || 0),
+                isPrimary: Boolean(n.isPrimary),
+              }))
+            )
+            .then(() => this.broadcastDisplayLayout());
+        }
+        return;
+      }
+
+      case 'set_display_alias': {
+        const devId = String(msg.deviceId || peer.info.peerId);
+        const customName = String(msg.customName || '');
+        if (this.displayManager && devId) {
+          this.displayManager.setCustomAlias(devId, customName);
+          void this.broadcastDisplayLayout();
+        }
+        return;
+      }
+
+      case 'identify_displays': {
+        void this.identifyAllDisplays(Number(msg.durationMs || 3000));
+        return;
+      }
+
       // Fleet-wide live language sync (Android -> Windows PC + ALL other connected Android devices!)
       case 'set_language': {
         const lang = String(msg.lang || 'auto');
@@ -1915,7 +2020,7 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '3.5.0',
+          version: '4.0.0',
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })
@@ -2024,6 +2129,78 @@ export class DuoHubServer {
     if (req.method === 'GET' && pathname === '/api/mesh') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(this.netMesh.getSnapshot()));
+      return;
+    }
+
+    // ---- Multi-Display Arrangement, Custom Alias & Identify HTTP API ----
+    if (req.method === 'GET' && pathname === '/api/displays/layout') {
+      void this.getDisplayLayoutNodes().then((nodes) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, nodes, displays: nodes }));
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/displays/layout') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const rawNodes = Array.isArray(body.nodes) ? body.nodes : Array.isArray(body.displays) ? body.displays : [];
+          const applyRes = this.displayManager
+            ? await this.displayManager.applyDisplayLayout(rawNodes)
+            : { ok: false, osAppliedCount: 0, error: 'Display manager unavailable' };
+          const nodes = await this.broadcastDisplayLayout();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ...applyRes, nodes, displays: nodes }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/displays/alias') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const deviceId = String(body.deviceId || '').trim();
+          const customName = String(body.customName || '');
+          if (!deviceId || !this.displayManager) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Missing deviceId' }));
+            return;
+          }
+          const aliasRes = this.displayManager.setCustomAlias(deviceId, customName);
+          const nodes = await this.broadcastDisplayLayout();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ...aliasRes, nodes, displays: nodes }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/displays/identify') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        let dur = 3000;
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          if (Number(body.durationMs) >= 1000) dur = Math.min(10000, Number(body.durationMs));
+        } catch { /* default 3000 */ }
+        void this.identifyAllDisplays(dur).then((nodes) => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, count: nodes.length, nodes, displays: nodes }));
+        });
+      });
       return;
     }
 

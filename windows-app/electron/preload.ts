@@ -55,6 +55,16 @@ contextBridge.exposeInMainWorld('duo', {
   wakeHostDisplay: (): Promise<boolean> => ipcRenderer.invoke('duo:wakeHostDisplay'),
 
   getExtendedSlots: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getExtendedSlots'),
+  enqueueDisplayCaptureSource: (sourceId: string): Promise<boolean> =>
+    ipcRenderer.invoke('duo:enqueueDisplayCaptureSource', sourceId),
+  getDisplayLayout: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getDisplayLayout'),
+  applyDisplayLayout: (
+    nodes: Array<{ deviceId: string; x: number; y: number; isPrimary?: boolean }>
+  ): Promise<unknown> => ipcRenderer.invoke('duo:applyDisplayLayout', nodes),
+  setDisplayAlias: (deviceId: string, customName: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:setDisplayAlias', deviceId, customName),
+  identifyDisplays: (durationMs?: number): Promise<unknown[]> =>
+    ipcRenderer.invoke('duo:identifyDisplays', durationMs),
   setProjectMode: (opts: {
     peerId: string;
     peerName: string;

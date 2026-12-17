@@ -274,6 +274,26 @@ export interface LogIntegrationsStatus {
   };
 }
 
+export interface DisplayNode {
+  deviceId: string;
+  customName: string;
+  deviceName: string;
+  displayIndex: number;
+  width: number;
+  height: number;
+  refreshRate: number;
+  x: number;
+  y: number;
+  platform: 'windows' | 'android';
+  isPrimary: boolean;
+  connected: boolean;
+  mode: ProjectMode;
+  backingType: 'os_monitor' | 'virtual_workspace' | 'presentation';
+  osDisplayId?: number;
+  osDeviceName?: string;
+  sourceId?: string;
+}
+
 export interface InstallerPushOffer {
   offerId: string;
   fromDeviceName: string;
@@ -318,6 +338,16 @@ export interface DuoBridgeApi {
     position?: 'right' | 'left' | 'top' | 'bottom';
   }) => Promise<{ slotIndex: number; sourceId: string } | null>;
   getExtendedSlots: () => Promise<unknown[]>;
+  enqueueDisplayCaptureSource: (sourceId: string) => Promise<boolean>;
+  getDisplayLayout: () => Promise<DisplayNode[]>;
+  applyDisplayLayout: (
+    nodes: Array<{ deviceId: string; x: number; y: number; isPrimary?: boolean }>
+  ) => Promise<{ ok: boolean; osAppliedCount: number; nodes?: DisplayNode[]; error?: string }>;
+  setDisplayAlias: (
+    deviceId: string,
+    customName: string
+  ) => Promise<{ ok: boolean; deviceId?: string; customName?: string; nodes?: DisplayNode[] }>;
+  identifyDisplays: (durationMs?: number) => Promise<DisplayNode[]>;
   getVddStatus: () => Promise<VddStatusSnapshot | null>;
   installVddDriver: (count?: number) => Promise<{ ok: boolean; error?: string; status?: VddStatusSnapshot }>;
   setVddMonitorCount: (count: number) => Promise<{ ok: boolean; status?: VddStatusSnapshot }>;

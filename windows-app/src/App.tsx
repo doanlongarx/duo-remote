@@ -26,6 +26,7 @@ import {
   AudioQualityMode,
   AuthStateSnapshot,
   DiscoveredAndroidDevice,
+  DisplayNode,
   DisplaySource,
   DuoLogEntry,
   ExtendedPosition,
@@ -164,6 +165,7 @@ export const App: React.FC = () => {
   const [projectPosition, setProjectPosition] = useState<ExtendedPosition>('right');
   const [projectDrawerOpen, setProjectDrawerOpen] = useState<boolean>(false);
   const [vddStatus, setVddStatus] = useState<VddStatusSnapshot | null>(null);
+  const [displayNodes, setDisplayNodes] = useState<DisplayNode[]>([]);
   const [installingVdd, setInstallingVdd] = useState<boolean>(false);
   const [vddAlert, setVddAlert] = useState<string>('');
   const [incomingInstallerOffer, setIncomingInstallerOffer] = useState<InstallerPushOffer | null>(null);
@@ -215,6 +217,7 @@ export const App: React.FC = () => {
 
   const screenSenderRef = useRef<WindowsScreenSender | null>(null);
   const extendedSendersRef = useRef<Map<string, { sender: WindowsScreenSender; ws: WebSocket }>>(new Map());
+  const captureQueueLockRef = useRef<Promise<void>>(Promise.resolve());
   const videoReceiverRef = useRef<AndroidVideoReceiver | null>(null);
   const audioBridgeRef = useRef<WindowsAudioBridge | null>(null);
   const remotePcClientRef = useRef<RemoteHostClient | null>(null);
@@ -488,10 +491,14 @@ export const App: React.FC = () => {
 
   const refreshVddStatus = useCallback(async () => {
     if (!window.duo?.getVddStatus) return;
-    const st = await window.duo.getVddStatus();
+    const [st, disp, layout] = await Promise.all([
+      window.duo.getVddStatus(),
+      window.duo.getDisplays(),
+      window.duo.getDisplayLayout?.().catch(() => []),
+    ]);
     if (st) setVddStatus(st);
-    const disp = await window.duo.getDisplays();
     if (disp) setDisplays(disp);
+    if (Array.isArray(layout)) setDisplayNodes(layout);
   }, []);
 
   const handleInstallVdd = useCallback(
@@ -894,6 +901,24 @@ export const App: React.FC = () => {
               }
               break;
             }
+            case 'display_layout_state': {
+              if (Array.isArray(msg.nodes)) {
+                setDisplayNodes(msg.nodes as DisplayNode[]);
+              }
+              break;
+            }
+            case 'peer_stream_cleanup': {
+              const deadPeerId = String(msg.peerId || '');
+              if (deadPeerId) {
+                const entry = extendedSendersRef.current.get(deadPeerId);
+                if (entry) {
+                  entry.sender.stop();
+                  try { entry.ws.close(); } catch { /* ignore */ }
+                  extendedSendersRef.current.delete(deadPeerId);
+                }
+              }
+              break;
+            }
             default:
               break;
           }
@@ -1182,73 +1207,77 @@ export const App: React.FC = () => {
     targetPeer: PeerInfo,
     slot: { slotIndex: number; sourceId: string; width?: number; height?: number }
   ) => {
-    stopExtendedSender(targetPeer.peerId);
-    await window.duo.selectDisplay(slot.sourceId);
-    const extWs = new WebSocket(`${HUB_WS}/ws/video?role=local&peerId=${encodeURIComponent(targetPeer.peerId)}`);
-    extWs.binaryType = 'arraybuffer';
-    await new Promise<void>((resolve) => {
-      extWs.onopen = () => resolve();
-      extWs.onerror = () => resolve();
-      setTimeout(() => resolve(), 1500);
-    });
-    const extSender = new WindowsScreenSender();
-    const cfg = settingsRef.current;
-    const targetW = alignEven(Math.min(2560, Math.max(640, slot.width || targetPeer.screenWidth || 1920)), 320, 3840);
-    const targetH = alignEven(Math.min(2560, Math.max(480, slot.height || targetPeer.screenHeight || 1080)), 240, 3840);
-    extendedSendersRef.current.set(targetPeer.peerId, { sender: extSender, ws: extWs });
-    try {
-      await extSender.start(
-        {
+    // Serialize Electron getDisplayMedia acquisition so Display #2, #3, #4 NEVER cross-capture each other!
+    const run = async () => {
+      stopExtendedSender(targetPeer.peerId);
+      await window.duo.enqueueDisplayCaptureSource(slot.sourceId);
+      const extWs = new WebSocket(`${HUB_WS}/ws/video?role=local&peerId=${encodeURIComponent(targetPeer.peerId)}`);
+      extWs.binaryType = 'arraybuffer';
+      await new Promise<void>((resolve) => {
+        extWs.onopen = () => resolve();
+        extWs.onerror = () => resolve();
+        setTimeout(() => resolve(), 1500);
+      });
+      const extSender = new WindowsScreenSender();
+      const cfg = settingsRef.current;
+      const targetW = alignEven(Math.min(2560, Math.max(640, slot.width || targetPeer.screenWidth || 1920)), 320, 3840);
+      const targetH = alignEven(Math.min(2560, Math.max(480, slot.height || targetPeer.screenHeight || 1080)), 240, 3840);
+      extendedSendersRef.current.set(targetPeer.peerId, { sender: extSender, ws: extWs });
+      try {
+        await extSender.start(
+          {
+            width: targetW,
+            height: targetH,
+            fps: cfg.fps,
+            bitrateMbps: cfg.bitrateMbps,
+            includeAudio: false,
+          },
+          (buf) => {
+            if (extWs.readyState === WebSocket.OPEN) extWs.send(buf);
+          },
+          (stats) => {
+            if (peerRef.current?.peerId === targetPeer.peerId) {
+              setTelemetry((prev) => ({
+                ...prev,
+                active: true,
+                direction: 'win_to_android',
+                width: stats.width,
+                height: stats.height,
+                fps: stats.fps,
+                bitrateMbps: stats.bitrateMbps,
+                encoderLabel: `Display #${slot.slotIndex} · ${stats.encoderLabel}`,
+              }));
+            }
+          }
+        );
+        sendControl({
+          type: 'stream_status',
+          targetPeerId: targetPeer.peerId,
+          active: true,
+          direction: 'win_to_android',
           width: targetW,
           height: targetH,
           fps: cfg.fps,
           bitrateMbps: cfg.bitrateMbps,
-          includeAudio: false,
-        },
-        (buf) => {
-          if (extWs.readyState === WebSocket.OPEN) extWs.send(buf);
-        },
-        (stats) => {
-          if (peerRef.current?.peerId === targetPeer.peerId) {
-            setTelemetry((prev) => ({
-              ...prev,
-              active: true,
-              direction: 'win_to_android',
-              width: stats.width,
-              height: stats.height,
-              fps: stats.fps,
-              bitrateMbps: stats.bitrateMbps,
-              encoderLabel: `Monitor #${slot.slotIndex} · ${stats.encoderLabel}`,
-            }));
-          }
-        }
-      );
-      sendControl({
-        type: 'stream_status',
-        targetPeerId: targetPeer.peerId,
-        active: true,
-        direction: 'win_to_android',
-        width: targetW,
-        height: targetH,
-        fps: cfg.fps,
-        bitrateMbps: cfg.bitrateMbps,
-        displayMode: 'extend',
-        displaySlot: slot.slotIndex,
-      });
-    } catch (err) {
-      console.error('[DUO] Extended monitor stream error:', err);
-      void window.duo?.addLog?.(
-        'error',
-        'project',
-        `Extended monitor stream error: ${err instanceof Error ? err.message : String(err)}`
-      );
-      stopExtendedSender(targetPeer.peerId);
-    }
-    const refreshed = await window.duo.getDisplays();
-    setDisplays(refreshed);
-    if (refreshed[0]?.id) {
-      await window.duo.selectDisplay(refreshed[0].id);
-    }
+          displayMode: 'extend',
+          displaySlot: slot.slotIndex,
+        });
+      } catch (err) {
+        console.error('[DUO] Extended monitor stream error:', err);
+        void window.duo?.addLog?.(
+          'error',
+          'project',
+          `Extended monitor stream error: ${err instanceof Error ? err.message : String(err)}`
+        );
+        stopExtendedSender(targetPeer.peerId);
+      }
+      const refreshed = await window.duo.getDisplays();
+      setDisplays(refreshed);
+    };
+
+    const next = captureQueueLockRef.current.then(run, run);
+    captureQueueLockRef.current = next.catch(() => {});
+    await next;
   };
 
   const handleAssignExtended = async (
@@ -1342,8 +1371,15 @@ export const App: React.FC = () => {
 
       if (mode === 'source_only') {
         stopExtendedSender(targetPeer.peerId);
-        screenSenderRef.current?.stop();
-        setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+        const hasOtherMirrorPeers = peers.some(
+          (p) => p.peerId !== targetPeer.peerId && (p.projectMode === 'duplicate' || p.projectMode === 'second_only')
+        );
+        if (!hasOtherMirrorPeers) {
+          screenSenderRef.current?.stop();
+        }
+        if (extendedSendersRef.current.size === 0 && !hasOtherMirrorPeers) {
+          setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+        }
         sendControl({ type: 'stream_stop', targetPeerId: targetPeer.peerId });
         return;
       }
@@ -1360,7 +1396,7 @@ export const App: React.FC = () => {
       }
 
       if (mode === 'extend') {
-        if (res?.needsVddDriver || !res?.slot?.sourceId) {
+        if (!res?.slot?.sourceId) {
           void window.duo?.addLog?.('warn', 'project', 'Extend requires Virtual Display Driver (MttVDD) — launching 1-click installer');
           setVddAlert(t.vddNeededHint);
           setProjectDrawerOpen(true);
@@ -1368,7 +1404,7 @@ export const App: React.FC = () => {
           if (!autoPromptedVddRef.current && window.duo?.installVddDriver) {
             autoPromptedVddRef.current = true;
             setInstallingVdd(true);
-            const drvRes = await window.duo.installVddDriver(2);
+            const drvRes = await window.duo.installVddDriver(4);
             setInstallingVdd(false);
             if (drvRes.status) setVddStatus(drvRes.status);
             if (drvRes.ok && (drvRes.status?.osDisplayCount || 0) >= 2) {
@@ -1376,13 +1412,16 @@ export const App: React.FC = () => {
               return;
             }
           }
-          // Even before VDD finishes or if UAC cancelled, show immediate screen #1 mirror on HTC 5G Hub so it is never blank!
           await startWindowsToAndroid();
           return;
         }
-        void window.duo?.addLog?.('info', 'project', `Extend active on ${res.slot.label || `Monitor #${res.slot.slotIndex}`}`);
-        // Stop primary Monitor #1 mirror encoder so GPU focuses 100% on crisp Monitor #2 encoding!
-        screenSenderRef.current?.stop();
+        void window.duo?.addLog?.('info', 'project', `Extend active on ${res.slot.label || `Display #${res.slot.slotIndex}`}`);
+        const hasOtherMirror = peers.some(
+          (p) => p.peerId !== targetPeer.peerId && (p.projectMode === 'duplicate' || p.projectMode === 'second_only')
+        );
+        if (!hasOtherMirror) {
+          screenSenderRef.current?.stop();
+        }
         setSection('display');
         await startDedicatedExtendedStream(targetPeer, res.slot);
         return;
@@ -1769,6 +1808,7 @@ export const App: React.FC = () => {
                 peers={peers}
                 projectMode={projectMode}
                 vddStatus={vddStatus}
+                displayNodes={displayNodes}
                 installingVdd={installingVdd}
                 vddAlert={vddAlert}
                 remotePcSession={remotePcSession}
@@ -1777,6 +1817,29 @@ export const App: React.FC = () => {
                   setProjectDrawerOpen(true);
                 }}
                 onQuickProjectMode={(m) => void handleApplyProjectMode(m, 'win_to_android', peer)}
+                onApplyDisplayLayout={async (nodes) => {
+                  const res = await window.duo?.applyDisplayLayout?.(
+                    nodes.map((n) => ({ deviceId: n.deviceId, x: n.x, y: n.y, isPrimary: n.isPrimary }))
+                  );
+                  if (res?.nodes) setDisplayNodes(res.nodes);
+                  await refreshVddStatus();
+                }}
+                onRenameDisplayAlias={async (deviceId, customName) => {
+                  const res = await window.duo?.setDisplayAlias?.(deviceId, customName);
+                  if (res?.nodes) setDisplayNodes(res.nodes);
+                }}
+                onIdentifyDisplays={async () => {
+                  await window.duo?.identifyDisplays?.(3000);
+                }}
+                onSetDeviceProjectMode={async (deviceId, m) => {
+                  const p = peers.find((x) => x.peerId === deviceId);
+                  if (p) await handleApplyProjectMode(m, 'win_to_android', p);
+                }}
+                onExtendAllPeers={async () => {
+                  for (const p of peers) {
+                    await handleApplyProjectMode('extend', 'win_to_android', p);
+                  }
+                }}
                 onInstallVdd={(cnt) => void handleInstallVdd(cnt)}
                 onOpenWinDisplaySettings={() => void window.duo?.openWindowsDisplaySettings?.()}
                 onWakePeer={(pid) => void window.duo.wakeDevice(pid)}

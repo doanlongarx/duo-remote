@@ -10,7 +10,7 @@
 
     <!-- === BASIC DRIVER CONFIGURATION === -->
     <monitors>
-        <count>2</count>
+        <count>4</count>
     </monitors>
 
     <gpu>

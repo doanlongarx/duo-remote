@@ -65,6 +65,9 @@ let GetSystemMetricsFn: ((nIndex: number) => number) | null = null;
 let SetCursorPosFn: ((x: number, y: number) => boolean) | null = null;
 let EnumDisplaySettingsWFn: ((devName: string | null, modeNum: number, devMode: Uint8Array) => number) | null = null;
 let ChangeDisplaySettingsWFn: ((devMode: Uint8Array, flags: number) => number) | null = null;
+let ChangeDisplaySettingsExWFn:
+  | ((devName: string | null, devMode: Uint8Array | null, hwnd: unknown, flags: number, lParam: unknown) => number)
+  | null = null;
 let SetWindowDisplayAffinityFn: ((hWnd: bigint, dwAffinity: number) => boolean) | null = null;
 let SetDisplayConfigFn: ((numPaths: number, paths: unknown, numModes: number, modes: unknown, flags: number) => number) | null = null;
 
@@ -87,6 +90,13 @@ function initWin32(): boolean {
     SetCursorPosFn = user32.func('bool __stdcall SetCursorPos(int X, int Y)');
     EnumDisplaySettingsWFn = user32.func('int __stdcall EnumDisplaySettingsW(const str16 lpszDeviceName, uint32 iModeNum, uint8_t *lpDevMode)');
     ChangeDisplaySettingsWFn = user32.func('int __stdcall ChangeDisplaySettingsW(uint8_t *lpDevMode, uint32 dwFlags)');
+    try {
+      ChangeDisplaySettingsExWFn = user32.func(
+        'int __stdcall ChangeDisplaySettingsExW(const str16 lpszDeviceName, uint8_t *lpDevMode, void *hwnd, uint32 dwFlags, void *lParam)'
+      );
+    } catch {
+      ChangeDisplaySettingsExWFn = null;
+    }
     SetWindowDisplayAffinityFn = user32.func('bool __stdcall SetWindowDisplayAffinity(uintptr hWnd, uint32 dwAffinity)');
     try {
       SetDisplayConfigFn = user32.func('int __stdcall SetDisplayConfig(uint32 numPathArrayElements, void *pathArray, uint32 numModeInfoArrayElements, void *modeInfoArray, uint32 flags)');
@@ -272,6 +282,52 @@ export function rotatePrimaryDisplay(target: number | 'next'): { ok: boolean; or
     width: res === 0 ? (needsSwap ? curH : curW) : curW,
     height: res === 0 ? (needsSwap ? curW : curH) : curH,
   };
+}
+
+/**
+ * Repositions real Windows OS monitors (\\.\DISPLAY1, \\.\DISPLAY61, \\.\DISPLAY62, ...)
+ * to match the user's Drag & Drop Display Arrangement layout using Win32 ChangeDisplaySettingsExW!
+ * Primary monitor is anchored at (0, 0); secondary monitors move seamlessly to left/right/top/bottom/offset.
+ */
+export function applyWindowsOsDisplayPositions(
+  positions: Array<{ deviceName: string; x: number; y: number; isPrimary?: boolean }>
+): { ok: boolean; appliedCount: number; error?: string } {
+  if (!initWin32() || !EnumDisplaySettingsWFn || !ChangeDisplaySettingsExWFn) {
+    return { ok: false, appliedCount: 0, error: 'ChangeDisplaySettingsExW unavailable' };
+  }
+  const CDS_UPDATEREGISTRY = 0x00000001;
+  const CDS_NORESET = 0x10000000;
+  const CDS_SET_PRIMARY = 0x00000010;
+  const DM_POSITION = 0x00000020;
+
+  let appliedCount = 0;
+  try {
+    for (const pos of positions) {
+      if (!pos.deviceName) continue;
+      const devMode = Buffer.alloc(220);
+      devMode.writeUInt16LE(220, 68); // dmSize
+      const okEnum = EnumDisplaySettingsWFn(pos.deviceName, 0xffffffff, devMode);
+      if (!okEnum) continue;
+
+      // In DEVMODEW (x64): dmFields @ 72, dmPosition.x @ 76 (int32), dmPosition.y @ 80 (int32)
+      const curFields = devMode.readUInt32LE(72);
+      devMode.writeUInt32LE((curFields | DM_POSITION) >>> 0, 72);
+      devMode.writeInt32LE(Math.round(pos.x), 76);
+      devMode.writeInt32LE(Math.round(pos.y), 80);
+
+      let flags = CDS_UPDATEREGISTRY | CDS_NORESET;
+      if (pos.isPrimary) flags |= CDS_SET_PRIMARY;
+      const rc = ChangeDisplaySettingsExWFn(pos.deviceName, devMode, null, flags, null);
+      if (rc === 0) appliedCount++;
+    }
+    if (appliedCount > 0) {
+      const commitRc = ChangeDisplaySettingsExWFn(null, null, null, 0, null);
+      return { ok: commitRc === 0, appliedCount, error: commitRc === 0 ? undefined : `Commit rc=${commitRc}` };
+    }
+    return { ok: false, appliedCount: 0, error: 'No matching OS display devices found' };
+  } catch (err) {
+    return { ok: false, appliedCount, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 export interface ScreenBounds {

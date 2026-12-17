@@ -115,6 +115,7 @@ let logExporter: DuoLogExporter | null = null;
 let relayClient: DuoRelayClient | null = null;
 let extendedDisplays: ExtendedDisplayManager | null = null;
 let selectedDisplaySourceId: string | null = null;
+const captureSourceQueue: string[] = [];
 
 async function createWindow(): Promise<void> {
   const iconPng = path.join(__dirname, '..', 'build', 'icon.png');
@@ -142,8 +143,9 @@ async function createWindow(): Promise<void> {
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+      const requestedId = captureSourceQueue.shift() || selectedDisplaySourceId;
       const chosen =
-        (selectedDisplaySourceId && sources.find((s) => s.id === selectedDisplaySourceId)) ||
+        (requestedId && sources.find((s) => s.id === requestedId)) ||
         sources.find((s) => s.id.startsWith('screen:')) ||
         sources[0];
       if (!chosen) {
@@ -294,6 +296,30 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:wakeHostDisplay', () => wakeWindowsDisplay());
 
   ipcMain.handle('duo:getExtendedSlots', () => extendedDisplays?.getSlots() || []);
+  ipcMain.handle('duo:enqueueDisplayCaptureSource', (_ev, sourceId: string) => {
+    if (sourceId) captureSourceQueue.push(sourceId);
+    return true;
+  });
+  ipcMain.handle('duo:getDisplayLayout', () => hubServer?.getDisplayLayoutNodes() || []);
+  ipcMain.handle(
+    'duo:applyDisplayLayout',
+    async (_ev, nodes: Array<{ deviceId: string; x: number; y: number; isPrimary?: boolean }>) => {
+      if (!extendedDisplays || !hubServer) return { ok: false, osAppliedCount: 0 };
+      const res = await extendedDisplays.applyDisplayLayout(nodes);
+      const updated = await hubServer.broadcastDisplayLayout();
+      return { ...res, nodes: updated };
+    }
+  );
+  ipcMain.handle('duo:setDisplayAlias', async (_ev, deviceId: string, customName: string) => {
+    if (!extendedDisplays || !hubServer) return { ok: false };
+    const res = extendedDisplays.setCustomAlias(deviceId, customName);
+    const updated = await hubServer.broadcastDisplayLayout();
+    return { ...res, nodes: updated };
+  });
+  ipcMain.handle('duo:identifyDisplays', async (_ev, durationMs?: number) => {
+    if (!hubServer) return [];
+    return hubServer.identifyAllDisplays(durationMs ?? 3000);
+  });
 
   // Real Windows Win+P 4-Mode Project Switcher (uses Win32 SetDisplayConfig + MttVDD real OS monitors!)
   ipcMain.handle(
@@ -314,12 +340,14 @@ function registerIpcHandlers(): void {
       hubServer.setPeerProjectMode(opts.peerId, opts.mode);
 
       if (opts.direction === 'win_to_android') {
+        const matchedPeer = hubServer.getPeers().find((p) => p.peerId === opts.peerId);
         const res = await extendedDisplays.applyWindowsProject({
           peerId: opts.peerId,
           peerName: opts.peerName,
           mode: opts.mode,
           width: opts.width,
           height: opts.height,
+          preferredSlotIndex: matchedPeer?.displaySlot,
           position: opts.position,
           onRestoreRequested: () => {
             hubServer?.setPeerProjectMode(opts.peerId, 'duplicate');
@@ -327,6 +355,7 @@ function registerIpcHandlers(): void {
           },
         });
         if (res.slot?.sourceId) selectedDisplaySourceId = res.slot.sourceId;
+        void hubServer.broadcastDisplayLayout();
         return res;
       }
 
@@ -738,14 +767,18 @@ app.whenReady().then(async () => {
     }
   });
   relayClient = new DuoRelayClient(hubServer);
-  extendedDisplays = new ExtendedDisplayManager();
+  extendedDisplays = new ExtendedDisplayManager(app.getPath('userData'));
+  hubServer.setDisplayManager(extendedDisplays);
+  hubServer.setPeerDisconnectedHandler((peerId) => {
+    extendedDisplays?.removePeer(peerId);
+  });
   hubServer.setExtendedRectResolver((peerId) => extendedDisplays?.getTargetRectForPeer(peerId));
 
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v3.5.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v3.5.0 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v4.0.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v4.0.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -755,8 +788,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v3.5.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v3.5.0 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v4.0.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v4.0.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

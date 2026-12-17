@@ -8,6 +8,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
 import com.duo.remote.control.DuoAccessibilityService
+import com.duo.remote.media.AndroidMultiDisplayManager
 import com.duo.remote.media.AndroidMusicServer
 import com.duo.remote.media.DuoCaptureService
 import org.json.JSONArray
@@ -43,6 +44,7 @@ class AndroidPeerHubServer(
     private val peerIdProvider: () -> String,
     private val resolutionProvider: () -> Pair<Int, Int>,
     private val musicServer: AndroidMusicServer,
+    private val multiDisplayManager: AndroidMultiDisplayManager,
     private val tracksProvider: () -> List<TrackInfo>,
     private val onPeerStatusChanged: (connected: Boolean, peerName: String) -> Unit,
     private val onStartScreenShareRequested: (req: PendingAndroidStreamReq, sendPacket: (ByteArray) -> Unit, sendAudio: (ByteArray) -> Unit) -> Unit,
@@ -56,14 +58,23 @@ class AndroidPeerHubServer(
     private val onScreenBlankChanged: (Boolean) -> Unit,
     private val onSourceVolumeRequested: (action: String, level: Int, muted: Boolean) -> Pair<Int, Boolean> = { _, l, m -> l to m },
     private val onIncomingInstallerOffer: (InstallerPushOffer) -> Unit = {},
-    private val onInstallerDecisionReceived: (deviceName: String, accepted: Boolean, status: String, error: String) -> Unit = { _, _, _, _ -> }
+    private val onInstallerDecisionReceived: (deviceName: String, accepted: Boolean, status: String, error: String) -> Unit = { _, _, _, _ -> },
+    private val onIdentifyHostDisplay: (IdentifyOverlayState) -> Unit = {},
+    private val onHostLayoutChanged: (List<DisplayNode>) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
         private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     }
 
-    private class WsClient(val socket: Socket, val out: OutputStream, val channel: String, var peerName: String = "Android Peer") {
+    private class WsClient(
+        val socket: Socket,
+        val out: OutputStream,
+        val channel: String,
+        var peerId: String,
+        var peerName: String = "Android Peer",
+        var platform: String = "android"
+    ) {
         private val writeLock = Any()
 
         fun sendText(text: String) {
@@ -160,11 +171,84 @@ class AndroidPeerHubServer(
     }
 
     fun broadcastVideoPacket(bytes: ByteArray) {
-        videoClients.forEach { it.sendBinary(bytes) }
+        // Mirror / Duplicate packets go ONLY to clients NOT receiving an independent Extend stream
+        videoClients.forEach { vc ->
+            val sess = multiDisplayManager.getSession(vc.peerId)
+            if (sess?.mode != "extend") {
+                vc.sendBinary(bytes)
+            }
+        }
+    }
+
+    fun sendVideoToPeer(peerId: String, bytes: ByteArray) {
+        videoClients.forEach { vc ->
+            if (vc.peerId == peerId) {
+                vc.sendBinary(bytes)
+            }
+        }
     }
 
     fun broadcastAudioPacket(bytes: ByteArray) {
         audioClients.forEach { it.sendBinary(bytes) }
+    }
+
+    fun broadcastDisplayLayout(): List<DisplayNode> {
+        val nodes = multiDisplayManager.buildDisplayLayout()
+        onHostLayoutChanged(nodes)
+        val arr = JSONArray()
+        nodes.forEach { arr.put(it.toJson()) }
+        broadcastControl(JSONObject().put("type", "display_layout_state").put("displays", arr))
+        return nodes
+    }
+
+    fun triggerIdentifyDisplays(durationMs: Long = 3000L): List<DisplayNode> {
+        val clamped = durationMs.coerceIn(1000L, 10000L)
+        val nodes = multiDisplayManager.buildDisplayLayout()
+        multiDisplayManager.showIdentifyOnPresentations(clamped)
+        nodes.firstOrNull { it.isPrimary }?.let { primary ->
+            onIdentifyHostDisplay(
+                IdentifyOverlayState(
+                    displayIndex = primary.displayIndex,
+                    customName = primary.customName,
+                    deviceName = primary.deviceName,
+                    width = primary.width,
+                    height = primary.height,
+                    refreshRate = primary.refreshRate,
+                    expiresAtMs = System.currentTimeMillis() + clamped
+                )
+            )
+        }
+        controlClients.forEach { client ->
+            val node = nodes.firstOrNull { it.deviceId == client.peerId }
+            val idx = node?.displayIndex ?: (multiDisplayManager.getSession(client.peerId)?.displayIndex ?: 2)
+            client.sendText(
+                JSONObject().apply {
+                    put("type", "identify_display")
+                    put("displayIndex", idx)
+                    put("deviceId", client.peerId)
+                    put("customName", node?.customName ?: client.peerName)
+                    put("deviceName", node?.deviceName ?: client.peerName)
+                    put("width", node?.width ?: 1920)
+                    put("height", node?.height ?: 1080)
+                    put("refreshRate", node?.refreshRate ?: 60)
+                    put("durationMs", clamped)
+                }.toString()
+            )
+        }
+        DuoLogger.info("project", "Identify triggered across ${nodes.size} Android Host displays")
+        return nodes
+    }
+
+    private fun parseQueryParam(fullTarget: String, key: String): String {
+        val qs = fullTarget.substringAfter("?", "")
+        if (qs.isBlank()) return ""
+        for (pair in qs.split("&")) {
+            val k = pair.substringBefore("=")
+            if (k == key) {
+                return runCatching { URLDecoder.decode(pair.substringAfter("=", ""), "UTF-8") }.getOrDefault("")
+            }
+        }
+        return ""
     }
 
     private fun handleConnection(socket: Socket) {
@@ -207,7 +291,7 @@ class AndroidPeerHubServer(
             val upgrade = headers["upgrade"]?.lowercase()
             val wsKey = headers["sec-websocket-key"]
             if (upgrade == "websocket" && !wsKey.isNullOrBlank()) {
-                handleWebSocket(socket, bis, out, pathOnly, wsKey)
+                handleWebSocket(socket, bis, out, fullTarget, pathOnly, wsKey)
                 return
             }
 
@@ -239,6 +323,7 @@ class AndroidPeerHubServer(
         socket: Socket,
         input: BufferedInputStream,
         out: OutputStream,
+        fullTarget: String,
         path: String,
         wsKey: String
     ) {
@@ -256,13 +341,17 @@ class AndroidPeerHubServer(
             path.startsWith("/ws/audio") -> "audio"
             else -> "control"
         }
-        val client = WsClient(socket, out, channel)
+        val queryPeerId = parseQueryParam(fullTarget, "peerId").trim()
+        val initialPeerId = queryPeerId.ifBlank { "peer-${socket.inetAddress?.hostAddress ?: "net"}-${socket.port}" }
+        val client = WsClient(socket, out, channel, peerId = initialPeerId)
 
         when (channel) {
             "control" -> {
                 controlClients.add(client)
-                sendHelloToPeer(client)
+                val sess = multiDisplayManager.registerClient(client.peerId, client.peerName, client.platform, 1920, 1080)
+                sendHelloToPeer(client, sess.displayIndex)
                 syncMusicListToPeer(client)
+                broadcastDisplayLayout()
                 onPeerStatusChanged(true, client.peerName)
             }
             "video" -> videoClients.add(client)
@@ -277,11 +366,21 @@ class AndroidPeerHubServer(
             audioClients.remove(client)
             client.close()
             if (channel == "control") {
+                // Release ONLY this disconnected client's independent VirtualDisplay & encoder!
+                multiDisplayManager.releaseClient(client.peerId)
+                broadcastDisplayLayout()
+                val anyMirrorClientLeft = controlClients.any {
+                    val m = multiDisplayManager.getSession(it.peerId)?.mode
+                    m == "duplicate" || m == "second_only"
+                }
                 if (controlClients.isEmpty()) {
                     onStopScreenShareRequested()
                     onScreenBlankChanged(false)
                     onPeerStatusChanged(false, "")
                 } else {
+                    if (!anyMirrorClientLeft) {
+                        onScreenBlankChanged(false)
+                    }
                     onPeerStatusChanged(true, controlClients.first().peerName)
                 }
             }
@@ -391,13 +490,26 @@ class AndroidPeerHubServer(
             "ping" -> client.sendText(JSONObject().put("type", "pong").put("t", json.optLong("t")).put("serverNow", System.currentTimeMillis()).toString())
             "clock_sync_req" -> client.sendText(JSONObject().put("type", "clock_sync_res").put("t0", json.optLong("t0")).put("serverNow", System.currentTimeMillis()).toString())
             "hello" -> {
-                val remotePid = json.optString("peerId", "")
+                val remotePid = json.optString("peerId", "").trim()
                 if (remotePid.isNotBlank() && remotePid == peerIdProvider()) {
                     DuoLogger.warn("network", "Closed self-loopback connection on AndroidPeerHubServer")
                     client.close()
                     return
                 }
-                client.peerName = json.optString("deviceName", "Remote Device")
+                if (remotePid.isNotBlank() && remotePid != client.peerId) {
+                    val oldId = client.peerId
+                    multiDisplayManager.releaseClient(oldId)
+                    client.peerId = remotePid
+                    videoClients.filter { it.peerId == oldId }.forEach { it.peerId = remotePid }
+                    audioClients.filter { it.peerId == oldId }.forEach { it.peerId = remotePid }
+                }
+                client.peerName = json.optString("deviceName", "Remote Device").ifBlank { "Remote Device" }
+                client.platform = json.optString("os", "android").ifBlank { "android" }
+                val rw = json.optInt("screenWidth", 1920).coerceAtLeast(320)
+                val rh = json.optInt("screenHeight", 1080).coerceAtLeast(240)
+                val sess = multiDisplayManager.registerClient(client.peerId, client.peerName, client.platform, rw, rh)
+                sendHelloToPeer(client, sess.displayIndex)
+                broadcastDisplayLayout()
                 onPeerStatusChanged(true, client.peerName)
             }
             "wake_host", "wake_device" -> {
@@ -424,18 +536,29 @@ class AndroidPeerHubServer(
                 )
             }
             "touch" -> {
-                DuoAccessibilityService.instance?.handleTouch(
-                    json.optString("action", "up"),
-                    json.optDouble("x", 0.5).toFloat(),
-                    json.optDouble("y", 0.5).toFloat()
-                )
+                val act = json.optString("action", "up")
+                val nx = json.optDouble("x", 0.5).toFloat()
+                val ny = json.optDouble("y", 0.5).toFloat()
+                if (!multiDisplayManager.dispatchPointerToExtendedClient(client.peerId, act, nx, ny)) {
+                    DuoAccessibilityService.instance?.handleTouch(act, nx, ny)
+                }
             }
             "mouse_button" -> {
                 val btn = json.optString("button", "left")
                 val act = json.optString("action", "click")
                 val nx = json.optDouble("x", 0.5).toFloat()
                 val ny = json.optDouble("y", 0.5).toFloat()
-                if (btn == "right") {
+                val isExt = multiDisplayManager.getSession(client.peerId)?.mode == "extend"
+                if (isExt) {
+                    when (act) {
+                        "down" -> multiDisplayManager.dispatchPointerToExtendedClient(client.peerId, "down", nx, ny)
+                        "up" -> multiDisplayManager.dispatchPointerToExtendedClient(client.peerId, "up", nx, ny)
+                        "click", "dblclick" -> {
+                            multiDisplayManager.dispatchPointerToExtendedClient(client.peerId, "down", nx, ny)
+                            multiDisplayManager.dispatchPointerToExtendedClient(client.peerId, "up", nx, ny)
+                        }
+                    }
+                } else if (btn == "right") {
                     if (act == "click" || act == "up") {
                         DuoAccessibilityService.instance?.handleSystemAction("back")
                     }
@@ -452,11 +575,11 @@ class AndroidPeerHubServer(
             }
             "mouse_move" -> {
                 if (!json.optBoolean("relative", false)) {
-                    DuoAccessibilityService.instance?.handleTouch(
-                        "move",
-                        json.optDouble("x", 0.5).toFloat(),
-                        json.optDouble("y", 0.5).toFloat()
-                    )
+                    val nx = json.optDouble("x", 0.5).toFloat()
+                    val ny = json.optDouble("y", 0.5).toFloat()
+                    if (!multiDisplayManager.dispatchPointerToExtendedClient(client.peerId, "move", nx, ny)) {
+                        DuoAccessibilityService.instance?.handleTouch("move", nx, ny)
+                    }
                 }
             }
             "mouse_scroll" -> {
@@ -469,8 +592,41 @@ class AndroidPeerHubServer(
             }
             "android_action" -> DuoAccessibilityService.instance?.handleSystemAction(json.optString("action"))
             "key" -> DuoAccessibilityService.instance?.handleSpecialKey(json.optString("key"))
-            "text" -> DuoAccessibilityService.instance?.handleTextInput(json.optString("text"))
-            "request_keyframe" -> DuoCaptureService.instance?.requestKeyframe()
+            "text" -> {
+                val txt = json.optString("text")
+                if (!multiDisplayManager.dispatchTextToExtendedClient(client.peerId, txt)) {
+                    DuoAccessibilityService.instance?.handleTextInput(txt)
+                }
+            }
+            "request_keyframe" -> {
+                multiDisplayManager.requestKeyframe(client.peerId)
+                DuoCaptureService.instance?.requestKeyframe()
+            }
+            "get_display_layout" -> {
+                val arr = JSONArray()
+                multiDisplayManager.buildDisplayLayout().forEach { arr.put(it.toJson()) }
+                client.sendText(JSONObject().put("type", "display_layout_state").put("displays", arr).toString())
+            }
+            "apply_display_layout" -> {
+                val arr = json.optJSONArray("displays")
+                val list = mutableListOf<JSONObject>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(it) }
+                }
+                multiDisplayManager.applyDisplayLayout(list)
+                broadcastDisplayLayout()
+            }
+            "set_display_alias" -> {
+                val did = json.optString("deviceId", "")
+                val name = json.optString("customName", "")
+                if (did.isNotBlank()) {
+                    multiDisplayManager.setCustomAlias(did, name)
+                    broadcastDisplayLayout()
+                }
+            }
+            "identify_displays" -> {
+                triggerIdentifyDisplays(json.optLong("durationMs", 3000L))
+            }
 
             "stream_start", "stream_config" -> {
                 val (sw, sh) = resolutionProvider()
@@ -497,14 +653,79 @@ class AndroidPeerHubServer(
             "project_mode_request" -> {
                 val mode = json.optString("mode", "duplicate")
                 val dir = json.optString("direction", "win_to_android")
-                broadcastControl(JSONObject().put("type", "project_mode_state").put("mode", mode).put("direction", dir))
+                val sess = multiDisplayManager.getSession(client.peerId)
+                    ?: multiDisplayManager.registerClient(client.peerId, client.peerName, client.platform, 1920, 1080)
                 when (mode) {
                     "source_only" -> {
-                        onScreenBlankChanged(false)
-                        onStopScreenShareRequested()
+                        multiDisplayManager.stopExtendSession(client.peerId)
+                        client.sendText(
+                            JSONObject()
+                                .put("type", "project_mode_state")
+                                .put("mode", "source_only")
+                                .put("direction", dir)
+                                .put("displaySlot", sess.displayIndex)
+                                .toString()
+                        )
+                        val anyMirrorLeft = controlClients.any {
+                            val m = multiDisplayManager.getSession(it.peerId)?.mode
+                            m == "duplicate" || m == "second_only"
+                        }
+                        if (!anyMirrorLeft) {
+                            onScreenBlankChanged(false)
+                            onStopScreenShareRequested()
+                        }
+                        broadcastDisplayLayout()
                     }
-                    "duplicate", "extend" -> {
+                    "extend" -> {
+                        // STRICTLY INDEPENDENT VirtualDisplay + Presentation + SurfaceH264Encoder per client!
                         onScreenBlankChanged(false)
+                        val reqW = json.optInt("width", sess.width).coerceIn(640, 1920)
+                        val reqH = json.optInt("height", sess.height).coerceIn(480, 1920)
+                        val extSess = multiDisplayManager.startExtendSession(
+                            peerId = client.peerId,
+                            reqWidth = reqW,
+                            reqHeight = reqH,
+                            fps = 60,
+                            bitrateMbps = 8f
+                        ) { videoPkt ->
+                            sendVideoToPeer(client.peerId, videoPkt)
+                        }
+                        val slot = extSess?.displayIndex ?: sess.displayIndex
+                        client.sendText(
+                            JSONObject()
+                                .put("type", "project_mode_state")
+                                .put("mode", "extend")
+                                .put("direction", dir)
+                                .put("displaySlot", slot)
+                                .toString()
+                        )
+                        client.sendText(
+                            JSONObject().apply {
+                                put("type", "stream_status")
+                                put("active", true)
+                                put("direction", "win_to_android")
+                                put("displayMode", "extend")
+                                put("displaySlot", slot)
+                                put("width", extSess?.width ?: reqW)
+                                put("height", extSess?.height ?: reqH)
+                                put("fps", 60)
+                                put("bitrateMbps", 8)
+                            }.toString()
+                        )
+                        broadcastDisplayLayout()
+                    }
+                    "duplicate", "second_only" -> {
+                        multiDisplayManager.stopExtendSession(client.peerId)
+                        sess.mode = mode
+                        onScreenBlankChanged(mode == "second_only")
+                        client.sendText(
+                            JSONObject()
+                                .put("type", "project_mode_state")
+                                .put("mode", mode)
+                                .put("direction", dir)
+                                .put("displaySlot", sess.displayIndex)
+                                .toString()
+                        )
                         val (sw, sh) = resolutionProvider()
                         startStreamingToPeers(
                             PendingAndroidStreamReq(
@@ -515,19 +736,7 @@ class AndroidPeerHubServer(
                                 includeAudio = true
                             )
                         )
-                    }
-                    "second_only" -> {
-                        onScreenBlankChanged(true)
-                        val (sw, sh) = resolutionProvider()
-                        startStreamingToPeers(
-                            PendingAndroidStreamReq(
-                                width = DuoProtocol.alignEven(sw.coerceAtMost(1280)),
-                                height = DuoProtocol.alignEven(sh.coerceAtMost(1280)),
-                                fps = 60,
-                                bitrateMbps = 8f,
-                                includeAudio = true
-                            )
-                        )
+                        broadcastDisplayLayout()
                     }
                 }
             }
@@ -553,7 +762,7 @@ class AndroidPeerHubServer(
         )
     }
 
-    private fun sendHelloToPeer(client: WsClient) {
+    private fun sendHelloToPeer(client: WsClient, displaySlot: Int = 2) {
         val (sw, sh) = resolutionProvider()
         client.sendText(
             JSONObject().apply {
@@ -564,7 +773,7 @@ class AndroidPeerHubServer(
                 put("screenWidth", sw)
                 put("screenHeight", sh)
                 put("port", DuoProtocol.ANDROID_HUB_PORT)
-                put("displaySlot", 2)
+                put("displaySlot", displaySlot)
                 put("serverNow", System.currentTimeMillis())
                 put("version", AppUpdater.CURRENT_VERSION)
             }.toString()
@@ -635,6 +844,54 @@ class AndroidPeerHubServer(
             if (method == "POST" && path == "/api/logs/clear") {
                 DuoLogger.clear()
                 writeJsonResponse(out, 200, """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                return
+            }
+
+            if (method == "GET" && path == "/api/displays/layout") {
+                val arr = JSONArray()
+                multiDisplayManager.buildDisplayLayout().forEach { arr.put(it.toJson()) }
+                val body = JSONObject().put("ok", true).put("displays", arr).toString().toByteArray(Charsets.UTF_8)
+                writeJsonResponse(out, 200, body)
+                return
+            }
+
+            if (method == "POST" && path == "/api/displays/layout") {
+                val bodyStr = readBodyUtf8(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val arrIn = json?.optJSONArray("displays")
+                val list = mutableListOf<JSONObject>()
+                if (arrIn != null) {
+                    for (i in 0 until arrIn.length()) arrIn.optJSONObject(i)?.let { list.add(it) }
+                }
+                multiDisplayManager.applyDisplayLayout(list)
+                val nodes = broadcastDisplayLayout()
+                val arrOut = JSONArray()
+                nodes.forEach { arrOut.put(it.toJson()) }
+                writeJsonResponse(out, 200, JSONObject().put("ok", true).put("displays", arrOut).toString().toByteArray(Charsets.UTF_8))
+                return
+            }
+
+            if (method == "POST" && path == "/api/displays/alias") {
+                val bodyStr = readBodyUtf8(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val did = json?.optString("deviceId", "").orEmpty()
+                val name = json?.optString("customName", "").orEmpty()
+                if (did.isNotBlank()) multiDisplayManager.setCustomAlias(did, name)
+                val nodes = broadcastDisplayLayout()
+                val arrOut = JSONArray()
+                nodes.forEach { arrOut.put(it.toJson()) }
+                writeJsonResponse(out, 200, JSONObject().put("ok", true).put("displays", arrOut).toString().toByteArray(Charsets.UTF_8))
+                return
+            }
+
+            if (method == "POST" && path == "/api/displays/identify") {
+                val bodyStr = readBodyUtf8(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val dur = json?.optLong("durationMs", 3000L) ?: 3000L
+                val nodes = triggerIdentifyDisplays(dur)
+                val arrOut = JSONArray()
+                nodes.forEach { arrOut.put(it.toJson()) }
+                writeJsonResponse(out, 200, JSONObject().put("ok", true).put("displays", arrOut).toString().toByteArray(Charsets.UTF_8))
                 return
             }
 

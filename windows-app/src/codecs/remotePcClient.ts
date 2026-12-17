@@ -98,6 +98,7 @@ export class RemoteHostClient {
       const sh = Math.round((window.screen.height || 1080) * (window.devicePixelRatio || 1));
       this.send({
         type: 'hello',
+        peerId,
         deviceName: opts.selfDeviceName || 'Windows PC',
         os: 'windows',
         screenWidth: sw,
@@ -209,8 +210,25 @@ export class RemoteHostClient {
 
       case 'project_mode_state': {
         const mode = String(msg.mode || 'duplicate') as ProjectMode;
-        this.session = { ...this.session, projectMode: mode };
+        const slot = Number(msg.displaySlot || this.session.displaySlot);
+        this.session = { ...this.session, projectMode: mode, displaySlot: slot };
         this.emit();
+        return;
+      }
+
+      case 'identify_display': {
+        const idx = Number(msg.displayIndex || this.session.displaySlot || 2);
+        const label = String(msg.customName || msg.deviceName || 'Windows Client');
+        const dur = Math.min(10000, Math.max(1000, Number(msg.durationMs || 3000)));
+        const existing = document.getElementById('duo-client-identify-overlay');
+        if (existing) existing.remove();
+        const el = document.createElement('div');
+        el.id = 'duo-client-identify-overlay';
+        el.style.cssText =
+          'position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;background:rgba(11,11,11,0.72);pointer-events:none;';
+        el.innerHTML = `<div style="background:#0B0B0B;border:2px solid #D95D24;border-radius:28px;padding:32px 60px;text-align:center;color:#fff;font-family:system-ui,sans-serif;box-shadow:0 24px 64px rgba(0,0,0,0.45)"><div style="font-size:104px;font-weight:900;line-height:1;color:#D95D24">${idx}</div><div style="font-size:24px;font-weight:700;margin-top:8px">${label.replace(/[<>&]/g, '')}</div><div style="font-size:13px;color:#CBC6BE;margin-top:4px">${Number(msg.width || 1920)} × ${Number(msg.height || 1080)} · ${Number(msg.refreshRate || 60)} Hz</div></div>`;
+        document.body.appendChild(el);
+        window.setTimeout(() => el.remove(), dur);
         return;
       }
 
