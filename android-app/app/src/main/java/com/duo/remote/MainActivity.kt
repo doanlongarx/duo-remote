@@ -309,6 +309,9 @@ private fun DuoAndroidApp(
     val windowsTracks by client.windowsTracks.collectAsState()
     val androidTracks by client.androidTracks.collectAsState()
     val logEntries by DuoLogger.entries.collectAsState()
+    val incomingInstallerOffer by client.incomingInstallerOffer.collectAsState()
+    val installerProgress by client.installerProgress.collectAsState()
+    val installerStatusBanner by client.installerStatusBanner.collectAsState()
     val accessibilityEnabled by DuoAccessibilityService.isServiceEnabled.collectAsState()
     val langPref by client.prefsStore.langPref.collectAsState()
     val onboardingDone by client.prefsStore.onboardingDone.collectAsState()
@@ -529,6 +532,34 @@ private fun DuoAndroidApp(
                     }
                 }
 
+            if (!installerStatusBanner.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(DuoColors.Accent)
+                        .padding(horizontal = 18.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = installerStatusBanner.orEmpty(),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "✕",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier
+                            .duoInteractive(CircleShape) { client.dismissInstallerStatusBanner() }
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
             if (updateStatusText.isNotBlank()) {
                 Row(
                     modifier = Modifier
@@ -742,6 +773,105 @@ private fun DuoAndroidApp(
                 }
             }
         }
+        }
+
+        // Consent-Based Incoming Installer Push Dialog (only downloads & installs when user explicitly accepts!)
+        incomingInstallerOffer?.let { offer ->
+            val prog = installerProgress
+            val busy = prog?.status == "downloading" || prog?.status == "launching"
+            Dialog(onDismissRequest = { if (!busy) client.respondToInstallerOffer(false) }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(24.dp))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "YÊU CẦU NHẬN BỘ CÀI ĐẶT DUO",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.4.sp,
+                        color = DuoColors.Accent
+                    )
+                    Text(
+                        text = "${offer.fromDeviceName} muốn gửi file cài đặt",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.InkPrimary
+                    )
+                    val sizeTxt = if (offer.sizeBytes > 0L) {
+                        " (${String.format(java.util.Locale.US, "%.1f", offer.sizeBytes / 1048576.0)} MB)"
+                    } else ""
+                    Text(
+                        text = "Thiết bị ${offer.fromDeviceName} (${offer.fromIp}) vừa đánh thức máy bạn và muốn gửi ${offer.fileName}$sizeTxt. Nếu bạn đồng ý, file sẽ được tải trực tiếp và mở trình cài đặt.",
+                        fontSize = 12.5.sp,
+                        color = DuoColors.InkSecondary
+                    )
+
+                    if (prog != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val label = when (prog.status) {
+                                "downloading" -> "Đang tải xuống... ${prog.percent}% (${String.format(java.util.Locale.US, "%.1f", prog.speedMBps)} MB/s)"
+                                "launching" -> "Đã tải xong — đang mở trình cài đặt..."
+                                "done" -> "✓ Đã mở trình cài đặt!"
+                                else -> "Lỗi: ${prog.error}"
+                            }
+                            Text(text = label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Canvas)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth((prog.percent / 100f).coerceIn(0f, 1f))
+                                        .height(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (prog.status == "error") DuoColors.Accent else DuoColors.InkPrimary)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Canvas)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape, enabled = !busy) {
+                                    client.respondToInstallerOffer(false)
+                                }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Từ chối", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Accent)
+                                .duoInteractive(CircleShape, enabled = !busy) {
+                                    client.respondToInstallerOffer(true)
+                                }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("✓ Đồng ý & Cài đặt", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            }
         }
 
         // Windows Win+P Style 4-Mode Project Switcher Dialog

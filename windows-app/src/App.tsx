@@ -31,6 +31,8 @@ import {
   ExtendedPosition,
   FileTransferItem,
   HostInfo,
+  InstallerDownloadProgress,
+  InstallerPushOffer,
   MeshSnapshot,
   MusicTrack,
   NavSection,
@@ -164,6 +166,9 @@ export const App: React.FC = () => {
   const [vddStatus, setVddStatus] = useState<VddStatusSnapshot | null>(null);
   const [installingVdd, setInstallingVdd] = useState<boolean>(false);
   const [vddAlert, setVddAlert] = useState<string>('');
+  const [incomingInstallerOffer, setIncomingInstallerOffer] = useState<InstallerPushOffer | null>(null);
+  const [installerProgress, setInstallerProgress] = useState<InstallerDownloadProgress | null>(null);
+  const [installerToast, setInstallerToast] = useState<string>('');
   const [remotePcSession, setRemotePcSession] = useState<RemotePcSession | null>(null);
   const [settings, setSettings] = useState<StreamSettings>({
     mode: 'auto',
@@ -871,6 +876,24 @@ export const App: React.FC = () => {
               break;
             }
 
+            case 'installer_push_offer': {
+              const offer = msg.offer as InstallerPushOffer | undefined;
+              if (offer?.offerId) {
+                setIncomingInstallerOffer(offer);
+                setInstallerProgress(null);
+              }
+              break;
+            }
+            case 'installer_push_status': {
+              const text = String(msg.message || '');
+              if (text) {
+                setInstallerToast(text);
+                setTimeout(() => {
+                  setInstallerToast((cur) => (cur === text ? '' : cur));
+                }, 9500);
+              }
+              break;
+            }
             default:
               break;
           }
@@ -1397,9 +1420,29 @@ export const App: React.FC = () => {
         targetPeerId: payload?.peerId || peerRef.current?.peerId,
       });
     });
+    const unsubOffer = window.duo?.onIncomingInstallerOffer?.((offer) => {
+      if (offer?.offerId) {
+        setIncomingInstallerOffer(offer);
+        setInstallerProgress(null);
+      }
+    });
+    const unsubProg = window.duo?.onInstallerDownloadProgress?.((prog) => {
+      setInstallerProgress(prog);
+      if (prog.status === 'declined') {
+        setIncomingInstallerOffer(null);
+        setInstallerProgress(null);
+      } else if (prog.status === 'done') {
+        setTimeout(() => {
+          setIncomingInstallerOffer(null);
+          setInstallerProgress(null);
+        }, 2600);
+      }
+    });
     return () => {
       unsubDrawer?.();
       unsubCurtain?.();
+      unsubOffer?.();
+      unsubProg?.();
     };
   }, [sendControl]);
 
@@ -1490,6 +1533,126 @@ export const App: React.FC = () => {
         errorCount={logs.filter((l) => l.level === 'error').length}
       />
 
+      {installerToast && (
+        <div
+          style={{
+            padding: '8px 24px',
+            background: '#D95D24',
+            color: '#FFFFFF',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: 12,
+            fontWeight: 600,
+          }}
+        >
+          <span>{installerToast}</span>
+          <button
+            className="btn-pill btn-light"
+            style={{ height: 24, padding: '0 10px', fontSize: 11 }}
+            onClick={() => setInstallerToast('')}
+          >
+            {t.dismiss}
+          </button>
+        </div>
+      )}
+
+      {incomingInstallerOffer && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(11,11,11,0.52)',
+            backdropFilter: 'blur(6px)',
+            zIndex: 120,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+        >
+          <div
+            style={{
+              width: 460,
+              maxWidth: '92vw',
+              background: '#FFFFFF',
+              border: '1px solid var(--border-hairline)',
+              borderRadius: 24,
+              padding: 24,
+              boxShadow: '0 24px 60px rgba(0,0,0,0.32)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}
+          >
+            <div className="editorial-kicker" style={{ marginBottom: 0 }}>
+              <span className="tri-left" />
+              <span>YÊU CẦU NHẬN BỘ CÀI ĐẶT DUO</span>
+              <span className="tri-right" />
+            </div>
+            <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: '#0B0B0B' }}>
+              {incomingInstallerOffer.fromDeviceName} muốn gửi file cài đặt
+            </h2>
+            <div style={{ fontSize: 13, color: '#4A4742', lineHeight: 1.5 }}>
+              Thiết bị <strong>{incomingInstallerOffer.fromDeviceName}</strong> ({incomingInstallerOffer.fromIp}) vừa đánh thức máy bạn và muốn gửi bộ cài{' '}
+              <strong>{incomingInstallerOffer.fileName}</strong>
+              {incomingInstallerOffer.sizeBytes > 0
+                ? ` (${(incomingInstallerOffer.sizeBytes / 1048576).toFixed(1)} MB)`
+                : ''}
+              . Nếu bạn đồng ý, file sẽ được tải trực tiếp và mở trình cài đặt.
+            </div>
+
+            {installerProgress && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 600 }}>
+                  <span>
+                    {installerProgress.status === 'downloading'
+                      ? `Đang tải xuống... ${installerProgress.percent}%`
+                      : installerProgress.status === 'launching'
+                        ? 'Đã tải xong — đang mở trình cài đặt...'
+                        : installerProgress.status === 'done'
+                          ? '✓ Đã mở trình cài đặt!'
+                          : `Lỗi: ${installerProgress.error || 'Không tải được'}`}
+                  </span>
+                  {installerProgress.speedBps > 0 && (
+                    <span>{(installerProgress.speedBps / 1048576).toFixed(1)} MB/s</span>
+                  )}
+                </div>
+                <div style={{ height: 8, borderRadius: 99, background: '#ECE8E0', overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      height: '100%',
+                      width: `${installerProgress.percent}%`,
+                      background: installerProgress.status === 'error' ? '#D95D24' : '#0B0B0B',
+                      transition: 'width 120ms ease',
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 4 }}>
+              <button
+                className="btn-pill btn-light"
+                style={{ height: 42, fontSize: 13, fontWeight: 600 }}
+                disabled={installerProgress?.status === 'downloading' || installerProgress?.status === 'launching'}
+                onClick={() => void window.duo?.respondInstallerOffer?.(incomingInstallerOffer.offerId, false)}
+              >
+                Từ chối
+              </button>
+              <button
+                className="btn-pill btn-accent"
+                style={{ height: 42, fontSize: 13, fontWeight: 700 }}
+                disabled={installerProgress?.status === 'downloading' || installerProgress?.status === 'launching'}
+                onClick={() => void window.duo?.respondInstallerOffer?.(incomingInstallerOffer.offerId, true)}
+              >
+                ✓ Đồng ý & Cài đặt
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {updateBannerMsg && (
         <div
           style={{
@@ -1579,8 +1742,15 @@ export const App: React.FC = () => {
                   await refreshAuthState();
                 }}
                 onLaunchDirection={handleLaunchDirection}
-                onWakeDevice={async (target) => {
-                  await window.duo.wakeDevice(target);
+                onWakeDevice={async (target, opts) => {
+                  const res = await window.duo.wakeDevice(target, opts);
+                  if (res?.installerPush) {
+                    const msg = res.installerPush.delivered
+                      ? `Đã đánh thức & gửi thông báo cài ${res.installerPush.fileName} — chờ thiết bị đồng ý.`
+                      : `Đã đánh thức ${target}. Nếu máy chưa cài DUO, mở ${res.installerPush.installUrl} để tải ${res.installerPush.fileName}.`;
+                    setInstallerToast(msg);
+                    setTimeout(() => setInstallerToast((c) => (c === msg ? '' : c)), 9500);
+                  }
                 }}
                 onInviteDevice={async (ip, pid) => {
                   await window.duo.inviteDevice(ip, pid);

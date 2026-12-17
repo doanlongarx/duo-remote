@@ -10,6 +10,12 @@ import { AuthChannel, AuthProviderConfig, WindowsAuthStore } from './authStore';
 import { duoLogger, LogCategory, LogLevel } from './duoLogger';
 import { ExtendedDisplayManager, ProjectMode } from './extendedDisplay';
 import { ANDROID_MEDIA_PORT, DuoHubServer, HUB_PORT } from './hubServer';
+import {
+  acceptAndDownloadWindowsInstaller,
+  InstallerPushOffer,
+  reportInstallerDecisionToSender,
+  showWindowsInstallerNotification,
+} from './installerPush';
 import { AntigravityBridgeConfig, DuoLogExporter } from './logExporter';
 import { DuoRelayClient } from './relayClient';
 import { checkOnlineUpdate, downloadUpdateAsset } from './updater';
@@ -246,9 +252,42 @@ function registerIpcHandlers(): void {
     }
   );
 
-  // Auto-Discovery & Remote Device Wake-Up (PC-PC & PC-Android)
+  // Auto-Discovery, Remote Device Wake-Up & Consent-Based Installer Push (PC-PC & PC-Android)
   ipcMain.handle('duo:getDiscoveredDevices', () => hubServer?.getDiscoveredDevices() || []);
-  ipcMain.handle('duo:wakeDevice', (_ev, targetIdOrIp: string) => hubServer?.wakeDevice(targetIdOrIp) || { ok: false });
+  ipcMain.handle(
+    'duo:wakeDevice',
+    (_ev, targetIdOrIp: string, opts?: { pushInstaller?: boolean; targetOs?: 'android' | 'windows' }) =>
+      hubServer?.wakeDevice(targetIdOrIp, opts) || { ok: false }
+  );
+  ipcMain.handle(
+    'duo:pushInstallerOffer',
+    (_ev, opts: { targetIp: string; targetOs: 'android' | 'windows'; targetPort?: number; peerId?: string }) =>
+      hubServer?.pushInstallerOfferToDevice(opts) || { ok: false, delivered: false }
+  );
+  ipcMain.handle('duo:respondInstallerOffer', async (_ev, offerId: string, accept: boolean) => {
+    const offer = hubServer?.getPendingInstallerOffer(offerId);
+    if (!offer) return { ok: false, error: 'Offer expired or not found' };
+    if (!accept) {
+      hubServer?.clearPendingInstallerOffer(offerId);
+      void reportInstallerDecisionToSender(offer, false, 'declined');
+      duoLogger.info('system', `User declined installer push offer ${offer.fileName} from ${offer.fromDeviceName}`);
+      mainWindow?.webContents.send('duo:installerDownloadProgress', {
+        offerId: offer.offerId,
+        fileName: offer.fileName,
+        status: 'declined',
+        percent: 0,
+        receivedBytes: 0,
+        totalBytes: offer.sizeBytes,
+        speedBps: 0,
+      });
+      return { ok: true, declined: true };
+    }
+    const res = await acceptAndDownloadWindowsInstaller(offer, (progress) => {
+      mainWindow?.webContents.send('duo:installerDownloadProgress', progress);
+    });
+    hubServer?.clearPendingInstallerOffer(offerId);
+    return res;
+  });
   ipcMain.handle('duo:inviteDevice', (_ev, ip: string, peerId?: string) =>
     hubServer?.inviteDeviceToConnect(ip, peerId) || { ok: false }
   );
@@ -684,6 +723,20 @@ app.whenReady().then(async () => {
   hubServer = new DuoHubServer(undefined, authStore);
   logExporter = new DuoLogExporter(app.getPath('userData'), authStore);
   hubServer.setLogExporter(logExporter);
+  hubServer.setIncomingInstallerOfferHandler((offer: InstallerPushOffer) => {
+    const focusApp = () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send('duo:incomingInstallerOffer', offer);
+      }
+    };
+    showWindowsInstallerNotification(offer, focusApp);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('duo:incomingInstallerOffer', offer);
+    }
+  });
   relayClient = new DuoRelayClient(hubServer);
   extendedDisplays = new ExtendedDisplayManager();
   hubServer.setExtendedRectResolver((peerId) => extendedDisplays?.getTargetRectForPeer(peerId));
@@ -691,8 +744,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v3.4.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v3.4.0 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v3.5.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v3.5.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -702,8 +755,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v3.4.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v3.4.0 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v3.5.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v3.5.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

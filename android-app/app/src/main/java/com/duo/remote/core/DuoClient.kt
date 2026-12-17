@@ -3,6 +3,7 @@ package com.duo.remote.core
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -142,6 +143,9 @@ class DuoClient(private val context: Context) {
             if (autoConnect && !_state.value.connected && !_state.value.connecting) {
                 connect(hostIp, port)
             }
+        },
+        onInstallerOfferUdp = { offerJson, senderIp ->
+            DuoInstallerPush.parseOffer(offerJson, senderIp)?.let { handleIncomingInstallerOffer(it) }
         }
     )
     val authManager = AuthManager(context)
@@ -209,6 +213,19 @@ class DuoClient(private val context: Context) {
         },
         onSourceVolumeRequested = { action, level, muted ->
             handleLocalHardwareVolumeCommand(action, level, muted)
+        },
+        onIncomingInstallerOffer = { offer ->
+            handleIncomingInstallerOffer(offer)
+        },
+        onInstallerDecisionReceived = { devName, accepted, status, err ->
+            val msg = when (status) {
+                "declined" -> "$devName đã từ chối nhận file cài đặt DUO."
+                "done" -> "$devName đã tải xong & mở trình cài đặt DUO!"
+                "error" -> "$devName gặp lỗi tải bộ cài: $err"
+                else -> if (accepted) "$devName đã ĐỒNG Ý — đang nhận file cài đặt..." else "$devName đã phản hồi."
+            }
+            DuoLogger.info("system", "Installer push decision from $devName: $status")
+            postInstallerStatusBanner(msg)
         }
     )
 
@@ -226,6 +243,72 @@ class DuoClient(private val context: Context) {
 
     private val _cachedProgressMap = MutableStateFlow<Map<String, Int>>(emptyMap())
     val cachedProgressMap: StateFlow<Map<String, Int>> = _cachedProgressMap.asStateFlow()
+
+    private val _incomingInstallerOffer = MutableStateFlow<InstallerPushOffer?>(null)
+    val incomingInstallerOffer: StateFlow<InstallerPushOffer?> = _incomingInstallerOffer.asStateFlow()
+
+    private val _installerProgress = MutableStateFlow<InstallerPushProgress?>(null)
+    val installerProgress: StateFlow<InstallerPushProgress?> = _installerProgress.asStateFlow()
+
+    private val _installerStatusBanner = MutableStateFlow<String?>(null)
+    val installerStatusBanner: StateFlow<String?> = _installerStatusBanner.asStateFlow()
+
+    private val seenOfferIds = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun dismissInstallerStatusBanner() {
+        _installerStatusBanner.value = null
+    }
+
+    private fun postInstallerStatusBanner(msg: String) {
+        _installerStatusBanner.value = msg
+        scope.launch {
+            delay(8500L)
+            if (_installerStatusBanner.value == msg) {
+                _installerStatusBanner.value = null
+            }
+        }
+    }
+
+    fun handleIncomingInstallerOffer(offer: InstallerPushOffer) {
+        if (!seenOfferIds.add(offer.offerId)) return
+        if (seenOfferIds.size > 50) seenOfferIds.clear()
+        wakeAndroidScreen()
+        DuoInstallerPush.showSystemNotification(context, offer)
+        _installerProgress.value = null
+        _incomingInstallerOffer.value = offer
+        runCatching {
+            val intent = Intent(context, Class.forName("com.duo.remote.MainActivity")).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
+            context.startActivity(intent)
+        }
+    }
+
+    fun respondToInstallerOffer(accept: Boolean) {
+        val offer = _incomingInstallerOffer.value ?: return
+        if (!accept) {
+            DuoInstallerPush.cancelSystemNotification(context)
+            _incomingInstallerOffer.value = null
+            _installerProgress.value = null
+            DuoLogger.info("system", "Declined installer push offer ${offer.fileName} from ${offer.fromDeviceName}")
+            scope.launch {
+                DuoInstallerPush.reportDecisionToSender(offer, accepted = false, status = "declined")
+            }
+            return
+        }
+        scope.launch {
+            val res = DuoInstallerPush.acceptAndInstallApk(context, offer) { prog ->
+                _installerProgress.value = prog
+            }
+            if (res.isSuccess) {
+                delay(2200L)
+                _incomingInstallerOffer.value = null
+                _installerProgress.value = null
+            }
+        }
+    }
 
     private var controlWs: WebSocket? = null
     private var videoWs: WebSocket? = null
@@ -637,8 +720,9 @@ class DuoClient(private val context: Context) {
         onWakeScreenRequested?.invoke()
     }
 
-    fun wakeWindowsHost(host: DiscoveredHost) {
-        if (host.os == "android") {
+    fun wakeWindowsHost(host: DiscoveredHost, pushInstaller: Boolean = true) {
+        val targetOs = if (host.os == "android") "android" else "windows"
+        if (targetOs == "android") {
             discovery.sendWakeUdp(host.ip, host.peerId, autoConnect = false)
             if (_state.value.connected && _state.value.hostIp == host.ip) {
                 sendControl(JSONObject().put("type", "wake_host"))
@@ -650,20 +734,38 @@ class DuoClient(private val context: Context) {
                     }
                 }
             }
-            return
-        }
-        if (host.mac.isNotBlank()) {
-            discovery.sendWakeOnLan(host.mac, host.ip)
-        }
-        discovery.sendWakeUdp(host.ip, host.peerId, autoConnect = false)
-        if (_state.value.connected && _state.value.hostIp == host.ip) {
-            sendControl(JSONObject().put("type", "wake_host"))
         } else {
-            scope.launch {
-                delay(1500)
-                if (!_state.value.connected && host.ip.isNotBlank()) {
-                    connect(host.ip, host.port)
+            if (host.mac.isNotBlank()) {
+                discovery.sendWakeOnLan(host.mac, host.ip)
+            }
+            discovery.sendWakeUdp(host.ip, host.peerId, autoConnect = false)
+            if (_state.value.connected && _state.value.hostIp == host.ip) {
+                sendControl(JSONObject().put("type", "wake_host"))
+            } else {
+                scope.launch {
+                    delay(1500)
+                    if (!_state.value.connected && host.ip.isNotBlank()) {
+                        connect(host.ip, host.port)
+                    }
                 }
+            }
+        }
+
+        // Automatically send consent-based installer push offer to the newly selected / awakened device!
+        if (pushInstaller && host.ip.isNotBlank()) {
+            scope.launch {
+                val cachedWinIp = discovery.hosts.value.firstOrNull { it.os == "windows" && it.online && it.ip != host.ip }?.ip
+                val offer = DuoInstallerPush.buildOutgoingOffer(context, targetOs, cachedWinIp)
+                val port = if (targetOs == "android") DuoProtocol.ANDROID_HUB_PORT else DuoProtocol.HUB_PORT
+                val delivered = DuoInstallerPush.sendOfferHttp(host.ip, port, offer)
+                if (!delivered) {
+                    discovery.sendInstallerOfferUdp(host.ip, DuoInstallerPush.offerToJson(offer))
+                }
+                val label = host.name.ifBlank { host.ip }
+                postInstallerStatusBanner(
+                    if (delivered) "Đã đánh thức $label & gửi thông báo cài ${offer.fileName} — chờ đồng ý."
+                    else "Đã gửi tín hiệu đánh thức & lời mời cài ${offer.fileName} tới $label."
+                )
             }
         }
     }
@@ -1331,6 +1433,14 @@ class DuoClient(private val context: Context) {
             "set_language" -> {
                 val incoming = json.optString("lang", "auto")
                 prefsStore.setLangPref(incoming)
+            }
+            "installer_push_offer" -> {
+                val offerObj = json.optJSONObject("offer")
+                if (offerObj != null) {
+                    DuoInstallerPush.parseOffer(offerObj, _state.value.hostIp)?.let {
+                        handleIncomingInstallerOffer(it)
+                    }
+                }
             }
             "project_mode_state" -> {
                 val m = json.optString("mode", "source_only")

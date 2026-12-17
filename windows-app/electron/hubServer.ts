@@ -7,6 +7,7 @@ import path from 'path';
 import { URL } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
+  checkAndPromptInstallViaAdb,
   ensureAndroidAccessibilityViaAdb,
   injectAndroidInputViaAdb,
   rotateAndroidScreenViaAdb,
@@ -14,6 +15,12 @@ import {
 } from './adbBridge';
 import { AuthChannel, WindowsAuthStore } from './authStore';
 import { duoLogger, LogCategory, LogLevel } from './duoLogger';
+import {
+  buildInstallerOffer,
+  InstallerPushOffer,
+  postInstallerOfferHttp,
+  resolveLocalInstaller,
+} from './installerPush';
 import { DuoLogExporter } from './logExporter';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshSnapshot } from './netMesh';
@@ -197,6 +204,152 @@ export class DuoHubServer {
   private onStateChanged?: () => void;
   private extendedRectResolver?: (peerId: string) => InputTargetRect | undefined;
   private logExporter?: DuoLogExporter;
+  private onIncomingInstallerOffer?: (offer: InstallerPushOffer) => void;
+  private pendingInstallerOffers = new Map<string, InstallerPushOffer>();
+
+  public setIncomingInstallerOfferHandler(cb: (offer: InstallerPushOffer) => void): void {
+    this.onIncomingInstallerOffer = cb;
+  }
+
+  public getPendingInstallerOffer(offerId: string): InstallerPushOffer | undefined {
+    return this.pendingInstallerOffers.get(offerId);
+  }
+
+  public clearPendingInstallerOffer(offerId: string): void {
+    this.pendingInstallerOffers.delete(offerId);
+  }
+
+  private handleReceivedInstallerOffer(raw: Partial<InstallerPushOffer>, fallbackIp: string): InstallerPushOffer | null {
+    if (!raw || !raw.offerId) return null;
+    if (this.pendingInstallerOffers.has(raw.offerId)) {
+      return this.pendingInstallerOffers.get(raw.offerId)!;
+    }
+    const offer: InstallerPushOffer = {
+      offerId: String(raw.offerId),
+      fromDeviceName: String(raw.fromDeviceName || 'DUO Device'),
+      fromOs: raw.fromOs === 'android' ? 'android' : 'windows',
+      fromIp: String(raw.fromIp || fallbackIp || ''),
+      fromPort: Number(raw.fromPort || (raw.fromOs === 'android' ? 19843 : HUB_PORT)),
+      targetOs: 'windows',
+      version: String(raw.version || '3.5.0'),
+      fileName: String(raw.fileName || `DUO-Setup-${raw.version || '3.5.0'}.exe`),
+      sizeBytes: Number(raw.sizeBytes || 0),
+      downloadUrl: String(raw.downloadUrl || ''),
+      fallbackUrl: String(
+        raw.fallbackUrl ||
+          `https://github.com/doanlongarx/duo-remote/releases/download/v${raw.version || '3.5.0'}/DUO-Setup-${raw.version || '3.5.0'}.exe`
+      ),
+      createdAt: Number(raw.createdAt || Date.now()),
+    };
+    this.pendingInstallerOffers.set(offer.offerId, offer);
+    duoLogger.info('system', `Incoming installer push offer from ${offer.fromDeviceName} (${offer.fileName})`, {
+      offerId: offer.offerId,
+      fromIp: offer.fromIp,
+    });
+    this.sendToLocal({ type: 'installer_push_offer', offer });
+    this.onIncomingInstallerOffer?.(offer);
+    return offer;
+  }
+
+  /**
+   * Sends a consent-based installer push offer to a target Windows or Android device.
+   * The target device displays a prompt/notification; the file is ONLY downloaded & opened when the user agrees!
+   */
+  public async pushInstallerOfferToDevice(opts: {
+    targetIp: string;
+    targetOs: 'android' | 'windows';
+    targetPort?: number;
+    peerId?: string;
+    allowAdbBrowserFallback?: boolean;
+  }): Promise<{ ok: boolean; delivered: boolean; channel: string; offer: InstallerPushOffer; error?: string }> {
+    const ifaces = getLocalNetworkInterfaces();
+    const hostIp = ifaces[0]?.ip || '127.0.0.1';
+    const offer = buildInstallerOffer({ fromIp: hostIp, fromPort: HUB_PORT, targetOs: opts.targetOs });
+
+    // 1. Live WebSocket control channel if already connected to this Windows Hub
+    const peer =
+      (opts.peerId && this.peers.get(opts.peerId)) ||
+      Array.from(this.peers.values()).find((p) => p.info.remoteIp === opts.targetIp);
+    if (peer) {
+      this.sendToSpecificPeer(peer, { type: 'installer_push_offer', offer });
+    }
+
+    // 2. Direct HTTP POST /api/installer/offer (:19843 for Android Peer Hub, :19840 for Windows Hub)
+    const targetPort = opts.targetPort || (opts.targetOs === 'android' ? 19843 : HUB_PORT);
+    const httpRes = await postInstallerOfferHttp(opts.targetIp, targetPort, offer);
+    if (httpRes.delivered) {
+      this.sendToLocal({
+        type: 'installer_push_status',
+        offerId: offer.offerId,
+        targetIp: opts.targetIp,
+        targetOs: opts.targetOs,
+        fileName: offer.fileName,
+        status: 'sent',
+        message: `Đã gửi thông báo cài đặt ${offer.fileName} tới ${opts.targetIp} — đang chờ thiết bị đồng ý.`,
+      });
+      return { ok: true, delivered: true, channel: 'http', offer };
+    }
+
+    // 3. UDP direct offer packet on :19842 (for devices waking up / Peer Hub starting)
+    try {
+      const udpBuf = Buffer.from(JSON.stringify({ magic: 'DUO_INSTALL_OFFER_V1', offer }));
+      if (this.udpSocket && opts.targetIp && opts.targetIp !== '127.0.0.1') {
+        this.udpSocket.send(udpBuf, DISCOVERY_PORT, opts.targetIp);
+      }
+    } catch {
+      // ignore
+    }
+
+    // 4. For brand-new Android devices without DUO installed yet: open consent landing page in browser if ADB reachable
+    if (opts.targetOs === 'android' && opts.allowAdbBrowserFallback !== false) {
+      const pageUrl = `http://${hostIp}:${HUB_PORT}/install?from=${encodeURIComponent(os.hostname())}&offer=${encodeURIComponent(offer.offerId)}`;
+      const adbPrompt = await checkAndPromptInstallViaAdb(opts.targetIp, pageUrl);
+      if (adbPrompt.prompted) {
+        duoLogger.info('system', `Opened consent-based installer page on fresh Android ${opts.targetIp}`);
+        this.sendToLocal({
+          type: 'installer_push_status',
+          offerId: offer.offerId,
+          targetIp: opts.targetIp,
+          targetOs: opts.targetOs,
+          fileName: offer.fileName,
+          status: 'browser_prompt',
+          message: `Đã mở trang xác nhận tải ${offer.fileName} trên trình duyệt ${opts.targetIp} — chờ người dùng bấm Đồng ý.`,
+        });
+        return { ok: true, delivered: true, channel: 'adb_browser_prompt', offer };
+      }
+    }
+
+    if (peer) {
+      this.sendToLocal({
+        type: 'installer_push_status',
+        offerId: offer.offerId,
+        targetIp: opts.targetIp,
+        targetOs: opts.targetOs,
+        fileName: offer.fileName,
+        status: 'sent',
+        message: `Đã gửi thông báo cài đặt ${offer.fileName} qua WebSocket tới ${opts.targetIp}.`,
+      });
+      return { ok: true, delivered: true, channel: 'ws', offer };
+    }
+
+    const installUrl = `http://${hostIp}:${HUB_PORT}/install`;
+    this.sendToLocal({
+      type: 'installer_push_status',
+      offerId: offer.offerId,
+      targetIp: opts.targetIp,
+      targetOs: opts.targetOs,
+      fileName: offer.fileName,
+      status: 'pending_manual_url',
+      message: `Đã gửi tín hiệu đánh thức tới ${opts.targetIp}. Nếu máy chưa cài DUO, hãy mở ${installUrl} trên máy đó để đồng ý tải ${offer.fileName}.`,
+    });
+    return {
+      ok: true,
+      delivered: false,
+      channel: 'udp_only',
+      offer,
+      error: httpRes.error,
+    };
+  }
 
   public setExtendedRectResolver(resolver: (peerId: string) => InputTargetRect | undefined): void {
     this.extendedRectResolver = resolver;
@@ -503,13 +656,18 @@ export class DuoHubServer {
   /**
    * 1-Click Wake ANY Device (PC-PC via IEEE Wake-on-LAN + UDP + WS; PC-Android via WS + UDP + ADB)!
    */
-  public async wakeDevice(targetIdOrIp: string): Promise<{ ok: boolean; method: string }> {
+  public async wakeDevice(
+    targetIdOrIp: string,
+    opts?: { pushInstaller?: boolean; targetOs?: 'android' | 'windows' }
+  ): Promise<{ ok: boolean; method: string; installerPush?: { delivered: boolean; channel: string; fileName: string; installUrl: string } }> {
     const ifaces = getLocalNetworkInterfaces();
     const hostIp = ifaces[0]?.ip || '127.0.0.1';
     const peer = this.peers.get(targetIdOrIp) || Array.from(this.peers.values()).find((p) => p.info.remoteIp === targetIdOrIp);
     const known = this.discoveredDevices.get(targetIdOrIp) || Array.from(this.discoveredDevices.values()).find((d) => d.ip === targetIdOrIp);
     const targetIp = peer?.info.remoteIp || known?.ip || targetIdOrIp;
-    const targetOs: 'android' | 'windows' = peer?.info.os || known?.os || 'android';
+    const targetOs: 'android' | 'windows' = opts?.targetOs || peer?.info.os || known?.os || 'android';
+    const shouldPush = opts?.pushInstaller !== false;
+    const installUrl = `http://${hostIp}:${HUB_PORT}/install`;
 
     if (targetOs === 'windows') {
       let wolOk = false;
@@ -536,7 +694,24 @@ export class DuoHubServer {
       } catch {
         // ignore
       }
-      return { ok: Boolean(wolOk || peer || targetIp), method: wolOk ? 'wol+udp' : 'udp' };
+
+      let installerPush: { delivered: boolean; channel: string; fileName: string; installUrl: string } | undefined;
+      if (shouldPush && targetIp && targetIp !== '127.0.0.1') {
+        const pr = await this.pushInstallerOfferToDevice({
+          targetIp,
+          targetOs: 'windows',
+          targetPort: known?.port || HUB_PORT,
+          peerId: peer?.info.peerId || known?.id,
+        });
+        installerPush = { delivered: pr.delivered, channel: pr.channel, fileName: pr.offer.fileName, installUrl };
+        // If target Windows PC is just waking up from Sleep, also retry offer cleanly once after 4s!
+        if (!pr.delivered && wolOk) {
+          setTimeout(() => {
+            void this.pushInstallerOfferToDevice({ targetIp, targetOs: 'windows', targetPort: known?.port || HUB_PORT });
+          }, 4000);
+        }
+      }
+      return { ok: Boolean(wolOk || peer || targetIp), method: wolOk ? 'wol+udp' : 'udp', installerPush };
     }
 
     // 1. Live WebSocket wake if already connected
@@ -567,7 +742,25 @@ export class DuoHubServer {
 
     // 3. ADB Wakeup + Auto-Connect fallback (works even if screen was fully off / Dozed!)
     const adbRes = await wakeAndroidViaAdb(targetIp, hostIp);
-    return { ok: Boolean(peer || adbRes.ok || targetIp), method: adbRes.ok ? 'udp+adb' : peer ? 'ws+udp' : 'udp' };
+
+    // 4. Automatically send consent-based installer push offer to the newly selected / awakened Android device!
+    let installerPush: { delivered: boolean; channel: string; fileName: string; installUrl: string } | undefined;
+    if (shouldPush && targetIp && targetIp !== '127.0.0.1') {
+      const pr = await this.pushInstallerOfferToDevice({
+        targetIp,
+        targetOs: 'android',
+        targetPort: peer?.info.meshProxyPort || 19843,
+        peerId: peer?.info.peerId || known?.id,
+        allowAdbBrowserFallback: true,
+      });
+      installerPush = { delivered: pr.delivered, channel: pr.channel, fileName: pr.offer.fileName, installUrl };
+    }
+
+    return {
+      ok: Boolean(peer || adbRes.ok || targetIp),
+      method: adbRes.ok ? 'udp+adb' : peer ? 'ws+udp' : 'udp',
+      installerPush,
+    };
   }
 
   /**
@@ -941,7 +1134,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '3.4.0',
+      version: '3.5.0',
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1722,7 +1915,7 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '3.4.0',
+          version: '3.5.0',
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })
@@ -1831,6 +2024,148 @@ export class DuoHubServer {
     if (req.method === 'GET' && pathname === '/api/mesh') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(this.netMesh.getSnapshot()));
+      return;
+    }
+
+    // ---- Consent-Based Installer Push & Landing Page (Windows .exe & Android .apk) ----
+    if (req.method === 'GET' && pathname === '/install') {
+      const from = parsed.searchParams.get('from') || os.hostname();
+      const andInst = resolveLocalInstaller('android');
+      const winInst = resolveLocalInstaller('windows');
+      const andLabel = andInst ? `${andInst.fileName} (${(andInst.sizeBytes / 1048576).toFixed(1)} MB)` : 'DUO Android (.apk)';
+      const winLabel = winInst ? `${winInst.fileName} (${(winInst.sizeBytes / 1048576).toFixed(1)} MB)` : 'DUO Windows (.exe)';
+      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DUO · Cài đặt thiết bị mới</title>
+<style>body{margin:0;background:#F6F4F0;color:#0B0B0B;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px;box-sizing:border-box}
+.card{max-width:460px;width:100%;background:#fff;border:1px solid #E2DDD5;border-radius:26px;padding:28px;box-shadow:0 20px 50px rgba(0,0,0,.08)}
+.kicker{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#D95D24;font-weight:700;margin-bottom:8px}
+h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B46;font-size:14px;line-height:1.5}
+.btn{display:block;width:100%;text-align:center;text-decoration:none;padding:14px 18px;border-radius:999px;font-weight:700;font-size:15px;margin-bottom:10px;box-sizing:border-box}
+.btn-accent{background:#D95D24;color:#fff}.btn-dark{background:#0B0B0B;color:#fff}.btn-light{background:#F6F4F0;color:#0B0B0B;border:1px solid #E2DDD5}
+.meta{font-size:12px;color:#7A766F;margin-top:12px;text-align:center}</style></head><body>
+<div class="card"><div class="kicker">◀ DUO REMOTE · YÊU CẦU CÀI ĐẶT ▶</div>
+<h1>${from.replace(/[<>&"]/g, '')} muốn gửi bộ cài đặt DUO</h1>
+<p>Thiết bị của bạn vừa được đánh thức để kết nối. Nếu bạn đồng ý, hãy chọn nút bên dưới để tải file cài đặt trực tiếp qua mạng LAN tốc độ cao.</p>
+<a class="btn btn-accent" href="/api/installer/download/android">✓ Đồng ý & Tải cho Android — ${andLabel}</a>
+<a class="btn btn-dark" href="/api/installer/download/windows">✓ Đồng ý & Tải cho Windows — ${winLabel}</a>
+<a class="btn btn-light" href="javascript:window.close()">Từ chối / Đóng</a>
+<div class="meta">Chỉ tải xuống và cài đặt khi bạn chủ động bấm đồng ý.</div></div></body></html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
+
+    if (req.method === 'GET' && (pathname === '/api/installer/download/android' || pathname === '/api/installer/download/windows')) {
+      const targetOs = pathname.endsWith('/android') ? 'android' : 'windows';
+      const inst = resolveLocalInstaller(targetOs);
+      if (!inst || !fs.existsSync(inst.filePath)) {
+        const ghUrl =
+          targetOs === 'android'
+            ? 'https://github.com/doanlongarx/duo-remote/releases/latest'
+            : 'https://github.com/doanlongarx/duo-remote/releases/latest';
+        res.writeHead(302, { Location: ghUrl });
+        res.end();
+        return;
+      }
+      const stat = fs.statSync(inst.filePath);
+      const mime = targetOs === 'android' ? 'application/vnd.android.package-archive' : 'application/vnd.microsoft.portable-executable';
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Content-Length': stat.size,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(inst.fileName)}`,
+        'Access-Control-Allow-Origin': '*',
+      });
+      duoLogger.info('files', `Serving installer ${inst.fileName} (${(stat.size / 1048576).toFixed(1)} MB) to ${normalizeRemoteIp(req.socket.remoteAddress)}`);
+      fs.createReadStream(inst.filePath, { highWaterMark: 1024 * 1024 }).pipe(res);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/installer/offer') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const offer = this.handleReceivedInstallerOffer(body, normalizeRemoteIp(req.socket.remoteAddress));
+          if (!offer) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Missing offerId' }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, offerId: offer.offerId, status: 'prompting_user' }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/installer/decision') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const devName = String(body.deviceName || normalizeRemoteIp(req.socket.remoteAddress));
+          const status = String(body.status || (body.accepted ? 'accepted' : 'declined'));
+          const msg =
+            status === 'declined'
+              ? `${devName} đã từ chối nhận file cài đặt DUO.`
+              : status === 'done'
+                ? `${devName} đã tải xong bộ cài đặt và mở trình cài đặt!`
+                : status === 'error'
+                  ? `${devName} gặp lỗi tải bộ cài: ${String(body.error || '')}`
+                  : `${devName} đã ĐỒNG Ý — đang nhận file cài đặt DUO...`;
+          duoLogger.info('system', `Installer push decision from ${devName}: ${status}`, {
+            offerId: body.offerId,
+            accepted: Boolean(body.accepted),
+          });
+          this.sendToLocal({
+            type: 'installer_push_status',
+            offerId: String(body.offerId || ''),
+            deviceName: devName,
+            status,
+            accepted: Boolean(body.accepted),
+            percent: Number(body.percent || 0),
+            message: msg,
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/installer/push') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const targetIp = String(body.targetIp || '').trim();
+          const targetOs: 'android' | 'windows' = body.targetOs === 'windows' ? 'windows' : 'android';
+          if (!targetIp) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Missing targetIp' }));
+            return;
+          }
+          const result = await this.pushInstallerOfferToDevice({
+            targetIp,
+            targetOs,
+            targetPort: body.targetPort ? Number(body.targetPort) : undefined,
+            allowAdbBrowserFallback: body.allowAdbBrowserFallback !== false,
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result));
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        }
+      });
       return;
     }
 
@@ -2148,6 +2483,9 @@ export class DuoHubServer {
           } else if (parsed.magic === 'DUO_WAKE_V1') {
             // Another PC or Android asked to wake this Windows display!
             wakeWindowsDisplay();
+          } else if (parsed.magic === 'DUO_INSTALL_OFFER_V1' && parsed.offer) {
+            wakeWindowsDisplay();
+            this.handleReceivedInstallerOffer(parsed.offer, rinfo.address);
           }
         } catch { /* ignore */ }
       });

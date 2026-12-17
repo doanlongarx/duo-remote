@@ -327,6 +327,44 @@ export async function rotateAndroidScreenViaAdb(
  * Wakes a sleeping / screen-off Android device over LAN/USB ADB and brings DUO to the foreground
  * auto-connecting back to the Windows Hub!
  */
+/**
+ * Checks if DUO is already installed on an ADB-reachable Android device and, if NOT,
+ * launches its browser to the friendly consent-based installer landing page (/install)
+ * so the user explicitly taps "Đồng ý & Tải bộ cài" on that device! (Never installs silently.)
+ */
+export async function checkAndPromptInstallViaAdb(
+  remoteIpOrSerial: string,
+  installPageUrl: string
+): Promise<{ adbConnected: boolean; installed: boolean; prompted: boolean }> {
+  try {
+    let serial = await resolveSerialForPeer(remoteIpOrSerial);
+    if (!serial && remoteIpOrSerial && /^\d+\.\d+\.\d+\.\d+$/.test(remoteIpOrSerial)) {
+      try {
+        await runAdb(['connect', `${remoteIpOrSerial}:5555`], 3000);
+        serial = await resolveSerialForPeer(remoteIpOrSerial);
+      } catch {
+        // ignore
+      }
+    }
+    if (!serial) return { adbConnected: false, installed: false, prompted: false };
+
+    const pkgOut = (await runAdb(['-s', serial, 'shell', 'pm', 'path', 'com.duo.remote'], 3000)).trim();
+    if (pkgOut.startsWith('package:')) {
+      return { adbConnected: true, installed: true, prompted: false };
+    }
+
+    await runAdb(['-s', serial, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], 3000);
+    await runAdb(['-s', serial, 'shell', 'wm', 'dismiss-keyguard'], 3000);
+    await runAdb(
+      ['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', installPageUrl],
+      4000
+    );
+    return { adbConnected: true, installed: false, prompted: true };
+  } catch {
+    return { adbConnected: false, installed: false, prompted: false };
+  }
+}
+
 export async function wakeAndroidViaAdb(
   remoteIpOrSerial: string,
   hostIp?: string

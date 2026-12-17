@@ -25,10 +25,31 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:setVddMonitorCount', count),
   openWindowsDisplaySettings: (): Promise<boolean> => ipcRenderer.invoke('duo:openWindowsDisplaySettings'),
 
-  // Auto-Discovery & Remote Device Wake-Up
+  // Auto-Discovery, Remote Device Wake-Up & Consent-Based Installer Push
   getDiscoveredDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getDiscoveredDevices'),
-  wakeDevice: (targetIdOrIp: string): Promise<{ ok: boolean; method?: string }> =>
-    ipcRenderer.invoke('duo:wakeDevice', targetIdOrIp),
+  wakeDevice: (
+    targetIdOrIp: string,
+    opts?: { pushInstaller?: boolean; targetOs?: 'android' | 'windows' }
+  ): Promise<{ ok: boolean; method?: string; installerPush?: { delivered: boolean; channel: string; fileName: string; installUrl: string } }> =>
+    ipcRenderer.invoke('duo:wakeDevice', targetIdOrIp, opts),
+  pushInstallerOffer: (opts: {
+    targetIp: string;
+    targetOs: 'android' | 'windows';
+    targetPort?: number;
+    peerId?: string;
+  }): Promise<unknown> => ipcRenderer.invoke('duo:pushInstallerOffer', opts),
+  respondInstallerOffer: (offerId: string, accept: boolean): Promise<{ ok: boolean; declined?: boolean; savedPath?: string; error?: string }> =>
+    ipcRenderer.invoke('duo:respondInstallerOffer', offerId, accept),
+  onIncomingInstallerOffer: (cb: (offer: unknown) => void): (() => void) => {
+    const listener = (_ev: unknown, offer: unknown) => cb(offer);
+    ipcRenderer.on('duo:incomingInstallerOffer', listener);
+    return () => ipcRenderer.removeListener('duo:incomingInstallerOffer', listener);
+  },
+  onInstallerDownloadProgress: (cb: (progress: unknown) => void): (() => void) => {
+    const listener = (_ev: unknown, progress: unknown) => cb(progress);
+    ipcRenderer.on('duo:installerDownloadProgress', listener);
+    return () => ipcRenderer.removeListener('duo:installerDownloadProgress', listener);
+  },
   inviteDevice: (ip: string, peerId?: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('duo:inviteDevice', ip, peerId),
   wakeHostDisplay: (): Promise<boolean> => ipcRenderer.invoke('duo:wakeHostDisplay'),

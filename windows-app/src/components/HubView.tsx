@@ -54,7 +54,7 @@ interface HubViewProps {
   onSaveRelayUrl: (url: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onLaunchDirection: (direction: StreamDirection, peerId?: string) => void;
-  onWakeDevice: (targetIdOrIp: string) => Promise<void>;
+  onWakeDevice: (targetIdOrIp: string, opts?: { pushInstaller?: boolean; targetOs?: 'android' | 'windows' }) => Promise<void>;
   onInviteDevice: (ip: string, peerId?: string) => Promise<void>;
   onConnectRemotePc: (ip: string, port?: number, name?: string, asMonitor2?: boolean) => void;
   onDisconnectRemotePc: () => void;
@@ -91,6 +91,7 @@ export const HubView: React.FC<HubViewProps> = ({
   const [copiedId, setCopiedId] = useState(false);
   const [relayInput, setRelayInput] = useState(authState?.relayUrl || '');
   const [manualPcIp, setManualPcIp] = useState('');
+  const [manualTargetOs, setManualTargetOs] = useState<'android' | 'windows'>('android');
   const [relaySaving, setRelaySaving] = useState(false);
   const [busyWakeId, setBusyWakeId] = useState<string>('');
   const [busyConnectId, setBusyConnectId] = useState<string>('');
@@ -110,9 +111,9 @@ export const HubView: React.FC<HubViewProps> = ({
   );
   const totalCount = peers.length + nearbyOnly.length + (remotePcSession?.connected ? 1 : 0);
 
-  const handleWake = async (idOrIp: string) => {
+  const handleWake = async (idOrIp: string, targetOs?: 'android' | 'windows') => {
     setBusyWakeId(idOrIp);
-    await onWakeDevice(idOrIp);
+    await onWakeDevice(idOrIp, { pushInstaller: true, targetOs });
     setTimeout(() => setBusyWakeId(''), 1400);
   };
 
@@ -570,11 +571,29 @@ export const HubView: React.FC<HubViewProps> = ({
               gap: 16,
             }}
           >
-            {/* Direct PC-to-PC Manual IP Connect */}
+            {/* Direct IP Connect OR Wake + Auto-Push Installer (New Android / Windows Device) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <Laptop size={13} color="var(--accent)" />
-                <span>{t.connectPcByIp}</span>
+              <div style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', gap: 5 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Zap size={13} color="var(--accent)" />
+                  <span>Đánh thức & gửi bộ cài (IP mới)</span>
+                </span>
+                <div className="segmented" style={{ padding: 2 }}>
+                  <button
+                    className={manualTargetOs === 'android' ? 'active' : ''}
+                    style={{ padding: '2px 7px', fontSize: 10 }}
+                    onClick={() => setManualTargetOs('android')}
+                  >
+                    Android
+                  </button>
+                  <button
+                    className={manualTargetOs === 'windows' ? 'active' : ''}
+                    style={{ padding: '2px 7px', fontSize: 10 }}
+                    onClick={() => setManualTargetOs('windows')}
+                  >
+                    Windows
+                  </button>
+                </div>
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <input
@@ -585,8 +604,18 @@ export const HubView: React.FC<HubViewProps> = ({
                   placeholder="192.168.1.50"
                 />
                 <button
+                  className="btn-pill btn-accent"
+                  style={{ height: 32, padding: '0 10px', fontSize: 11 }}
+                  disabled={!manualPcIp.trim() || busyWakeId === manualPcIp.trim()}
+                  onClick={() => void handleWake(manualPcIp.trim(), manualTargetOs)}
+                  title="Đánh thức và tự động gửi thông báo cài đặt tới thiết bị mới"
+                >
+                  <Zap size={12} />
+                  <span>Đánh thức</span>
+                </button>
+                <button
                   className="btn-pill btn-dark"
-                  style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
+                  style={{ height: 32, padding: '0 10px', fontSize: 11 }}
                   disabled={!manualPcIp.trim()}
                   onClick={() => onConnectRemotePc(manualPcIp.trim(), 19840)}
                 >

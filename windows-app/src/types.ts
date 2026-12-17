@@ -274,6 +274,33 @@ export interface LogIntegrationsStatus {
   };
 }
 
+export interface InstallerPushOffer {
+  offerId: string;
+  fromDeviceName: string;
+  fromOs: 'windows' | 'android';
+  fromIp: string;
+  fromPort: number;
+  targetOs: 'windows' | 'android';
+  version: string;
+  fileName: string;
+  sizeBytes: number;
+  downloadUrl: string;
+  fallbackUrl: string;
+  createdAt: number;
+}
+
+export interface InstallerDownloadProgress {
+  offerId: string;
+  fileName: string;
+  status: 'downloading' | 'launching' | 'done' | 'error' | 'declined';
+  percent: number;
+  receivedBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  savedPath?: string;
+  error?: string;
+}
+
 export interface DuoBridgeApi {
   getHostInfo: () => Promise<HostInfo>;
   getPairingQr: () => Promise<{ dataUrl: string; payload: string }>;
@@ -296,7 +323,26 @@ export interface DuoBridgeApi {
   setVddMonitorCount: (count: number) => Promise<{ ok: boolean; status?: VddStatusSnapshot }>;
   openWindowsDisplaySettings: () => Promise<boolean>;
   getDiscoveredDevices: () => Promise<DiscoveredAndroidDevice[]>;
-  wakeDevice: (targetIdOrIp: string) => Promise<{ ok: boolean; method?: string }>;
+  wakeDevice: (
+    targetIdOrIp: string,
+    opts?: { pushInstaller?: boolean; targetOs?: 'android' | 'windows' }
+  ) => Promise<{
+    ok: boolean;
+    method?: string;
+    installerPush?: { delivered: boolean; channel: string; fileName: string; installUrl: string };
+  }>;
+  pushInstallerOffer: (opts: {
+    targetIp: string;
+    targetOs: 'android' | 'windows';
+    targetPort?: number;
+    peerId?: string;
+  }) => Promise<{ ok: boolean; delivered?: boolean; channel?: string; offer?: InstallerPushOffer; error?: string }>;
+  respondInstallerOffer: (
+    offerId: string,
+    accept: boolean
+  ) => Promise<{ ok: boolean; declined?: boolean; savedPath?: string; error?: string }>;
+  onIncomingInstallerOffer: (cb: (offer: InstallerPushOffer) => void) => () => void;
+  onInstallerDownloadProgress: (cb: (progress: InstallerDownloadProgress) => void) => () => void;
   inviteDevice: (ip: string, peerId?: string) => Promise<{ ok: boolean }>;
   wakeHostDisplay: () => Promise<boolean>;
   setProjectMode: (opts: {

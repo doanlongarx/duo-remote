@@ -90,6 +90,7 @@ fun ConnectScreen(
     var showMoreOptions by remember { mutableStateOf(false) }
     var moreTab by remember { mutableStateOf("lan") } // "lan" | "p2p" | "global"
     var manualIp by remember(state.hostIp) { mutableStateOf(state.hostIp.ifBlank { "192.168.1.42" }) }
+    var manualWakeOs by remember { mutableStateOf("windows") }
     var relayUrl by remember(savedRelayUrl) { mutableStateOf(savedRelayUrl) }
     var remoteDeviceId by remember(savedRemoteId) { mutableStateOf(savedRemoteId) }
     var wakingHostIp by remember { mutableStateOf("") }
@@ -625,6 +626,51 @@ fun ConnectScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
                                 ) {
                                     Text(if (state.connecting) "..." else "Go", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf("windows" to "Windows", "android" to "Android").forEach { (id, label) ->
+                                    val act = manualWakeOs == id
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (act) DuoColors.InkPrimary else DuoColors.Canvas)
+                                            .border(1.dp, if (act) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
+                                            .duoInteractive(CircleShape) { manualWakeOs = id }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = if (act) Color.White else DuoColors.InkSecondary)
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        val ip = manualIp.trim()
+                                        if (ip.isNotBlank()) {
+                                            wakingHostIp = ip
+                                            onWakeHost(
+                                                DiscoveredHost(
+                                                    name = ip,
+                                                    ip = ip,
+                                                    port = if (manualWakeOs == "android") DuoProtocol.ANDROID_HUB_PORT else DuoProtocol.HUB_PORT,
+                                                    screenWidth = if (manualWakeOs == "android") 1080 else 1920,
+                                                    screenHeight = if (manualWakeOs == "android") 2400 else 1080,
+                                                    lastSeenMs = System.currentTimeMillis(),
+                                                    os = manualWakeOs
+                                                )
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent)
+                                ) {
+                                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Đánh thức & gửi bộ cài", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

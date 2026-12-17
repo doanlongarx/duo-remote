@@ -24,7 +24,8 @@ class LanDiscovery(
     private val scope: CoroutineScope,
     private val peerIdProvider: () -> String,
     private val resolutionProvider: () -> Pair<Int, Int>,
-    private val onWakeOrInvite: (hostIp: String, port: Int, wakeOnly: Boolean, autoConnect: Boolean) -> Unit
+    private val onWakeOrInvite: (hostIp: String, port: Int, wakeOnly: Boolean, autoConnect: Boolean) -> Unit,
+    private val onInstallerOfferUdp: (offerJson: JSONObject, senderIp: String) -> Unit = { _, _ -> }
 ) {
     private val prefs = context.applicationContext.getSharedPreferences("duo_known_hosts_v1", Context.MODE_PRIVATE)
 
@@ -184,6 +185,14 @@ class LanDiscovery(
                                     }
                                 }
                             }
+
+                            "DUO_INSTALL_OFFER_V1" -> {
+                                val offerObj = json.optJSONObject("offer")
+                                val senderIp = packet.address.hostAddress ?: ""
+                                if (offerObj != null) {
+                                    onInstallerOfferUdp(offerObj, senderIp)
+                                }
+                            }
                         }
                     } catch (_: Exception) {
                         // timeout or malformed packet
@@ -250,6 +259,21 @@ class LanDiscovery(
                         ds.send(DatagramPacket(payload, payload.size, InetAddress.getByName(targetIp), DuoProtocol.DISCOVERY_PORT))
                     }
                     ds.send(DatagramPacket(payload, payload.size, InetAddress.getByName("255.255.255.255"), DuoProtocol.DISCOVERY_PORT))
+                }
+            }
+        }
+    }
+
+    fun sendInstallerOfferUdp(targetIp: String, offerJson: JSONObject) {
+        if (targetIp.isBlank() || targetIp == "127.0.0.1") return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().apply {
+                    put("magic", "DUO_INSTALL_OFFER_V1")
+                    put("offer", offerJson)
+                }.toString().toByteArray(Charsets.UTF_8)
+                DatagramSocket().use { ds ->
+                    ds.send(DatagramPacket(payload, payload.size, InetAddress.getByName(targetIp), DuoProtocol.DISCOVERY_PORT))
                 }
             }
         }

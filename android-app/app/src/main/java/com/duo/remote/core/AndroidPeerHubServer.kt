@@ -54,7 +54,9 @@ class AndroidPeerHubServer(
     private val onWakeRequested: () -> Unit,
     private val onLanguageSync: (String) -> Unit,
     private val onScreenBlankChanged: (Boolean) -> Unit,
-    private val onSourceVolumeRequested: (action: String, level: Int, muted: Boolean) -> Pair<Int, Boolean> = { _, l, m -> l to m }
+    private val onSourceVolumeRequested: (action: String, level: Int, muted: Boolean) -> Pair<Int, Boolean> = { _, l, m -> l to m },
+    private val onIncomingInstallerOffer: (InstallerPushOffer) -> Unit = {},
+    private val onInstallerDecisionReceived: (deviceName: String, accepted: Boolean, status: String, error: String) -> Unit = { _, _, _, _ -> }
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
@@ -668,6 +670,64 @@ class AndroidPeerHubServer(
                 return
             }
 
+            if (method == "POST" && path == "/api/installer/offer") {
+                val bodyStr = readBodyUtf8(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val remoteIp = socket.inetAddress?.hostAddress.orEmpty()
+                val offer = json?.let { DuoInstallerPush.parseOffer(it, remoteIp) }
+                if (offer == null) {
+                    writeJsonResponse(out, 400, """{"ok":false,"error":"Invalid offer"}""".toByteArray(Charsets.UTF_8))
+                } else {
+                    DuoLogger.info("system", "Received installer push offer ${offer.fileName} from ${offer.fromDeviceName}")
+                    onIncomingInstallerOffer(offer)
+                    val resp = JSONObject().put("ok", true).put("offerId", offer.offerId).put("status", "prompting_user")
+                        .toString().toByteArray(Charsets.UTF_8)
+                    writeJsonResponse(out, 200, resp)
+                }
+                return
+            }
+
+            if (method == "POST" && path == "/api/installer/decision") {
+                val bodyStr = readBodyUtf8(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val devName = json?.optString("deviceName", socket.inetAddress?.hostAddress ?: "Device") ?: "Device"
+                val accepted = json?.optBoolean("accepted", false) ?: false
+                val status = json?.optString("status", if (accepted) "accepted" else "declined") ?: "declined"
+                val err = json?.optString("error", "") ?: ""
+                onInstallerDecisionReceived(devName, accepted, status, err)
+                writeJsonResponse(out, 200, """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                return
+            }
+
+            if (method == "GET" && path == "/api/installer/download/android") {
+                val apk = DuoInstallerPush.getOwnApkFile(context)
+                if (apk == null) {
+                    out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.flush()
+                    return
+                }
+                val fileName = "DUO-v${AppUpdater.CURRENT_VERSION}.apk"
+                val hdr = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/vnd.android.package-archive\r\n" +
+                    "Content-Length: ${apk.length()}\r\n" +
+                    "Content-Disposition: attachment; filename=\"$fileName\"\r\n" +
+                    "Access-Control-Allow-Origin: *\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+                val bos = BufferedOutputStream(out, 512 * 1024)
+                apk.inputStream().use { ins ->
+                    val buf = ByteArray(512 * 1024)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        bos.write(buf, 0, n)
+                    }
+                }
+                bos.flush()
+                DuoLogger.info("files", "Served own APK $fileName to ${socket.inetAddress?.hostAddress}")
+                return
+            }
+
             if (method == "POST" && path == "/api/files/upload") {
                 handleFileUpload(input, out, headers)
                 return
@@ -678,6 +738,18 @@ class AndroidPeerHubServer(
         } finally {
             runCatching { socket.close() }
         }
+    }
+
+    private fun readBodyUtf8(input: BufferedInputStream, contentLength: Int): String {
+        if (contentLength <= 0 || contentLength > 2 * 1024 * 1024) return ""
+        val buf = ByteArray(contentLength)
+        var off = 0
+        while (off < contentLength) {
+            val n = input.read(buf, off, contentLength - off)
+            if (n <= 0) break
+            off += n
+        }
+        return String(buf, 0, off, Charsets.UTF_8)
     }
 
     private fun writeJsonResponse(out: OutputStream, status: Int, body: ByteArray) {
