@@ -263,8 +263,15 @@ export class DuoHubServer {
     this.netMesh.refreshWindowsNode(ifaces[0]?.ip || '127.0.0.1');
 
     return new Promise((resolve, reject) => {
-      this.server.once('error', reject);
+      const onStartError = (err: Error) => {
+        reject(err);
+      };
+      this.server.once('error', onStartError);
       this.server.listen(HUB_PORT, '0.0.0.0', () => {
+        this.server.removeListener('error', onStartError);
+        this.server.on('error', (err) => {
+          duoLogger.error('network', `Hub HTTP server error: ${err.message}`);
+        });
         duoLogger.info('system', `DUO Hub started on :${HUB_PORT}`, { primaryIp: ifaces[0]?.ip || '127.0.0.1' });
         this.startDiscoveryBeacon();
         resolve();
@@ -880,7 +887,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '3.1.0',
+      version: '3.2.0',
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1661,7 +1668,7 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '3.1.0',
+          version: '3.2.0',
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })

@@ -61,6 +61,9 @@ class LowLatencyAudioEngine {
     private val overflowCount = AtomicInteger(0)
     private var lastStatsLogMs = 0L
 
+    @Volatile
+    private var lastPacketAtMs = 0L
+
     @Synchronized
     fun ensurePlaybackStarted(sampleRate: Int = DEFAULT_SAMPLE_RATE) {
         val sr = sampleRate.coerceIn(8000, 192000)
@@ -68,9 +71,9 @@ class LowLatencyAudioEngine {
         stopPlayback()
 
         activeSampleRate = sr
-        // 320ms ring capacity aligned to 4-byte stereo frames
-        ringCap = (((sr * BYTES_PER_FRAME * 320L) / 1000L).toInt() / 4) * 4
-        if (ringCap < 32768) ringCap = 32768
+        // 600ms ring capacity aligned to 4-byte stereo frames (absorbs Wi-Fi jitter effortlessly!)
+        ringCap = (((sr * BYTES_PER_FRAME * 600L) / 1000L).toInt() / 4) * 4
+        if (ringCap < 65536) ringCap = 65536
 
         synchronized(ringLock) {
             ring = ByteArray(ringCap)
@@ -88,8 +91,8 @@ class LowLatencyAudioEngine {
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(CAPTURE_CHUNK_BYTES * 2)
-        // Use generous 4x buffer (~160-200ms) with normal clean mixer path (no Qualcomm FastTrack clicks!)
-        val trackBufBytes = maxOf(minBuf * 4, ((sr * BYTES_PER_FRAME * 160L) / 1000L).toInt())
+        // Generous 220ms track buffer with normal mixer path for click-free Hi-Res smoothness
+        val trackBufBytes = maxOf(minBuf * 4, ((sr * BYTES_PER_FRAME * 220L) / 1000L).toInt())
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -117,8 +120,8 @@ class LowLatencyAudioEngine {
         lastStatsLogMs = System.currentTimeMillis()
         DuoLogger.info("audio", "AudioTrack playback started @ ${sr}Hz", "trackBuf=${trackBufBytes}B ring=${ringCap}B")
 
-        val primeBytes = (((sr * BYTES_PER_FRAME * 70L) / 1000L).toInt() / 4) * 4 // 70ms pre-buffer
-        val chunkBytes = (((sr * BYTES_PER_FRAME * 20L) / 1000L).toInt() / 4) * 4 // 20ms write chunk
+        val primeBytes = (((sr * BYTES_PER_FRAME * 120L) / 1000L).toInt() / 4) * 4 // 120ms pre-buffer
+        val chunkBytes = (((sr * BYTES_PER_FRAME * 20L) / 1000L).toInt() / 4) * 4  // 20ms write chunk
 
         playbackThread = Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
@@ -155,10 +158,12 @@ class LowLatencyAudioEngine {
                             applyFadeIn = needFadeIn
                             needFadeIn = false
                         } else {
-                            // Underrun -> smooth 64-frame ramp to silence + re-prime cleanly (ZERO pop/hiss!)
+                            // Empty ring -> smooth ramp to silence & re-prime; only warn if active audio stalled!
                             priming = true
                             doFadeOut = true
-                            underrunCount.incrementAndGet()
+                            if (System.currentTimeMillis() - lastPacketAtMs < 120L) {
+                                underrunCount.incrementAndGet()
+                            }
                         }
                     }
                 }
@@ -198,8 +203,9 @@ class LowLatencyAudioEngine {
         }
 
         packetsRx.incrementAndGet()
-        val maxQueuedBytes = (((activeSampleRate * BYTES_PER_FRAME * 220L) / 1000L).toInt() / 4) * 4
-        val targetAfterTrim = (((activeSampleRate * BYTES_PER_FRAME * 95L) / 1000L).toInt() / 4) * 4
+        lastPacketAtMs = System.currentTimeMillis()
+        val maxQueuedBytes = (((activeSampleRate * BYTES_PER_FRAME * 360L) / 1000L).toInt() / 4) * 4
+        val targetAfterTrim = (((activeSampleRate * BYTES_PER_FRAME * 160L) / 1000L).toInt() / 4) * 4
 
         synchronized(ringLock) {
             if (available + alignedLen > maxQueuedBytes) {

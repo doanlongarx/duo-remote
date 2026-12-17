@@ -4,6 +4,7 @@ import {
   containsIdr,
   containsSpsOrPps,
   extractCodecFromSps,
+  extractSpsPps,
   packVideoFrame,
   unpackVideoFrame,
   VIDEO_FLAG_CONFIG,
@@ -60,14 +61,28 @@ export class WindowsScreenSender {
     this.currentWidth = targetW;
     this.currentHeight = targetH;
 
-    const media = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        width: { ideal: targetW, max: targetW },
-        height: { ideal: targetH, max: targetH },
-        frameRate: { ideal: fps, max: fps },
-      },
-      audio: config.includeAudio,
-    });
+    let media: MediaStream;
+    try {
+      media = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: targetW, max: targetW },
+          height: { ideal: targetH, max: targetH },
+          frameRate: { ideal: fps, max: fps },
+        },
+        audio: config.includeAudio,
+      });
+    } catch (audioErr) {
+      if (!config.includeAudio) throw audioErr;
+      void window.duo?.addLog?.('warn', 'video', 'Loopback audio unavailable in getDisplayMedia; retrying video-only capture');
+      media = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: targetW, max: targetW },
+          height: { ideal: targetH, max: targetH },
+          frameRate: { ideal: fps, max: fps },
+        },
+        audio: false,
+      });
+    }
     this.stream = media;
 
     const audioTrack = media.getAudioTracks()[0] || null;
@@ -93,13 +108,11 @@ export class WindowsScreenSender {
         let data: Uint8Array = raw;
         const hasConfig = containsSpsOrPps(data);
         const isKey = chunk.type === 'key' || containsIdr(data);
-        if (hasConfig && !isKey) {
-          this.cachedSpsPps = new Uint8Array(data);
-        } else if (hasConfig && isKey) {
-          // Cache SPS+PPS prefix if present alongside IDR
-          this.cachedSpsPps = new Uint8Array(data.subarray(0, Math.min(data.byteLength, 128)));
-        } else if (isKey && !hasConfig && this.cachedSpsPps) {
-          // Always guarantee SPS+PPS precedes every IDR so receiver decodes frame #1 cleanly without black flash!
+        if (hasConfig) {
+          const spsPps = extractSpsPps(data);
+          if (spsPps) this.cachedSpsPps = spsPps;
+        } else if (isKey && this.cachedSpsPps) {
+          // Always guarantee clean SPS+PPS NAL units precede every IDR so receiver decodes frame #1 cleanly without black flash!
           data = concatUint8(this.cachedSpsPps, data);
         }
         let flags = VIDEO_FLAG_WIN_TO_AND;

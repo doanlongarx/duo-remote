@@ -323,6 +323,18 @@ private fun DuoAndroidApp(
         updateInfo = client.appUpdater.checkForUpdate()
     }
 
+    // Automatically transform HTC 5G Hub into Monitor #2 fullscreen whenever Project Mode activates!
+    LaunchedEffect(state.projectMode, state.projectDirection, state.streamActive, state.streamDirection) {
+        if (state.projectDirection == "win_to_android" &&
+            state.projectMode in listOf("duplicate", "extend", "second_only")
+        ) {
+            tab = 1
+            isDisplayFullscreen = true
+        } else if (state.projectMode == "source_only" && !state.streamActive) {
+            isDisplayFullscreen = false
+        }
+    }
+
     val showChrome = !(isDisplayFullscreen && tab == 1)
 
     Box(modifier = Modifier.fillMaxSize()) {

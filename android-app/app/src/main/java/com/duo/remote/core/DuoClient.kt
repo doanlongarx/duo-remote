@@ -185,8 +185,20 @@ class DuoClient(private val context: Context) {
         onStopScreenShareRequested = {
             DuoCaptureService.instance?.stopStreaming()
         },
-        onIncomingVideoPacket = { pkt -> decoder.feedPacket(pkt) },
-        onIncomingAudioPacket = { pkt -> audioEngine.writeIncomingAudio(pkt) },
+        onIncomingVideoPacket = { pkt ->
+            val st = _state.value
+            val receivingPrimary = st.connected && st.streamActive && st.streamDirection == "win_to_android"
+            if (!receivingPrimary) {
+                decoder.feedPacket(pkt)
+            }
+        },
+        onIncomingAudioPacket = { pkt ->
+            val st = _state.value
+            val receivingPrimary = st.connected && st.streamActive && st.streamDirection == "win_to_android"
+            if (!receivingPrimary) {
+                audioEngine.writeIncomingAudio(pkt)
+            }
+        },
         onIncomingFileReceived = { rec -> upsertTransfer(rec) },
         onRotateRequested = { rot -> onRotateScreenRequested?.invoke(rot) },
         onWakeRequested = { wakeAndroidScreen() },
@@ -1321,6 +1333,20 @@ class DuoClient(private val context: Context) {
                 DuoLogger.info("project", "Host project state: $m ($d)")
                 if (receiveHost) {
                     audioEngine.ensurePlaybackStarted()
+                    wakeAndroidScreen()
+                    // Bring DUO MainActivity to foreground automatically so HTC 5G Hub immediately
+                    // transforms into Monitor #2 even if it was on the Home Screen or another app!
+                    runCatching {
+                        val intent = android.content.Intent(
+                            context,
+                            Class.forName("com.duo.remote.MainActivity")
+                        ).addFlags(
+                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        )
+                        context.startActivity(intent)
+                    }
                 }
                 _state.value = _state.value.copy(
                     projectMode = m,

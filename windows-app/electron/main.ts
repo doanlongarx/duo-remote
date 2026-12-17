@@ -1,4 +1,5 @@
 import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, session, shell } from 'electron';
+import { execFile } from 'child_process';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -25,6 +26,80 @@ app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport,Medi
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+// Prevent duplicate DUO instances from conflicting on port 19840 (EADDRINUSE).
+// If the user opens DUO again while it is already running, focus the existing window instead.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+function reclaimPortFromStaleDuo(port: number): Promise<{ reclaimed: boolean; ownerInfo: string }> {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') {
+      resolve({ reclaimed: false, ownerInfo: 'non-windows' });
+      return;
+    }
+    const selfPid = process.pid;
+    const parentPid = process.ppid;
+    const psScript = `
+      $pids = @()
+      try {
+        $conns = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue
+        if ($conns) { $pids += ($conns | Select-Object -ExpandProperty OwningProcess -Unique) }
+      } catch {}
+      if ($pids.Count -eq 0) {
+        $lines = netstat -ano | Select-String ":${port}\\s+.*LISTENING\\s+(\\d+)$"
+        foreach ($m in $lines) {
+          if ($m.Matches.Count -gt 0) { $pids += [int]$m.Matches[0].Groups[1].Value }
+        }
+      }
+      $pids = $pids | Select-Object -Unique | Where-Object { $_ -gt 0 -and $_ -ne ${selfPid} -and $_ -ne ${parentPid} }
+      $killed = @()
+      $other = @()
+      foreach ($p in $pids) {
+        $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
+        if ($null -eq $proc) { continue }
+        $name = $proc.ProcessName
+        if ($name -like 'DUO*' -or $name -like 'electron*') {
+          Stop-Process -Id $p -Force -ErrorAction SilentlyContinue
+          $killed += "$name($p)"
+        } else {
+          $other += "$name($p)"
+        }
+      }
+      Write-Output ("KILLED:" + ($killed -join ',') + "|OTHER:" + ($other -join ','))
+    `;
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+      { timeout: 6000 },
+      (err, stdout) => {
+        if (err) {
+          resolve({ reclaimed: false, ownerInfo: err.message });
+          return;
+        }
+        const out = String(stdout || '').trim();
+        const killedMatch = out.match(/KILLED:([^|]*)\|OTHER:(.*)/);
+        const killed = killedMatch?.[1]?.trim() || '';
+        const other = killedMatch?.[2]?.trim() || '';
+        if (killed.length > 0) {
+          setTimeout(() => resolve({ reclaimed: true, ownerInfo: killed }), 700);
+        } else {
+          resolve({ reclaimed: false, ownerInfo: other || 'unknown' });
+        }
+      }
+    );
+  });
+}
 
 let mainWindow: BrowserWindow | null = null;
 let authStore: WindowsAuthStore | null = null;
@@ -56,7 +131,7 @@ async function createWindow(): Promise<void> {
     },
   });
 
-  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
       const chosen =
@@ -67,9 +142,14 @@ async function createWindow(): Promise<void> {
         callback({});
         return;
       }
-      callback({ video: chosen, audio: 'loopback' });
+      if (request.audioRequested) {
+        callback({ video: chosen, audio: 'loopback' });
+      } else {
+        callback({ video: chosen });
+      }
     } catch (err) {
       console.error('[DisplayMedia] Error:', err);
+      duoLogger.error('video', `DisplayMedia handler error: ${err instanceof Error ? err.message : String(err)}`);
       callback({});
     }
   });
@@ -553,6 +633,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:winClose', () => mainWindow?.close());
 }
 
+if (gotSingleInstanceLock) {
 app.whenReady().then(async () => {
   authStore = new WindowsAuthStore(app.getPath('userData'));
   hubServer = new DuoHubServer(undefined, authStore);
@@ -560,14 +641,32 @@ app.whenReady().then(async () => {
   extendedDisplays = new ExtendedDisplayManager();
   hubServer.setExtendedRectResolver((peerId) => extendedDisplays?.getTargetRectForPeer(peerId));
 
-  try {
-    await hubServer.start();
-    console.log(`[DUO v3.1.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore.getDeviceId()}`);
-    duoLogger.info('system', `DUO Windows v3.1.0 ready (Global ID ${authStore.getDeviceId()})`);
-  } catch (err) {
-    console.error('[DUO] Failed to start hub server:', err);
-    duoLogger.error('system', `Failed to start hub server: ${err instanceof Error ? err.message : String(err)}`);
-  }
+  const startHubWithRecovery = async (): Promise<void> => {
+    try {
+      await hubServer!.start();
+      console.log(`[DUO v3.2.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v3.2.0 ready (Global ID ${authStore!.getDeviceId()})`);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code || '';
+      const msg = err instanceof Error ? err.message : String(err);
+      if (code === 'EADDRINUSE' || msg.includes('EADDRINUSE')) {
+        duoLogger.warn('system', `Port ${HUB_PORT} busy — attempting to reclaim from stale DUO instance...`);
+        const rec = await reclaimPortFromStaleDuo(HUB_PORT);
+        if (rec.reclaimed) {
+          duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
+          await hubServer!.start();
+          console.log(`[DUO v3.2.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v3.2.0 ready after reclaiming :${HUB_PORT}`);
+          return;
+        }
+        duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);
+      } else {
+        console.error('[DUO] Failed to start hub server:', err);
+        duoLogger.error('system', `Failed to start hub server: ${msg}`);
+      }
+    }
+  };
+  await startHubWithRecovery();
 
   process.on('uncaughtException', (err) => {
     duoLogger.error('system', `Uncaught exception: ${err.message}`, { stack: err.stack?.slice(0, 400) });
@@ -605,6 +704,7 @@ app.whenReady().then(async () => {
     if (BrowserWindow.getAllWindows().length === 0) void createWindow();
   });
 });
+}
 
 app.on('will-quit', () => {
   try {

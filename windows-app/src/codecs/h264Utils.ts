@@ -155,6 +155,20 @@ export function containsSpsOrPps(buf: Uint8Array): boolean {
   return nals.some((n) => n.type === 7 || n.type === 8);
 }
 
+export function extractSpsPps(buf: Uint8Array): Uint8Array | null {
+  const nals = splitAnnexBNals(buf).filter((n) => n.type === 7 || n.type === 8);
+  if (nals.length === 0) return null;
+  let total = 0;
+  for (const n of nals) total += n.data.byteLength;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const n of nals) {
+    out.set(n.data, off);
+    off += n.data.byteLength;
+  }
+  return out;
+}
+
 export function containsIdr(buf: Uint8Array): boolean {
   const nals = splitAnnexBNals(buf);
   return nals.some((n) => n.type === 5);

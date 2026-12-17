@@ -304,7 +304,7 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {options.map((opt) => {
             const active = effectiveMode === opt.id;
-            const disabled = !isRemotePcMode && !peer && opt.id !== 'source_only';
+            const disabled = false;
             return (
               <button
                 key={opt.id}

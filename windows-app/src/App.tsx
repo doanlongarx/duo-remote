@@ -213,6 +213,8 @@ export const App: React.FC = () => {
   const videoReceiverRef = useRef<AndroidVideoReceiver | null>(null);
   const audioBridgeRef = useRef<WindowsAudioBridge | null>(null);
   const remotePcClientRef = useRef<RemoteHostClient | null>(null);
+  const pendingProjectRef = useRef<{ mode: ProjectMode; dir: StreamDirection; pos: ExtendedPosition } | null>(null);
+  const autoPromptedVddRef = useRef(false);
   const lastWinStartTsRef = useRef(0);
   const lastAndStartTsRef = useRef(0);
 
@@ -331,6 +333,11 @@ export const App: React.FC = () => {
         });
       } catch (err) {
         console.error('[DUO] Failed to start Windows screen capture:', err);
+        void window.duo?.addLog?.(
+          'error',
+          'video',
+          `Failed to start Windows screen capture: ${err instanceof Error ? err.message : String(err)}`
+        );
       }
     },
     [sendAudioBinary, sendControl, sendVideoBinary]
@@ -701,6 +708,11 @@ export const App: React.FC = () => {
               setPeers(list);
               if (Array.isArray(msg.discoveredDevices)) setDiscoveredDevices(msg.discoveredDevices as DiscoveredAndroidDevice[]);
               if (msg.mesh) setMesh(msg.mesh as MeshSnapshot);
+              if (p && pendingProjectRef.current) {
+                const pending = pendingProjectRef.current;
+                pendingProjectRef.current = null;
+                void applyProjectModeRef.current(pending.mode, pending.dir, p, pending.pos);
+              }
               if (list.length === 0) {
                 setRttMs(0);
                 setAndroidTracks([]);
@@ -1202,6 +1214,11 @@ export const App: React.FC = () => {
       });
     } catch (err) {
       console.error('[DUO] Extended monitor stream error:', err);
+      void window.duo?.addLog?.(
+        'error',
+        'project',
+        `Extended monitor stream error: ${err instanceof Error ? err.message : String(err)}`
+      );
       stopExtendedSender(targetPeer.peerId);
     }
     const refreshed = await window.duo.getDisplays();
@@ -1264,7 +1281,17 @@ export const App: React.FC = () => {
 
     if (!targetPeer) {
       await window.duo?.disablePrimaryBlank();
-      if (mode === 'source_only') stopStream(false);
+      if (mode === 'source_only') {
+        stopStream(false);
+        return;
+      }
+      // If no peer connected yet, auto-invite the nearest online Android device and apply Project immediately!
+      const candidate = discoveredDevices.find((d) => d.online && d.os === 'android');
+      if (candidate) {
+        pendingProjectRef.current = { mode, dir: targetDir, pos };
+        void window.duo?.addLog?.('info', 'project', `Auto-inviting ${candidate.name} (${candidate.ip}) for Project ${mode}`);
+        await window.duo.inviteDevice(candidate.ip, candidate.id);
+      }
       return;
     }
 
@@ -1311,11 +1338,23 @@ export const App: React.FC = () => {
 
       if (mode === 'extend') {
         if (res?.needsVddDriver || !res?.slot?.sourceId) {
-          void window.duo?.addLog?.('warn', 'project', 'Extend requires Virtual Display Driver (MttVDD) — prompting 1-click install');
-          // Immediately prompt 1-click UAC Virtual Display Driver install once so real Monitor #2 appears like spacedesk!
+          void window.duo?.addLog?.('warn', 'project', 'Extend requires Virtual Display Driver (MttVDD) — launching 1-click installer');
           setVddAlert(t.vddNeededHint);
           setProjectDrawerOpen(true);
           setSection('display');
+          if (!autoPromptedVddRef.current && window.duo?.installVddDriver) {
+            autoPromptedVddRef.current = true;
+            setInstallingVdd(true);
+            const drvRes = await window.duo.installVddDriver(2);
+            setInstallingVdd(false);
+            if (drvRes.status) setVddStatus(drvRes.status);
+            if (drvRes.ok && (drvRes.status?.osDisplayCount || 0) >= 2) {
+              await handleApplyProjectMode('extend', targetDir, targetPeer, pos);
+              return;
+            }
+          }
+          // Even before VDD finishes or if UAC cancelled, show immediate screen #1 mirror on HTC 5G Hub so it is never blank!
+          await startWindowsToAndroid();
           return;
         }
         void window.duo?.addLog?.('info', 'project', `Extend active on ${res.slot.label || `Monitor #${res.slot.slotIndex}`}`);
