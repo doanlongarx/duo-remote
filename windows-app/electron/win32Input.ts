@@ -330,6 +330,84 @@ export function applyWindowsOsDisplayPositions(
   }
 }
 
+/**
+ * Sets a real Windows OS virtual monitor (e.g. \\.\DISPLAY62) to the closest supported
+ * crisp resolution matching the connected device (e.g. 1920x1080, 2560x1440, 2560x1600, 1080x1920).
+ */
+export function setWindowsDisplayResolution(
+  deviceName: string,
+  desiredWidth: number,
+  desiredHeight: number
+): { ok: boolean; width: number; height: number; refreshRate: number } {
+  if (!initWin32() || !EnumDisplaySettingsWFn || !ChangeDisplaySettingsExWFn || !deviceName) {
+    return { ok: false, width: desiredWidth, height: desiredHeight, refreshRate: 60 };
+  }
+  try {
+    const curMode = Buffer.alloc(220);
+    curMode.writeUInt16LE(220, 68);
+    if (!EnumDisplaySettingsWFn(deviceName, 0xffffffff, curMode)) {
+      return { ok: false, width: desiredWidth, height: desiredHeight, refreshRate: 60 };
+    }
+    const curW = curMode.readUInt32LE(172);
+    const curH = curMode.readUInt32LE(176);
+    const curHz = curMode.readUInt32LE(184) || 60;
+
+    // Cap target at 2560x1600 for crisp 60fps real-time H.264 streaming
+    const wantPortrait = desiredHeight > desiredWidth;
+    const targetW = wantPortrait ? Math.min(1600, Math.max(720, desiredWidth)) : Math.min(2560, Math.max(1280, desiredWidth));
+    const targetH = wantPortrait ? Math.min(2560, Math.max(1280, desiredHeight)) : Math.min(1600, Math.max(720, desiredHeight));
+    const targetAspect = targetW / Math.max(1, targetH);
+
+    let bestBuf: Buffer | null = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+    let bestW = curW;
+    let bestH = curH;
+    let bestHz = curHz;
+
+    for (let i = 0; i < 400; i++) {
+      const m = Buffer.alloc(220);
+      m.writeUInt16LE(220, 68);
+      if (!EnumDisplaySettingsWFn(deviceName, i, m)) break;
+      const w = m.readUInt32LE(172);
+      const h = m.readUInt32LE(176);
+      const bpp = m.readUInt32LE(168);
+      const hz = m.readUInt32LE(184) || 60;
+      if (bpp < 32 || w < 720 || h < 720 || w > 2560 || h > 2560) continue;
+      if ((h > w) !== wantPortrait) continue;
+      const aspectDiff = Math.abs(w / Math.max(1, h) - targetAspect);
+      const sizeDiff = (Math.abs(w - targetW) + Math.abs(h - targetH)) / 2000;
+      const hzPenalty = hz === 60 ? 0 : Math.abs(hz - 60) * 0.01;
+      const score = aspectDiff * 4 + sizeDiff + hzPenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        bestBuf = m;
+        bestW = w;
+        bestH = h;
+        bestHz = hz;
+      }
+    }
+
+    if (!bestBuf || (bestW === curW && bestH === curH)) {
+      return { ok: true, width: curW, height: curH, refreshRate: curHz };
+    }
+
+    const DM_PELSWIDTH = 0x00080000;
+    const DM_PELSHEIGHT = 0x00100000;
+    const DM_DISPLAYFREQUENCY = 0x00400000;
+    const curFields = bestBuf.readUInt32LE(72);
+    bestBuf.writeUInt32LE((curFields | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY) >>> 0, 72);
+    const rc = ChangeDisplaySettingsExWFn(deviceName, bestBuf, null, 0x00000001, null); // CDS_UPDATEREGISTRY
+    return {
+      ok: rc === 0,
+      width: rc === 0 ? bestW : curW,
+      height: rc === 0 ? bestH : curH,
+      refreshRate: rc === 0 ? bestHz : curHz,
+    };
+  } catch {
+    return { ok: false, width: desiredWidth, height: desiredHeight, refreshRate: 60 };
+  }
+}
+
 export interface ScreenBounds {
   width: number;
   height: number;

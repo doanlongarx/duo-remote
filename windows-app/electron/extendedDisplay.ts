@@ -1,10 +1,16 @@
 import { execFile } from 'child_process';
 import { BrowserWindow, desktopCapturer, globalShortcut, screen, shell } from 'electron';
 import fs from 'fs';
+import net from 'net';
 import os from 'os';
 import path from 'path';
 import { duoLogger } from './duoLogger';
-import { applyWindowsDisplayTopology, applyWindowsOsDisplayPositions, setWindowExcludeFromCapture } from './win32Input';
+import {
+  applyWindowsDisplayTopology,
+  applyWindowsOsDisplayPositions,
+  setWindowExcludeFromCapture,
+  setWindowsDisplayResolution,
+} from './win32Input';
 
 export type ProjectMode = 'source_only' | 'duplicate' | 'extend' | 'second_only';
 
@@ -80,19 +86,18 @@ interface PersistedDisplayPrefs {
 }
 
 /**
- * True Multi-Display Extend Manager (N Independent Displays — Windows Settings Style!):
+ * True Multi-Display Extend Manager (N Real Independent Windows OS Monitors — Windows Settings Style!):
  * - Display #1 = Host Primary Display anchored at (0, 0).
- * - Display #2, #3, #4, ..., #N = Strictly independent workspaces keyed by unique deviceId.
+ * - Display #2, #3, #4, ..., #N = REAL Windows OS Extended Monitors (\\.\DISPLAY62, \\.\DISPLAY63, ...)
+ *   created on-the-fly via MttVDD Named Pipe (\\.\pipe\MTTVirtualDisplayPipe — ZERO UAC, ZERO fake windows!).
+ * - Users can freely drag real Windows application windows (Chrome, VS Code, Explorer, etc.) & mouse cursor
+ *   across Display #1 <-> #2 <-> #3 <-> #4 seamlessly!
  * - NEVER assigns two extended clients to the same OS Display!
- *   - Uses exclusive real OS monitors (MttVDD / physical displays) whenever available.
- *   - Automatically allocates a dedicated independent Virtual Workspace window (with its own
- *     unique capture sourceId, H.264 encoder & input pipeline) if N exceeds active OS monitors.
  * - Supports persistent Custom Aliases (by deviceId), Drag & Drop virtual coordinate matrix
  *   with Win32 ChangeDisplaySettingsExW OS repositioning, and 3-second Identify overlays!
  */
 export class ExtendedDisplayManager {
   private slots = new Map<string, VirtualDisplaySlot>();
-  private workspaceWindows = new Map<string, BrowserWindow>();
   private identifyWindows: BrowserWindow[] = [];
   private identifyTimer: NodeJS.Timeout | null = null;
   private blankCurtainWin: BrowserWindow | null = null;
@@ -160,22 +165,7 @@ export class ExtendedDisplayManager {
     const slot = this.slots.get(deviceId);
     if (slot) {
       slot.customName = trimmed || slot.peerName;
-      slot.label =
-        slot.backingType === 'os_monitor'
-          ? `Monitor #${slot.slotIndex} · ${slot.customName} (${slot.width}×${slot.height})`
-          : `Workspace #${slot.slotIndex} · ${slot.customName} (${slot.width}×${slot.height})`;
-      const wsWin = this.workspaceWindows.get(deviceId);
-      if (wsWin && !wsWin.isDestroyed()) {
-        wsWin.setTitle(`DUO Display #${slot.slotIndex} — ${slot.customName}`);
-        void wsWin.webContents.executeJavaScript(
-          `window.__duoUpdateWorkspace && window.__duoUpdateWorkspace(${JSON.stringify({
-            displayIndex: slot.slotIndex,
-            customName: slot.customName,
-            width: slot.width,
-            height: slot.height,
-          })})`
-        ).catch(() => {});
-      }
+      slot.label = `Monitor #${slot.slotIndex} · ${slot.customName} (${slot.width}×${slot.height})`;
     }
     duoLogger.info('project', `Updated display alias for ${deviceId} -> "${trimmed || '(default)'}"`);
     return { ok: true, deviceId, customName: trimmed };
@@ -279,11 +269,15 @@ export class ExtendedDisplayManager {
     });
 
     const usedWinNames = new Set<string>();
+    const usedSourceIds = new Set<string>();
     return sorted.map((d, idx) => {
       const matchedSrc =
-        sources.find((s) => String(s.display_id) === String(d.id)) ||
+        sources.find((s) => !usedSourceIds.has(s.id) && String(s.display_id) === String(d.id)) ||
+        sources.find((s, i) => !usedSourceIds.has(s.id) && i === idx) ||
+        sources.find((s) => !usedSourceIds.has(s.id)) ||
         sources[idx] ||
         sources[0];
+      if (matchedSrc?.id) usedSourceIds.add(matchedSrc.id);
       const sf = d.scaleFactor || 1;
       const physX = Math.round(d.bounds.x * sf);
       const physY = Math.round(d.bounds.y * sf);
@@ -459,7 +453,7 @@ export class ExtendedDisplayManager {
         isPrimary: false,
         connected: true,
         mode: slot?.projectMode || p.projectMode || 'source_only',
-        backingType: slot?.backingType || (osMon ? 'os_monitor' : 'virtual_workspace'),
+        backingType: 'os_monitor',
         osDisplayId: osMon?.electronId ?? slot?.osDisplayId,
         osDeviceName: osMon?.osDeviceName ?? slot?.osDeviceName,
         sourceId: osMon?.sourceId ?? slot?.sourceId,
@@ -589,25 +583,6 @@ export class ExtendedDisplayManager {
       this.identifyWindows.push(win);
     }
 
-    // Also flash identify badge inside every dedicated virtual_workspace window!
-    for (const [peerId, wsWin] of this.workspaceWindows.entries()) {
-      if (wsWin.isDestroyed()) continue;
-      const n = nodes.find((x) => x.deviceId === peerId);
-      if (!n) continue;
-      void wsWin.webContents
-        .executeJavaScript(
-          `window.__duoShowIdentify && window.__duoShowIdentify(${JSON.stringify({
-            displayIndex: n.displayIndex,
-            customName: n.customName,
-            width: n.width,
-            height: n.height,
-            refreshRate: n.refreshRate,
-            durationMs,
-          })})`
-        )
-        .catch(() => {});
-    }
-
     this.identifyTimer = setTimeout(() => this.clearIdentifyOverlays(), durationMs);
   }
 
@@ -629,146 +604,112 @@ export class ExtendedDisplayManager {
   }
 
   /**
-   * Creates a strictly independent, dedicated virtual workspace BrowserWindow for Display #3, #4, ..., #N
-   * whenever the number of connected extended devices exceeds the currently active Windows OS monitors.
-   * This guarantees Display #3 NEVER mirrors Display #2!
+   * Sends a live UTF-16LE control command directly to MttVDD's named pipe (\\.\pipe\MTTVirtualDisplayPipe).
+   * Dynamically creates/resizes REAL Windows OS extended monitors with ZERO UAC prompt!
    */
-  private async createDedicatedWorkspaceWindow(opts: {
-    peerId: string;
-    slotIndex: number;
-    customName: string;
-    width: number;
-    height: number;
-  }): Promise<{ win: BrowserWindow; sourceId: string }> {
-    this.closeWorkspaceWindow(opts.peerId);
-    const winW = Math.max(960, Math.min(1920, Math.round(opts.width)));
-    const winH = Math.max(540, Math.min(1200, Math.round(opts.height)));
-    const primary = screen.getPrimaryDisplay();
+  private sendMttVddPipeCommand(command: string): Promise<boolean> {
+    if (process.platform !== 'win32') return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (!settled) {
+          settled = true;
+          resolve(ok);
+        }
+      };
+      const timer = setTimeout(() => {
+        try {
+          sock.destroy();
+        } catch {
+          // ignore
+        }
+        finish(false);
+      }, 2200);
 
-    const winTag = opts.peerId.slice(-6);
-    // Place window gently tucked near the edge so desktopCapturer captures it at 60fps cleanly
-    const win = new BrowserWindow({
-      x: primary.bounds.x + Math.max(20, primary.bounds.width - 140),
-      y: primary.bounds.y + 40 + (opts.slotIndex - 2) * 32,
-      width: winW,
-      height: winH,
-      title: `DUO Display #${opts.slotIndex} — ${opts.customName} [${winTag}]`,
-      backgroundColor: '#F6F4F0',
-      show: true,
-      focusable: true,
-      skipTaskbar: false,
-      webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
-    });
-    win.setMenuBarVisibility(false);
-
-    const safeName = opts.customName.replace(/[<>&"']/g, '');
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>DUO Display #${opts.slotIndex} — ${safeName} [${winTag}]</title><style>
-      :root{--canvas:#F6F4F0;--ink:#0B0B0B;--muted:#6D6A64;--accent:#D95D24;--line:#E4E0D8}
-      *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:var(--canvas);color:var(--ink);font-family:'Segoe UI',Inter,sans-serif;display:flex;flex-direction:column;overflow:hidden}
-      header{height:52px;padding:0 20px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}
-      .badge{display:inline-flex;align-items:center;gap:10px;font-weight:700;font-size:14px}
-      .num{width:30px;height:30px;border-radius:50%;background:var(--accent);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:14px}
-      .meta{font-family:Consolas,monospace;font-size:12px;color:var(--muted)}
-      main{flex:1;display:grid;grid-template-columns:1.1fr 1fr;gap:18px;padding:20px;min-height:0}
-      .card{background:#fff;border:1px solid var(--line);border-radius:20px;padding:18px;display:flex;flex-direction:column;gap:10px;min-height:0}
-      .kicker{font-size:11px;font-weight:700;letter-spacing:.1em;color:var(--accent);text-transform:uppercase}
-      textarea{flex:1;width:100%;border:1px solid var(--line);border-radius:14px;padding:14px;font-family:'Segoe UI',sans-serif;font-size:15px;resize:none;outline:none;background:var(--canvas)}
-      .urlbar{display:flex;gap:8px}
-      input{flex:1;height:36px;border-radius:99px;border:1px solid var(--line);padding:0 14px;font-size:13px;outline:none}
-      button{height:36px;padding:0 16px;border-radius:99px;border:none;background:var(--ink);color:#fff;font-weight:600;cursor:pointer}
-      .board{flex:1;border:1px dashed var(--line);border-radius:14px;background:var(--canvas);position:relative;overflow:hidden}
-      canvas{width:100%;height:100%;display:block;cursor:crosshair}
-      #identify{position:fixed;inset:0;background:rgba(11,11,11,0.86);display:none;align-items:center;justify-content:center;z-index:999}
-      #identify .id-box{background:#0B0B0B;border:3px solid #D95D24;border-radius:30px;padding:34px 56px;text-align:center;color:#fff}
-      #identify .id-num{font-size:112px;font-weight:800;color:#D95D24;line-height:0.95}
-      #identify .id-name{font-size:26px;font-weight:700;margin-top:8px}
-      #identify .id-sub{font-size:14px;color:#B8B4AC;font-family:Consolas,monospace;margin-top:6px}
-    </style></head><body>
-      <header>
-        <div class="badge"><span class="num" id="hdrNum">${opts.slotIndex}</span><span id="hdrName">DUO Display #${opts.slotIndex} · ${safeName}</span></div>
-        <div class="meta" id="hdrMeta">INDEPENDENT WORKSPACE #${opts.slotIndex} · ${winW}×${winH} · 60Hz</div>
-      </header>
-      <main>
-        <div class="card">
-          <div class="kicker">◀ Không gian làm việc độc lập #${opts.slotIndex} ▶</div>
-          <div style="font-size:13px;color:var(--muted)">Màn hình này chạy hoàn toàn tách biệt khỏi Display #1 & #2 (luồng video & nhập liệu riêng). Để kéo ứng dụng Windows bất kỳ sang màn hình này, tăng số màn hình MttVDD trong bảng Project.</div>
-          <textarea placeholder="Gõ ghi chú độc lập trên Display #${opts.slotIndex} (${safeName})..."></textarea>
-        </div>
-        <div class="card">
-          <div class="kicker">◀ Bảng vẽ & kiểm tra cảm ứng / chuột độc lập #${opts.slotIndex} ▶</div>
-          <div class="board"><canvas id="pad"></canvas></div>
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <span class="meta" id="coord">Cursor: ready</span>
-            <button onclick="clearPad()">Xóa bảng</button>
-          </div>
-        </div>
-      </main>
-      <div id="identify"><div class="id-box"><div class="id-num" id="idNum">${opts.slotIndex}</div><div class="id-name" id="idName">${safeName}</div><div class="id-sub" id="idSub">${winW} × ${winH} · 60 Hz</div></div></div>
-      <script>
-        const cvs = document.getElementById('pad');
-        const ctx = cvs.getContext('2d');
-        function resize(){ const r=cvs.getBoundingClientRect(); cvs.width=r.width||600; cvs.height=r.height||400; }
-        resize(); window.addEventListener('resize', resize);
-        let drawing = false;
-        cvs.addEventListener('pointerdown', e => { drawing=true; ctx.beginPath(); ctx.moveTo(e.offsetX, e.offsetY); document.getElementById('coord').textContent='Down: '+Math.round(e.offsetX)+','+Math.round(e.offsetY); });
-        cvs.addEventListener('pointermove', e => { document.getElementById('coord').textContent='Cursor: '+Math.round(e.offsetX)+','+Math.round(e.offsetY); if(!drawing) return; ctx.strokeStyle='#D95D24'; ctx.lineWidth=3; ctx.lineCap='round'; ctx.lineTo(e.offsetX, e.offsetY); ctx.stroke(); });
-        window.addEventListener('pointerup', () => { drawing=false; });
-        window.clearPad = () => ctx.clearRect(0,0,cvs.width,cvs.height);
-        window.__duoUpdateWorkspace = (info) => {
-          document.getElementById('hdrNum').textContent = String(info.displayIndex);
-          document.getElementById('hdrName').textContent = 'DUO Display #' + info.displayIndex + ' · ' + info.customName;
-          document.getElementById('hdrMeta').textContent = 'INDEPENDENT WORKSPACE #' + info.displayIndex + ' · ' + info.width + '×' + info.height + ' · 60Hz';
-        };
-        let idTimer = null;
-        window.__duoShowIdentify = (info) => {
-          document.getElementById('idNum').textContent = String(info.displayIndex);
-          document.getElementById('idName').textContent = info.customName;
-          document.getElementById('idSub').textContent = info.width + ' × ' + info.height + ' · ' + (info.refreshRate || 60) + ' Hz';
-          const el = document.getElementById('identify');
-          el.style.display = 'flex';
-          if (idTimer) clearTimeout(idTimer);
-          idTimer = setTimeout(() => { el.style.display = 'none'; }, info.durationMs || 3000);
-        };
-      </script>
-    </body></html>`;
-
-    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    win.on('closed', () => {
-      if (this.workspaceWindows.get(opts.peerId) === win) {
-        this.workspaceWindows.delete(opts.peerId);
-      }
-    });
-    this.workspaceWindows.set(opts.peerId, win);
-
-    // Match the exact window capture sourceId from Electron desktopCapturer using unique HWND / peerId tag!
-    const mediaId = win.getMediaSourceId();
-    let resolvedSourceId = mediaId;
-    try {
-      const winSources = await desktopCapturer.getSources({
-        types: ['window'],
-        thumbnailSize: { width: 1, height: 1 },
+      const sock = net.createConnection('\\\\.\\pipe\\MTTVirtualDisplayPipe', () => {
+        try {
+          sock.write(Buffer.from(command, 'utf16le'), () => {
+            clearTimeout(timer);
+            setTimeout(() => {
+              try {
+                sock.end();
+              } catch {
+                // ignore
+              }
+              finish(true);
+            }, 120);
+          });
+        } catch {
+          clearTimeout(timer);
+          finish(false);
+        }
       });
-      const exact = winSources.find(
-        (s) => s.id === mediaId || s.name.includes(`[${winTag}]`)
-      );
-      if (exact) resolvedSourceId = exact.id;
-    } catch {
-      // keep mediaId
-    }
 
-    return { win, sourceId: resolvedSourceId };
+      sock.on('error', () => {
+        clearTimeout(timer);
+        // MttVDD immediately closes pipe after executing command; if write already fired, ignore EPIPE
+        finish(false);
+      });
+    });
   }
 
-  private closeWorkspaceWindow(peerId: string): void {
-    const win = this.workspaceWindows.get(peerId);
-    if (win && !win.isDestroyed()) {
-      try {
-        win.close();
-      } catch {
-        // ignore
+  /**
+   * Keeps C:\VirtualDisplayDriver\vdd_settings.xml synchronized WITHOUT UTF-8 BOM
+   * so reboots always preserve the requested virtual monitor count & resolutions.
+   */
+  private syncVddXmlNoBom(count: number): void {
+    try {
+      const xmlDest = 'C:\\VirtualDisplayDriver\\vdd_settings.xml';
+      const clamped = Math.max(1, Math.min(8, count));
+      if (fs.existsSync(xmlDest)) {
+        const raw = fs.readFileSync(xmlDest, 'utf8').replace(/^\uFEFF/, '');
+        const updated = raw.replace(/<count>\d+<\/count>/, `<count>${clamped}</count>`);
+        fs.writeFileSync(xmlDest, updated, 'utf8');
       }
+    } catch {
+      // ignore if C:\VirtualDisplayDriver is not writable without elevation
     }
-    this.workspaceWindows.delete(peerId);
+  }
+
+  /**
+   * Guarantees at least `neededSecondaryCount` REAL Windows OS extended monitors exist
+   * by dynamically growing MttVDD over \\.\pipe\MTTVirtualDisplayPipe (ZERO UAC, ZERO fake windows!).
+   */
+  private async ensureSecondaryOsMonitors(neededSecondaryCount: number): Promise<OsDisplayInfo[]> {
+    const target = Math.max(1, Math.min(8, neededSecondaryCount));
+    let displays = await this.getOsDisplays(true);
+    let secondaryCount = displays.filter((d) => !d.isPrimary).length;
+    if (secondaryCount >= target) {
+      return displays;
+    }
+
+    // Step 1: Ensure OS topology is in Extend mode first (existing VDD monitors may be hidden under Internal/Clone)
+    await applyWindowsDisplayTopology('extend');
+    this.lastNativeTopology = 'extend';
+    await new Promise((r) => setTimeout(r, 450));
+    this.cachedWinNames = null;
+    displays = await this.getOsDisplays(true);
+    secondaryCount = displays.filter((d) => !d.isPrimary).length;
+    if (secondaryCount >= target) {
+      return displays;
+    }
+
+    // Step 2: Dynamically grow real Windows OS monitors via MttVDD Named Pipe (instant, zero UAC!)
+    this.syncVddXmlNoBom(target);
+    const pipeOk = await this.sendMttVddPipeCommand(`SETDISPLAYCOUNT ${target}`);
+    if (pipeOk) {
+      duoLogger.info('project', `Requested MttVDD pipe SETDISPLAYCOUNT ${target} for real OS extended monitors`);
+      const deadline = Date.now() + 3600;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (screen.getAllDisplays().length - 1 >= target) break;
+      }
+      await applyWindowsDisplayTopology('extend');
+      await new Promise((r) => setTimeout(r, 450));
+      this.cachedWinNames = null;
+      displays = await this.getOsDisplays(true);
+    }
+    return displays;
   }
 
   /**
@@ -792,6 +733,8 @@ export class ExtendedDisplayManager {
         }
         await applyWindowsDisplayTopology('extend');
         await new Promise((r) => setTimeout(r, 900));
+        this.cachedWinNames = null;
+        this.cachedPnp = null;
         const status = await this.getVddStatus();
         resolve({ ok: status.driverInstalled || status.osDisplayCount >= 2, status });
       });
@@ -799,9 +742,23 @@ export class ExtendedDisplayManager {
   }
 
   public async setVddMonitorCount(count: number): Promise<{ ok: boolean; status?: VddStatusSnapshot }> {
+    const safeCount = Math.max(1, Math.min(8, count));
+    this.syncVddXmlNoBom(safeCount);
+    const pipeOk = await this.sendMttVddPipeCommand(`SETDISPLAYCOUNT ${safeCount}`);
+    if (pipeOk) {
+      const deadline = Date.now() + 3200;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (screen.getAllDisplays().length - 1 === safeCount) break;
+      }
+      await applyWindowsDisplayTopology('extend');
+      await new Promise((r) => setTimeout(r, 450));
+      this.cachedWinNames = null;
+      return { ok: true, status: await this.getVddStatus() };
+    }
+
     const scriptPath = this.resolveVddScriptPath();
     if (!scriptPath) return { ok: false };
-    const safeCount = Math.max(1, Math.min(8, count));
     const escapedScript = scriptPath.replace(/'/g, "''");
     const cmd = `Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File "${escapedScript}" -Action setcount -Count ${safeCount}'`;
     return new Promise((resolve) => {
@@ -812,6 +769,7 @@ export class ExtendedDisplayManager {
         }
         await applyWindowsDisplayTopology('extend');
         await new Promise((r) => setTimeout(r, 900));
+        this.cachedWinNames = null;
         resolve({ ok: true, status: await this.getVddStatus() });
       });
     });
@@ -823,28 +781,11 @@ export class ExtendedDisplayManager {
 
   /**
    * Resolves the EXACT target rectangle (in physical pixels) for a connected peer
-   * so touches/clicks from Display #2, #3, #4 land accurately inside THAT peer's own display!
+   * so touches/clicks from Display #2, #3, #4 land accurately inside THAT peer's real Windows OS monitor!
    */
   public getTargetRectForPeer(peerId: string): { x: number; y: number; width: number; height: number } | undefined {
     const slot = this.slots.get(peerId);
     if (!slot || slot.mode !== 'extend') return undefined;
-
-    // If backed by an independent workspace BrowserWindow, return that window's exact physical screen rect!
-    if (slot.backingType === 'virtual_workspace') {
-      const wsWin = this.workspaceWindows.get(peerId);
-      if (wsWin && !wsWin.isDestroyed()) {
-        const b = wsWin.getContentBounds();
-        const disp = screen.getDisplayMatching(b);
-        const sf = disp?.scaleFactor || 1;
-        return {
-          x: Math.round(b.x * sf),
-          y: Math.round(b.y * sf),
-          width: Math.max(1, Math.round(b.width * sf)),
-          height: Math.max(1, Math.round(b.height * sf)),
-        };
-      }
-      return undefined;
-    }
 
     const allDisplays = screen.getAllDisplays();
     const targetDisplay =
@@ -946,7 +887,6 @@ export class ExtendedDisplayManager {
     this.disablePrimaryBlankCurtain();
 
     if (opts.mode === 'source_only') {
-      this.closeWorkspaceWindow(opts.peerId);
       this.slots.delete(opts.peerId);
       const otherActiveExtends = Array.from(this.slots.values()).filter((s) => s.mode === 'extend');
       const status = await this.getVddStatus();
@@ -972,7 +912,6 @@ export class ExtendedDisplayManager {
     }
 
     if (opts.mode === 'duplicate') {
-      this.closeWorkspaceWindow(opts.peerId);
       const otherActiveExtends = Array.from(this.slots.values()).filter(
         (s) => s.peerId !== opts.peerId && s.mode === 'extend'
       );
@@ -1020,18 +959,6 @@ export class ExtendedDisplayManager {
     }
 
     if (opts.mode === 'extend') {
-      if (this.lastNativeTopology !== 'extend') {
-        const topoRes = await applyWindowsDisplayTopology('extend');
-        if (topoRes.ok) {
-          this.lastNativeTopology = 'extend';
-          await new Promise((res) => setTimeout(res, 450));
-        }
-      }
-
-      const displays = await this.getOsDisplays();
-      const primary = displays.find((d) => d.isPrimary) || displays[0];
-      const secondaryDisplays = displays.filter((d) => !d.isPrimary);
-
       // Strictly collect OS displays ALREADY exclusively owned by OTHER peers!
       const usedDisplayIds = new Set(
         Array.from(this.slots.values())
@@ -1045,15 +972,53 @@ export class ExtendedDisplayManager {
           .map((s) => s.osDisplayId!)
       );
 
+      // Guarantee enough REAL Windows OS virtual monitors via MttVDD Named Pipe (ZERO UAC, ZERO fake windows!)
+      const neededSecondaryCount = Math.max(1, usedDisplayIds.size + 1);
+      let displays = await this.ensureSecondaryOsMonitors(neededSecondaryCount);
+      let secondaryDisplays = displays.filter((d) => !d.isPrimary);
+
       // Keep own previously assigned OS monitor if still available, else pick a strictly FREE secondary OS monitor!
       const keepOwn =
         existing?.backingType === 'os_monitor' && existing.osDisplayId !== undefined
           ? secondaryDisplays.find((d) => d.electronId === existing.osDisplayId && !usedDisplayIds.has(d.electronId))
           : undefined;
-      const freeOsDisplay = keepOwn || secondaryDisplays.find((d) => !usedDisplayIds.has(d.electronId));
+      let freeOsDisplay = keepOwn || secondaryDisplays.find((d) => !usedDisplayIds.has(d.electronId));
 
       if (freeOsDisplay) {
-        this.closeWorkspaceWindow(opts.peerId);
+        // Auto-upgrade default 1280x720 virtual monitor to crisp native resolution (1920x1080 / 2560x1440 / portrait)
+        if (
+          freeOsDisplay.osDeviceName &&
+          (freeOsDisplay.width <= 1280 || (opts.height > opts.width) !== (freeOsDisplay.height > freeOsDisplay.width))
+        ) {
+          const modeRes = setWindowsDisplayResolution(
+            freeOsDisplay.osDeviceName,
+            opts.width || 1920,
+            opts.height || 1080
+          );
+          if (modeRes.ok) {
+            await new Promise((r) => setTimeout(r, 250));
+            this.cachedWinNames = null;
+            displays = await this.getOsDisplays(true);
+            secondaryDisplays = displays.filter((d) => !d.isPrimary);
+            freeOsDisplay =
+              secondaryDisplays.find((d) => d.osDeviceName === freeOsDisplay!.osDeviceName) ||
+              secondaryDisplays.find((d) => d.electronId === freeOsDisplay!.electronId) ||
+              freeOsDisplay;
+          }
+        }
+
+        if ((this.peerEpochs.get(opts.peerId) || 0) !== startEpoch) {
+          return {
+            mode: 'source_only',
+            slot: null,
+            curtainActive: false,
+            excludedFromCapture: false,
+            needsVddDriver: false,
+            nativeTopologyApplied: false,
+            osDisplayCount: displays.length,
+          };
+        }
+
         const savedPos = this.prefs.positions[opts.peerId];
         const slot: VirtualDisplaySlot = {
           slotIndex,
@@ -1078,7 +1043,7 @@ export class ExtendedDisplayManager {
         this.slots.set(opts.peerId, slot);
         duoLogger.info(
           'project',
-          `Allocated exclusive OS Monitor #${slotIndex} (${freeOsDisplay.osDeviceName} ${freeOsDisplay.width}×${freeOsDisplay.height}) -> ${customName}`
+          `Allocated exclusive REAL Windows OS Monitor #${slotIndex} (${freeOsDisplay.osDeviceName} ${freeOsDisplay.width}×${freeOsDisplay.height}) -> ${customName}`
         );
 
         return {
@@ -1093,70 +1058,18 @@ export class ExtendedDisplayManager {
         };
       }
 
-      // NO free OS secondary monitor left (either VDD not installed yet, OR Display #2 already owns the only MttVDD monitor!).
-      // CRITICAL FIX: NEVER mirror Display #2! Instead, allocate a strictly independent Virtual Workspace #N!
-      const rightMost = Math.max(
-        primary?.width || 1920,
-        ...Array.from(this.slots.values())
-          .filter((s) => s.peerId !== opts.peerId)
-          .map((s) => s.x + s.width)
-      );
-      const savedPos = this.prefs.positions[opts.peerId];
-      const targetW = Math.max(960, Math.min(1920, opts.width || 1280));
-      const targetH = Math.max(540, Math.min(1200, opts.height || 720));
-      const { sourceId } = await this.createDedicatedWorkspaceWindow({
-        peerId: opts.peerId,
-        slotIndex,
-        customName,
-        width: targetW,
-        height: targetH,
-      });
-
-      if ((this.peerEpochs.get(opts.peerId) || 0) !== startEpoch) {
-        this.closeWorkspaceWindow(opts.peerId);
-        return {
-          mode: 'source_only',
-          slot: null,
-          curtainActive: false,
-          excludedFromCapture: false,
-          needsVddDriver: false,
-          nativeTopologyApplied: false,
-          osDisplayCount: displays.length,
-        };
-      }
-
-      const slot: VirtualDisplaySlot = {
-        slotIndex,
-        peerId: opts.peerId,
-        peerName: opts.peerName,
-        customName,
-        label: `Workspace #${slotIndex} · ${customName} (${targetW}×${targetH})`,
-        mode: 'extend',
-        projectMode: 'extend',
-        width: targetW,
-        height: targetH,
-        refreshRate: 60,
-        x: savedPos ? savedPos.x : rightMost,
-        y: savedPos ? savedPos.y : 0,
-        position: opts.position || 'right',
-        sourceId,
-        osDisplayId: undefined,
-        osDeviceName: undefined,
-        backingType: 'virtual_workspace',
-        isRealOsMonitor: false,
-      };
-      this.slots.set(opts.peerId, slot);
-      duoLogger.info(
+      // No free real Windows OS monitor exists (MttVDD driver not installed on this PC yet).
+      // NEVER pop up a fake BrowserWindow! Signal caller to offer 1-click signed MttVDD install.
+      duoLogger.warn(
         'project',
-        `Allocated independent Virtual Workspace #${slotIndex} (${sourceId}) -> ${customName} (OS secondary monitors in use: ${usedDisplayIds.size}/${secondaryDisplays.length})`
+        `Real Windows OS monitor unavailable for Display #${slotIndex} (${customName}) — MttVDD driver needed`
       );
-
       return {
         mode: 'extend',
-        slot,
+        slot: null,
         curtainActive: false,
         excludedFromCapture: false,
-        needsVddDriver: secondaryDisplays.length === 0,
+        needsVddDriver: true,
         needsMoreOsMonitors: true,
         nativeTopologyApplied: false,
         osDisplayCount: displays.length,
@@ -1164,7 +1077,6 @@ export class ExtendedDisplayManager {
     }
 
     // === SECOND SCREEN ONLY ===
-    this.closeWorkspaceWindow(opts.peerId);
     const status = await this.getVddStatus();
     if (status.driverInstalled || status.osDisplayCount >= 2) {
       const topoRes = await applyWindowsDisplayTopology('external');
@@ -1342,16 +1254,15 @@ export class ExtendedDisplayManager {
   }
 
   /**
-   * Releases ONLY the disconnected peer's slot & workspace window.
+   * Releases ONLY the disconnected peer's OS monitor slot.
    * NEVER touches, resets, or renumbers any other connected peer's display!
    */
   public removePeer(peerId: string): boolean {
     this.peerEpochs.set(peerId, (this.peerEpochs.get(peerId) || 0) + 1);
-    const existed = this.slots.has(peerId) || this.workspaceWindows.has(peerId);
-    this.closeWorkspaceWindow(peerId);
+    const existed = this.slots.has(peerId);
     this.slots.delete(peerId);
     if (existed) {
-      duoLogger.info('project', `Released independent display resources for disconnected peer ${peerId} (remaining slots: ${this.slots.size})`);
+      duoLogger.info('project', `Released independent OS monitor slot for disconnected peer ${peerId} (remaining slots: ${this.slots.size})`);
     }
     return existed;
   }
@@ -1359,9 +1270,6 @@ export class ExtendedDisplayManager {
   public closeAll(): void {
     this.clearIdentifyOverlays();
     this.disablePrimaryBlankCurtain();
-    for (const peerId of Array.from(this.workspaceWindows.keys())) {
-      this.closeWorkspaceWindow(peerId);
-    }
     if (this.lastNativeTopology === 'external') {
       void applyWindowsDisplayTopology('internal');
     }

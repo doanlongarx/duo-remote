@@ -16,14 +16,15 @@ $xmlDest = Join-Path $targetDir "vdd_settings.xml"
 function Ensure-VddXml([int]$monCount) {
     New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
     $clamped = [Math]::Max(1, [Math]::Min(8, $monCount))
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     if (Test-Path $xmlSrc) {
         $content = Get-Content -Raw -Path $xmlSrc
         $content = [regex]::Replace($content, '<count>\d+</count>', "<count>$clamped</count>")
-        Set-Content -Path $xmlDest -Value $content -Encoding UTF8
+        [System.IO.File]::WriteAllText($xmlDest, $content, $utf8NoBom)
     } elseif (Test-Path $xmlDest) {
         $content = Get-Content -Raw -Path $xmlDest
         $content = [regex]::Replace($content, '<count>\d+</count>', "<count>$clamped</count>")
-        Set-Content -Path $xmlDest -Value $content -Encoding UTF8
+        [System.IO.File]::WriteAllText($xmlDest, $content, $utf8NoBom)
     }
 }
 

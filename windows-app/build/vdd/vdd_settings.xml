@@ -50,6 +50,16 @@
             <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
+            <width>2560</width>
+            <height>1600</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>1600</width>
+            <height>2560</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
             <width>3840</width>
             <height>2160</height>
             <refresh_rate>60</refresh_rate>
