@@ -848,7 +848,7 @@ export class DuoHubServer {
       deviceId: this.authStore?.getDeviceId() || '000-000-000',
       relayUrl: this.authStore?.getRelayUrl() || '',
       os: 'windows' as const,
-      version: '4.0.0',
+      version: '4.0.1',
       port: HUB_PORT,
       androidMediaPort: ANDROID_MEDIA_PORT,
       ips: ifaces.map((i) => i.ip),
@@ -1184,7 +1184,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '4.0.0',
+      version: '4.0.1',
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1905,7 +1905,12 @@ export class DuoHubServer {
           if (p?.videoWs && p.videoWs.readyState === WebSocket.OPEN) targets.push(p.videoWs);
         } else {
           for (const p of this.peers.values()) {
-            if (p.videoWs && p.videoWs.readyState === WebSocket.OPEN && !this.localVideoSockets.has(p.info.peerId)) {
+            if (
+              p.videoWs &&
+              p.videoWs.readyState === WebSocket.OPEN &&
+              !this.localVideoSockets.has(p.info.peerId) &&
+              p.info.projectMode !== 'extend'
+            ) {
               targets.push(p.videoWs);
             }
           }
@@ -2020,7 +2025,7 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '4.0.0',
+          version: '4.0.1',
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })

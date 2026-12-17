@@ -68,6 +68,7 @@ class DuoPcmPlaybackProcessor extends AudioWorkletProcessor {
     this.curGain = 1.0;
     this.underruns = 0;
     this.overflows = 0;
+    this.lastPacketTime = -1;
     this.processTicks = 0;
 
     this.port.onmessage = (ev) => {
@@ -77,6 +78,7 @@ class DuoPcmPlaybackProcessor extends AudioWorkletProcessor {
         return;
       }
       if (msg.pcm) {
+        this.lastPacketTime = currentTime;
         const pcm16 = new Int16Array(msg.pcm);
         const frames = pcm16.length >> 1;
         if (this.available + frames > this.maxLatencySamples) {
@@ -149,10 +151,13 @@ class DuoPcmPlaybackProcessor extends AudioWorkletProcessor {
         outL[i] = sL * this.curGain;
         if (outR) outR[i] = sR * this.curGain;
       } else {
-        // Smooth underrun fade-out -> re-prime 60ms cleanly (zero hiss / pop!)
+        // Smooth underrun fade-out -> re-prime 70ms cleanly (zero hiss / pop!)
+        // Only count as an underrun when packets were actively arriving (<150ms ago), not on normal stream stop.
         this.priming = true;
         this.fadeOutRemaining = 64;
-        this.underruns++;
+        if (this.lastPacketTime >= 0 && (currentTime - this.lastPacketTime) < 0.15) {
+          this.underruns++;
+        }
         outL[i] = this.lastL * this.curGain;
         if (outR) outR[i] = this.lastR * this.curGain;
       }
@@ -161,14 +166,20 @@ class DuoPcmPlaybackProcessor extends AudioWorkletProcessor {
     this.processTicks++;
     if (this.processTicks >= 1125) { // ~3s @ 48kHz / 128-frame quantum
       this.processTicks = 0;
-      this.port.postMessage({
-        stats: {
-          bufferMs: Math.round((this.available / sampleRate) * 1000),
-          underruns: this.underruns,
-          overflows: this.overflows,
-          priming: this.priming,
-        },
-      });
+      const underruns = this.underruns;
+      const overflows = this.overflows;
+      this.underruns = 0;
+      this.overflows = 0;
+      if (underruns > 0 || overflows > 0) {
+        this.port.postMessage({
+          stats: {
+            bufferMs: Math.round((this.available / sampleRate) * 1000),
+            underruns,
+            overflows,
+            priming: this.priming,
+          },
+        });
+      }
     }
     return true;
   }
@@ -186,6 +197,9 @@ export class WindowsAudioBridge {
   private playbackSampleRate = 48000;
   private playbackReady = false;
   private playbackVolume = 1.0;
+  private playbackInitPromise: Promise<void> | null = null;
+  private playbackInitRate = 0;
+  private playbackGeneration = 0;
 
   public async startCapture(
     sendBinary: (buf: ArrayBuffer) => void,
@@ -264,34 +278,67 @@ export class WindowsAudioBridge {
       if (this.playbackCtx.state === 'suspended') await this.playbackCtx.resume();
       return;
     }
-    if (this.playbackCtx) {
-      this.stopPlayback();
-    }
-    const ctx = new AudioContext({ sampleRate: rate, latencyHint: 'playback' });
-    this.playbackCtx = ctx;
-    this.playbackSampleRate = Math.round(ctx.sampleRate || rate);
-    void window.duo?.addLog?.('info', 'audio', `Windows jitter-buffered audio playback ready @ ${this.playbackSampleRate}Hz`);
 
-    const blobUrl = URL.createObjectURL(new Blob([PLAYBACK_WORKLET_CODE], { type: 'application/javascript' }));
-    try {
-      await ctx.audioWorklet.addModule(blobUrl);
-    } finally {
-      URL.revokeObjectURL(blobUrl);
-    }
-    const node = new AudioWorkletNode(ctx, 'duo-pcm-playback', {
-      outputChannelCount: [2],
-    });
-    node.port.onmessage = (ev) => {
-      const st = ev.data?.stats as { bufferMs: number; underruns: number; overflows: number; priming: boolean } | undefined;
-      if (st && (st.underruns > 0 || st.overflows > 0)) {
-        void window.duo?.addLog?.('warn', 'audio', `Windows playback jitter stats`, st);
+    // Coalesce concurrent calls (e.g. burst of incoming audio packets while addModule() is loading)
+    // so we never tear down & recreate dozens of AudioContexts in a row.
+    if (this.playbackInitPromise) {
+      if (this.playbackInitRate === rate) {
+        return this.playbackInitPromise;
       }
-    };
-    node.connect(ctx.destination);
-    node.port.postMessage({ gain: this.playbackVolume });
-    this.playbackNode = node;
-    this.playbackReady = true;
-    await ctx.resume();
+      await this.playbackInitPromise.catch(() => undefined);
+      if (this.playbackReady && this.playbackCtx && this.playbackSampleRate === rate) {
+        if (this.playbackCtx.state === 'suspended') await this.playbackCtx.resume();
+        return;
+      }
+    }
+
+    const gen = ++this.playbackGeneration;
+    this.playbackInitRate = rate;
+    const initPromise = (async () => {
+      this.closePlaybackResources();
+      const ctx = new AudioContext({ sampleRate: rate, latencyHint: 'playback' });
+      this.playbackCtx = ctx;
+      this.playbackSampleRate = Math.round(ctx.sampleRate || rate);
+
+      const blobUrl = URL.createObjectURL(new Blob([PLAYBACK_WORKLET_CODE], { type: 'application/javascript' }));
+      try {
+        await ctx.audioWorklet.addModule(blobUrl);
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
+
+      if (this.playbackGeneration !== gen || this.playbackCtx !== ctx) {
+        void ctx.close().catch(() => undefined);
+        return;
+      }
+
+      const node = new AudioWorkletNode(ctx, 'duo-pcm-playback', {
+        outputChannelCount: [2],
+      });
+      node.port.onmessage = (ev) => {
+        const st = ev.data?.stats as { bufferMs: number; underruns: number; overflows: number; priming: boolean } | undefined;
+        if (st && (st.underruns >= 2 || st.overflows >= 2)) {
+          void window.duo?.addLog?.('warn', 'audio', `Windows playback jitter stats`, st);
+        }
+      };
+      node.connect(ctx.destination);
+      node.port.postMessage({ gain: this.playbackVolume });
+      this.playbackNode = node;
+      this.playbackReady = true;
+      await ctx.resume();
+
+      if (this.playbackGeneration === gen && this.playbackCtx === ctx) {
+        void window.duo?.addLog?.('info', 'audio', `Windows jitter-buffered audio playback ready @ ${this.playbackSampleRate}Hz`);
+      }
+    })().finally(() => {
+      if (this.playbackInitPromise === initPromise) {
+        this.playbackInitPromise = null;
+        this.playbackInitRate = 0;
+      }
+    });
+
+    this.playbackInitPromise = initPromise;
+    return initPromise;
   }
 
   public setPlaybackVolume(volume: number): void {
@@ -325,7 +372,7 @@ export class WindowsAudioBridge {
     this.playbackNode?.port.postMessage({ pcm: pcmCopy }, [pcmCopy]);
   }
 
-  public stopPlayback(): void {
+  private closePlaybackResources(): void {
     this.playbackReady = false;
     try {
       this.playbackNode?.disconnect();
@@ -334,8 +381,15 @@ export class WindowsAudioBridge {
     }
     this.playbackNode = null;
     if (this.playbackCtx) {
-      void this.playbackCtx.close();
+      void this.playbackCtx.close().catch(() => undefined);
       this.playbackCtx = null;
     }
+  }
+
+  public stopPlayback(): void {
+    this.playbackGeneration++;
+    this.playbackInitPromise = null;
+    this.playbackInitRate = 0;
+    this.closePlaybackResources();
   }
 }

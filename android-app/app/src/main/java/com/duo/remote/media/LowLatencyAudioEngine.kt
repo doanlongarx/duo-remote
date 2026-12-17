@@ -59,10 +59,17 @@ class LowLatencyAudioEngine {
     private val packetsRx = AtomicLong(0L)
     private val underrunCount = AtomicInteger(0)
     private val overflowCount = AtomicInteger(0)
+    @Volatile
     private var lastStatsLogMs = 0L
 
     @Volatile
     private var lastPacketAtMs = 0L
+
+    @Volatile
+    private var activeMaxQueuedBytes = 138240
+
+    @Volatile
+    private var activeTargetAfterTrimBytes = 61440
 
     @Synchronized
     fun ensurePlaybackStarted(sampleRate: Int = DEFAULT_SAMPLE_RATE) {
@@ -71,28 +78,15 @@ class LowLatencyAudioEngine {
         stopPlayback()
 
         activeSampleRate = sr
-        // 600ms ring capacity aligned to 4-byte stereo frames (absorbs Wi-Fi jitter effortlessly!)
-        ringCap = (((sr * BYTES_PER_FRAME * 600L) / 1000L).toInt() / 4) * 4
-        if (ringCap < 65536) ringCap = 65536
-
-        synchronized(ringLock) {
-            ring = ByteArray(ringCap)
-            readPos = 0
-            writePos = 0
-            available = 0
-            priming = true
-            needFadeIn = true
-            lastSampleL = 0
-            lastSampleR = 0
-        }
-
         val minBuf = AudioTrack.getMinBufferSize(
             sr,
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(CAPTURE_CHUNK_BYTES * 2)
-        // Generous 220ms track buffer with normal mixer path for click-free Hi-Res smoothness
-        val trackBufBytes = maxOf(minBuf * 4, ((sr * BYTES_PER_FRAME * 220L) / 1000L).toInt())
+        // Keep AudioTrack's internal buffer compact (~80ms or device minBuf) so our ring buffer holds
+        // the jitter cushion and AudioTrack.write(WRITE_BLOCKING) paces playback at the hardware clock.
+        val targetTrackBuf = (((sr * BYTES_PER_FRAME * 80L) / 1000L).toInt() / 4) * 4
+        val trackBufBytes = maxOf(minBuf, targetTrackBuf)
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -113,14 +107,51 @@ class LowLatencyAudioEngine {
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
             .build()
 
+        val actualTrackBufBytes = (track.bufferSizeInFrames * BYTES_PER_FRAME).coerceAtLeast(trackBufBytes)
+        val jitterMarginBytes = (((sr * BYTES_PER_FRAME * 60L) / 1000L).toInt() / 4) * 4
+        // Prime strictly above AudioTrack's internal buffer so filling AudioTrack leaves a 60ms cushion in the ring.
+        val primeBytes = actualTrackBufBytes + jitterMarginBytes
+        val bytesPerSec = (sr * BYTES_PER_FRAME).coerceAtLeast(1)
+        val graceWaitMs = ((actualTrackBufBytes * 1000L) / bytesPerSec / 2L).coerceIn(20L, 45L)
+
+        activeMaxQueuedBytes = maxOf(
+            (((sr * BYTES_PER_FRAME * 360L) / 1000L).toInt() / 4) * 4,
+            primeBytes + (((sr * BYTES_PER_FRAME * 220L) / 1000L).toInt() / 4) * 4
+        )
+        activeTargetAfterTrimBytes = maxOf(
+            (((sr * BYTES_PER_FRAME * 160L) / 1000L).toInt() / 4) * 4,
+            primeBytes + (((sr * BYTES_PER_FRAME * 40L) / 1000L).toInt() / 4) * 4
+        )
+
+        // Ensure ring capacity comfortably exceeds prime & overflow trim thresholds, aligned to 4-byte stereo frames
+        ringCap = maxOf(
+            65536,
+            (((sr * BYTES_PER_FRAME * 600L) / 1000L).toInt() / 4) * 4,
+            activeMaxQueuedBytes + (((sr * BYTES_PER_FRAME * 120L) / 1000L).toInt() / 4) * 4
+        )
+
+        synchronized(ringLock) {
+            ring = ByteArray(ringCap)
+            readPos = 0
+            writePos = 0
+            available = 0
+            priming = true
+            needFadeIn = true
+            lastSampleL = 0
+            lastSampleR = 0
+        }
+
         track.setVolume(playbackVolume)
         track.play()
         audioTrack = track
         playbackRunning = true
         lastStatsLogMs = System.currentTimeMillis()
-        DuoLogger.info("audio", "AudioTrack playback started @ ${sr}Hz", "trackBuf=${trackBufBytes}B ring=${ringCap}B")
+        DuoLogger.info(
+            "audio",
+            "AudioTrack playback started @ ${sr}Hz",
+            "trackBuf=${actualTrackBufBytes}B prime=${primeBytes}B ring=${ringCap}B"
+        )
 
-        val primeBytes = (((sr * BYTES_PER_FRAME * 120L) / 1000L).toInt() / 4) * 4 // 120ms pre-buffer
         val chunkBytes = (((sr * BYTES_PER_FRAME * 20L) / 1000L).toInt() / 4) * 4  // 20ms write chunk
 
         playbackThread = Thread({
@@ -145,23 +176,34 @@ class LowLatencyAudioEngine {
                     }
 
                     if (!priming) {
+                        if (available < 4) {
+                            // AudioTrack still holds ~actualTrackBufBytes in hardware; wait briefly for jittery packet before fading out.
+                            val deadline = System.currentTimeMillis() + graceWaitMs
+                            while (playbackRunning && available < 4) {
+                                val rem = deadline - System.currentTimeMillis()
+                                if (rem <= 0L) break
+                                runCatching { ringLock.wait(rem) }
+                            }
+                        }
+                        if (!playbackRunning) return@synchronized
+
                         if (available >= chunkBytes) {
                             toWrite = chunkBytes
                             readFromRingLocked(outBuf, chunkBytes)
                             applyFadeIn = needFadeIn
                             needFadeIn = false
                         } else if (available >= 4) {
-                            // Partial tail left -> drain aligned stereo frames then fade out gently
+                            // Partial tail left -> drain aligned stereo frames cleanly
                             val aligned = (available / 4) * 4
                             toWrite = aligned
                             readFromRingLocked(outBuf, aligned)
                             applyFadeIn = needFadeIn
                             needFadeIn = false
                         } else {
-                            // Empty ring -> smooth ramp to silence & re-prime; only warn if active audio stalled!
+                            // Ring stayed empty beyond grace window -> smooth ramp to silence & re-prime
                             priming = true
                             doFadeOut = true
-                            if (System.currentTimeMillis() - lastPacketAtMs < 120L) {
+                            if (System.currentTimeMillis() - lastPacketAtMs < 150L) {
                                 underrunCount.incrementAndGet()
                             }
                         }
@@ -204,8 +246,8 @@ class LowLatencyAudioEngine {
 
         packetsRx.incrementAndGet()
         lastPacketAtMs = System.currentTimeMillis()
-        val maxQueuedBytes = (((activeSampleRate * BYTES_PER_FRAME * 360L) / 1000L).toInt() / 4) * 4
-        val targetAfterTrim = (((activeSampleRate * BYTES_PER_FRAME * 160L) / 1000L).toInt() / 4) * 4
+        val maxQueuedBytes = activeMaxQueuedBytes
+        val targetAfterTrim = activeTargetAfterTrimBytes
 
         synchronized(ringLock) {
             if (available + alignedLen > maxQueuedBytes) {

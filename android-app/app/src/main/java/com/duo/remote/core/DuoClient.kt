@@ -595,6 +595,7 @@ class DuoClient(private val context: Context) {
             Request.Builder().url(controlUrl).build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (webSocket !== controlWs) return
                     val (sw, sh) = getDeviceResolution()
                     val netTel = netMesh.inspectHardwareLinks()
                     DuoLogger.info("network", "Connected to $hostLabel:$port ($transportLabel)")
@@ -626,19 +627,46 @@ class DuoClient(private val context: Context) {
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (webSocket !== controlWs) return
                     handleControlMessage(text)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     // Ignore callbacks from already-closed or superseded WebSockets (e.g. intentional disconnect / peer switch)
                     if (webSocket !== controlWs) return
-                    DuoLogger.error("network", "WebSocket connection failed: ${t.message ?: "unknown"}", hostLabel)
+                    val wasConnected = _state.value.connected
+                    val detail = buildString {
+                        append(t.javaClass.simpleName)
+                        val msg = t.message?.takeIf { it.isNotBlank() }
+                        if (msg != null) {
+                            append(": ").append(msg)
+                        } else if (response != null) {
+                            append(" (HTTP ").append(response.code).append(' ').append(response.message).append(')')
+                        }
+                    }
+                    audioEngine.stopPlayback()
+                    decoder.reset()
+                    if (wasConnected && (t is java.io.EOFException || t is java.net.SocketException)) {
+                        DuoLogger.warn("network", "Host closed connection ($detail) — will auto-reconnect", hostLabel)
+                    } else {
+                        DuoLogger.error("network", "WebSocket connection failed: $detail", hostLabel)
+                    }
                     _state.value = _state.value.copy(
                         connected = false,
                         connecting = false,
                         streamActive = false,
-                        errorMsg = t.message ?: "Connection failed"
+                        errorMsg = if (wasConnected) null else detail
                     )
+                    if (wasConnected && transportLabel != "Global WAN" && hostLabel.isNotBlank()) {
+                        val targetIp = hostLabel
+                        val targetPort = port
+                        scope.launch {
+                            delay(2200L)
+                            if (!_state.value.connected && !_state.value.connecting && _state.value.hostIp == targetIp) {
+                                connect(targetIp, targetPort)
+                            }
+                        }
+                    }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -653,6 +681,7 @@ class DuoClient(private val context: Context) {
             Request.Builder().url(videoUrl).build(),
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (webSocket !== videoWs) return
                     val pkt = DuoProtocol.unpackVideoFrame(bytes.toByteArray()) ?: return
                     decoder.feedPacket(pkt)
                 }
@@ -663,6 +692,12 @@ class DuoClient(private val context: Context) {
             Request.Builder().url(audioUrl).build(),
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (webSocket !== audioWs) return
+                    val st = _state.value
+                    val expectingAudio =
+                        st.liveAudioDirection == "win_to_android" ||
+                            (st.streamActive && st.streamDirection == "win_to_android")
+                    if (!expectingAudio) return
                     val pkt = DuoProtocol.unpackAudioFrame(bytes.toByteArray()) ?: return
                     audioEngine.writeIncomingAudio(pkt)
                 }

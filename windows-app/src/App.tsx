@@ -415,6 +415,7 @@ export const App: React.FC = () => {
       void window.duo?.disablePrimaryBlank();
       if (liveBridgeDirection === 'off') {
         audioBridgeRef.current?.stopCapture();
+        audioBridgeRef.current?.stopPlayback();
       }
       setProjectMode('source_only');
       setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
@@ -809,6 +810,7 @@ export const App: React.FC = () => {
             case 'stream_stop':
               screenSenderRef.current?.stop();
               videoReceiverRef.current?.reset();
+              audioBridgeRef.current?.stopPlayback();
               setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
               break;
 
@@ -832,6 +834,7 @@ export const App: React.FC = () => {
 
             case 'audio_bridge_stop':
               audioBridgeRef.current?.stopCapture();
+              audioBridgeRef.current?.stopPlayback();
               setLiveBridgeDirection('off');
               break;
 
@@ -1175,6 +1178,9 @@ export const App: React.FC = () => {
   const handleToggleLiveBridge = async (dir: 'win_to_android' | 'android_to_win') => {
     if (liveBridgeDirection === dir) {
       audioBridgeRef.current?.stopCapture();
+      if (dir === 'android_to_win') {
+        audioBridgeRef.current?.stopPlayback();
+      }
       sendControl({ type: 'audio_bridge_stop', broadcast: true });
       setLiveBridgeDirection('off');
       setAudioLevel(0);
@@ -1371,11 +1377,14 @@ export const App: React.FC = () => {
 
       if (mode === 'source_only') {
         stopExtendedSender(targetPeer.peerId);
-        const hasOtherMirrorPeers = peers.some(
+        const hasOtherMirrorPeers = peersRef.current.some(
           (p) => p.peerId !== targetPeer.peerId && (p.projectMode === 'duplicate' || p.projectMode === 'second_only')
         );
         if (!hasOtherMirrorPeers) {
           screenSenderRef.current?.stop();
+          if (liveBridgeDirection !== 'win_to_android') {
+            audioBridgeRef.current?.stopCapture();
+          }
         }
         if (extendedSendersRef.current.size === 0 && !hasOtherMirrorPeers) {
           setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
@@ -1416,12 +1425,16 @@ export const App: React.FC = () => {
           return;
         }
         void window.duo?.addLog?.('info', 'project', `Extend active on ${res.slot.label || `Display #${res.slot.slotIndex}`}`);
-        const hasOtherMirror = peers.some(
+        const hasOtherMirror = peersRef.current.some(
           (p) => p.peerId !== targetPeer.peerId && (p.projectMode === 'duplicate' || p.projectMode === 'second_only')
         );
         if (!hasOtherMirror) {
           screenSenderRef.current?.stop();
+          if (liveBridgeDirection !== 'win_to_android') {
+            audioBridgeRef.current?.stopCapture();
+          }
         }
+        audioBridgeRef.current?.stopPlayback();
         setSection('display');
         await startDedicatedExtendedStream(targetPeer, res.slot);
         return;
