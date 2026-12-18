@@ -143,7 +143,7 @@ async function createWindow(): Promise<void> {
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-      const requestedId = captureSourceQueue.shift() || selectedDisplaySourceId;
+      const requestedId = (!request.audioRequested ? captureSourceQueue.shift() : undefined) || selectedDisplaySourceId;
       const chosen =
         (requestedId && sources.find((s) => s.id === requestedId)) ||
         sources.find((s) => s.id.startsWith('screen:')) ||
@@ -354,7 +354,7 @@ function registerIpcHandlers(): void {
             mainWindow?.webContents.send('duo:projectCurtainRestored', { peerId: opts.peerId });
           },
         });
-        if (res.slot?.sourceId) selectedDisplaySourceId = res.slot.sourceId;
+        if (opts.mode !== 'extend' && res.slot?.sourceId) selectedDisplaySourceId = res.slot.sourceId;
         void hubServer.broadcastDisplayLayout();
         return res;
       }
@@ -777,8 +777,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v4.1.3] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v4.1.3 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v4.1.4] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v4.1.4 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -788,8 +788,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v4.1.3] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v4.1.3 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v4.1.4] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v4.1.4 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

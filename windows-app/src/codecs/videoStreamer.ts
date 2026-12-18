@@ -40,6 +40,10 @@ export class WindowsScreenSender {
   private currentHeight = 1080;
   private encoderLabel = 'HW H.264';
   private reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
+  private lastFrame: VideoFrame | null = null;
+  private tailFlushTimer: number | null = null;
+  private keepaliveTimer: number | null = null;
+  private lastEncodeTs = 0;
 
   public async start(
     config: SenderConfig,
@@ -160,6 +164,58 @@ export class WindowsScreenSender {
       const reader = processor.readable.getReader();
       this.reader = reader;
 
+      const encodeVideoFrame = (vf: VideoFrame, forceKey: boolean) => {
+        if (!this.running || !this.encoder || this.encoder.state !== 'configured') return;
+        const queueLimit = forceKey ? 8 : 4;
+        if (this.encoder.encodeQueueSize > queueLimit) return;
+        const now = performance.now();
+        const keyFrame = forceKey || this.forceNextKeyframe || now - this.lastKeyframeTs > 2000;
+        if (keyFrame) {
+          this.forceNextKeyframe = false;
+          this.lastKeyframeTs = now;
+        }
+        try {
+          this.encoder.encode(vf, { keyFrame });
+          this.lastEncodeTs = now;
+        } catch {
+          // drop transient frame
+        }
+      };
+
+      const scheduleTailFlush = () => {
+        if (this.tailFlushTimer !== null) {
+          clearTimeout(this.tailFlushTimer);
+          this.tailFlushTimer = null;
+        }
+        this.tailFlushTimer = window.setTimeout(() => {
+          this.tailFlushTimer = null;
+          if (!this.running || !this.lastFrame) return;
+          if (performance.now() - this.lastEncodeTs >= 55) {
+            try {
+              const dup = this.lastFrame.clone();
+              encodeVideoFrame(dup, false);
+              dup.close();
+            } catch {
+              // ignore closed frame
+            }
+          }
+        }, 70);
+      };
+
+      this.keepaliveTimer = window.setInterval(() => {
+        if (!this.running || !this.lastFrame) return;
+        const now = performance.now();
+        if (this.forceNextKeyframe || now - this.lastEncodeTs > 1800) {
+          try {
+            const dup = this.lastFrame.clone();
+            encodeVideoFrame(dup, true);
+            dup.close();
+          } catch {
+            // ignore
+          }
+        }
+      }, 400);
+
       const pump = async () => {
         while (this.running) {
           const { value: frame, done } = await reader.read();
@@ -168,23 +224,19 @@ export class WindowsScreenSender {
             frame.close();
             break;
           }
-          // Strict 1-frame queue cap so latency stays pinned at minimum!
-          if (this.encoder.encodeQueueSize > 2) {
-            frame.close();
-            continue;
-          }
-          const now = performance.now();
-          const keyFrame = this.forceNextKeyframe || now - this.lastKeyframeTs > 2000;
-          if (keyFrame) {
-            this.forceNextKeyframe = false;
-            this.lastKeyframeTs = now;
+          try {
+            this.lastFrame?.close();
+          } catch {
+            // ignore
           }
           try {
-            this.encoder.encode(frame, { keyFrame });
+            this.lastFrame = frame.clone();
           } catch {
-            // drop transient frame
+            this.lastFrame = null;
           }
+          encodeVideoFrame(frame, false);
           frame.close();
+          scheduleTailFlush();
         }
       };
       void pump();
@@ -199,6 +251,19 @@ export class WindowsScreenSender {
     if (now - this.lastKeyframeReqTs < 750) return;
     this.lastKeyframeReqTs = now;
     this.forceNextKeyframe = true;
+    // Immediately re-encode cached frame even when desktop is 100% static so decoders never stall waiting for IDR!
+    if (this.running && this.lastFrame && this.encoder && this.encoder.state === 'configured') {
+      try {
+        const dup = this.lastFrame.clone();
+        this.forceNextKeyframe = false;
+        this.lastKeyframeTs = now;
+        this.lastEncodeTs = now;
+        this.encoder.encode(dup, { keyFrame: true });
+        dup.close();
+      } catch {
+        // will be picked up by pump/keepalive
+      }
+    }
   }
 
   public stop(): void {
@@ -207,6 +272,20 @@ export class WindowsScreenSender {
       clearInterval(this.statsTimer);
       this.statsTimer = null;
     }
+    if (this.tailFlushTimer !== null) {
+      clearTimeout(this.tailFlushTimer);
+      this.tailFlushTimer = null;
+    }
+    if (this.keepaliveTimer !== null) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+    try {
+      this.lastFrame?.close();
+    } catch {
+      // ignore
+    }
+    this.lastFrame = null;
     try {
       void this.reader?.cancel();
     } catch {

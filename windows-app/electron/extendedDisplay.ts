@@ -9,6 +9,7 @@ import {
   applyWindowsDisplayTopology,
   applyWindowsOsDisplayPositions,
   getWin32ActiveDisplays,
+  getWin32CursorPos,
   setWindowExcludeFromCapture,
   setWindowsDisplayResolution,
   Win32ActiveDisplay,
@@ -29,6 +30,8 @@ export interface OsDisplayInfo {
   height: number;
   refreshRate: number;
   scaleFactor: number;
+  dipX?: number;
+  dipY?: number;
   sourceId: string;
 }
 
@@ -121,6 +124,15 @@ export class ExtendedDisplayManager {
   > | null = null;
   private cachedPnp: { ts: number; data: { installed: boolean; active: boolean; name: string } } | null = null;
   private pnpInFlight: Promise<{ installed: boolean; active: boolean; name: string }> | null = null;
+
+  // 2x2 corner DWM flush helpers: forces WGC to immediately emit clean frames when cursor leaves OR moves on idle monitors!
+  private cursorHelpers = new Map<string, { win: BrowserWindow; phase: number; lastPulseMs: number; tailTimers: NodeJS.Timeout[] }>();
+  private cursorWatchTimer: NodeJS.Timeout | null = null;
+  private cursorWatchMonitors: Array<{ deviceName: string; x: number; y: number; width: number; height: number; isPrimary: boolean }> = [];
+  private lastCursorDev: string | null = null;
+  private lastCursorX = -999999;
+  private lastCursorY = -999999;
+  private cursorHelperSyncLock: Promise<void> = Promise.resolve();
 
   constructor(userDataDir?: string) {
     const baseDir = userDataDir || path.join(os.homedir(), '.duo-remote');
@@ -324,6 +336,8 @@ export class ExtendedDisplayManager {
           height: w.height,
           refreshRate: w.refreshRate || Math.round(d?.displayFrequency || 60),
           scaleFactor: d?.scaleFactor || 1,
+          dipX: d?.bounds.x ?? Math.round(w.x / (d?.scaleFactor || 1)),
+          dipY: d?.bounds.y ?? Math.round(w.y / (d?.scaleFactor || 1)),
           sourceId: matchedSrc?.id || '',
         };
       });
@@ -358,6 +372,8 @@ export class ExtendedDisplayManager {
         height: Math.round(d.bounds.height * sf),
         refreshRate: Math.round(d.displayFrequency || 60),
         scaleFactor: sf,
+        dipX: d.bounds.x,
+        dipY: d.bounds.y,
         sourceId: matchedSrc?.id || '',
       };
     });
@@ -803,12 +819,213 @@ export class ExtendedDisplayManager {
       osDisplays = await this.getOsDisplays(true);
       this.reconcileActiveSlotsWithOs(osDisplays);
     }
+    void this.syncCursorHelpers(osDisplays);
 
     duoLogger.info(
       'project',
       `Applied multi-display arrangement (${layoutNodes.length} displays, Win32 moved=${osAppliedCount}, ok=${moveOk}${errMsg ? ', err=' + errMsg : ''})`
     );
     return { ok: moveOk, osAppliedCount, error: errMsg };
+  }
+
+  private pulseMonitorCorner(devName: string | null | undefined, minIntervalMs = 24): void {
+    if (!devName) return;
+    const key = devName.toUpperCase();
+    const entry = this.cursorHelpers.get(key);
+    if (!entry || entry.win.isDestroyed()) return;
+    const now = Date.now();
+    if (now - entry.lastPulseMs < minIntervalMs) return;
+    entry.lastPulseMs = now;
+    entry.phase = entry.phase ? 0 : 1;
+    const bg = entry.phase ? 'rgba(1,1,1,0.02)' : 'rgba(2,2,2,0.02)';
+    void entry.win.webContents
+      .executeJavaScript(`document.body.style.background='${bg}';`)
+      .catch(() => {});
+  }
+
+  private scheduleMonitorExitFlush(devName: string): void {
+    const key = devName.toUpperCase();
+    const entry = this.cursorHelpers.get(key);
+    if (!entry) return;
+    for (const t of entry.tailTimers) clearTimeout(t);
+    entry.tailTimers = [];
+    this.pulseMonitorCorner(key, 0);
+    entry.tailTimers.push(setTimeout(() => this.pulseMonitorCorner(key, 0), 50));
+    entry.tailTimers.push(setTimeout(() => this.pulseMonitorCorner(key, 0), 115));
+  }
+
+  private scheduleMonitorActiveFlush(devName: string): void {
+    const key = devName.toUpperCase();
+    const entry = this.cursorHelpers.get(key);
+    if (!entry) return;
+    for (const t of entry.tailTimers) clearTimeout(t);
+    entry.tailTimers = [];
+    this.pulseMonitorCorner(key, 24);
+    entry.tailTimers.push(setTimeout(() => this.pulseMonitorCorner(key, 0), 65));
+    entry.tailTimers.push(setTimeout(() => this.pulseMonitorCorner(key, 0), 130));
+  }
+
+  private findMonitorAtPoint(x: number, y: number): string | null {
+    for (const m of this.cursorWatchMonitors) {
+      if (x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height) {
+        return m.deviceName.toUpperCase();
+      }
+    }
+    return null;
+  }
+
+  private startCursorWatchLoop(): void {
+    if (this.cursorWatchTimer || process.platform !== 'win32') return;
+    this.cursorWatchTimer = setInterval(() => {
+      if (this.cursorHelpers.size === 0 || this.cursorWatchMonitors.length === 0) return;
+      const pt = getWin32CursorPos();
+      if (!pt) return;
+      const curDev = this.findMonitorAtPoint(pt.x, pt.y);
+      const moved = pt.x !== this.lastCursorX || pt.y !== this.lastCursorY;
+
+      if (curDev !== this.lastCursorDev) {
+        if (this.lastCursorDev) {
+          this.scheduleMonitorExitFlush(this.lastCursorDev);
+        }
+        if (curDev) {
+          this.scheduleMonitorExitFlush(curDev);
+        }
+        this.lastCursorDev = curDev;
+        this.lastCursorX = pt.x;
+        this.lastCursorY = pt.y;
+        return;
+      }
+
+      if (moved && curDev) {
+        this.lastCursorX = pt.x;
+        this.lastCursorY = pt.y;
+        const m = this.cursorWatchMonitors.find((mon) => mon.deviceName.toUpperCase() === curDev);
+        if (m && !m.isPrimary) {
+          this.scheduleMonitorActiveFlush(curDev);
+        }
+      }
+    }, 20);
+  }
+
+  private stopCursorWatchLoop(): void {
+    if (this.cursorWatchTimer) {
+      clearInterval(this.cursorWatchTimer);
+      this.cursorWatchTimer = null;
+    }
+    this.lastCursorDev = null;
+    this.lastCursorX = -999999;
+    this.lastCursorY = -999999;
+  }
+
+  private clearCursorHelpers(): void {
+    this.stopCursorWatchLoop();
+    for (const entry of this.cursorHelpers.values()) {
+      for (const t of entry.tailTimers) clearTimeout(t);
+      if (!entry.win.isDestroyed()) {
+        try {
+          entry.win.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.cursorHelpers.clear();
+    this.cursorWatchMonitors = [];
+  }
+
+  private syncCursorHelpers(preloadedDisplays?: OsDisplayInfo[]): Promise<void> {
+    const run = async () => {
+      if (process.platform !== 'win32') return;
+      const activeExtends = Array.from(this.slots.values()).filter(
+        (s) => s.mode === 'extend' && s.backingType === 'os_monitor'
+      );
+      if (activeExtends.length === 0) {
+        this.clearCursorHelpers();
+        return;
+      }
+
+      const osDisplays = preloadedDisplays || (await this.getOsDisplays(false));
+      const neededMonitors = new Map<string, OsDisplayInfo>();
+      const primaryOs = osDisplays.find((d) => d.isPrimary);
+      if (primaryOs?.osDeviceName) neededMonitors.set(primaryOs.osDeviceName.toUpperCase(), primaryOs);
+      for (const slot of activeExtends) {
+        const osMon = this.findSlotOsMonitor(slot, osDisplays);
+        if (osMon?.osDeviceName) {
+          neededMonitors.set(osMon.osDeviceName.toUpperCase(), osMon);
+        }
+      }
+
+      this.cursorWatchMonitors = Array.from(neededMonitors.values()).map((d) => ({
+        deviceName: d.osDeviceName,
+        x: d.x,
+        y: d.y,
+        width: d.width,
+        height: d.height,
+        isPrimary: d.isPrimary,
+      }));
+
+      for (const [key, entry] of Array.from(this.cursorHelpers.entries())) {
+        if (!neededMonitors.has(key) || entry.win.isDestroyed()) {
+          for (const t of entry.tailTimers) clearTimeout(t);
+          if (!entry.win.isDestroyed()) {
+            try {
+              entry.win.close();
+            } catch {
+              // ignore
+            }
+          }
+          this.cursorHelpers.delete(key);
+        }
+      }
+
+      for (const [key, mon] of neededMonitors.entries()) {
+        const dipX = mon.dipX ?? Math.round(mon.x / (mon.scaleFactor || 1));
+        const dipY = mon.dipY ?? Math.round(mon.y / (mon.scaleFactor || 1));
+        const existing = this.cursorHelpers.get(key);
+        if (existing && !existing.win.isDestroyed()) {
+          try {
+            existing.win.setBounds({ x: dipX, y: dipY, width: 2, height: 2 });
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+        try {
+          const helperWin = new BrowserWindow({
+            x: dipX,
+            y: dipY,
+            width: 2,
+            height: 2,
+            frame: false,
+            transparent: true,
+            alwaysOnTop: true,
+            skipTaskbar: true,
+            focusable: false,
+            resizable: false,
+            movable: false,
+            hasShadow: false,
+            show: false,
+            webPreferences: { contextIsolation: false, nodeIntegration: false, backgroundThrottling: false },
+          });
+          helperWin.setIgnoreMouseEvents(true);
+          helperWin.setAlwaysOnTop(true, 'screen-saver');
+          await helperWin.loadURL(
+            `data:text/html;charset=utf-8,${encodeURIComponent(
+              '<!doctype html><html><body style="margin:0;width:2px;height:2px;background:rgba(1,1,1,0.02)"></body></html>'
+            )}`
+          );
+          if (!helperWin.isDestroyed()) helperWin.showInactive();
+          this.cursorHelpers.set(key, { win: helperWin, phase: 0, lastPulseMs: 0, tailTimers: [] });
+        } catch {
+          // ignore transient window creation failures
+        }
+      }
+
+      this.startCursorWatchLoop();
+    };
+    const next = this.cursorHelperSyncLock.then(run, run);
+    this.cursorHelperSyncLock = next.catch(() => {});
+    return next;
   }
 
   /**
@@ -1187,6 +1404,7 @@ export class ExtendedDisplayManager {
         nativeOk = r.ok;
         this.lastNativeTopology = 'internal';
       }
+      void this.syncCursorHelpers();
       return {
         mode: 'source_only',
         slot: null,
@@ -1234,6 +1452,7 @@ export class ExtendedDisplayManager {
         isRealOsMonitor: true,
       };
       this.slots.set(opts.peerId, slot);
+      void this.syncCursorHelpers();
       return {
         mode: 'duplicate',
         slot,
@@ -1387,6 +1606,7 @@ export class ExtendedDisplayManager {
         };
         this.slots.set(opts.peerId, slot);
         displays = await this.syncActiveSlotsToOs(true);
+        void this.syncCursorHelpers(displays);
         const finalSlot = this.slots.get(opts.peerId) || slot;
         duoLogger.info(
           'project',
@@ -1609,12 +1829,14 @@ export class ExtendedDisplayManager {
     const existed = this.slots.has(peerId);
     this.slots.delete(peerId);
     if (existed) {
+      void this.syncCursorHelpers();
       duoLogger.info('project', `Released independent OS monitor slot for disconnected peer ${peerId} (remaining slots: ${this.slots.size})`);
     }
     return existed;
   }
 
   public closeAll(): void {
+    this.clearCursorHelpers();
     this.clearIdentifyOverlays();
     this.disablePrimaryBlankCurtain();
     if (this.lastNativeTopology === 'external') {
