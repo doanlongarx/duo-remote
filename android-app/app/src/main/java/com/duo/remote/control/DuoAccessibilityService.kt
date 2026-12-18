@@ -27,6 +27,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +49,37 @@ class DuoAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "DuoAccessibility"
         private const val LONG_PRESS_START_MS = 420L
+
+        private val MAP_PACKAGE_KEYWORDS = listOf(
+            "apps.maps",
+            "google.android.apps.maps",
+            "google.earth",
+            "vietmap",
+            "osmand",
+            "waze",
+            "here.app.maps",
+            "organicmaps",
+            "mapswithme",
+            "autonavi",
+            "baidumap",
+            "huawei.maps",
+            "sygic",
+            "navitel",
+            "tomtom",
+            "komoot",
+            "garmin",
+            "bando",
+            ".maps",
+            "mapbox",
+            "grab",
+            "xanhsm",
+            "be.rider"
+        )
+
+        private val MAP_NODE_HINTS = listOf(
+            "mapview", "map_view", "map_container", "map_frame", "google_map",
+            "mapbox", "osmdroid", "leaflet", "glmap", "vietmap", "maps.google", "bản đồ"
+        )
 
         private val MEDIA_SESSION_KEYCODES = setOf(
             KeyEvent.KEYCODE_MEDIA_PLAY,
@@ -131,6 +163,7 @@ class DuoAccessibilityService : AccessibilityService() {
     private var micMutedState: Boolean? = null
     private var recentsModeActive = false
     private var recentsOpenedAtMs = 0L
+    private var lastMapZoomMs = 0L
     private val undoTextHistory = java.util.ArrayDeque<String>()
 
     private val longPressStartRunnable = Runnable {
@@ -481,11 +514,15 @@ class DuoAccessibilityService : AccessibilityService() {
         pendingRelease = false
     }
 
-    fun handleScroll(dx: Float, dy: Float, nx: Float, ny: Float) {
+    fun handleScroll(dx: Float, dy: Float, nx: Float, ny: Float, allowMapZoom: Boolean = true) {
         mainHandler.post {
             val (w, h) = screenSize()
             val cx = (nx.coerceIn(0.12f, 0.88f) * w)
             val cy = (ny.coerceIn(0.15f, 0.85f) * h)
+            if (allowMapZoom && abs(dy) > 0.01f && isMapContextActive()) {
+                performMapPinchZoom(cx, cy, zoomIn = dy > 0f, w = w, h = h)
+                return@post
+            }
             val deltaX = if (abs(dx) > 0.01f) (w * 0.20f) * if (dx >= 0) 1f else -1f else 0f
             val deltaY = if (abs(dy) > 0.01f) (h * 0.22f) * if (dy >= 0) 1f else -1f else 0f
             if (deltaX == 0f && deltaY == 0f) return@post
@@ -497,6 +534,88 @@ class DuoAccessibilityService : AccessibilityService() {
             }
             dispatchOneShotPath(path, 140L)
         }
+    }
+
+    private fun isMapContextActive(): Boolean {
+        val activeRoots = mutableListOf<AccessibilityNodeInfo>()
+        runCatching {
+            windows?.forEach { w ->
+                if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    w.root?.let { activeRoots.add(it) }
+                }
+            }
+        }
+        if (activeRoots.isEmpty()) {
+            runCatching { rootInActiveWindow?.let { activeRoots.add(it) } }
+        }
+        if (activeRoots.isEmpty()) return false
+
+        for (root in activeRoots) {
+            val pkg = root.packageName?.toString()?.lowercase().orEmpty()
+            if (pkg.isNotEmpty() && MAP_PACKAGE_KEYWORDS.any { pkg.contains(it) }) {
+                return true
+            }
+            // BFS shallow inspect of visible UI nodes to detect embedded MapViews or Web Maps
+            val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 90) {
+                val n = queue.removeFirst()
+                visited++
+                val cls = n.className?.toString()?.lowercase().orEmpty()
+                val viewId = n.viewIdResourceName?.lowercase().orEmpty()
+                val desc = n.contentDescription?.toString()?.lowercase().orEmpty()
+                val txt = n.text?.toString()?.lowercase().orEmpty()
+                if (MAP_NODE_HINTS.any { h ->
+                        cls.contains(h) || viewId.contains(h) || desc.contains(h) || (txt.length < 160 && txt.contains("maps.google"))
+                    }
+                ) {
+                    return true
+                }
+                val count = n.childCount.coerceAtMost(24)
+                for (i in 0 until count) {
+                    n.getChild(i)?.let { queue.add(it) }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun performMapPinchZoom(cxRaw: Float, cyRaw: Float, zoomIn: Boolean, w: Float, h: Float) {
+        val now = System.currentTimeMillis()
+        if (now - lastMapZoomMs < 135L) return
+        lastMapZoomMs = now
+
+        val minDim = minOf(w, h)
+        val near = (minDim * 0.045f).coerceIn(28f, 70f)
+        val far = (minDim * 0.19f).coerceIn(120f, 340f)
+        val margin = far + 24f
+        val cx = cxRaw.coerceIn(margin, (w - margin).coerceAtLeast(margin))
+        val cy = cyRaw.coerceIn(margin, (h - margin).coerceAtLeast(margin))
+
+        // 45-degree opposing two-finger diagonal pinch/spread avoids system edge-swipe zones
+        val dNear = near * 0.707f
+        val dFar = far * 0.707f
+        val startOff = if (zoomIn) dNear else dFar
+        val endOff = if (zoomIn) dFar else dNear
+
+        val p1 = Path().apply {
+            moveTo(cx - startOff, cy - startOff)
+            lineTo(cx - endOff, cy - endOff)
+        }
+        val p2 = Path().apply {
+            moveTo(cx + startOff, cy + startOff)
+            lineTo(cx + endOff, cy + endOff)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p1, 0L, 145L))
+            .addStroke(GestureDescription.StrokeDescription(p2, 0L, 145L))
+            .build()
+        dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                Log.w(TAG, "Map pinch gesture cancelled")
+            }
+        }, null)
     }
 
     fun handleSystemAction(action: String) {
@@ -652,7 +771,7 @@ class DuoAccessibilityService : AccessibilityService() {
     fun handleSpecialKey(key: String) {
         mainHandler.post {
             when (key) {
-                "Back", "Escape" -> {
+                "Insert", "Back", "Escape" -> {
                     recentsModeActive = false
                     performGlobalAction(GLOBAL_ACTION_BACK)
                 }
@@ -677,13 +796,27 @@ class DuoAccessibilityService : AccessibilityService() {
                     val current = if (isHint) "" else (focused.text?.toString() ?: "")
                     if (current.isNotEmpty()) {
                         pushUndoSnapshot(current)
-                        val args = Bundle().apply {
-                            putCharSequence(
-                                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                                current.dropLast(1)
-                            )
+                        val selStart = focused.textSelectionStart
+                        val selEnd = focused.textSelectionEnd
+                        val (updated, nextCursor) = when {
+                            selStart in 0..current.length && selEnd in 0..current.length && selEnd > selStart -> {
+                                (current.substring(0, selStart) + current.substring(selEnd)) to selStart
+                            }
+                            selStart in 1..current.length -> {
+                                (current.substring(0, selStart - 1) + current.substring(selStart)) to (selStart - 1)
+                            }
+                            else -> current.dropLast(1) to (current.length - 1).coerceAtLeast(0)
                         }
-                        focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                        val args = Bundle().apply {
+                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
+                        }
+                        if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                            val selArgs = Bundle().apply {
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, nextCursor)
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, nextCursor)
+                            }
+                            focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                        }
                     }
                 }
                 "Enter", "DPadCenter" -> {
@@ -1087,7 +1220,7 @@ class DuoAccessibilityService : AccessibilityService() {
                 return
             }
         }
-        handleScroll(scrollDx, scrollDy, lastCursorNx, lastCursorNy)
+        handleScroll(scrollDx, scrollDy, lastCursorNx, lastCursorNy, allowMapZoom = false)
     }
 
     private fun handleDpadCenterAction() {

@@ -590,7 +590,9 @@ private fun GuideIllustrationCanvas(step: Int, modifier: Modifier = Modifier) {
 private val KVM_KEYMAP_ENTRIES = listOf(
     "↑ ↓ ← →" to "Điều hướng D-Pad",
     "Enter" to "OK / Mở app đang chọn",
-    "Backspace / Esc" to "Lùi · Home / Tắt app đa nhiệm",
+    "Insert / Esc" to "Lùi (Back) · Home / Tắt app",
+    "Backspace / Del" to "Xóa ký tự (như Windows)",
+    "Cuộn (Bản đồ)" to "Phóng to / Thu nhỏ (Zoom)",
     "Tab · Alt/Win+Tab" to "Đa nhiệm (←/→, Enter, Esc)",
     "Home / End" to "Play/Pause · Dừng nhạc/video",
     "PgUp / PgDn" to "Bài trước/sau · Giữ để tua",

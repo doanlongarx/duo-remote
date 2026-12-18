@@ -1712,7 +1712,7 @@ private fun DuoAndroidApp(
                         )
                     }
                     Text(
-                        text = "↑↓←→ D-Pad · Enter OK · Backspace Lùi · Esc Home/Tắt app · Tab/Alt+Tab Đa nhiệm · PrtSc Chụp ảnh · Home/End Media · PgUp/PgDn Chuyển/Tua · Ctrl+C/X/V/Z/S/N/O/P · Win+E/I · Alt+F4 · F1–F7 Hệ thống · F8–F12 Tự học D-Pad",
+                        text = "↑↓←→ D-Pad · Enter OK · Backspace Xóa ký tự · Insert Lùi (Back) · Esc Home/Tắt app · Tab/Alt+Tab Đa nhiệm · PrtSc Chụp ảnh · Home/End Media · PgUp/PgDn Chuyển/Tua · Cuộn trong Bản đồ = Zoom · Ctrl+C/X/V/Z/S/N/O/P · Win+E/I · Alt+F4 · F1–F7 Hệ thống · F8–F12 Tự học D-Pad",
                         fontSize = 11.5.sp,
                         lineHeight = 16.sp,
                         color = Color.White

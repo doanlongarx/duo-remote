@@ -53,13 +53,13 @@ class KvmPointerView(context: Context) : View(context) {
     }
 
     private val dpadFocusStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#D95D24")
+        color = Color.argb(235, 217, 93, 36)
         style = Paint.Style.STROKE
-        strokeWidth = 2.6f * density
+        strokeWidth = 1.1f
     }
 
     private val dpadFocusFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(28, 217, 93, 36)
+        color = Color.argb(10, 217, 93, 36)
         style = Paint.Style.FILL
     }
 
@@ -85,7 +85,7 @@ class KvmPointerView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         dpadFocusRect?.let { r ->
-            val radius = 10f * density
+            val radius = 4f * density
             canvas.drawRoundRect(r, radius, radius, dpadFocusFillPaint)
             canvas.drawRoundRect(r, radius, radius, dpadFocusStrokePaint)
         }

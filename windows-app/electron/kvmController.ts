@@ -378,7 +378,7 @@ public static class DuoKvmHook {
 `;
 
 const VK_TO_KEY: Record<number, { code: string; key: string; androidKey?: string }> = {
-  0x08: { code: 'Backspace', key: 'Backspace', androidKey: 'Back' },
+  0x08: { code: 'Backspace', key: 'Backspace', androidKey: 'Backspace' },
   0x09: { code: 'Tab', key: 'Tab', androidKey: 'RecentsOpen' },
   0x0d: { code: 'Enter', key: 'Enter', androidKey: 'DPadCenter' },
   0x1b: { code: 'Escape', key: 'Escape', androidKey: 'EscapeHomeOrRecentsClose' },
@@ -392,6 +392,7 @@ const VK_TO_KEY: Record<number, { code: string; key: string; androidKey?: string
   0x27: { code: 'ArrowRight', key: 'ArrowRight', androidKey: 'DPadRight' },
   0x28: { code: 'ArrowDown', key: 'ArrowDown', androidKey: 'DPadDown' },
   0x2c: { code: 'PrintScreen', key: 'PrintScreen', androidKey: 'TakeScreenshot' },
+  0x2d: { code: 'Insert', key: 'Insert', androidKey: 'Back' },
   0x2e: { code: 'Delete', key: 'Delete', androidKey: 'Delete' },
   0x10: { code: 'ShiftLeft', key: 'Shift' },
   0xa0: { code: 'ShiftLeft', key: 'Shift' },

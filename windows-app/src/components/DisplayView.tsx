@@ -362,6 +362,11 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     }
     if (ev.key === 'Backspace') {
       ev.preventDefault();
+      sendToPeer({ type: 'key', action: 'press', code: 'Backspace', key: 'Backspace' });
+      return;
+    }
+    if (ev.key === 'Insert') {
+      ev.preventDefault();
       sendToPeer({ type: 'android_action', action: 'back' });
       return;
     }

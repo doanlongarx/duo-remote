@@ -10,7 +10,9 @@ export interface CustomKeyBinding {
 export const KVM_KEYMAP_ENTRIES: Array<[string, string]> = [
   ['↑ ↓ ← →', 'Điều hướng D-Pad'],
   ['Enter', 'OK / Mở app đang chọn'],
-  ['Backspace / Esc', 'Lùi (Back) · Home / Tắt app'],
+  ['Insert / Esc', 'Lùi (Back) · Home / Tắt app'],
+  ['Backspace / Del', 'Xóa ký tự (như Windows)'],
+  ['Cuộn (Bản đồ)', 'Phóng to / Thu nhỏ (Zoom)'],
   ['Tab · Alt/Win+Tab', 'Đa nhiệm (←/→, Enter, Esc)'],
   ['Home / End', 'Play/Pause · Dừng nhạc/video'],
   ['PgUp / PgDn', 'Chuyển bài (nhấn) · Tua (giữ)'],
