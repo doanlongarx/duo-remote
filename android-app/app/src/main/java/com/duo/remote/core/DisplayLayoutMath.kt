@@ -168,29 +168,63 @@ object DisplayLayoutMath {
         val pIdx = shifted.indexOfFirst { it.deviceId == primary.deviceId }.coerceAtLeast(0)
         val placed = mutableListOf(shifted[pIdx])
 
-        val restIndices = shifted.indices
+        val pool = shifted.indices
             .filter { it != pIdx }
             .sortedBy { shifted[it].displayIndex }
+            .toMutableList()
 
-        for (idx in restIndices) {
-            var cur = shifted[idx]
-            val overlaps = placed.any { p -> rectsOverlap(cur.x, cur.y, cur.width, cur.height, p.x, p.y, p.width, p.height) }
-            val touches = placed.any { p ->
+        fun isTouchingNonOverlapping(cur: DisplayNode): Boolean {
+            if (placed.any { p -> rectsOverlap(cur.x, cur.y, cur.width, cur.height, p.x, p.y, p.width, p.height) }) {
+                return false
+            }
+            return placed.any { p ->
                 val dist = edgeDistance(cur.x, cur.y, cur.width, cur.height, p.x, p.y, p.width, p.height)
                 if (dist > 2.0) false
                 else {
-                    val hT = (cur.x == p.x + p.width || cur.x + cur.width == p.x) && segmentOverlap(cur.y, cur.y + cur.height, p.y, p.y + p.height) > 0
-                    val vT = (cur.y == p.y + p.height || cur.y + cur.height == p.y) && segmentOverlap(cur.x, cur.x + cur.width, p.x, p.x + p.width) > 0
+                    val hT = (cur.x == p.x + p.width || cur.x + cur.width == p.x) &&
+                        segmentOverlap(cur.y, cur.y + cur.height, p.y, p.y + p.height) > 0
+                    val vT = (cur.y == p.y + p.height || cur.y + cur.height == p.y) &&
+                        segmentOverlap(cur.x, cur.x + cur.width, p.x, p.x + p.width) > 0
                     hT || vT
                 }
             }
-            if (overlaps || !touches) {
-                val (sx, sy) = snapDisplayPosition(cur, cur.x.toFloat(), cur.y.toFloat(), placed)
-                cur = cur.copy(x = sx, y = sy)
-                shifted[idx] = cur
-            }
-            placed.add(cur)
         }
+
+        while (pool.isNotEmpty()) {
+            var progressed = true
+            while (progressed && pool.isNotEmpty()) {
+                progressed = false
+                val it = pool.iterator()
+                while (it.hasNext()) {
+                    val idx = it.next()
+                    val cur = shifted[idx]
+                    if (isTouchingNonOverlapping(cur)) {
+                        placed.add(cur)
+                        it.remove()
+                        progressed = true
+                    }
+                }
+            }
+            if (pool.isEmpty()) break
+
+            var bestPos = 0
+            var bestDist = Double.POSITIVE_INFINITY
+            for (p in 0 until pool.size) {
+                val cur = shifted[pool[p]]
+                val d = placed.minOf { pl -> edgeDistance(cur.x, cur.y, cur.width, cur.height, pl.x, pl.y, pl.width, pl.height) }
+                if (d < bestDist) {
+                    bestDist = d
+                    bestPos = p
+                }
+            }
+            val fixIdx = pool.removeAt(bestPos)
+            val cur = shifted[fixIdx]
+            val (sx, sy) = snapDisplayPosition(cur, cur.x.toFloat(), cur.y.toFloat(), placed)
+            val updated = cur.copy(x = sx, y = sy)
+            shifted[fixIdx] = updated
+            placed.add(updated)
+        }
+
         val finalP = shifted[pIdx]
         return shifted.map { it.copy(x = it.x - finalP.x, y = it.y - finalP.y) }
     }

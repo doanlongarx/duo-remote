@@ -134,7 +134,7 @@ export function snapDisplayPosition(
  */
 export function normalizeDisplayLayout<T extends DisplayRectNode>(nodes: T[]): T[] {
   if (nodes.length === 0) return [];
-  const cloned = nodes.map((n) => ({ ...n }));
+  const cloned = nodes.map((n) => ({ ...n, x: Math.round(n.x), y: Math.round(n.y) }));
   const primary = cloned.find((n) => n.isPrimary) || cloned[0];
   const offX = primary.x;
   const offY = primary.y;
@@ -144,36 +144,77 @@ export function normalizeDisplayLayout<T extends DisplayRectNode>(nodes: T[]): T
   }
 
   const placed: T[] = [primary];
-  const remaining = cloned
+  let pool = cloned
     .filter((n) => n.deviceId !== primary.deviceId)
     .sort((a, b) => a.displayIndex - b.displayIndex);
 
-  for (const node of remaining) {
-    const overlapsAny = placed.some((p) => rectsOverlap(node.x, node.y, node.width, node.height, p.x, p.y, p.width, p.height));
-    const touchesAny = placed.some((p) => {
+  const isTouchingNonOverlapping = (node: T): boolean => {
+    const overlapsAny = placed.some((p) =>
+      rectsOverlap(node.x, node.y, node.width, node.height, p.x, p.y, p.width, p.height)
+    );
+    if (overlapsAny) return false;
+    return placed.some((p) => {
       const dist = edgeDistance(node.x, node.y, node.width, node.height, p.x, p.y, p.width, p.height);
       if (dist > 2) return false;
-      const hTouch = (node.x === p.x + p.width || node.x + node.width === p.x) && segmentOverlapLen(node.y, node.y + node.height, p.y, p.y + p.height) > 0;
-      const vTouch = (node.y === p.y + p.height || node.y + node.height === p.y) && segmentOverlapLen(node.x, node.x + node.width, p.x, p.x + p.width) > 0;
+      const hTouch =
+        (node.x === p.x + p.width || node.x + node.width === p.x) &&
+        segmentOverlapLen(node.y, node.y + node.height, p.y, p.y + p.height) > 0;
+      const vTouch =
+        (node.y === p.y + p.height || node.y + node.height === p.y) &&
+        segmentOverlapLen(node.x, node.x + node.width, p.x, p.x + p.width) > 0;
       return hTouch || vTouch;
     });
+  };
 
-    if (overlapsAny || !touchesAny) {
-      const snapped = snapDisplayPosition(node, node.x, node.y, placed, 140);
-      node.x = snapped.x;
-      node.y = snapped.y;
+  while (pool.length > 0) {
+    // Preserve ANY valid non-overlapping chain attached to Primary (e.g. #1 -> #3 -> #4 -> #2)
+    let progressed = true;
+    while (progressed && pool.length > 0) {
+      progressed = false;
+      const nextPool: T[] = [];
+      for (const node of pool) {
+        if (isTouchingNonOverlapping(node)) {
+          placed.push(node);
+          progressed = true;
+        } else {
+          nextPool.push(node);
+        }
+      }
+      pool = nextPool;
     }
-    placed.push(node);
+
+    if (pool.length === 0) break;
+
+    // Only disconnected or overlapping monitors get snapped onto the closest placed edge
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < pool.length; i++) {
+      const node = pool[i];
+      const minD = Math.min(
+        ...placed.map((p) => edgeDistance(node.x, node.y, node.width, node.height, p.x, p.y, p.width, p.height))
+      );
+      if (minD < bestDist) {
+        bestDist = minD;
+        bestIdx = i;
+      }
+    }
+    const [fixNode] = pool.splice(bestIdx, 1);
+    const snapped = snapDisplayPosition(fixNode, fixNode.x, fixNode.y, placed, 140);
+    fixNode.x = snapped.x;
+    fixNode.y = snapped.y;
+    placed.push(fixNode);
   }
 
-  // Re-anchor Primary strictly at (0, 0)
+  // Re-anchor Primary strictly at (0, 0) and preserve input node order
   const pShiftX = primary.x;
   const pShiftY = primary.y;
-  for (const n of cloned) {
-    n.x = Math.round(n.x - pShiftX);
-    n.y = Math.round(n.y - pShiftY);
-  }
-  return cloned;
+  const byId = new Map(placed.map((n) => [n.deviceId, n]));
+  return cloned.map((orig) => {
+    const res = byId.get(orig.deviceId) || orig;
+    res.x = Math.round(res.x - pShiftX);
+    res.y = Math.round(res.y - pShiftY);
+    return res;
+  });
 }
 
 /**

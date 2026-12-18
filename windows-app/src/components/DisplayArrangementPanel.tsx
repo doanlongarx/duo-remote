@@ -58,7 +58,10 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
     origX: number;
     origY: number;
     scale: number;
+    offsetX: number;
+    offsetY: number;
   } | null>(null);
+  const [lockedTransform, setLockedTransform] = useState<{ scale: number; offsetX: number; offsetY: number } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [snappedTargetId, setSnappedTargetId] = useState<string | null>(null);
 
@@ -84,6 +87,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
 
   // Compute bounding box & uniform scale so all monitors stay proportional & centered with generous drag room
   const viewTransform = useMemo(() => {
+    if (lockedTransform) return lockedTransform;
     const list = draft.length > 0 ? draft : nodes;
     if (list.length === 0) return { scale: 0.08, offsetX: 0, offsetY: 0 };
     let minX = Infinity;
@@ -96,7 +100,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
       maxX = Math.max(maxX, n.x + n.width);
       maxY = Math.max(maxY, n.y + n.height);
     }
-    const padVirt = 900;
+    const padVirt = 1800;
     const spanW = Math.max(1920, maxX - minX + padVirt * 2);
     const spanH = Math.max(1200, maxY - minY + padVirt * 2);
     const scale = Math.min(canvasSize.w / spanW, canvasSize.h / spanH, 0.14);
@@ -107,7 +111,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
       offsetX: canvasSize.w / 2 - midVirtX * scale,
       offsetY: canvasSize.h / 2 - midVirtY * scale,
     };
-  }, [draft, nodes, canvasSize]);
+  }, [draft, nodes, canvasSize, lockedTransform]);
 
   const activeNode =
     draft.find((n) => n.deviceId === selectedDeviceId) || draft[0] || null;
@@ -119,13 +123,17 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
     onSelectDevice(node.deviceId);
     if (draft.length <= 1) return;
     (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+    const snapT = { scale: viewTransform.scale, offsetX: viewTransform.offsetX, offsetY: viewTransform.offsetY };
+    setLockedTransform(snapT);
     dragRef.current = {
       deviceId: node.deviceId,
       startClientX: ev.clientX,
       startClientY: ev.clientY,
       origX: node.x,
       origY: node.y,
-      scale: viewTransform.scale,
+      scale: snapT.scale,
+      offsetX: snapT.offsetX,
+      offsetY: snapT.offsetY,
     };
     setDraggingId(node.deviceId);
   };
@@ -142,7 +150,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
       const target = prev.find((n) => n.deviceId === drag.deviceId);
       if (!target) return prev;
       const others = prev.filter((n) => n.deviceId !== drag.deviceId);
-      const snapped = snapDisplayPosition(target, rawX, rawY, others, 180);
+      const snapped = snapDisplayPosition(target, rawX, rawY, others, 220);
       setSnappedTargetId(snapped.snappedToDeviceId);
       return prev.map((n) =>
         n.deviceId === drag.deviceId ? { ...n, x: snapped.x, y: snapped.y } : n
@@ -159,6 +167,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
       // ignore
     }
     dragRef.current = null;
+    setLockedTransform(null);
     setDraggingId(null);
     setSnappedTargetId(null);
     // Re-normalize cleanly so Primary stays at (0,0) with zero gaps or overlaps!
@@ -316,8 +325,8 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
         {draft.map((node) => {
           const left = node.x * viewTransform.scale + viewTransform.offsetX;
           const top = node.y * viewTransform.scale + viewTransform.offsetY;
-          const wPx = Math.max(96, node.width * viewTransform.scale);
-          const hPx = Math.max(66, node.height * viewTransform.scale);
+          const wPx = Math.max(40, node.width * viewTransform.scale);
+          const hPx = Math.max(36, node.height * viewTransform.scale);
           const isSelected = activeNode?.deviceId === node.deviceId;
           const isDragging = draggingId === node.deviceId;
           const isSnappedAnchor = snappedTargetId === node.deviceId;
@@ -336,6 +345,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                 top,
                 width: wPx,
                 height: hPx,
+                boxSizing: 'border-box',
                 borderRadius: 14,
                 background: node.isPrimary
                   ? '#0B0B0B'
