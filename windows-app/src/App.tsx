@@ -1859,6 +1859,11 @@ export const App: React.FC = () => {
                     nodes.map((n) => ({ deviceId: n.deviceId, x: n.x, y: n.y, isPrimary: n.isPrimary }))
                   );
                   if (res?.nodes) setDisplayNodes(res.nodes);
+                  if (res && !res.ok) {
+                    setVddAlert(res.error || 'Không thể di chuyển màn hình OS (ChangeDisplaySettingsExW)');
+                  } else {
+                    setVddAlert('');
+                  }
                   await refreshVddStatus();
                 }}
                 onRenameDisplayAlias={async (deviceId, customName) => {

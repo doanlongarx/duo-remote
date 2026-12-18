@@ -63,6 +63,10 @@ let SendInputMouse: ((cInputs: number, pInputs: unknown[], cbSize: number) => nu
 let SendInputKeybd: ((cInputs: number, pInputs: unknown[], cbSize: number) => number) | null = null;
 let GetSystemMetricsFn: ((nIndex: number) => number) | null = null;
 let SetCursorPosFn: ((x: number, y: number) => boolean) | null = null;
+let GetCursorPosFn: ((pt: Uint8Array) => boolean) | null = null;
+let EnumDisplayDevicesWFn:
+  | ((lpDevice: string | null, iDevNum: number, lpDisplayDevice: Uint8Array, dwFlags: number) => number)
+  | null = null;
 let EnumDisplaySettingsWFn: ((devName: string | null, modeNum: number, devMode: Uint8Array) => number) | null = null;
 let ChangeDisplaySettingsWFn: ((devMode: Uint8Array, flags: number) => number) | null = null;
 let ChangeDisplaySettingsExWFn:
@@ -88,6 +92,18 @@ function initWin32(): boolean {
     SendInputKeybd = user32.func('uint32 __stdcall SendInput(uint32 cInputs, DUO_KEYBD_INPUT *pInputs, int cbSize)');
     GetSystemMetricsFn = user32.func('int __stdcall GetSystemMetrics(int nIndex)');
     SetCursorPosFn = user32.func('bool __stdcall SetCursorPos(int X, int Y)');
+    try {
+      GetCursorPosFn = user32.func('bool __stdcall GetCursorPos(uint8_t *lpPoint)');
+    } catch {
+      GetCursorPosFn = null;
+    }
+    try {
+      EnumDisplayDevicesWFn = user32.func(
+        'int __stdcall EnumDisplayDevicesW(const str16 lpDevice, uint32 iDevNum, uint8_t *lpDisplayDevice, uint32 dwFlags)'
+      );
+    } catch {
+      EnumDisplayDevicesWFn = null;
+    }
     EnumDisplaySettingsWFn = user32.func('int __stdcall EnumDisplaySettingsW(const str16 lpszDeviceName, uint32 iModeNum, uint8_t *lpDevMode)');
     ChangeDisplaySettingsWFn = user32.func('int __stdcall ChangeDisplaySettingsW(uint8_t *lpDevMode, uint32 dwFlags)');
     try {
@@ -291,7 +307,7 @@ export function rotatePrimaryDisplay(target: number | 'next'): { ok: boolean; or
  */
 export function applyWindowsOsDisplayPositions(
   positions: Array<{ deviceName: string; x: number; y: number; isPrimary?: boolean }>
-): { ok: boolean; appliedCount: number; error?: string } {
+): { ok: boolean; appliedCount: number; error?: string; activeDisplays?: Win32ActiveDisplay[] } {
   if (!initWin32() || !EnumDisplaySettingsWFn || !ChangeDisplaySettingsExWFn) {
     return { ok: false, appliedCount: 0, error: 'ChangeDisplaySettingsExW unavailable' };
   }
@@ -302,12 +318,67 @@ export function applyWindowsOsDisplayPositions(
 
   let appliedCount = 0;
   try {
+    const currentDisplays = getWin32ActiveDisplays();
+    const currentByName = new Map(currentDisplays.map((d) => [d.deviceName.toUpperCase(), d]));
+
+    const deduped: Array<{ deviceName: string; x: number; y: number; isPrimary: boolean }> = [];
+    const seen = new Set<string>();
     for (const pos of positions) {
       if (!pos.deviceName) continue;
+      const key = pos.deviceName.toUpperCase();
+      if (seen.has(key)) continue;
+      if (currentByName.size > 0 && !currentByName.has(key)) continue;
+      seen.add(key);
+      const cur = currentByName.get(key);
+      deduped.push({
+        deviceName: cur ? cur.deviceName : pos.deviceName,
+        x: Math.round(pos.x),
+        y: Math.round(pos.y),
+        isPrimary: Boolean(pos.isPrimary ?? cur?.isPrimary),
+      });
+    }
+
+    // Re-anchor primary display strictly at (0, 0) in physical Win32 space
+    const primaryEntry =
+      deduped.find((d) => d.isPrimary) ||
+      deduped.find((d) => currentByName.get(d.deviceName.toUpperCase())?.isPrimary);
+    if (primaryEntry && (primaryEntry.x !== 0 || primaryEntry.y !== 0)) {
+      const ox = primaryEntry.x;
+      const oy = primaryEntry.y;
+      for (const d of deduped) {
+        d.x -= ox;
+        d.y -= oy;
+      }
+    }
+
+    // Include any attached OS monitors omitted by caller so no stale monitor overlaps newly placed ones
+    if (currentDisplays.length > deduped.length) {
+      let maxRight = deduped.reduce((acc, d) => {
+        const w = currentByName.get(d.deviceName.toUpperCase())?.width || 1280;
+        return Math.max(acc, d.x + w);
+      }, 0);
+      for (const cur of currentDisplays) {
+        const key = cur.deviceName.toUpperCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (cur.isPrimary) {
+          deduped.unshift({ deviceName: cur.deviceName, x: 0, y: 0, isPrimary: true });
+        } else {
+          deduped.push({ deviceName: cur.deviceName, x: maxRight, y: 0, isPrimary: false });
+          maxRight += cur.width || 1280;
+        }
+      }
+    }
+
+    const stageErrors: string[] = [];
+    for (const pos of deduped) {
       const devMode = Buffer.alloc(220);
       devMode.writeUInt16LE(220, 68); // dmSize
       const okEnum = EnumDisplaySettingsWFn(pos.deviceName, 0xffffffff, devMode);
-      if (!okEnum) continue;
+      if (!okEnum) {
+        stageErrors.push(`${pos.deviceName}:enum_failed`);
+        continue;
+      }
 
       // In DEVMODEW (x64): dmFields @ 72, dmPosition.x @ 76 (int32), dmPosition.y @ 80 (int32)
       const curFields = devMode.readUInt32LE(72);
@@ -316,22 +387,138 @@ export function applyWindowsOsDisplayPositions(
       devMode.writeInt32LE(Math.round(pos.y), 80);
 
       let flags = CDS_UPDATEREGISTRY | CDS_NORESET;
-      if (pos.isPrimary) flags |= CDS_SET_PRIMARY;
+      if (pos.isPrimary || (pos.x === 0 && pos.y === 0)) flags |= CDS_SET_PRIMARY;
       const rc = ChangeDisplaySettingsExWFn(pos.deviceName, devMode, null, flags, null);
-      if (rc === 0) appliedCount++;
+      if (rc === 0 || rc === 1) {
+        appliedCount++;
+      } else {
+        stageErrors.push(`${pos.deviceName}:rc=${rc}`);
+      }
     }
     if (appliedCount > 0) {
       const commitRc = ChangeDisplaySettingsExWFn(null, null, null, 0, null);
-      return { ok: commitRc === 0, appliedCount, error: commitRc === 0 ? undefined : `Commit rc=${commitRc}` };
+      const activeDisplays = getWin32ActiveDisplays();
+      return {
+        ok: commitRc === 0 || commitRc === 1,
+        appliedCount,
+        activeDisplays,
+        error:
+          commitRc === 0 || commitRc === 1
+            ? undefined
+            : `Commit rc=${commitRc}${stageErrors.length ? ' (' + stageErrors.join(',') + ')' : ''}`,
+      };
     }
-    return { ok: false, appliedCount: 0, error: 'No matching OS display devices found' };
+    return {
+      ok: false,
+      appliedCount: 0,
+      activeDisplays: currentDisplays,
+      error: stageErrors.join(', ') || 'No matching OS display devices found',
+    };
   } catch (err) {
     return { ok: false, appliedCount, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
+export interface Win32ActiveDisplay {
+  deviceName: string;
+  deviceString: string;
+  monitorName: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  refreshRate: number;
+  orientation: number;
+  isPrimary: boolean;
+  stateFlags: number;
+}
+
+function readUtf16Z(buf: Buffer, byteOffset: number, maxBytes: number): string {
+  const slice = buf.subarray(byteOffset, byteOffset + maxBytes);
+  const str = slice.toString('utf16le');
+  const nul = str.indexOf('\0');
+  return (nul >= 0 ? str.slice(0, nul) : str).trim();
+}
+
 /**
- * Sets a real Windows OS virtual monitor (e.g. \\.\DISPLAY62) to the closest supported
+ * Queries real physical Win32 DEVMODEW bounds for every attached monitor
+ * synchronously in <1ms (zero PowerShell spawn, zero DPI scaling distortion!).
+ */
+export function getWin32ActiveDisplays(): Win32ActiveDisplay[] {
+  if (!initWin32() || !EnumDisplayDevicesWFn || !EnumDisplaySettingsWFn) {
+    return [];
+  }
+  const DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x00000001;
+  const DISPLAY_DEVICE_PRIMARY_DEVICE = 0x00000004;
+  const results: Win32ActiveDisplay[] = [];
+
+  for (let i = 0; i < 64; i++) {
+    const dd = Buffer.alloc(840);
+    dd.writeUInt32LE(840, 0);
+    if (!EnumDisplayDevicesWFn(null, i, dd, 0)) break;
+    const stateFlags = dd.readUInt32LE(324);
+    if ((stateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) === 0) continue;
+
+    const deviceName = readUtf16Z(dd, 4, 64);
+    const deviceString = readUtf16Z(dd, 68, 256);
+    if (!deviceName) continue;
+
+    const dm = Buffer.alloc(220);
+    dm.writeUInt16LE(220, 68);
+    if (!EnumDisplaySettingsWFn(deviceName, 0xffffffff, dm)) continue;
+
+    const x = dm.readInt32LE(76);
+    const y = dm.readInt32LE(80);
+    const orientation = dm.readUInt32LE(84);
+    const width = dm.readUInt32LE(172);
+    const height = dm.readUInt32LE(176);
+    const refreshRate = dm.readUInt32LE(184) || 60;
+    const isPrimary = (stateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) !== 0 || (x === 0 && y === 0);
+
+    let monitorName = '';
+    const monDd = Buffer.alloc(840);
+    monDd.writeUInt32LE(840, 0);
+    if (EnumDisplayDevicesWFn(deviceName, 0, monDd, 0)) {
+      monitorName = readUtf16Z(monDd, 68, 256);
+    }
+
+    results.push({
+      deviceName,
+      deviceString,
+      monitorName,
+      x,
+      y,
+      width,
+      height,
+      refreshRate,
+      orientation,
+      isPrimary,
+      stateFlags,
+    });
+  }
+
+  return results.sort((a, b) => {
+    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    const na = parseInt(a.deviceName.replace(/\D+/g, ''), 10) || 0;
+    const nb = parseInt(b.deviceName.replace(/\D+/g, ''), 10) || 0;
+    return na - nb;
+  });
+}
+
+export function getWin32CursorPos(): { x: number; y: number } | null {
+  if (!initWin32() || !GetCursorPosFn) return null;
+  const buf = Buffer.alloc(8);
+  if (!GetCursorPosFn(buf)) return null;
+  return { x: buf.readInt32LE(0), y: buf.readInt32LE(4) };
+}
+
+export function setWin32CursorPos(x: number, y: number): boolean {
+  if (!initWin32() || !SetCursorPosFn) return false;
+  return SetCursorPosFn(Math.round(x), Math.round(y));
+}
+
+/**
+ * Sets a real Windows OS virtual monitor (e.g. \\.\DISPLAY65) to the closest supported
  * crisp resolution matching the connected device (e.g. 1920x1080, 2560x1440, 2560x1600, 1080x1920).
  */
 export function setWindowsDisplayResolution(
@@ -391,11 +578,16 @@ export function setWindowsDisplayResolution(
       return { ok: true, width: curW, height: curH, refreshRate: curHz };
     }
 
+    const curPosX = curMode.readInt32LE(76);
+    const curPosY = curMode.readInt32LE(80);
+    const DM_POSITION = 0x00000020;
     const DM_PELSWIDTH = 0x00080000;
     const DM_PELSHEIGHT = 0x00100000;
     const DM_DISPLAYFREQUENCY = 0x00400000;
     const curFields = bestBuf.readUInt32LE(72);
-    bestBuf.writeUInt32LE((curFields | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY) >>> 0, 72);
+    bestBuf.writeUInt32LE((curFields | DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY) >>> 0, 72);
+    bestBuf.writeInt32LE(curPosX, 76);
+    bestBuf.writeInt32LE(curPosY, 80);
     const rc = ChangeDisplaySettingsExWFn(deviceName, bestBuf, null, 0x00000001, null); // CDS_UPDATEREGISTRY
     return {
       ok: rc === 0,

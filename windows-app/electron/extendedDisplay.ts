@@ -8,8 +8,10 @@ import { duoLogger } from './duoLogger';
 import {
   applyWindowsDisplayTopology,
   applyWindowsOsDisplayPositions,
+  getWin32ActiveDisplays,
   setWindowExcludeFromCapture,
   setWindowsDisplayResolution,
+  Win32ActiveDisplay,
 } from './win32Input';
 
 export type ProjectMode = 'source_only' | 'duplicate' | 'extend' | 'second_only';
@@ -76,6 +78,8 @@ export interface VirtualDisplaySlot {
   sourceId: string;
   osDisplayId?: number;
   osDeviceName?: string;
+  desiredWidth?: number;
+  desiredHeight?: number;
   backingType: 'os_monitor' | 'virtual_workspace';
   isRealOsMonitor: boolean;
 }
@@ -251,16 +255,79 @@ export class ExtendedDisplayManager {
     return this.winNamesInFlight;
   }
 
-  public async getOsDisplays(awaitWinNames = false): Promise<OsDisplayInfo[]> {
+  public async getOsDisplays(_awaitWinNames = false): Promise<OsDisplayInfo[]> {
     const displays = screen.getAllDisplays();
     const primary = screen.getPrimaryDisplay();
-    const winNamesPromise = this.queryWindowsDisplayDeviceNames(false);
-    const [sources, winNames] = await Promise.all([
-      desktopCapturer
-        .getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
-        .catch(() => [] as Electron.DesktopCapturerSource[]),
-      awaitWinNames ? winNamesPromise : Promise.resolve(this.cachedWinNames?.data || []),
-    ]);
+    const winDisplays: Win32ActiveDisplay[] = process.platform === 'win32' ? getWin32ActiveDisplays() : [];
+    const sources = await desktopCapturer
+      .getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
+      .catch(() => [] as Electron.DesktopCapturerSource[]);
+
+    // Primary path on Windows: pair Win32 DEVMODEW truth (zero DPI-multiplication distortion!) with Electron displays & capture sources
+    if (winDisplays.length > 0) {
+      const usedElectronIds = new Set<number>();
+      const usedSourceIds = new Set<string>();
+
+      const pickElectronDisplay = (w: Win32ActiveDisplay): Electron.Display | undefined => {
+        if (w.isPrimary) {
+          if (!usedElectronIds.has(primary.id)) {
+            usedElectronIds.add(primary.id);
+            return primary;
+          }
+        }
+        const candidates = displays.filter((d) => !usedElectronIds.has(d.id));
+        if (candidates.length === 0) return undefined;
+
+        let best = candidates[0];
+        let bestScore = Number.POSITIVE_INFINITY;
+        for (const d of candidates) {
+          const sf = d.scaleFactor || 1;
+          const distDirect = Math.hypot(d.bounds.x - w.x, d.bounds.y - w.y);
+          const distScaled = Math.hypot(d.bounds.x * sf - w.x, d.bounds.y * sf - w.y);
+          const sizeDiffDirect = Math.abs(d.bounds.width - w.width) + Math.abs(d.bounds.height - w.height);
+          const sizeDiffScaled = Math.abs(d.bounds.width * sf - w.width) + Math.abs(d.bounds.height * sf - w.height);
+          const score = Math.min(distDirect + sizeDiffDirect * 0.25, distScaled + sizeDiffScaled * 0.25);
+          if (score < bestScore) {
+            bestScore = score;
+            best = d;
+          }
+        }
+        usedElectronIds.add(best.id);
+        return best;
+      };
+
+      const orderedWin = [...winDisplays].sort((a, b) => {
+        if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+        return a.x - b.x || a.y - b.y;
+      });
+
+      return orderedWin.map((w, idx) => {
+        const d = pickElectronDisplay(w);
+        const matchedSrc =
+          (d ? sources.find((s) => !usedSourceIds.has(s.id) && String(s.display_id) === String(d.id)) : undefined) ||
+          sources.find((s, i) => !usedSourceIds.has(s.id) && i === idx) ||
+          sources.find((s) => !usedSourceIds.has(s.id)) ||
+          sources[idx] ||
+          sources[0];
+        if (matchedSrc?.id) usedSourceIds.add(matchedSrc.id);
+
+        return {
+          id: String(d?.id ?? w.deviceName),
+          electronId: d?.id ?? 9000 + idx,
+          index: idx + 1,
+          label: d?.label || (w.isPrimary ? 'Monitor #1 (Primary)' : `Monitor #${idx + 1} (${w.deviceName})`),
+          osDeviceName: w.deviceName,
+          isPrimary: w.isPrimary,
+          x: w.x,
+          y: w.y,
+          width: w.width,
+          height: w.height,
+          refreshRate: w.refreshRate || Math.round(d?.displayFrequency || 60),
+          scaleFactor: d?.scaleFactor || 1,
+          sourceId: matchedSrc?.id || '',
+        };
+      });
+    }
 
     const sorted = [...displays].sort((a, b) => {
       if (a.id === primary.id) return -1;
@@ -268,7 +335,6 @@ export class ExtendedDisplayManager {
       return a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y;
     });
 
-    const usedWinNames = new Set<string>();
     const usedSourceIds = new Set<string>();
     return sorted.map((d, idx) => {
       const matchedSrc =
@@ -279,35 +345,17 @@ export class ExtendedDisplayManager {
         sources[0];
       if (matchedSrc?.id) usedSourceIds.add(matchedSrc.id);
       const sf = d.scaleFactor || 1;
-      const physX = Math.round(d.bounds.x * sf);
-      const physY = Math.round(d.bounds.y * sf);
-      const physW = Math.round(d.bounds.width * sf);
-      const physH = Math.round(d.bounds.height * sf);
-
-      // Match Win32 \\.\DISPLAY name by primary flag or closest bounds
-      let winDev = winNames.find(
-        (w) =>
-          !usedWinNames.has(w.deviceName) &&
-          ((d.id === primary.id && w.primary) ||
-            (Math.abs(w.x - d.bounds.x) <= 4 && Math.abs(w.y - d.bounds.y) <= 4) ||
-            (Math.abs(w.x - physX) <= 8 && Math.abs(w.y - physY) <= 8))
-      );
-      if (!winDev) {
-        winDev = winNames.find((w) => !usedWinNames.has(w.deviceName) && w.primary === (d.id === primary.id));
-      }
-      if (winDev) usedWinNames.add(winDev.deviceName);
-
       return {
         id: String(d.id),
         electronId: d.id,
         index: idx + 1,
-        label: d.label || (d.id === primary.id ? `Monitor #1 (Primary)` : `Monitor #${idx + 1} (Extended)`),
-        osDeviceName: winDev?.deviceName || `\\\\.\\DISPLAY${idx + 1}`,
+        label: d.label || (d.id === primary.id ? 'Monitor #1 (Primary)' : `Monitor #${idx + 1} (Extended)`),
+        osDeviceName: `\\\\.\\DISPLAY${idx + 1}`,
         isPrimary: d.id === primary.id,
-        x: physX,
-        y: physY,
-        width: physW,
-        height: physH,
+        x: Math.round(d.bounds.x),
+        y: Math.round(d.bounds.y),
+        width: Math.round(d.bounds.width * sf),
+        height: Math.round(d.bounds.height * sf),
         refreshRate: Math.round(d.displayFrequency || 60),
         scaleFactor: sf,
         sourceId: matchedSrc?.id || '',
@@ -411,12 +459,16 @@ export class ExtendedDisplayManager {
       },
     ];
 
+    const placedRects: Array<{ x: number; y: number; width: number; height: number }> = [
+      { x: 0, y: 0, width: primaryW, height: primaryH },
+    ];
     let nextRightEdge = primaryW;
     const sortedPeers = [...connectedPeers].sort((a, b) => a.displaySlot - b.displaySlot);
+    this.reconcileActiveSlotsWithOs(osDisplays);
 
     for (const p of sortedPeers) {
       const slot = this.slots.get(p.peerId);
-      const osMon = slot?.osDisplayId !== undefined ? osDisplays.find((d) => d.electronId === slot.osDisplayId) : undefined;
+      const osMon = slot ? this.findSlotOsMonitor(slot, osDisplays) : undefined;
       const w = osMon?.width || slot?.width || p.screenWidth || 1920;
       const h = osMon?.height || slot?.height || p.screenHeight || 1080;
       const savedPos = this.prefs.positions[p.peerId];
@@ -424,18 +476,20 @@ export class ExtendedDisplayManager {
       let x: number;
       let y: number;
       if (osMon && !osMon.isPrimary) {
-        x = savedPos ? savedPos.x : osMon.x;
-        y = savedPos ? savedPos.y : osMon.y;
-      } else if (savedPos) {
+        // Always reflect actual physical Win32 monitor coordinates when backed by an active OS monitor
+        x = osMon.x;
+        y = osMon.y;
+      } else if (
+        savedPos &&
+        !placedRects.some((r) => savedPos.x < r.x + r.width && savedPos.x + w > r.x && savedPos.y < r.y + r.height && savedPos.y + h > r.y)
+      ) {
         x = savedPos.x;
         y = savedPos.y;
-      } else if (slot) {
-        x = slot.x;
-        y = slot.y;
       } else {
         x = nextRightEdge;
         y = 0;
       }
+      placedRects.push({ x, y, width: w, height: h });
       nextRightEdge = Math.max(nextRightEdge, x + w);
 
       const displayIndex = slot?.slotIndex || p.displaySlot || nodes.length + 1;
@@ -463,6 +517,217 @@ export class ExtendedDisplayManager {
     return nodes;
   }
 
+  private findSlotOsMonitor(
+    slot: VirtualDisplaySlot,
+    osDisplays: OsDisplayInfo[],
+    excludedElectronIds?: Set<number>
+  ): OsDisplayInfo | undefined {
+    const secondaries = osDisplays.filter((d) => !d.isPrimary && (!excludedElectronIds || !excludedElectronIds.has(d.electronId)));
+    if (slot.osDeviceName) {
+      const target = slot.osDeviceName.toUpperCase();
+      const byDev = secondaries.find((d) => d.osDeviceName.toUpperCase() === target);
+      if (byDev) return byDev;
+    }
+    if (slot.osDisplayId !== undefined) {
+      const byId = secondaries.find((d) => d.electronId === slot.osDisplayId);
+      if (byId) return byId;
+    }
+    return undefined;
+  }
+
+  /**
+   * Re-binds active extend slots when MttVDD re-enumerates virtual monitors (e.g. DISPLAY62..64 -> DISPLAY65..68)
+   * after SETDISPLAYCOUNT increases display count.
+   */
+  private reconcileActiveSlotsWithOs(osDisplays: OsDisplayInfo[]): void {
+    const activeSlots = Array.from(this.slots.values())
+      .filter((s) => s.mode === 'extend' && s.backingType === 'os_monitor')
+      .sort((a, b) => a.slotIndex - b.slotIndex);
+    const secondaries = osDisplays.filter((d) => !d.isPrimary);
+    if (activeSlots.length === 0 || secondaries.length === 0) return;
+
+    const usedElectronIds = new Set<number>();
+    const unmatchedSlots: VirtualDisplaySlot[] = [];
+
+    for (const slot of activeSlots) {
+      const matched = this.findSlotOsMonitor(slot, osDisplays, usedElectronIds);
+      if (matched) {
+        usedElectronIds.add(matched.electronId);
+        slot.osDisplayId = matched.electronId;
+        slot.osDeviceName = matched.osDeviceName;
+        slot.sourceId = matched.sourceId || slot.sourceId;
+        slot.width = matched.width;
+        slot.height = matched.height;
+        slot.refreshRate = matched.refreshRate;
+        slot.x = matched.x;
+        slot.y = matched.y;
+      } else {
+        unmatchedSlots.push(slot);
+      }
+    }
+
+    if (unmatchedSlots.length > 0) {
+      const freeSecondaries = secondaries.filter((d) => !usedElectronIds.has(d.electronId));
+      unmatchedSlots.forEach((slot, idx) => {
+        const osMon = freeSecondaries[idx];
+        if (!osMon) return;
+        usedElectronIds.add(osMon.electronId);
+        duoLogger.info(
+          'project',
+          `Rebound slot #${slot.slotIndex} (${slot.customName}) -> ${osMon.osDeviceName} (${osMon.width}x${osMon.height})`
+        );
+        slot.osDisplayId = osMon.electronId;
+        slot.osDeviceName = osMon.osDeviceName;
+        slot.sourceId = osMon.sourceId || slot.sourceId;
+        slot.width = osMon.width;
+        slot.height = osMon.height;
+        slot.refreshRate = osMon.refreshRate;
+        slot.x = osMon.x;
+        slot.y = osMon.y;
+      });
+    }
+  }
+
+  private computeDefaultNonOverlappingPos(
+    width: number,
+    height: number,
+    position: 'left' | 'right' | 'top' | 'bottom',
+    occupied: Array<{ x: number; y: number; width: number; height: number }>
+  ): { x: number; y: number } {
+    const overlapsAny = (x: number, y: number) =>
+      occupied.some((r) => x < r.x + r.width && x + width > r.x && y < r.y + r.height && y + height > r.y);
+
+    let minX = 0;
+    let maxRight = 0;
+    let minY = 0;
+    let maxBottom = 0;
+    for (const r of occupied) {
+      minX = Math.min(minX, r.x);
+      maxRight = Math.max(maxRight, r.x + r.width);
+      minY = Math.min(minY, r.y);
+      maxBottom = Math.max(maxBottom, r.y + r.height);
+    }
+
+    if (position === 'left') {
+      const cx = minX - width;
+      if (!overlapsAny(cx, 0)) return { x: cx, y: 0 };
+      return { x: minX - width, y: 0 };
+    }
+    if (position === 'top') {
+      const cy = minY - height;
+      if (!overlapsAny(0, cy)) return { x: 0, y: cy };
+      return { x: 0, y: minY - height };
+    }
+    if (position === 'bottom') {
+      const cy = maxBottom;
+      if (!overlapsAny(0, cy)) return { x: 0, y: cy };
+      return { x: 0, y: maxBottom };
+    }
+    return { x: maxRight, y: 0 };
+  }
+
+  /**
+   * Re-applies desired resolutions AND saved/requested Win32 positions to ALL active extend OS monitors.
+   */
+  private async syncActiveSlotsToOs(applyPositions = true): Promise<OsDisplayInfo[]> {
+    let displays = await this.getOsDisplays(true);
+    this.reconcileActiveSlotsWithOs(displays);
+
+    const activeSlots = Array.from(this.slots.values())
+      .filter((s) => s.mode === 'extend' && s.backingType === 'os_monitor')
+      .sort((a, b) => a.slotIndex - b.slotIndex);
+    if (activeSlots.length === 0) return displays;
+
+    // Step 1: Restore any slot whose virtual display was reset to default 1280x720 by MttVDD hotplug
+    let resChanged = false;
+    for (const slot of activeSlots) {
+      const osMon = this.findSlotOsMonitor(slot, displays);
+      const targetW = slot.desiredWidth || slot.width;
+      const targetH = slot.desiredHeight || slot.height;
+      if (
+        osMon?.osDeviceName &&
+        targetW > 0 &&
+        targetH > 0 &&
+        (osMon.width <= 1280 || (targetH > targetW) !== (osMon.height > osMon.width)) &&
+        (osMon.width !== targetW || osMon.height !== targetH)
+      ) {
+        const res = setWindowsDisplayResolution(osMon.osDeviceName, targetW, targetH);
+        if (res.ok) resChanged = true;
+      }
+    }
+    if (resChanged) {
+      await new Promise((r) => setTimeout(r, 220));
+      displays = await this.getOsDisplays(true);
+      this.reconcileActiveSlotsWithOs(displays);
+    }
+
+    if (!applyPositions) return displays;
+
+    // Step 2: Commit exact Win32 positions (Primary at 0,0 + each active Extend monitor at its saved or non-overlapping pos)
+    const primaryOs = displays.find((d) => d.isPrimary) || displays[0];
+    if (!primaryOs?.osDeviceName) return displays;
+
+    const placed: Array<{ x: number; y: number; width: number; height: number }> = [
+      { x: 0, y: 0, width: primaryOs.width, height: primaryOs.height },
+    ];
+    const winPositions: Array<{ deviceName: string; x: number; y: number; isPrimary?: boolean }> = [
+      { deviceName: primaryOs.osDeviceName, x: 0, y: 0, isPrimary: true },
+    ];
+
+    let needsMove = false;
+    for (const slot of activeSlots) {
+      const osMon = this.findSlotOsMonitor(slot, displays);
+      if (!osMon?.osDeviceName) continue;
+      const w = osMon.width;
+      const h = osMon.height;
+      const saved = this.prefs.positions[slot.peerId];
+      let targetX = saved ? Math.round(saved.x) : slot.x;
+      let targetY = saved ? Math.round(saved.y) : slot.y;
+
+      const overlaps = placed.some(
+        (r) => targetX < r.x + r.width && targetX + w > r.x && targetY < r.y + r.height && targetY + h > r.y
+      );
+      if (overlaps) {
+        const fallback = this.computeDefaultNonOverlappingPos(w, h, slot.position || 'right', placed);
+        targetX = fallback.x;
+        targetY = fallback.y;
+        this.prefs.positions[slot.peerId] = { x: targetX, y: targetY };
+      }
+
+      placed.push({ x: targetX, y: targetY, width: w, height: h });
+      winPositions.push({ deviceName: osMon.osDeviceName, x: targetX, y: targetY, isPrimary: false });
+      if (Math.abs(osMon.x - targetX) > 2 || Math.abs(osMon.y - targetY) > 2) {
+        needsMove = true;
+      }
+    }
+
+    if (needsMove && winPositions.length >= 2) {
+      const moveRes = applyWindowsOsDisplayPositions(winPositions);
+      await new Promise((r) => setTimeout(r, 180));
+      displays = await this.getOsDisplays(true);
+      this.reconcileActiveSlotsWithOs(displays);
+      duoLogger.info(
+        'project',
+        `Synced Win32 extended monitor positions (moved=${moveRes.appliedCount}, ok=${moveRes.ok}${moveRes.error ? ', err=' + moveRes.error : ''})`
+      );
+    }
+
+    for (const slot of activeSlots) {
+      const osMon = this.findSlotOsMonitor(slot, displays);
+      if (osMon) {
+        slot.osDisplayId = osMon.electronId;
+        slot.osDeviceName = osMon.osDeviceName;
+        slot.sourceId = osMon.sourceId || slot.sourceId;
+        slot.width = osMon.width;
+        slot.height = osMon.height;
+        slot.refreshRate = osMon.refreshRate;
+        slot.x = osMon.x;
+        slot.y = osMon.y;
+      }
+    }
+    return displays;
+  }
+
   /**
    * Commits user-arranged (x, y) display coordinates from the Drag & Drop Arrangement UI:
    * 1) Persists saved positions by deviceId
@@ -476,7 +741,8 @@ export class ExtendedDisplayManager {
     const shiftX = primaryNode ? Math.round(primaryNode.x) : 0;
     const shiftY = primaryNode ? Math.round(primaryNode.y) : 0;
 
-    const osDisplays = await this.getOsDisplays(true);
+    let osDisplays = await this.getOsDisplays(true);
+    this.reconcileActiveSlotsWithOs(osDisplays);
     const primaryOs = osDisplays.find((d) => d.isPrimary) || osDisplays[0];
     const winPositions: Array<{ deviceName: string; x: number; y: number; isPrimary?: boolean }> = [];
 
@@ -484,7 +750,8 @@ export class ExtendedDisplayManager {
       winPositions.push({ deviceName: primaryOs.osDeviceName, x: 0, y: 0, isPrimary: true });
     }
 
-    const usedWinDevs = new Set<string>(primaryOs?.osDeviceName ? [primaryOs.osDeviceName] : []);
+    const usedWinDevs = new Set<string>(primaryOs?.osDeviceName ? [primaryOs.osDeviceName.toUpperCase()] : []);
+    const unslottedItems: Array<{ deviceId: string; x: number; y: number }> = [];
 
     for (const item of layoutNodes) {
       if (item.deviceId === 'windows-host' || item.isPrimary) continue;
@@ -496,32 +763,52 @@ export class ExtendedDisplayManager {
       if (slot) {
         slot.x = nx;
         slot.y = ny;
-        // Infer cardinal position label cleanly
         if (nx < 0) slot.position = 'left';
         else if (ny < 0) slot.position = 'top';
         else if (ny >= (primaryOs?.height || 1080)) slot.position = 'bottom';
         else slot.position = 'right';
 
-        const osMon = slot.osDisplayId !== undefined ? osDisplays.find((d) => d.electronId === slot.osDisplayId) : undefined;
-        if (osMon?.osDeviceName && !usedWinDevs.has(osMon.osDeviceName)) {
-          usedWinDevs.add(osMon.osDeviceName);
-          // Scale coordinates cleanly back to physical Windows coordinates
+        const osMon = this.findSlotOsMonitor(slot, osDisplays);
+        if (osMon?.osDeviceName && !usedWinDevs.has(osMon.osDeviceName.toUpperCase())) {
+          usedWinDevs.add(osMon.osDeviceName.toUpperCase());
           winPositions.push({ deviceName: osMon.osDeviceName, x: nx, y: ny, isPrimary: false });
         }
+      } else {
+        unslottedItems.push({ deviceId: item.deviceId, x: nx, y: ny });
       }
     }
+
+    // Also map unslotted layout nodes if Windows already has extra attached secondary OS monitors
+    const freeSecondaryOs = osDisplays.filter((d) => !d.isPrimary && !usedWinDevs.has(d.osDeviceName.toUpperCase()));
+    unslottedItems.forEach((item, idx) => {
+      const osMon = freeSecondaryOs[idx];
+      if (osMon?.osDeviceName && !usedWinDevs.has(osMon.osDeviceName.toUpperCase())) {
+        usedWinDevs.add(osMon.osDeviceName.toUpperCase());
+        winPositions.push({ deviceName: osMon.osDeviceName, x: item.x, y: item.y, isPrimary: false });
+      }
+    });
+
     this.savePrefs();
 
     let osAppliedCount = 0;
     let errMsg: string | undefined;
+    let moveOk = true;
     if (winPositions.length >= 2) {
       const res = applyWindowsOsDisplayPositions(winPositions);
       osAppliedCount = res.appliedCount;
+      moveOk = res.ok;
       if (!res.ok) errMsg = res.error;
+
+      await new Promise((r) => setTimeout(r, 180));
+      osDisplays = await this.getOsDisplays(true);
+      this.reconcileActiveSlotsWithOs(osDisplays);
     }
 
-    duoLogger.info('project', `Applied multi-display arrangement (${layoutNodes.length} displays, Win32 moved=${osAppliedCount})`);
-    return { ok: true, osAppliedCount, error: errMsg };
+    duoLogger.info(
+      'project',
+      `Applied multi-display arrangement (${layoutNodes.length} displays, Win32 moved=${osAppliedCount}, ok=${moveOk}${errMsg ? ', err=' + errMsg : ''})`
+    );
+    return { ok: moveOk, osAppliedCount, error: errMsg };
   }
 
   /**
@@ -707,7 +994,7 @@ export class ExtendedDisplayManager {
       await applyWindowsDisplayTopology('extend');
       await new Promise((r) => setTimeout(r, 450));
       this.cachedWinNames = null;
-      displays = await this.getOsDisplays(true);
+      displays = await this.syncActiveSlotsToOs(true);
     }
     return displays;
   }
@@ -973,16 +1260,43 @@ export class ExtendedDisplayManager {
       );
 
       // Guarantee enough REAL Windows OS virtual monitors via MttVDD Named Pipe (ZERO UAC, ZERO fake windows!)
-      const neededSecondaryCount = Math.max(1, usedDisplayIds.size + 1);
+      const preDisplays = await this.getOsDisplays(false);
+      this.reconcileActiveSlotsWithOs(preDisplays);
+      const refreshedUsedIds = new Set(
+        Array.from(this.slots.values())
+          .filter(
+            (s) =>
+              s.peerId !== opts.peerId &&
+              s.mode === 'extend' &&
+              s.backingType === 'os_monitor' &&
+              s.osDisplayId !== undefined
+          )
+          .map((s) => s.osDisplayId!)
+      );
+      const neededSecondaryCount = Math.max(1, refreshedUsedIds.size + 1);
       let displays = await this.ensureSecondaryOsMonitors(neededSecondaryCount);
+      this.reconcileActiveSlotsWithOs(displays);
       let secondaryDisplays = displays.filter((d) => !d.isPrimary);
 
+      const usedAfterIds = new Set(
+        Array.from(this.slots.values())
+          .filter(
+            (s) =>
+              s.peerId !== opts.peerId &&
+              s.mode === 'extend' &&
+              s.backingType === 'os_monitor' &&
+              s.osDisplayId !== undefined
+          )
+          .map((s) => s.osDisplayId!)
+      );
+
       // Keep own previously assigned OS monitor if still available, else pick a strictly FREE secondary OS monitor!
+      const refreshedExisting = this.slots.get(opts.peerId);
       const keepOwn =
-        existing?.backingType === 'os_monitor' && existing.osDisplayId !== undefined
-          ? secondaryDisplays.find((d) => d.electronId === existing.osDisplayId && !usedDisplayIds.has(d.electronId))
+        refreshedExisting?.backingType === 'os_monitor' && refreshedExisting.osDisplayId !== undefined
+          ? secondaryDisplays.find((d) => d.electronId === refreshedExisting.osDisplayId && !usedAfterIds.has(d.electronId))
           : undefined;
-      let freeOsDisplay = keepOwn || secondaryDisplays.find((d) => !usedDisplayIds.has(d.electronId));
+      let freeOsDisplay = keepOwn || secondaryDisplays.find((d) => !usedAfterIds.has(d.electronId));
 
       if (freeOsDisplay) {
         // Auto-upgrade default 1280x720 virtual monitor to crisp native resolution (1920x1080 / 2560x1440 / portrait)
@@ -1019,7 +1333,36 @@ export class ExtendedDisplayManager {
           };
         }
 
+        const primaryOs = displays.find((d) => d.isPrimary) || displays[0];
+        const occupiedRects: Array<{ x: number; y: number; width: number; height: number }> = [
+          { x: 0, y: 0, width: primaryOs?.width || 1920, height: primaryOs?.height || 1080 },
+          ...Array.from(this.slots.values())
+            .filter((s) => s.peerId !== opts.peerId && s.mode === 'extend' && s.backingType === 'os_monitor')
+            .map((s) => ({ x: s.x, y: s.y, width: s.width, height: s.height })),
+        ];
         const savedPos = this.prefs.positions[opts.peerId];
+        const savedValid =
+          savedPos &&
+          !occupiedRects.some(
+            (r) =>
+              savedPos.x < r.x + r.width &&
+              savedPos.x + freeOsDisplay!.width > r.x &&
+              savedPos.y < r.y + r.height &&
+              savedPos.y + freeOsDisplay!.height > r.y
+          );
+        const targetPos = savedValid
+          ? savedPos!
+          : this.computeDefaultNonOverlappingPos(
+              freeOsDisplay.width,
+              freeOsDisplay.height,
+              opts.position || 'right',
+              occupiedRects
+            );
+        if (!savedPos) {
+          this.prefs.positions[opts.peerId] = { x: targetPos.x, y: targetPos.y };
+          this.savePrefs();
+        }
+
         const slot: VirtualDisplaySlot = {
           slotIndex,
           peerId: opts.peerId,
@@ -1030,9 +1373,11 @@ export class ExtendedDisplayManager {
           projectMode: 'extend',
           width: freeOsDisplay.width,
           height: freeOsDisplay.height,
+          desiredWidth: opts.width || freeOsDisplay.width,
+          desiredHeight: opts.height || freeOsDisplay.height,
           refreshRate: freeOsDisplay.refreshRate,
-          x: savedPos ? savedPos.x : freeOsDisplay.x,
-          y: savedPos ? savedPos.y : freeOsDisplay.y,
+          x: targetPos.x,
+          y: targetPos.y,
           position: opts.position || 'right',
           sourceId: freeOsDisplay.sourceId,
           osDisplayId: freeOsDisplay.electronId,
@@ -1041,14 +1386,16 @@ export class ExtendedDisplayManager {
           isRealOsMonitor: true,
         };
         this.slots.set(opts.peerId, slot);
+        displays = await this.syncActiveSlotsToOs(true);
+        const finalSlot = this.slots.get(opts.peerId) || slot;
         duoLogger.info(
           'project',
-          `Allocated exclusive REAL Windows OS Monitor #${slotIndex} (${freeOsDisplay.osDeviceName} ${freeOsDisplay.width}×${freeOsDisplay.height}) -> ${customName}`
+          `Allocated exclusive REAL Windows OS Monitor #${slotIndex} (${finalSlot.osDeviceName} ${finalSlot.width}×${finalSlot.height} @ (${finalSlot.x},${finalSlot.y})) -> ${customName}`
         );
 
         return {
           mode: 'extend',
-          slot,
+          slot: finalSlot,
           curtainActive: false,
           excludedFromCapture: false,
           needsVddDriver: false,
