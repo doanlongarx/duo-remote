@@ -9,21 +9,25 @@ export interface CustomKeyBinding {
 
 export const KVM_KEYMAP_ENTRIES: Array<[string, string]> = [
   ['↑ ↓ ← →', 'Điều hướng D-Pad'],
-  ['Enter', 'OK / Chọn'],
-  ['Backspace', 'Lùi (Back)'],
-  ['Esc', 'Màn hình chính (Home)'],
+  ['Enter', 'OK / Mở app đang chọn'],
+  ['Backspace / Esc', 'Lùi (Back) · Home / Tắt app'],
+  ['Tab · Alt/Win+Tab', 'Đa nhiệm (←/→, Enter, Esc)'],
   ['Home / End', 'Play/Pause · Dừng nhạc/video'],
-  ['PgUp (Nhấn / Giữ)', 'Bài trước / Tua lùi'],
-  ['PgDn (Nhấn / Giữ)', 'Bài tiếp theo / Tua tới'],
-  ['Phím Windows', 'Trợ lý / Điều khiển giọng nói'],
-  ['F1 / F2 / F3', 'Tắt tiếng / Giảm / Tăng âm lượng'],
-  ['F4 / F5 / F6', 'Tắt/bật Mic · Giảm / Tăng sáng'],
-  ['F7 / F8', 'Bật/tắt xoay · Chụp ảnh màn hình'],
+  ['PgUp / PgDn', 'Chuyển bài (nhấn) · Tua (giữ)'],
+  ['PrtSc · Windows', 'Chụp ảnh màn hình · Giọng nói'],
+  ['F1 / F2 / F3', 'Tắt tiếng / Giảm / Tăng âm'],
+  ['F4 / F5 / F6', 'Mic · Giảm / Tăng sáng'],
+  ['F7 · Alt+F4', 'Xoay màn · Tắt app hiện tại'],
+  ['Ctrl+C/X/V/Z', 'Chép / Cắt / Dán / Hoàn tác'],
+  ['Ctrl+S/N/O/P', 'Lưu / Mới / Mở tệp / In'],
+  ['Win+E · Win+I', 'Quản lý tệp · Cài đặt'],
+  ['F8–F12', 'Tự thêm hoặc Tự học D-Pad'],
   ['Chữ / Số / Ký tự', 'Giữ nguyên nhập liệu gốc'],
 ];
 
 const F_CUSTOM_PRESETS: Array<{ kind: string; action: string; label: string }> = [
   { kind: 'android_action', action: 'recents', label: 'Đa nhiệm' },
+  { kind: 'android_action', action: 'take_screenshot', label: 'Chụp màn' },
   { kind: 'android_action', action: 'notifications', label: 'Thông báo' },
   { kind: 'android_action', action: 'quick_settings', label: 'Cài đặt nhanh' },
   { kind: 'android_action', action: 'power', label: 'Menu nguồn' },
@@ -97,21 +101,21 @@ export const KvmKeymapGuide: React.FC<KvmKeymapGuideProps> = ({
             }}
           >
             <Keyboard size={13} color="#D95D24" />
-            <span>
-              {learningSlot
-                ? `ĐANG HỌC CHO ${learningSlot} — Hãy bấm 1 nút trên D-Pad Android...`
-                : 'PHÍM TÙY CHỌN F9–F12 (TỰ THÊM HOẶC TỰ HỌC TỪ D-PAD)'}
-            </span>
-          </div>
+              <span>
+                {learningSlot
+                  ? `ĐANG HỌC CHO ${learningSlot} — Hãy bấm 1 nút trên D-Pad Android...`
+                  : 'PHÍM TÙY CHỌN F8–F12 (TỰ THÊM HOẶC TỰ HỌC TỪ D-PAD)'}
+              </span>
+            </div>
 
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-              gap: 8,
-            }}
-          >
-            {(['F9', 'F10', 'F11', 'F12'] as const).map((slot) => {
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: 8,
+              }}
+            >
+              {(['F8', 'F9', 'F10', 'F11', 'F12'] as const).map((slot) => {
               const cur = customKeys[slot] || { kind: 'unassigned', action: '', label: 'Chưa gán (Tự học D-Pad)' };
               const isLearning = learningSlot === slot;
               return (

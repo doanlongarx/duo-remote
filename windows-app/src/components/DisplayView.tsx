@@ -357,13 +357,67 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
 
     if (ev.key === 'Escape') {
       ev.preventDefault();
-      sendToPeer({ type: 'android_action', action: 'home' });
+      if (!ev.repeat) sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'EscapeHomeOrRecentsClose' });
       return;
     }
     if (ev.key === 'Backspace') {
       ev.preventDefault();
       sendToPeer({ type: 'android_action', action: 'back' });
       return;
+    }
+    if (ev.key === 'PrintScreen') {
+      ev.preventDefault();
+      sendToPeer({ type: 'key', action: 'press', code: 'PrintScreen', key: 'TakeScreenshot' });
+      return;
+    }
+    if (ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      const k = ev.key.toLowerCase();
+      const ctrlMap: Record<string, string> = {
+        c: 'Copy',
+        x: 'Cut',
+        v: 'Paste',
+        a: 'SelectAll',
+        z: 'Undo',
+        s: 'Save',
+        n: 'New',
+        o: 'OpenFile',
+        p: 'Print',
+      };
+      if (ctrlMap[k]) {
+        ev.preventDefault();
+        sendToPeer({ type: 'key', action: 'press', code: ev.code, key: ctrlMap[k] });
+        return;
+      }
+    }
+    if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      const k = ev.key.toLowerCase();
+      if (k === 'e') {
+        ev.preventDefault();
+        sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'OpenFilesManager' });
+        return;
+      }
+      if (k === 'i') {
+        ev.preventDefault();
+        sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'OpenSettings' });
+        return;
+      }
+      if (ev.key === 'Tab') {
+        ev.preventDefault();
+        sendToPeer({ type: 'key', action: 'press', code: 'Tab', key: 'RecentsOpen' });
+        return;
+      }
+    }
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      if (ev.key === 'Tab') {
+        ev.preventDefault();
+        sendToPeer({ type: 'key', action: 'press', code: 'Tab', key: 'RecentsOpen' });
+        return;
+      }
+      if (ev.key === 'F4') {
+        ev.preventDefault();
+        sendToPeer({ type: 'key', action: 'press', code: 'F4', key: 'CloseCurrentApp' });
+        return;
+      }
     }
     if (ev.key === 'Meta') {
       ev.preventDefault();
@@ -404,12 +458,12 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
       F5: 'BrightnessDown',
       F6: 'BrightnessUp',
       F7: 'ToggleAutoRotate',
-      F8: 'TakeScreenshot',
+      F8: 'F8',
       F9: 'F9',
       F10: 'F10',
       F11: 'F11',
       F12: 'F12',
-      Tab: 'Tab',
+      Tab: 'RecentsOpen',
       Delete: 'Delete',
     };
     const mappedAndroidKey = androidSpecialMap[ev.key];

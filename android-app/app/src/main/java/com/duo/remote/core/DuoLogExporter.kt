@@ -132,9 +132,11 @@ class DuoLogExporter(private val context: Context) {
         val targetHost = windowsHostIp?.takeIf { it.isNotBlank() }
 
         if (targetHost == null) {
-            runCatching {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("DUO Antigravity Logs", logText))
+            withContext(Dispatchers.Main) {
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("DUO Antigravity Logs", logText))
+                }
             }
             return@withContext LogExportResult(
                 ok = false,

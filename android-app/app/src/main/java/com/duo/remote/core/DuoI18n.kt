@@ -366,13 +366,13 @@ class DuoPreferencesStore(context: Context) {
     private fun loadCustomKeys(): Map<String, DuoCustomKeyBinding> {
         val raw = prefs.getString("custom_dpad_keys_json", null)
         val out = linkedMapOf<String, DuoCustomKeyBinding>()
-        listOf("F9", "F10", "F11", "F12").forEach { s ->
+        listOf("F8", "F9", "F10", "F11", "F12").forEach { s ->
             out[s] = DuoCustomKeyBinding(s)
         }
         if (!raw.isNullOrBlank()) {
             runCatching {
                 val obj = org.json.JSONObject(raw)
-                listOf("F9", "F10", "F11", "F12").forEach { s ->
+                listOf("F8", "F9", "F10", "F11", "F12").forEach { s ->
                     val item = obj.optJSONObject(s)
                     if (item != null) {
                         out[s] = DuoCustomKeyBinding(

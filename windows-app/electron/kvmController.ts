@@ -379,9 +379,9 @@ public static class DuoKvmHook {
 
 const VK_TO_KEY: Record<number, { code: string; key: string; androidKey?: string }> = {
   0x08: { code: 'Backspace', key: 'Backspace', androidKey: 'Back' },
-  0x09: { code: 'Tab', key: 'Tab', androidKey: 'Tab' },
+  0x09: { code: 'Tab', key: 'Tab', androidKey: 'RecentsOpen' },
   0x0d: { code: 'Enter', key: 'Enter', androidKey: 'DPadCenter' },
-  0x1b: { code: 'Escape', key: 'Escape', androidKey: 'Home' },
+  0x1b: { code: 'Escape', key: 'Escape', androidKey: 'EscapeHomeOrRecentsClose' },
   0x20: { code: 'Space', key: ' ', androidKey: 'Space' },
   0x21: { code: 'PageUp', key: 'PageUp', androidKey: 'PgUp' },
   0x22: { code: 'PageDown', key: 'PageDown', androidKey: 'PgDn' },
@@ -391,6 +391,7 @@ const VK_TO_KEY: Record<number, { code: string; key: string; androidKey?: string
   0x26: { code: 'ArrowUp', key: 'ArrowUp', androidKey: 'DPadUp' },
   0x27: { code: 'ArrowRight', key: 'ArrowRight', androidKey: 'DPadRight' },
   0x28: { code: 'ArrowDown', key: 'ArrowDown', androidKey: 'DPadDown' },
+  0x2c: { code: 'PrintScreen', key: 'PrintScreen', androidKey: 'TakeScreenshot' },
   0x2e: { code: 'Delete', key: 'Delete', androidKey: 'Delete' },
   0x10: { code: 'ShiftLeft', key: 'Shift' },
   0xa0: { code: 'ShiftLeft', key: 'Shift' },
@@ -416,7 +417,7 @@ const VK_TO_KEY: Record<number, { code: string; key: string; androidKey?: string
   0x74: { code: 'F5', key: 'F5', androidKey: 'BrightnessDown' },
   0x75: { code: 'F6', key: 'F6', androidKey: 'BrightnessUp' },
   0x76: { code: 'F7', key: 'F7', androidKey: 'ToggleAutoRotate' },
-  0x77: { code: 'F8', key: 'F8', androidKey: 'TakeScreenshot' },
+  0x77: { code: 'F8', key: 'F8', androidKey: 'F8' },
   0x78: { code: 'F9', key: 'F9', androidKey: 'F9' },
   0x79: { code: 'F10', key: 'F10', androidKey: 'F10' },
   0x7a: { code: 'F11', key: 'F11', androidKey: 'F11' },
@@ -439,6 +440,7 @@ export class KvmController extends EventEmitter {
   private keepaliveTimer: NodeJS.Timeout | null = null;
   private lastWheelMs = 0;
   private winSoloPending = false;
+  private prtscFiredOnDown = false;
   private holdKeyState = new Map<number, { timer: NodeJS.Timeout; repeater?: NodeJS.Timeout; held: boolean; peerId: string }>();
   private pressedOnceVks = new Set<number>();
 
@@ -968,6 +970,7 @@ export class KvmController extends EventEmitter {
 
   private clearAndroidKeyTrackers(): void {
     this.winSoloPending = false;
+    this.prtscFiredOnDown = false;
     this.pressedOnceVks.clear();
     for (const entry of this.holdKeyState.values()) {
       clearTimeout(entry.timer);
@@ -1069,9 +1072,25 @@ export class KvmController extends EventEmitter {
         return;
       }
 
-      // Custom / D-Pad Learnable F9..F12: Tap executes/opens learn if unassigned; Hold >= 900ms starts D-Pad learn!
-      if (vk >= 0x78 && vk <= 0x7b) {
-        const slot = `F${vk - 0x78 + 9}`;
+      // PrintScreen (VK_SNAPSHOT 0x2C) -> Take Android Screenshot (handles drivers that only emit WM_KEYUP or both)
+      if (vk === 0x2c) {
+        if (action === 'down') {
+          if (!this.prtscFiredOnDown) {
+            this.prtscFiredOnDown = true;
+            this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'PrintScreen', key: 'TakeScreenshot' });
+          }
+        } else {
+          if (!this.prtscFiredOnDown) {
+            this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'PrintScreen', key: 'TakeScreenshot' });
+          }
+          this.prtscFiredOnDown = false;
+        }
+        return;
+      }
+
+      // Custom / D-Pad Learnable F8..F12: Tap executes/opens learn if unassigned; Hold >= 900ms starts D-Pad learn!
+      if (vk >= 0x77 && vk <= 0x7b) {
+        const slot = `F${vk - 0x77 + 8}`;
         if (action === 'down') {
           if (this.holdKeyState.has(vk)) return;
           const peerId = node.deviceId;
@@ -1102,25 +1121,41 @@ export class KvmController extends EventEmitter {
         return;
       }
 
-      // System & clipboard shortcuts on Android
+      // Windows-style Ctrl combos on Android
       if (ctrl && !alt && !meta) {
         if (vk === 0x43) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Copy' }); return; }
         if (vk === 0x56) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Paste' }); return; }
         if (vk === 0x58) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Cut' }); return; }
         if (vk === 0x41) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'SelectAll' }); return; }
+        if (vk === 0x5a) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Undo' }); return; }
+        if (vk === 0x53) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Save' }); return; }
+        if (vk === 0x4e) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'New' }); return; }
+        if (vk === 0x4f) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'OpenFile' }); return; }
+        if (vk === 0x50) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Print' }); return; }
+      }
+
+      // Windows + key combos (Win+E Files, Win+I Settings, Win+Tab Recents)
+      if (meta && !ctrl && !alt) {
+        if (vk === 0x45) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'OpenFilesManager' }); return; }
+        if (vk === 0x49) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'OpenSettings' }); return; }
+        if (vk === 0x09) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'RecentsOpen' }); return; }
+      }
+
+      // Alt + Tab (Recents) & Alt + F4 (Close current app)
+      if (alt && !ctrl && !meta) {
+        if (vk === 0x09) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'RecentsOpen' }); return; }
+        if (vk === 0x73) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'CloseCurrentApp' }); return; }
       }
 
       const mapped = VK_TO_KEY[vk];
       if (mapped?.androidKey) {
         if (mapped.androidKey === 'Back') {
           this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'back' });
-        } else if (mapped.androidKey === 'Home') {
-          this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'home' });
         } else if (mapped.androidKey === 'Space' && unicodeText === ' ') {
           this.handlers.sendToPeer(node.deviceId, { type: 'text', text: ' ' });
         } else {
-          // Ignore key auto-repeat floods on F1-F8 one-shot system keys
-          if (vk >= 0x70 && vk <= 0x77) {
+          // Ignore key auto-repeat floods on F1-F7 & RecentsOpen/Escape one-shot system keys
+          if ((vk >= 0x70 && vk <= 0x76) || vk === 0x09 || vk === 0x1b) {
             if (this.pressedOnceVks.has(vk)) return;
             this.pressedOnceVks.add(vk);
           }

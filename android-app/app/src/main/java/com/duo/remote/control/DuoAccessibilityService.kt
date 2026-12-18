@@ -2,6 +2,7 @@ package com.duo.remote.control
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -44,6 +45,19 @@ class DuoAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "DuoAccessibility"
         private const val LONG_PRESS_START_MS = 420L
+
+        private val MEDIA_SESSION_KEYCODES = setOf(
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_STOP,
+            KeyEvent.KEYCODE_MEDIA_NEXT,
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            KeyEvent.KEYCODE_MEDIA_REWIND,
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+            KeyEvent.KEYCODE_MUTE,
+            KeyEvent.KEYCODE_HEADSETHOOK
+        )
 
         @Volatile
         var instance: DuoAccessibilityService? = null
@@ -107,6 +121,9 @@ class DuoAccessibilityService : AccessibilityService() {
     private var lastCursorNx = 0.5f
     private var lastCursorNy = 0.5f
     private val hideKvmCursorRunnable = Runnable { removeKvmCursorView() }
+    private var recentsModeActive = false
+    private var recentsOpenedAtMs = 0L
+    private val undoTextHistory = java.util.ArrayDeque<String>()
 
     private val longPressStartRunnable = Runnable {
         if (pointerDown && activeStroke == null && !strokeInFlight) {
@@ -122,7 +139,15 @@ class DuoAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Commands arrive over low-latency WebSocket
+        if (recentsModeActive && event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (System.currentTimeMillis() - recentsOpenedAtMs > 550L) {
+                val pkg = event.packageName?.toString().orEmpty().lowercase(java.util.Locale.ROOT)
+                val stillInRecents = pkg.contains("systemui") || pkg.contains("launcher") || pkg.contains("recents") || pkg.contains("miui.home")
+                if (pkg.isNotEmpty() && !stillInRecents) {
+                    recentsModeActive = false
+                }
+            }
+        }
     }
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
@@ -455,12 +480,26 @@ class DuoAccessibilityService : AccessibilityService() {
     fun handleSystemAction(action: String) {
         mainHandler.post {
             val ok = when (action) {
-                "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
-                "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
-                "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+                "back" -> {
+                    recentsModeActive = false
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
+                "home" -> {
+                    recentsModeActive = false
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
+                "recents" -> {
+                    recentsOpenedAtMs = System.currentTimeMillis()
+                    recentsModeActive = performGlobalAction(GLOBAL_ACTION_RECENTS)
+                    recentsModeActive
+                }
                 "notifications" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
                 "quick_settings" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
                 "power" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+                "take_screenshot" -> {
+                    takeSystemScreenshot()
+                    true
+                }
                 "volume_up" -> {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     am.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
@@ -483,6 +522,7 @@ class DuoAccessibilityService : AccessibilityService() {
             val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
             val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
             val current = if (isHint) "" else (focused.text?.toString() ?: "")
+            pushUndoSnapshot(current)
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, current + text)
             }
@@ -490,15 +530,41 @@ class DuoAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun pushUndoSnapshot(text: String) {
+        if (undoTextHistory.peekLast() != text) {
+            undoTextHistory.addLast(text)
+            while (undoTextHistory.size > 30) undoTextHistory.removeFirst()
+        }
+    }
+
     fun handleSpecialKey(key: String) {
         mainHandler.post {
             when (key) {
-                "Back", "Escape" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                "Back", "Escape" -> {
+                    recentsModeActive = false
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
+                "EscapeHomeOrRecentsClose" -> {
+                    if (isRecentsOverlayLikelyOpen()) {
+                        dismissSelectedRecentsApp()
+                    } else {
+                        recentsModeActive = false
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                    }
+                }
+                "RecentsOpen" -> {
+                    recentsOpenedAtMs = System.currentTimeMillis()
+                    recentsModeActive = performGlobalAction(GLOBAL_ACTION_RECENTS)
+                    if (recentsModeActive) {
+                        showFeedbackToast("Đa nhiệm: ← / → chọn · Enter mở · Esc tắt app")
+                    }
+                }
                 "Backspace" -> {
                     val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
                     val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
                     val current = if (isHint) "" else (focused.text?.toString() ?: "")
                     if (current.isNotEmpty()) {
+                        pushUndoSnapshot(current)
                         val args = Bundle().apply {
                             putCharSequence(
                                 AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
@@ -508,7 +574,13 @@ class DuoAccessibilityService : AccessibilityService() {
                         focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
                     }
                 }
-                "Enter", "DPadCenter" -> handleDpadCenterAction()
+                "Enter", "DPadCenter" -> {
+                    if (isRecentsOverlayLikelyOpen()) {
+                        openSelectedRecentsApp()
+                    } else {
+                        handleDpadCenterAction()
+                    }
+                }
                 "Space" -> handleTextInput(" ")
                 "Tab" -> {
                     val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
@@ -519,6 +591,7 @@ class DuoAccessibilityService : AccessibilityService() {
                     val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
                     val current = if (isHint) "" else (focused.text?.toString() ?: "")
                     if (current.isNotEmpty()) {
+                        pushUndoSnapshot(current)
                         val args = Bundle().apply {
                             putCharSequence(
                                 AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
@@ -528,9 +601,35 @@ class DuoAccessibilityService : AccessibilityService() {
                         focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
                     }
                 }
-                "Copy" -> findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_COPY)
-                "Paste" -> findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                "Cut" -> findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_CUT)
+                "Copy" -> {
+                    val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                    node?.performAction(AccessibilityNodeInfo.ACTION_COPY)
+                    showFeedbackToast("Đã sao chép (Ctrl+C)")
+                }
+                "Paste" -> {
+                    val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    if (node != null) {
+                        val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
+                        pushUndoSnapshot(if (isHint) "" else (node.text?.toString() ?: ""))
+                        node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                    }
+                }
+                "Cut" -> {
+                    val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                    if (node != null) {
+                        val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
+                        pushUndoSnapshot(if (isHint) "" else (node.text?.toString() ?: ""))
+                        node.performAction(AccessibilityNodeInfo.ACTION_CUT)
+                    }
+                    showFeedbackToast("Đã cắt (Ctrl+X)")
+                }
+                "Undo" -> performUndoAction()
+                "Save" -> clickActionButtonByLabel(listOf("save", "lưu", "done", "xong"), "Lưu (Ctrl+S)")
+                "New" -> clickActionButtonByLabel(listOf("new", "create", "tạo", "thêm", "add"), "Tạo mới (Ctrl+N)")
+                "OpenFile", "OpenFilesManager" -> openFileManagerOrDownloads()
+                "Print" -> triggerPrintOrShare()
+                "OpenSettings" -> openAndroidSettings()
+                "CloseCurrentApp" -> closeCurrentForegroundApp()
                 "SelectAll" -> {
                     val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
                     val len = focused.text?.length ?: 0
@@ -540,11 +639,26 @@ class DuoAccessibilityService : AccessibilityService() {
                     }
                     focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
                 }
-                "Home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+                "Home" -> {
+                    recentsModeActive = false
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
                 "DPadUp", "ArrowUp" -> performDpadMove(View.FOCUS_UP, KeyEvent.KEYCODE_DPAD_UP, 0f, 1f)
                 "DPadDown", "ArrowDown" -> performDpadMove(View.FOCUS_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, 0f, -1f)
-                "DPadLeft", "ArrowLeft" -> performDpadMove(View.FOCUS_LEFT, KeyEvent.KEYCODE_DPAD_LEFT, 1f, 0f)
-                "DPadRight", "ArrowRight" -> performDpadMove(View.FOCUS_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT, -1f, 0f)
+                "DPadLeft", "ArrowLeft" -> {
+                    if (isRecentsOverlayLikelyOpen()) {
+                        navigateRecentsHorizontal(moveLeft = true)
+                    } else {
+                        performDpadMove(View.FOCUS_LEFT, KeyEvent.KEYCODE_DPAD_LEFT, 1f, 0f)
+                    }
+                }
+                "DPadRight", "ArrowRight" -> {
+                    if (isRecentsOverlayLikelyOpen()) {
+                        navigateRecentsHorizontal(moveLeft = false)
+                    } else {
+                        performDpadMove(View.FOCUS_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT, -1f, 0f)
+                    }
+                }
                 "VolumeUp" -> {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     am.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
@@ -569,9 +683,166 @@ class DuoAccessibilityService : AccessibilityService() {
                 "MediaPrevious" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
                 "MediaRewind" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_REWIND)
                 "MediaFastForward" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
-                "F9", "F10", "F11", "F12" -> onCustomSlotKeyPressed?.invoke(key)
+                "F8", "F9", "F10", "F11", "F12" -> onCustomSlotKeyPressed?.invoke(key)
             }
         }
+    }
+
+    private fun isRecentsOverlayLikelyOpen(): Boolean {
+        if (!recentsModeActive) return false
+        val pkg = rootInActiveWindow?.packageName?.toString().orEmpty().lowercase(java.util.Locale.ROOT)
+        if (pkg.isNotEmpty() && !pkg.contains("systemui") && !pkg.contains("launcher") && !pkg.contains("recents") && !pkg.contains("miui.home")) {
+            if (System.currentTimeMillis() - recentsOpenedAtMs > 550L) {
+                recentsModeActive = false
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun navigateRecentsHorizontal(moveLeft: Boolean) {
+        val (w, h) = screenSize()
+        val startX = if (moveLeft) w * 0.24f else w * 0.76f
+        val endX = if (moveLeft) w * 0.76f else w * 0.24f
+        val py = h * 0.48f
+        val path = Path().apply {
+            moveTo(startX, py)
+            lineTo(endX, py)
+        }
+        dispatchOneShotPath(path, 160L)
+    }
+
+    private fun openSelectedRecentsApp() {
+        recentsModeActive = false
+        val a11y = findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+        if (a11y != null && a11y.isClickable && a11y.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return
+        }
+        val (w, h) = screenSize()
+        val px = w * 0.50f
+        val py = h * 0.50f
+        val path = Path().apply {
+            moveTo(px, py)
+            lineTo(px + 2f, py + 2f)
+        }
+        dispatchOneShotPath(path, 55L)
+    }
+
+    private fun dismissSelectedRecentsApp() {
+        val root = rootInActiveWindow
+        val closeBtn = findClickableByLabels(root, listOf("close", "dismiss", "xóa", "đóng", "clear"))
+        if (closeBtn != null && closeBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            showFeedbackToast("Đã đóng ứng dụng")
+            return
+        }
+        val (w, h) = screenSize()
+        val px = w * 0.50f
+        val path = Path().apply {
+            moveTo(px, h * 0.58f)
+            lineTo(px, h * 0.08f)
+        }
+        dispatchOneShotPath(path, 130L)
+        showFeedbackToast("Đã tắt ứng dụng đang chọn")
+    }
+
+    private fun performUndoAction() {
+        val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null && undoTextHistory.isNotEmpty()) {
+            val prev = undoTextHistory.removeLast()
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, prev)
+            }
+            if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                showFeedbackToast("Đã hoàn tác (Ctrl+Z)")
+                return
+            }
+        }
+        showFeedbackToast("Hoàn tác (Ctrl+Z)")
+    }
+
+    private fun findClickableByLabels(node: AccessibilityNodeInfo?, labels: List<String>, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 12) return null
+        val txt = ((node.text?.toString() ?: "") + " " + (node.contentDescription?.toString() ?: "")).lowercase(java.util.Locale.ROOT)
+        if (node.isVisibleToUser && node.isEnabled && node.isClickable && labels.any { txt.contains(it) }) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val hit = findClickableByLabels(node.getChild(i), labels, depth + 1)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    private fun clickActionButtonByLabel(labels: List<String>, fallbackToast: String) {
+        val hit = findClickableByLabels(rootInActiveWindow, labels)
+        if (hit != null && hit.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            showFeedbackToast(fallbackToast)
+            return
+        }
+        showFeedbackToast(fallbackToast)
+    }
+
+    private fun openFileManagerOrDownloads() {
+        val candidates = listOf(
+            Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "*/*"
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (i in candidates) {
+            if (runCatching { startActivity(i) }.isSuccess) return
+        }
+        showFeedbackToast("Quản lý tệp")
+    }
+
+    private fun openAndroidSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            showFeedbackToast("Không mở được Cài đặt")
+        }
+    }
+
+    private fun triggerPrintOrShare() {
+        val hit = findClickableByLabels(rootInActiveWindow, listOf("print", "in ", "share", "chia sẻ"))
+        if (hit != null && hit.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            showFeedbackToast("Đã mở lệnh In (Ctrl+P)")
+            return
+        }
+        runCatching {
+            startActivity(Intent(Settings.ACTION_PRINT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        showFeedbackToast("In (Ctrl+P)")
+    }
+
+    private fun closeCurrentForegroundApp() {
+        val pkg = rootInActiveWindow?.packageName?.toString().orEmpty().lowercase(java.util.Locale.ROOT)
+        val isHome = pkg.contains("launcher") || pkg.contains("launchpad") || pkg.contains("miui.home")
+        if (isHome) {
+            showFeedbackToast("Đang ở màn hình chính")
+            return
+        }
+        performGlobalAction(GLOBAL_ACTION_RECENTS)
+        mainHandler.postDelayed({
+            val (w, h) = screenSize()
+            val px = w * 0.50f
+            val path = Path().apply {
+                moveTo(px, h * 0.58f)
+                lineTo(px, h * 0.08f)
+            }
+            dispatchOneShotPath(path, 130L)
+            mainHandler.postDelayed({
+                recentsModeActive = false
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                showFeedbackToast("Đã đóng ứng dụng hiện tại (Alt+F4)")
+            }, 260L)
+        }, 320L)
     }
 
     fun showFeedbackToast(msg: String) {
@@ -660,7 +931,7 @@ class DuoAccessibilityService : AccessibilityService() {
                 KeyEvent.KEYCODE_VOLUME_MUTE -> handleSpecialKey("VolumeMute")
                 KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_ASSIST -> launchVoiceAssistant()
                 else -> {
-                    if (KeyEvent.isMediaSessionKey(keyCode)) {
+                    if (keyCode in MEDIA_SESSION_KEYCODES) {
                         dispatchMediaKey(keyCode)
                     } else if (!(suppressOverlayWhileAppForeground && onForwardForegroundDpad?.invoke(keyCode) == true)) {
                         showFeedbackToast("Đã chạy phím ${KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")}")

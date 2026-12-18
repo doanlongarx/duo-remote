@@ -513,7 +513,7 @@ class DuoClient(private val context: Context) {
     }
 
     fun startLearnDpadKey(slot: String) {
-        val clean = if (slot in listOf("F9", "F10", "F11", "F12")) slot else return
+        val clean = if (slot in listOf("F8", "F9", "F10", "F11", "F12")) slot else return
         _learningDpadSlot.value = clean
         learnDpadTimeoutJob?.cancel()
         learnDpadTimeoutJob = scope.launch {
@@ -553,7 +553,7 @@ class DuoClient(private val context: Context) {
     }
 
     fun assignCustomKeyPreset(slot: String, kind: String, action: String, label: String) {
-        if (slot !in listOf("F9", "F10", "F11", "F12")) return
+        if (slot !in listOf("F8", "F9", "F10", "F11", "F12")) return
         if (_learningDpadSlot.value == slot) {
             learnDpadTimeoutJob?.cancel()
             _learningDpadSlot.value = null

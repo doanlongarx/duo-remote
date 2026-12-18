@@ -194,8 +194,8 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
       num: '05',
       tag: 'BƯỚC 05 · BÀN PHÍM & D-PAD',
       title: 'Phím D-Pad & Phím tắt PC → Android (F1–F12)',
-      desc: 'Khi chuột sang màn phụ Android: phím mũi tên = D-Pad, Enter = OK, Backspace = Lùi, Esc = Home, PgUp/PgDn = Chuyển/Tua, F1–F8 = Hệ thống, F9–F12 = Tự học D-Pad.',
-      badges: ['D-Pad · Media', 'F1–F8 Hệ thống', 'F9–F12 Tự học'],
+      desc: 'Khi chuột sang màn phụ Android: phím mũi tên = D-Pad, Tab/Alt+Tab/Win+Tab = Đa nhiệm, PrtSc = Chụp màn hình, Ctrl+C/X/V/Z/S/N/O/P, Win+E/I, Alt+F4, F8–F12 = Tự học D-Pad.',
+      badges: ['D-Pad · Đa nhiệm', 'Tổ hợp Windows', 'F8–F12 Tự học'],
     },
   ];
 

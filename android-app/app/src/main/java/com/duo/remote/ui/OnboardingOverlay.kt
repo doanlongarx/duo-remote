@@ -99,8 +99,8 @@ fun OnboardingOverlay(
             "05",
             "BƯỚC 05 · BÀN PHÍM & D-PAD",
             "Phím chức năng PC → Android (F1–F12)",
-            "Khi chuột sang màn phụ Android: phím mũi tên = D-Pad, Enter = OK, Backspace = Back, Esc = Home, F1–F8 = Âm lượng/Mic/Độ sáng/Xoay/Chụp ảnh, F9–F12 = Tự học D-Pad.",
-            listOf("D-Pad · Media", "F1–F8 Hệ thống", "F9–F12 Tự học")
+            "Khi chuột sang màn phụ Android: phím mũi tên = D-Pad, Tab/Alt+Tab/Win+Tab = Đa nhiệm (←/→ chọn, Enter mở, Esc tắt app), PrtSc = Chụp ảnh, Ctrl+C/X/V/Z/S/N/O/P, Win+E/I, Alt+F4, F8–F12 = Tự học D-Pad.",
+            listOf("D-Pad · Đa nhiệm", "Tổ hợp Windows", "F8–F12 Tự học")
         )
     )
     val current = slides[step]
@@ -589,21 +589,25 @@ private fun GuideIllustrationCanvas(step: Int, modifier: Modifier = Modifier) {
 
 private val KVM_KEYMAP_ENTRIES = listOf(
     "↑ ↓ ← →" to "Điều hướng D-Pad",
-    "Enter" to "OK / Chọn",
-    "Backspace" to "Lùi (Back)",
-    "Esc" to "Màn hình chính (Home)",
-    "Home / End" to "Play/Pause · Dừng",
-    "PgUp (Nhấn / Giữ)" to "Bài trước / Tua lùi",
-    "PgDn (Nhấn / Giữ)" to "Bài sau / Tua tới",
-    "Windows (Win)" to "Trợ lý giọng nói",
+    "Enter" to "OK / Mở app đang chọn",
+    "Backspace / Esc" to "Lùi · Home / Tắt app đa nhiệm",
+    "Tab · Alt/Win+Tab" to "Đa nhiệm (←/→, Enter, Esc)",
+    "Home / End" to "Play/Pause · Dừng nhạc/video",
+    "PgUp / PgDn" to "Bài trước/sau · Giữ để tua",
+    "PrtSc · Win" to "Chụp ảnh · Trợ lý giọng nói",
     "F1 / F2 / F3" to "Tắt tiếng / Giảm / Tăng âm",
     "F4 / F5 / F6" to "Mic · Giảm / Tăng sáng",
-    "F7 / F8" to "Xoay màn hình · Chụp ảnh",
+    "F7 · Alt+F4" to "Xoay màn · Tắt app hiện tại",
+    "Ctrl+C/X/V/Z" to "Chép / Cắt / Dán / Hoàn tác",
+    "Ctrl+S/N/O/P" to "Lưu / Mới / Mở tệp / In",
+    "Win+E · Win+I" to "Quản lý tệp · Cài đặt",
+    "F8–F12" to "Tự thêm hoặc Tự học D-Pad",
     "Phím chữ / số" to "Giữ nguyên nhập liệu gốc"
 )
 
 private val F_CUSTOM_PRESETS = listOf(
     Triple("android_action", "recents", "Đa nhiệm"),
+    Triple("android_action", "take_screenshot", "Chụp màn"),
     Triple("android_action", "notifications", "Thông báo"),
     Triple("android_action", "quick_settings", "Cài đặt nhanh"),
     Triple("android_action", "power", "Menu nguồn")
@@ -662,7 +666,7 @@ fun KvmKeymapReferencePanel(
             text = if (learningSlot != null) {
                 "ĐANG HỌC CHO $learningSlot — Hãy bấm 1 nút bất kỳ trên D-Pad Android..."
             } else {
-                "PHÍM TÙY CHỌN F9–F12 (TỰ THÊM HOẶC TỰ HỌC TỪ D-PAD)"
+                "PHÍM TÙY CHỌN F8–F12 (TỰ THÊM HOẶC TỰ HỌC TỪ D-PAD)"
             },
             fontSize = 10.5.sp,
             fontWeight = FontWeight.Bold,
@@ -674,7 +678,7 @@ fun KvmKeymapReferencePanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("F9", "F10", "F11", "F12").forEach { slot ->
+            listOf("F8", "F9", "F10", "F11", "F12").forEach { slot ->
                 val binding = customKeys[slot] ?: DuoCustomKeyBinding(slot)
                 val isLearning = learningSlot == slot
                 Column(

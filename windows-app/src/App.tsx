@@ -1706,7 +1706,7 @@ export const App: React.FC = () => {
                   sendControl({ type: 'get_custom_keys' });
                 }}
               >
-                Tùy chỉnh F9–F12 / ?
+                Tùy chỉnh F8–F12 / ?
               </button>
               <button
                 type="button"
