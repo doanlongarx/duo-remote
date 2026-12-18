@@ -9,6 +9,7 @@ import { FilesView } from './components/FilesView';
 import { HubView } from './components/HubView';
 import { LogsView } from './components/LogsView';
 import { MusicView } from './components/MusicView';
+import { CustomKeyBinding, KvmKeymapGuide } from './components/KvmKeymapGuide';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { ProjectDrawer } from './components/ProjectDrawer';
 import { TitleBar } from './components/TitleBar';
@@ -154,6 +155,10 @@ export const App: React.FC = () => {
       return true;
     }
   });
+  const [guideInitialStep, setGuideInitialStep] = useState<number>(0);
+  const [showKeymapAutoToast, setShowKeymapAutoToast] = useState<boolean>(false);
+  const [customKeys, setCustomKeys] = useState<Record<string, CustomKeyBinding>>({});
+  const [learningSlot, setLearningSlot] = useState<string>('');
 
   const effectiveLang = resolveEffectiveLang(langPref, systemLocale);
   const t = getStrings(effectiveLang);
@@ -218,6 +223,26 @@ export const App: React.FC = () => {
   const [sourceWinMuted, setSourceWinMuted] = useState(false);
   const [remoteAndroidVolume, setRemoteAndroidVolume] = useState(80);
   const [logs, setLogs] = useState<DuoLogEntry[]>([]);
+
+  useEffect(() => {
+    const activeSecondary =
+      (kvmFocusedDeviceId && kvmFocusedDeviceId !== 'windows-host') ||
+      (projectMode !== 'source_only' && peers.some((p) => p.os === 'android' && p.connected));
+    if (!activeSecondary) return;
+    try {
+      if (localStorage.getItem('duo_secondary_keymap_seen') === '1') return;
+      localStorage.setItem('duo_secondary_keymap_seen', '1');
+    } catch {
+      // ignore
+    }
+    setShowKeymapAutoToast(true);
+  }, [kvmFocusedDeviceId, projectMode, peers]);
+
+  useEffect(() => {
+    if (!showKeymapAutoToast) return;
+    const timer = window.setTimeout(() => setShowKeymapAutoToast(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [showKeymapAutoToast]);
   const [outputTarget, setOutputTarget] = useState<AudioOutputTarget>('both');
   const [qualityMode, setQualityMode] = useState<AudioQualityMode>('bit_perfect');
   const [liveBridgeDirection, setLiveBridgeDirection] = useState<'off' | 'win_to_android' | 'android_to_win'>('off');
@@ -988,6 +1013,13 @@ export const App: React.FC = () => {
               }
               break;
             }
+            case 'custom_keys_state': {
+              if (msg.bindings && typeof msg.bindings === 'object') {
+                setCustomKeys(msg.bindings as Record<string, CustomKeyBinding>);
+              }
+              setLearningSlot(String(msg.learningSlot || ''));
+              break;
+            }
             case 'peer_stream_cleanup': {
               const deadPeerId = String(msg.peerId || '');
               if (deadPeerId) {
@@ -1623,9 +1655,71 @@ export const App: React.FC = () => {
         <OnboardingOverlay
           t={t}
           langPref={langPref}
+          initialStep={guideInitialStep}
+          customKeys={customKeys}
+          learningSlot={learningSlot}
+          peerConnected={Boolean(peer)}
+          onStartLearnDpad={(slot) => sendControl({ type: 'start_learn_dpad_key', slot })}
+          onAssignPreset={(slot, kind, action, label) =>
+            sendControl({ type: 'set_custom_key_binding', slot, kind, action, label })
+          }
           onChangeLang={handleChangeLang}
-          onClose={handleCloseGuide}
+          onClose={() => {
+            setGuideInitialStep(0);
+            handleCloseGuide();
+          }}
         />
+      )}
+
+      {showKeymapAutoToast && (
+        <div
+          style={{
+            position: 'fixed',
+            right: 20,
+            bottom: 20,
+            zIndex: 9998,
+            width: 560,
+            maxWidth: 'calc(100vw - 40px)',
+            background: '#FFFFFF',
+            border: '1.5px solid #D95D24',
+            borderRadius: 20,
+            padding: 16,
+            boxShadow: '0 24px 60px rgba(0,0,0,0.2)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.09em', color: '#D95D24', fontFamily: 'var(--font-mono)' }}>
+              PHÍM BÀN PHÍM & D-PAD MÀN PHỤ ANDROID (TỰ ĐÓNG SAU 3S)
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="btn-pill btn-dark"
+                style={{ height: 26, padding: '0 10px', fontSize: 10.5 }}
+                onClick={() => {
+                  setShowKeymapAutoToast(false);
+                  setGuideInitialStep(4);
+                  setShowGuide(true);
+                  sendControl({ type: 'get_custom_keys' });
+                }}
+              >
+                Tùy chỉnh F9–F12 / ?
+              </button>
+              <button
+                type="button"
+                className="btn-pill btn-light"
+                style={{ height: 26, padding: '0 9px', fontSize: 10.5 }}
+                onClick={() => setShowKeymapAutoToast(false)}
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
+          <KvmKeymapGuide compact customKeys={customKeys} learningSlot={learningSlot} />
+        </div>
       )}
 
       <ProjectDrawer
@@ -1681,7 +1775,11 @@ export const App: React.FC = () => {
         syncLangAll={syncLangAll}
         onChangeLang={handleChangeLang}
         onToggleSyncLangAll={setSyncLangAll}
-        onOpenGuide={() => setShowGuide(true)}
+        onOpenGuide={() => {
+          setGuideInitialStep(0);
+          setShowGuide(true);
+          if (peer) sendControl({ type: 'get_custom_keys' });
+        }}
         projectMode={projectMode}
         onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
         errorCount={logs.filter((l) => l.level === 'error').length}

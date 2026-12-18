@@ -1,10 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Globe, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Globe, Keyboard, X } from 'lucide-react';
 import { AppLangPref, DuoStrings, LANG_OPTIONS } from '../i18n';
+import { CustomKeyBinding, KvmKeymapGuide } from './KvmKeymapGuide';
 
 interface OnboardingOverlayProps {
   t: DuoStrings;
   langPref: AppLangPref;
+  initialStep?: number;
+  customKeys?: Record<string, CustomKeyBinding>;
+  learningSlot?: string;
+  peerConnected?: boolean;
+  onStartLearnDpad?: (slot: string) => void;
+  onAssignPreset?: (slot: string, kind: string, action: string, label: string) => void;
   onChangeLang: (pref: AppLangPref) => void;
   onClose: () => void;
 }
@@ -143,10 +150,16 @@ function StepIllustration({ step }: { step: number }) {
 export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
   t,
   langPref,
+  initialStep = 0,
+  customKeys,
+  learningSlot,
+  peerConnected,
+  onStartLearnDpad,
+  onAssignPreset,
   onChangeLang,
   onClose,
 }) => {
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(initialStep);
 
   const slides = [
     {
@@ -176,6 +189,13 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
       title: t.guideStep4Title,
       desc: t.guideStep4Desc,
       badges: t.guideStep4Badges,
+    },
+    {
+      num: '05',
+      tag: 'BƯỚC 05 · BÀN PHÍM & D-PAD',
+      title: 'Phím D-Pad & Phím tắt PC → Android (F1–F12)',
+      desc: 'Khi chuột sang màn phụ Android: phím mũi tên = D-Pad, Enter = OK, Backspace = Lùi, Esc = Home, PgUp/PgDn = Chuyển/Tua, F1–F8 = Hệ thống, F9–F12 = Tự học D-Pad.',
+      badges: ['D-Pad · Media', 'F1–F8 Hệ thống', 'F9–F12 Tự học'],
     },
   ];
 
@@ -277,11 +297,21 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
             <div className="editorial-index">
               <span>{current.num}</span>
               <span className="rule" style={{ width: 28 }} />
-              <span className="total">04</span>
+              <span className="total">05</span>
             </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              className={`btn-pill ${step === 4 ? 'btn-dark' : 'btn-light'}`}
+              onClick={() => setStep((s) => (s === 4 ? 0 : 4))}
+              style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
+              title="Bản đồ phím D-Pad & F1–F12"
+            >
+              <Keyboard size={13} color={step === 4 ? '#D95D24' : '#5F5C57'} />
+              <span>F1–F12</span>
+            </button>
             <div
               style={{
                 display: 'inline-flex',
@@ -328,82 +358,94 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
           </div>
         </div>
 
-        {/* Visual Body: Crisp SVG Illustration + Concise Editorial Copy */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(280px, 1.05fr) 1fr',
-            gap: 28,
-            padding: '28px 28px 24px',
-            alignItems: 'center',
-          }}
-        >
+        {/* Visual Body: Slide 05 Keymap & F9-F12 Customizer OR Standard Visual Slide */}
+        {step === 4 ? (
+          <div style={{ padding: '20px 26px', maxHeight: '62vh', overflowY: 'auto' }}>
+            <KvmKeymapGuide
+              customKeys={customKeys}
+              learningSlot={learningSlot}
+              peerConnected={peerConnected}
+              onStartLearnDpad={onStartLearnDpad}
+              onAssignPreset={onAssignPreset}
+            />
+          </div>
+        ) : (
           <div
             style={{
-              width: '100%',
-              aspectRatio: '360 / 220',
-              borderRadius: 20,
-              overflow: 'hidden',
-              border: '1px solid #E4E0D8',
+              display: 'grid',
+              gridTemplateColumns: 'minmax(280px, 1.05fr) 1fr',
+              gap: 28,
+              padding: '28px 28px 24px',
+              alignItems: 'center',
             }}
           >
-            <StepIllustration step={step} />
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div
               style={{
-                fontSize: 11,
-                fontWeight: 700,
-                letterSpacing: '0.12em',
-                color: '#D95D24',
-                fontFamily: 'var(--font-mono)',
+                width: '100%',
+                aspectRatio: '360 / 220',
+                borderRadius: 20,
+                overflow: 'hidden',
+                border: '1px solid #E4E0D8',
               }}
             >
-              {current.tag}
+              <StepIllustration step={step} />
             </div>
-            <h2
-              style={{
-                margin: 0,
-                fontSize: 25,
-                lineHeight: 1.18,
-                fontWeight: 700,
-                letterSpacing: '-0.02em',
-                color: '#0B0B0B',
-              }}
-            >
-              {current.title}
-            </h2>
-            <p
-              style={{
-                margin: 0,
-                fontSize: 13.5,
-                lineHeight: 1.6,
-                color: '#5F5C57',
-              }}
-            >
-              {current.desc}
-            </p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-              {current.badges.map((badge, idx) => (
-                <span
-                  key={idx}
-                  style={{
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    padding: '5px 11px',
-                    borderRadius: 999,
-                    background: idx === 0 ? '#0B0B0B' : '#F6F4F0',
-                    color: idx === 0 ? '#FFFFFF' : '#0B0B0B',
-                    border: idx === 0 ? '1px solid #0B0B0B' : '1px solid #E4E0D8',
-                  }}
-                >
-                  {badge}
-                </span>
-              ))}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  letterSpacing: '0.12em',
+                  color: '#D95D24',
+                  fontFamily: 'var(--font-mono)',
+                }}
+              >
+                {current.tag}
+              </div>
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: 25,
+                  lineHeight: 1.18,
+                  fontWeight: 700,
+                  letterSpacing: '-0.02em',
+                  color: '#0B0B0B',
+                }}
+              >
+                {current.title}
+              </h2>
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: 13.5,
+                  lineHeight: 1.6,
+                  color: '#5F5C57',
+                }}
+              >
+                {current.desc}
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                {current.badges.map((badge, idx) => (
+                  <span
+                    key={idx}
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      padding: '5px 11px',
+                      borderRadius: 999,
+                      background: idx === 0 ? '#0B0B0B' : '#F6F4F0',
+                      color: idx === 0 ? '#FFFFFF' : '#0B0B0B',
+                      border: idx === 0 ? '1px solid #0B0B0B' : '1px solid #E4E0D8',
+                    }}
+                  >
+                    {badge}
+                  </span>
+                ))}
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         {/* Footer: Interactive Progress Pills + Back / Next / Get Started */}
         <div

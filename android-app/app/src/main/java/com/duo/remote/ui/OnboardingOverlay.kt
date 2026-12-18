@@ -3,6 +3,7 @@ package com.duo.remote.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,6 +54,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.KeyEventType as ComposeKeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -60,6 +65,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.duo.remote.core.DUO_LANG_OPTIONS
 import com.duo.remote.core.DuoAndroidStrings
+import com.duo.remote.core.DuoCustomKeyBinding
 
 private data class GuideSlide(
     val num: String,
@@ -74,6 +80,11 @@ private data class GuideSlide(
 fun OnboardingOverlay(
     strings: DuoAndroidStrings,
     langPref: String,
+    customKeys: Map<String, DuoCustomKeyBinding> = emptyMap(),
+    learningSlot: String? = null,
+    onStartLearnDpad: (String) -> Unit = {},
+    onAssignPreset: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onLearnKeyCode: (Int) -> Boolean = { false },
     onOpenLanguagePicker: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -83,15 +94,28 @@ fun OnboardingOverlay(
         GuideSlide("01", strings.step1Tag, strings.step1Title, strings.step1Desc, strings.step1Badges),
         GuideSlide("02", strings.step2Tag, strings.step2Title, strings.step2Desc, strings.step2Badges),
         GuideSlide("03", strings.step3Tag, strings.step3Title, strings.step3Desc, strings.step3Badges),
-        GuideSlide("04", strings.step4Tag, strings.step4Title, strings.step4Desc, strings.step4Badges)
+        GuideSlide("04", strings.step4Tag, strings.step4Title, strings.step4Desc, strings.step4Badges),
+        GuideSlide(
+            "05",
+            "BƯỚC 05 · BÀN PHÍM & D-PAD",
+            "Phím chức năng PC → Android (F1–F12)",
+            "Khi chuột sang màn phụ Android: phím mũi tên = D-Pad, Enter = OK, Backspace = Back, Esc = Home, F1–F8 = Âm lượng/Mic/Độ sáng/Xoay/Chụp ảnh, F9–F12 = Tự học D-Pad.",
+            listOf("D-Pad · Media", "F1–F8 Hệ thống", "F9–F12 Tự học")
+        )
     )
     val current = slides[step]
     val isLast = step == slides.lastIndex
     val currentLangLabel = DUO_LANG_OPTIONS.firstOrNull { it.code == langPref }?.shortLabel ?: "AUTO"
     val primaryFocusRequester = remember { FocusRequester() }
+    val learnFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
         runCatching { primaryFocusRequester.requestFocus() }
+    }
+    LaunchedEffect(learningSlot) {
+        if (learningSlot != null) {
+            runCatching { learnFocusRequester.requestFocus() }
+        }
     }
 
     Dialog(
@@ -106,6 +130,18 @@ fun OnboardingOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0x990A0A0A))
+                .focusRequester(learnFocusRequester)
+                .onPreviewKeyEvent { ev ->
+                    if (learningSlot != null &&
+                        ev.type == ComposeKeyEventType.KeyDown &&
+                        ev.nativeKeyEvent.repeatCount == 0
+                    ) {
+                        onLearnKeyCode(ev.nativeKeyEvent.keyCode)
+                    } else {
+                        false
+                    }
+                }
+                .focusable()
                 .padding(16.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -134,13 +170,37 @@ fun OnboardingOverlay(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     EditorialKicker(strings.guideKicker)
-                    EditorialIndexRule(current = current.num, total = "04")
+                    EditorialIndexRule(current = current.num, total = "05")
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Quick jump to D-Pad & F1-F12 Keymap slide
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (step == 4) DuoColors.InkPrimary else DuoColors.Surface)
+                            .border(1.dp, if (step == 4) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { step = if (step == 4) 0 else 4 }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Keyboard,
+                            contentDescription = "F1-F12 Keymap",
+                            tint = if (step == 4) DuoColors.Accent else DuoColors.InkSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "F1–F12",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (step == 4) Color.White else DuoColors.InkPrimary
+                        )
+                    }
                     // Quick language switcher button
                     Row(
                         modifier = Modifier
@@ -193,8 +253,18 @@ fun OnboardingOverlay(
                 }
             }
 
-            // Responsive Body: Side-by-side on Landscape/Wide, Stacked on Portrait
-            if (isWide) {
+            // Responsive Body: Slide 05 interactive Keymap + F9-F12, otherwise Side-by-side / Stacked
+            if (step == 4) {
+                KvmKeymapReferencePanel(
+                    customKeys = customKeys,
+                    learningSlot = learningSlot,
+                    onStartLearnDpad = onStartLearnDpad,
+                    onAssignPreset = onAssignPreset,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                )
+            } else if (isWide) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -511,6 +581,169 @@ private fun GuideIllustrationCanvas(step: Int, modifier: Modifier = Modifier) {
                     drawCircle(color = DuoColors.InkPrimary, radius = pr, center = Offset(w * 0.76f, cy))
                     drawCircle(color = DuoColors.Accent, radius = pr * 0.38f, center = Offset(w * 0.76f, cy), style = Stroke(width = 4f))
                     drawCircle(color = Color.White, radius = pr * 0.16f, center = Offset(w * 0.76f, cy))
+                }
+            }
+        }
+    }
+}
+
+private val KVM_KEYMAP_ENTRIES = listOf(
+    "↑ ↓ ← →" to "Điều hướng D-Pad",
+    "Enter" to "OK / Chọn",
+    "Backspace" to "Lùi (Back)",
+    "Esc" to "Màn hình chính (Home)",
+    "Home / End" to "Play/Pause · Dừng",
+    "PgUp (Nhấn / Giữ)" to "Bài trước / Tua lùi",
+    "PgDn (Nhấn / Giữ)" to "Bài sau / Tua tới",
+    "Windows (Win)" to "Trợ lý giọng nói",
+    "F1 / F2 / F3" to "Tắt tiếng / Giảm / Tăng âm",
+    "F4 / F5 / F6" to "Mic · Giảm / Tăng sáng",
+    "F7 / F8" to "Xoay màn hình · Chụp ảnh",
+    "Phím chữ / số" to "Giữ nguyên nhập liệu gốc"
+)
+
+private val F_CUSTOM_PRESETS = listOf(
+    Triple("android_action", "recents", "Đa nhiệm"),
+    Triple("android_action", "notifications", "Thông báo"),
+    Triple("android_action", "quick_settings", "Cài đặt nhanh"),
+    Triple("android_action", "power", "Menu nguồn")
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun KvmKeymapReferencePanel(
+    customKeys: Map<String, DuoCustomKeyBinding>,
+    learningSlot: String?,
+    onStartLearnDpad: (String) -> Unit,
+    onAssignPreset: (String, String, String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "BẢN ĐỒ PHÍM KHI CHUỘT Ở MÀN PHỤ ANDROID",
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.1.sp,
+            color = DuoColors.Accent
+        )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            maxItemsInEachRow = 3
+        ) {
+            KVM_KEYMAP_ENTRIES.forEach { (keyLabel, desc) ->
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 148.dp, max = 230.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = keyLabel,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = DuoColors.InkPrimary
+                    )
+                    Text(
+                        text = desc,
+                        fontSize = 11.sp,
+                        color = DuoColors.InkSecondary
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = if (learningSlot != null) {
+                "ĐANG HỌC CHO $learningSlot — Hãy bấm 1 nút bất kỳ trên D-Pad Android..."
+            } else {
+                "PHÍM TÙY CHỌN F9–F12 (TỰ THÊM HOẶC TỰ HỌC TỪ D-PAD)"
+            },
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp,
+            color = if (learningSlot != null) DuoColors.Accent else DuoColors.InkSecondary
+        )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("F9", "F10", "F11", "F12").forEach { slot ->
+                val binding = customKeys[slot] ?: DuoCustomKeyBinding(slot)
+                val isLearning = learningSlot == slot
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 160.dp, max = 350.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isLearning) Color(0xFFFFF4EE) else DuoColors.Canvas)
+                        .border(
+                            1.dp,
+                            if (isLearning) DuoColors.Accent else DuoColors.Hairline,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .padding(9.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = slot,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = DuoColors.Accent
+                        )
+                        Text(
+                            text = if (isLearning) "Chờ bấm D-Pad..." else binding.label,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = DuoColors.InkPrimary
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (isLearning) DuoColors.Accent else DuoColors.InkPrimary)
+                                .duoInteractive(CircleShape) { onStartLearnDpad(slot) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = if (isLearning) "Đang chờ..." else "Học D-Pad",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+                        F_CUSTOM_PRESETS.forEach { (kind, act, lbl) ->
+                            val selected = binding.kind == kind && binding.action == act
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (selected) DuoColors.Accent else DuoColors.Surface)
+                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) { onAssignPreset(slot, kind, act, lbl) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    fontSize = 10.sp,
+                                    color = if (selected) Color.White else DuoColors.InkPrimary
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

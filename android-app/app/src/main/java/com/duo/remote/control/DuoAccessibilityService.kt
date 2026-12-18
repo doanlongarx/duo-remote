@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.media.AudioManager
@@ -12,6 +13,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.speech.RecognizerIntent
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Gravity
@@ -20,6 +23,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +63,21 @@ class DuoAccessibilityService : AccessibilityService() {
                 instance?.hideOverlayNow()
             }
         }
+
+        @Volatile
+        var onForwardForegroundDpad: ((Int) -> Boolean)? = null
+
+        @Volatile
+        var onHardwareLearnKeyCaptured: ((Int) -> Boolean)? = null
+
+        @Volatile
+        var onCustomSlotKeyPressed: ((String) -> Unit)? = null
+
+        @Volatile
+        var onAdjustBrightnessFallback: ((Int) -> Unit)? = null
+
+        @Volatile
+        var onToggleAutoRotateFallback: (() -> Unit)? = null
 
         private val _enabled = MutableStateFlow(false)
         val isServiceEnabled: StateFlow<Boolean> = _enabled.asStateFlow()
@@ -104,6 +123,16 @@ class DuoAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // Commands arrive over low-latency WebSocket
+    }
+
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        if (event != null && event.action == KeyEvent.ACTION_DOWN) {
+            val cb = onHardwareLearnKeyCaptured
+            if (cb != null && cb.invoke(event.keyCode)) {
+                return true
+            }
+        }
+        return super.onKeyEvent(event)
     }
 
     override fun onInterrupt() {}
@@ -464,6 +493,7 @@ class DuoAccessibilityService : AccessibilityService() {
     fun handleSpecialKey(key: String) {
         mainHandler.post {
             when (key) {
+                "Back", "Escape" -> performGlobalAction(GLOBAL_ACTION_BACK)
                 "Backspace" -> {
                     val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
                     val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
@@ -478,26 +508,7 @@ class DuoAccessibilityService : AccessibilityService() {
                         focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
                     }
                 }
-                "Enter", "DPadCenter" -> {
-                    val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    if (focused != null) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                        } else {
-                            focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        }
-                    } else {
-                        // Tap at current KVM pointer position when no input field is focused
-                        val (w, h) = screenSize()
-                        val px = (lastCursorNx.coerceIn(0f, 1f) * (w - 1f)).coerceIn(2f, (w - 3f).coerceAtLeast(2f))
-                        val py = (lastCursorNy.coerceIn(0f, 1f) * (h - 1f)).coerceIn(2f, (h - 3f).coerceAtLeast(2f))
-                        val path = Path().apply {
-                            moveTo(px, py)
-                            lineTo((px + 1f).coerceAtMost(w - 2f), (py + 1f).coerceAtMost(h - 2f))
-                        }
-                        dispatchOneShotPath(path, 55L)
-                    }
-                }
+                "Enter", "DPadCenter" -> handleDpadCenterAction()
                 "Space" -> handleTextInput(" ")
                 "Tab" -> {
                     val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
@@ -505,10 +516,17 @@ class DuoAccessibilityService : AccessibilityService() {
                 }
                 "Delete" -> {
                     val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
-                    val args = Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                    val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
+                    val current = if (isHint) "" else (focused.text?.toString() ?: "")
+                    if (current.isNotEmpty()) {
+                        val args = Bundle().apply {
+                            putCharSequence(
+                                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                                current.dropLast(1)
+                            )
+                        }
+                        focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
                     }
-                    focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
                 }
                 "Copy" -> findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_COPY)
                 "Paste" -> findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_PASTE)
@@ -522,12 +540,11 @@ class DuoAccessibilityService : AccessibilityService() {
                     }
                     focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
                 }
-                "Escape" -> performGlobalAction(GLOBAL_ACTION_BACK)
                 "Home" -> performGlobalAction(GLOBAL_ACTION_HOME)
-                "ArrowUp" -> handleScroll(0f, 1f, lastCursorNx, lastCursorNy)
-                "ArrowDown" -> handleScroll(0f, -1f, lastCursorNx, lastCursorNy)
-                "ArrowLeft" -> handleScroll(1f, 0f, lastCursorNx, lastCursorNy)
-                "ArrowRight" -> handleScroll(-1f, 0f, lastCursorNx, lastCursorNy)
+                "DPadUp", "ArrowUp" -> performDpadMove(View.FOCUS_UP, KeyEvent.KEYCODE_DPAD_UP, 0f, 1f)
+                "DPadDown", "ArrowDown" -> performDpadMove(View.FOCUS_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, 0f, -1f)
+                "DPadLeft", "ArrowLeft" -> performDpadMove(View.FOCUS_LEFT, KeyEvent.KEYCODE_DPAD_LEFT, 1f, 0f)
+                "DPadRight", "ArrowRight" -> performDpadMove(View.FOCUS_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT, -1f, 0f)
                 "VolumeUp" -> {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     am.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
@@ -540,23 +557,178 @@ class DuoAccessibilityService : AccessibilityService() {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     am.adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
                 }
-                "MediaPlayPause" -> {
-                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
-                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
-                }
-                "MediaNext" -> {
-                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
-                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
-                }
-                "MediaPrevious" -> {
-                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
-                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
+                "MicMuteToggle" -> toggleMicMute()
+                "BrightnessDown" -> adjustScreenBrightness(-28)
+                "BrightnessUp" -> adjustScreenBrightness(28)
+                "ToggleAutoRotate" -> toggleAutoRotate()
+                "TakeScreenshot" -> takeSystemScreenshot()
+                "VoiceAssist" -> launchVoiceAssistant()
+                "MediaPlayPause" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                "MediaStop" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
+                "MediaNext" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                "MediaPrevious" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                "MediaRewind" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_REWIND)
+                "MediaFastForward" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+                "F9", "F10", "F11", "F12" -> onCustomSlotKeyPressed?.invoke(key)
+            }
+        }
+    }
+
+    fun showFeedbackToast(msg: String) {
+        mainHandler.post {
+            runCatching { Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    private fun performDpadMove(focusDir: Int, keyCode: Int, scrollDx: Float, scrollDy: Float) {
+        if (suppressOverlayWhileAppForeground && onForwardForegroundDpad?.invoke(keyCode) == true) {
+            return
+        }
+        val cur = findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) ?: findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (cur != null) {
+            val next = cur.focusSearch(focusDir)
+            if (next != null) {
+                next.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                next.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                return
+            }
+        }
+        val root = rootInActiveWindow
+        if (cur == null && root != null) {
+            val first = findFirstFocusableNode(root)
+            if (first != null) {
+                first.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                first.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                return
+            }
+        }
+        handleScroll(scrollDx, scrollDy, lastCursorNx, lastCursorNy)
+    }
+
+    private fun findFirstFocusableNode(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 10) return null
+        if (node.isVisibleToUser && node.isEnabled && (node.isFocusable || node.isClickable)) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val hit = findFirstFocusableNode(child, depth + 1)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    private fun handleDpadCenterAction() {
+        if (suppressOverlayWhileAppForeground && onForwardForegroundDpad?.invoke(KeyEvent.KEYCODE_DPAD_CENTER) == true) {
+            return
+        }
+        val inputFocused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val a11yFocused = findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+        val target = a11yFocused ?: inputFocused
+        if (target != null) {
+            if (target.isEditable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                return
+            }
+            if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return
+            }
+        }
+        val (w, h) = screenSize()
+        val px = (lastCursorNx.coerceIn(0f, 1f) * (w - 1f)).coerceIn(2f, (w - 3f).coerceAtLeast(2f))
+        val py = (lastCursorNy.coerceIn(0f, 1f) * (h - 1f)).coerceIn(2f, (h - 3f).coerceAtLeast(2f))
+        val path = Path().apply {
+            moveTo(px, py)
+            lineTo((px + 1f).coerceAtMost(w - 2f), (py + 1f).coerceAtMost(h - 2f))
+        }
+        dispatchOneShotPath(path, 55L)
+    }
+
+    fun dispatchAndroidKeyCode(keyCode: Int) {
+        mainHandler.post {
+            when (keyCode) {
+                KeyEvent.KEYCODE_BACK -> performGlobalAction(GLOBAL_ACTION_BACK)
+                KeyEvent.KEYCODE_HOME -> performGlobalAction(GLOBAL_ACTION_HOME)
+                KeyEvent.KEYCODE_APP_SWITCH -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+                KeyEvent.KEYCODE_NOTIFICATION -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                KeyEvent.KEYCODE_POWER -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+                KeyEvent.KEYCODE_DPAD_UP -> performDpadMove(View.FOCUS_UP, KeyEvent.KEYCODE_DPAD_UP, 0f, 1f)
+                KeyEvent.KEYCODE_DPAD_DOWN -> performDpadMove(View.FOCUS_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, 0f, -1f)
+                KeyEvent.KEYCODE_DPAD_LEFT -> performDpadMove(View.FOCUS_LEFT, KeyEvent.KEYCODE_DPAD_LEFT, 1f, 0f)
+                KeyEvent.KEYCODE_DPAD_RIGHT -> performDpadMove(View.FOCUS_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT, -1f, 0f)
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> handleDpadCenterAction()
+                KeyEvent.KEYCODE_VOLUME_UP -> handleSpecialKey("VolumeUp")
+                KeyEvent.KEYCODE_VOLUME_DOWN -> handleSpecialKey("VolumeDown")
+                KeyEvent.KEYCODE_VOLUME_MUTE -> handleSpecialKey("VolumeMute")
+                KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_ASSIST -> launchVoiceAssistant()
+                else -> {
+                    if (KeyEvent.isMediaSessionKey(keyCode)) {
+                        dispatchMediaKey(keyCode)
+                    } else if (!(suppressOverlayWhileAppForeground && onForwardForegroundDpad?.invoke(keyCode) == true)) {
+                        showFeedbackToast("Đã chạy phím ${KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")}")
+                    }
                 }
             }
         }
+    }
+
+    private fun dispatchMediaKey(keyCode: Int) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    private fun launchVoiceAssistant() {
+        val primary = Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { startActivity(primary) }.isSuccess) return
+        val search = Intent(RecognizerIntent.ACTION_WEB_SEARCH).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { startActivity(search) }.isSuccess) return
+        dispatchMediaKey(KeyEvent.KEYCODE_VOICE_ASSIST)
+        showFeedbackToast("Trợ lý giọng nói")
+    }
+
+    private fun toggleMicMute() {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val nextMute = !am.isMicrophoneMute
+        am.isMicrophoneMute = nextMute
+        showFeedbackToast(if (nextMute) "Mic: Đã tắt" else "Mic: Đã bật")
+    }
+
+    private fun adjustScreenBrightness(delta: Int) {
+        if (Settings.System.canWrite(this)) {
+            runCatching {
+                Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                val cur = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                val next = (cur + delta).coerceIn(15, 255)
+                Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, next)
+                val pct = ((next / 255f) * 100f).toInt().coerceIn(5, 100)
+                showFeedbackToast("Độ sáng: $pct%")
+                return
+            }
+        }
+        onAdjustBrightnessFallback?.invoke(delta)
+    }
+
+    private fun toggleAutoRotate() {
+        if (Settings.System.canWrite(this)) {
+            runCatching {
+                val cur = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0)
+                val next = if (cur == 0) 1 else 0
+                Settings.System.putInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, next)
+                showFeedbackToast(if (next == 1) "Xoay màn hình: Tự động" else "Xoay màn hình: Đã khóa")
+                return
+            }
+        }
+        onToggleAutoRotateFallback?.invoke()
+    }
+
+    private fun takeSystemScreenshot() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val ok = performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            if (ok) {
+                showFeedbackToast("Đã chụp ảnh màn hình")
+                return
+            }
+        }
+        showFeedbackToast("Thiết bị không hỗ trợ chụp ảnh qua Accessibility")
     }
 
     private fun dispatchOneShotPath(path: Path, durationMs: Long) {

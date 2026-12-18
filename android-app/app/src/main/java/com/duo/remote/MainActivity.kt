@@ -11,6 +11,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent as AndroidKeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -163,6 +165,17 @@ class MainActivity : ComponentActivity() {
             onWakeScreenRequested = {
                 runOnUiThread { wakeActivityWindow() }
             }
+        }
+        DuoAccessibilityService.onForwardForegroundDpad = { keyCode ->
+            runCatching {
+                runOnUiThread {
+                    super.dispatchKeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, keyCode))
+                    super.dispatchKeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, keyCode))
+                }
+            }.isSuccess
+        }
+        DuoAccessibilityService.onAdjustBrightnessFallback = { delta ->
+            runOnUiThread { adjustWindowBrightnessFallback(delta) }
         }
 
         val intentRelay = intent?.getStringExtra("relay")
@@ -355,6 +368,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun adjustWindowBrightnessFallback(delta: Int) {
+        val lp = window.attributes
+        val cur = if (lp.screenBrightness in 0f..1f) lp.screenBrightness else 0.55f
+        val next = (cur + delta / 255f).coerceIn(0.08f, 1.0f)
+        lp.screenBrightness = next
+        window.attributes = lp
+        DuoAccessibilityService.instance?.showFeedbackToast("Độ sáng cửa sổ: ${(next * 100).toInt()}%")
+    }
+
+    override fun dispatchKeyEvent(event: AndroidKeyEvent): Boolean {
+        if (event.action == AndroidKeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            if (::client.isInitialized && client.consumeLearningDpadKey(event.keyCode)) {
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         client.setForegroundState(false)
@@ -391,6 +422,9 @@ private fun DuoAndroidApp(
     val identifyOverlay by client.identifyOverlay.collectAsState()
     val displayLayout by client.displayLayout.collectAsState()
     val kvmCursor by client.kvmCursor.collectAsState()
+    val showKeymapGuide3s by client.showKeymapGuide3s.collectAsState()
+    val customKeyBindings by client.prefsStore.customKeyBindings.collectAsState()
+    val learningDpadSlot by client.learningDpadSlot.collectAsState()
     val accessibilityEnabled by DuoAccessibilityService.isServiceEnabled.collectAsState()
     val langPref by client.prefsStore.langPref.collectAsState()
     val onboardingDone by client.prefsStore.onboardingDone.collectAsState()
@@ -1243,11 +1277,64 @@ private fun DuoAndroidApp(
             }
         }
 
+        // First-pairing 3-second auto-closing Keyboard/D-Pad Keymap Cheat Sheet
+        if (showKeymapGuide3s && onboardingDone) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(18.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 620.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xF00B0B0B))
+                        .border(1.5.dp, DuoColors.Accent, RoundedCornerShape(20.dp))
+                        .duoInteractive(RoundedCornerShape(20.dp)) { client.dismissKeymapGuide3s() }
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "PHÍM BÀN PHÍM & D-PAD TRÊN MÀN PHỤ (TỰ TẮT SAU 3S)",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp,
+                            color = DuoColors.Accent
+                        )
+                        Text(
+                            text = "Xem lại ở (?)",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFBDBAB4)
+                        )
+                    }
+                    Text(
+                        text = "↑↓←→ D-Pad · Enter OK · Backspace Lùi · Esc Home · Home Play/Pause · End Dừng · PgUp/PgDn Chuyển/Tua (giữ) · Win Giọng nói · F1–F8 Âm lượng/Mic/Sáng/Xoay/Chụp · F9–F12 Tự học D-Pad",
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
         // First-launch visual quick guide (with Skip button & reopenable via ?)
         if (!onboardingDone) {
             OnboardingOverlay(
                 strings = strings,
                 langPref = langPref,
+                customKeys = customKeyBindings,
+                learningSlot = learningDpadSlot,
+                onStartLearnDpad = { slot -> client.startLearnDpadKey(slot) },
+                onAssignPreset = { slot, kind, action, label -> client.assignCustomKeyPreset(slot, kind, action, label) },
+                onLearnKeyCode = { code -> client.consumeLearningDpadKey(code) },
                 onOpenLanguagePicker = { showLangDialog = true },
                 onDismiss = { client.prefsStore.markOnboardingDone() }
             )

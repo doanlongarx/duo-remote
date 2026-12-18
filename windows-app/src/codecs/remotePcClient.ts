@@ -106,7 +106,7 @@ export class RemoteHostClient {
         port: 19840,
         localIp: opts.selfIp,
         accessibilityEnabled: true,
-        version: '4.6.0',
+        version: '4.7.0',
       });
 
       if (opts.initialProjectMode && opts.initialProjectMode !== 'source_only') {

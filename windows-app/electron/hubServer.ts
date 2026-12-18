@@ -1981,6 +1981,16 @@ export class DuoHubServer {
         return;
       }
 
+      case 'custom_keys_state': {
+        this.sendToLocal({
+          type: 'custom_keys_state',
+          bindings: msg.bindings || {},
+          learningSlot: String(msg.learningSlot || ''),
+          fromPeerId: peer.info.peerId,
+        });
+        return;
+      }
+
       // Android requests rotating Windows PC screen!
       case 'rotate_screen': {
         const rot = msg.rotation === 'next' ? 'next' : Number(msg.rotation ?? 'next');

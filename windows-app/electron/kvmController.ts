@@ -378,19 +378,19 @@ public static class DuoKvmHook {
 `;
 
 const VK_TO_KEY: Record<number, { code: string; key: string; androidKey?: string }> = {
-  0x08: { code: 'Backspace', key: 'Backspace', androidKey: 'Backspace' },
+  0x08: { code: 'Backspace', key: 'Backspace', androidKey: 'Back' },
   0x09: { code: 'Tab', key: 'Tab', androidKey: 'Tab' },
-  0x0d: { code: 'Enter', key: 'Enter', androidKey: 'Enter' },
-  0x1b: { code: 'Escape', key: 'Escape', androidKey: 'Escape' },
+  0x0d: { code: 'Enter', key: 'Enter', androidKey: 'DPadCenter' },
+  0x1b: { code: 'Escape', key: 'Escape', androidKey: 'Home' },
   0x20: { code: 'Space', key: ' ', androidKey: 'Space' },
-  0x21: { code: 'PageUp', key: 'PageUp' },
-  0x22: { code: 'PageDown', key: 'PageDown' },
-  0x23: { code: 'End', key: 'End' },
-  0x24: { code: 'Home', key: 'Home', androidKey: 'Home' },
-  0x25: { code: 'ArrowLeft', key: 'ArrowLeft', androidKey: 'ArrowLeft' },
-  0x26: { code: 'ArrowUp', key: 'ArrowUp', androidKey: 'ArrowUp' },
-  0x27: { code: 'ArrowRight', key: 'ArrowRight', androidKey: 'ArrowRight' },
-  0x28: { code: 'ArrowDown', key: 'ArrowDown', androidKey: 'ArrowDown' },
+  0x21: { code: 'PageUp', key: 'PageUp', androidKey: 'PgUp' },
+  0x22: { code: 'PageDown', key: 'PageDown', androidKey: 'PgDn' },
+  0x23: { code: 'End', key: 'End', androidKey: 'MediaStop' },
+  0x24: { code: 'Home', key: 'Home', androidKey: 'MediaPlayPause' },
+  0x25: { code: 'ArrowLeft', key: 'ArrowLeft', androidKey: 'DPadLeft' },
+  0x26: { code: 'ArrowUp', key: 'ArrowUp', androidKey: 'DPadUp' },
+  0x27: { code: 'ArrowRight', key: 'ArrowRight', androidKey: 'DPadRight' },
+  0x28: { code: 'ArrowDown', key: 'ArrowDown', androidKey: 'DPadDown' },
   0x2e: { code: 'Delete', key: 'Delete', androidKey: 'Delete' },
   0x10: { code: 'ShiftLeft', key: 'Shift' },
   0xa0: { code: 'ShiftLeft', key: 'Shift' },
@@ -401,26 +401,26 @@ const VK_TO_KEY: Record<number, { code: string; key: string; androidKey?: string
   0x12: { code: 'AltLeft', key: 'Alt' },
   0xa4: { code: 'AltLeft', key: 'Alt' },
   0xa5: { code: 'AltRight', key: 'Alt' },
-  0x5b: { code: 'MetaLeft', key: 'Meta' },
-  0x5c: { code: 'MetaRight', key: 'Meta' },
+  0x5b: { code: 'MetaLeft', key: 'Meta', androidKey: 'VoiceAssist' },
+  0x5c: { code: 'MetaRight', key: 'Meta', androidKey: 'VoiceAssist' },
   0xad: { code: 'VolumeMute', key: 'AudioVolumeMute', androidKey: 'VolumeMute' },
   0xae: { code: 'VolumeDown', key: 'AudioVolumeDown', androidKey: 'VolumeDown' },
   0xaf: { code: 'VolumeUp', key: 'AudioVolumeUp', androidKey: 'VolumeUp' },
   0xb0: { code: 'MediaTrackNext', key: 'MediaTrackNext', androidKey: 'MediaNext' },
   0xb1: { code: 'MediaTrackPrevious', key: 'MediaTrackPrevious', androidKey: 'MediaPrevious' },
   0xb3: { code: 'MediaPlayPause', key: 'MediaPlayPause', androidKey: 'MediaPlayPause' },
-  0x70: { code: 'F1', key: 'F1' },
-  0x71: { code: 'F2', key: 'F2' },
-  0x72: { code: 'F3', key: 'F3' },
-  0x73: { code: 'F4', key: 'F4' },
-  0x74: { code: 'F5', key: 'F5' },
-  0x75: { code: 'F6', key: 'F6' },
-  0x76: { code: 'F7', key: 'F7' },
-  0x77: { code: 'F8', key: 'F8' },
-  0x78: { code: 'F9', key: 'F9' },
-  0x79: { code: 'F10', key: 'F10' },
-  0x7a: { code: 'F11', key: 'F11' },
-  0x7b: { code: 'F12', key: 'F12' },
+  0x70: { code: 'F1', key: 'F1', androidKey: 'VolumeMute' },
+  0x71: { code: 'F2', key: 'F2', androidKey: 'VolumeDown' },
+  0x72: { code: 'F3', key: 'F3', androidKey: 'VolumeUp' },
+  0x73: { code: 'F4', key: 'F4', androidKey: 'MicMuteToggle' },
+  0x74: { code: 'F5', key: 'F5', androidKey: 'BrightnessDown' },
+  0x75: { code: 'F6', key: 'F6', androidKey: 'BrightnessUp' },
+  0x76: { code: 'F7', key: 'F7', androidKey: 'ToggleAutoRotate' },
+  0x77: { code: 'F8', key: 'F8', androidKey: 'TakeScreenshot' },
+  0x78: { code: 'F9', key: 'F9', androidKey: 'F9' },
+  0x79: { code: 'F10', key: 'F10', androidKey: 'F10' },
+  0x7a: { code: 'F11', key: 'F11', androidKey: 'F11' },
+  0x7b: { code: 'F12', key: 'F12', androidKey: 'F12' },
 };
 
 export class KvmController extends EventEmitter {
@@ -438,6 +438,9 @@ export class KvmController extends EventEmitter {
   private pendingCursorFlush: NodeJS.Timeout | null = null;
   private keepaliveTimer: NodeJS.Timeout | null = null;
   private lastWheelMs = 0;
+  private winSoloPending = false;
+  private holdKeyState = new Map<number, { timer: NodeJS.Timeout; repeater?: NodeJS.Timeout; held: boolean; peerId: string }>();
+  private pressedOnceVks = new Set<number>();
 
   constructor(handlers: KvmForwardHandlers) {
     super();
@@ -610,6 +613,7 @@ export class KvmController extends EventEmitter {
   }
 
   private stopHook(): void {
+    this.clearAndroidKeyTrackers();
     if (this.pendingCursorFlush) {
       clearTimeout(this.pendingCursorFlush);
       this.pendingCursorFlush = null;
@@ -737,6 +741,7 @@ export class KvmController extends EventEmitter {
   }
 
   private returnToHostCenter(targetX?: number, targetY?: number): void {
+    this.clearAndroidKeyTrackers();
     this.clearAllRemoteCursorsExcept('windows-host');
     this.focusedDeviceId = 'windows-host';
     this.leftButtonDown = false;
@@ -770,6 +775,7 @@ export class KvmController extends EventEmitter {
   }
 
   private hideRemoteCursor(peerId: string): void {
+    this.clearAndroidKeyTrackers();
     if (this.leftButtonDown) {
       this.leftButtonDown = false;
       const os = this.handlers.getPeerOs(peerId);
@@ -960,6 +966,16 @@ export class KvmController extends EventEmitter {
     }
   }
 
+  private clearAndroidKeyTrackers(): void {
+    this.winSoloPending = false;
+    this.pressedOnceVks.clear();
+    for (const entry of this.holdKeyState.values()) {
+      clearTimeout(entry.timer);
+      if (entry.repeater) clearInterval(entry.repeater);
+    }
+    this.holdKeyState.clear();
+  }
+
   private handleRemoteKey(action: 'down' | 'up', vk: number, mods: number, unicodeText: string): void {
     if (this.focusedDeviceId === 'windows-host') return;
     const node = this.kvmRects().find((r) => r.deviceId === this.focusedDeviceId);
@@ -992,7 +1008,100 @@ export class KvmController extends EventEmitter {
       return;
     }
 
-    if (os === 'android' && action === 'down') {
+    if (os === 'android') {
+      const isWinKey = vk === 0x5b || vk === 0x5c;
+      if (isWinKey) {
+        if (action === 'down') {
+          if (!this.pressedOnceVks.has(vk)) {
+            this.pressedOnceVks.add(vk);
+            this.winSoloPending = true;
+          }
+        } else {
+          this.pressedOnceVks.delete(vk);
+          if (this.winSoloPending) {
+            this.winSoloPending = false;
+            this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'MetaLeft', key: 'VoiceAssist' });
+          }
+        }
+        return;
+      }
+
+      if (action === 'down' && this.winSoloPending) {
+        this.winSoloPending = false;
+      }
+
+      // Hold vs Tap for PgUp (Prev / Rewind) and PgDn (Next / Fast Forward)
+      if (vk === 0x21 || vk === 0x22) {
+        const isPgUp = vk === 0x21;
+        if (action === 'down') {
+          if (this.holdKeyState.has(vk)) return; // ignore OS key-repeat flood
+          const peerId = node.deviceId;
+          const entry: { timer: NodeJS.Timeout; repeater?: NodeJS.Timeout; held: boolean; peerId: string } = {
+            held: false,
+            peerId,
+            timer: setTimeout(() => {
+              entry.held = true;
+              const seekKey = isPgUp ? 'MediaRewind' : 'MediaFastForward';
+              this.handlers.sendToPeer(peerId, { type: 'key', action: 'repeat', code: isPgUp ? 'PageUp' : 'PageDown', key: seekKey });
+              entry.repeater = setInterval(() => {
+                if (this.focusedDeviceId !== peerId) return;
+                this.handlers.sendToPeer(peerId, { type: 'key', action: 'repeat', code: isPgUp ? 'PageUp' : 'PageDown', key: seekKey });
+              }, 220);
+            }, 300),
+          };
+          this.holdKeyState.set(vk, entry);
+        } else {
+          const entry = this.holdKeyState.get(vk);
+          if (entry) {
+            clearTimeout(entry.timer);
+            if (entry.repeater) clearInterval(entry.repeater);
+            this.holdKeyState.delete(vk);
+            if (!entry.held) {
+              this.handlers.sendToPeer(entry.peerId, {
+                type: 'key',
+                action: 'press',
+                code: isPgUp ? 'PageUp' : 'PageDown',
+                key: isPgUp ? 'MediaPrevious' : 'MediaNext',
+              });
+            }
+          }
+        }
+        return;
+      }
+
+      // Custom / D-Pad Learnable F9..F12: Tap executes/opens learn if unassigned; Hold >= 900ms starts D-Pad learn!
+      if (vk >= 0x78 && vk <= 0x7b) {
+        const slot = `F${vk - 0x78 + 9}`;
+        if (action === 'down') {
+          if (this.holdKeyState.has(vk)) return;
+          const peerId = node.deviceId;
+          const entry: { timer: NodeJS.Timeout; repeater?: NodeJS.Timeout; held: boolean; peerId: string } = {
+            held: false,
+            peerId,
+            timer: setTimeout(() => {
+              entry.held = true;
+              this.handlers.sendToPeer(peerId, { type: 'start_learn_dpad_key', slot });
+            }, 900),
+          };
+          this.holdKeyState.set(vk, entry);
+        } else {
+          const entry = this.holdKeyState.get(vk);
+          if (entry) {
+            clearTimeout(entry.timer);
+            this.holdKeyState.delete(vk);
+            if (!entry.held) {
+              this.handlers.sendToPeer(entry.peerId, { type: 'key', action: 'press', code: slot, key: slot });
+            }
+          }
+        }
+        return;
+      }
+
+      if (action === 'up') {
+        this.pressedOnceVks.delete(vk);
+        return;
+      }
+
       // System & clipboard shortcuts on Android
       if (ctrl && !alt && !meta) {
         if (vk === 0x43) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Copy' }); return; }
@@ -1000,17 +1109,26 @@ export class KvmController extends EventEmitter {
         if (vk === 0x58) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Cut' }); return; }
         if (vk === 0x41) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'SelectAll' }); return; }
       }
+
       const mapped = VK_TO_KEY[vk];
       if (mapped?.androidKey) {
-        if (mapped.androidKey === 'Escape') {
+        if (mapped.androidKey === 'Back') {
           this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'back' });
+        } else if (mapped.androidKey === 'Home') {
+          this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'home' });
         } else if (mapped.androidKey === 'Space' && unicodeText === ' ') {
           this.handlers.sendToPeer(node.deviceId, { type: 'text', text: ' ' });
         } else {
+          // Ignore key auto-repeat floods on F1-F8 one-shot system keys
+          if (vk >= 0x70 && vk <= 0x77) {
+            if (this.pressedOnceVks.has(vk)) return;
+            this.pressedOnceVks.add(vk);
+          }
           this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: mapped.code, key: mapped.androidKey });
         }
         return;
       }
+
       if (unicodeText && !ctrl && !alt && !meta) {
         this.handlers.sendToPeer(node.deviceId, { type: 'text', text: unicodeText });
       }

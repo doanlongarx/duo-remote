@@ -6,6 +6,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
+data class DuoCustomKeyBinding(
+    val slot: String,
+    val kind: String = "unassigned", // "unassigned" | "android_action" | "android_key"
+    val action: String = "",
+    val label: String = "Chưa gán (Tự học D-Pad)"
+)
+
 data class DuoLangOption(val code: String, val shortLabel: String, val nativeLabel: String)
 
 val DUO_LANG_OPTIONS = listOf(
@@ -349,6 +356,59 @@ class DuoPreferencesStore(context: Context) {
 
     private val _showBatteryOverlay = MutableStateFlow(prefs.getBoolean("show_battery_overlay", true))
     val showBatteryOverlay: StateFlow<Boolean> = _showBatteryOverlay.asStateFlow()
+
+    private val _keymapGuideSeen = MutableStateFlow(prefs.getBoolean("keymap_guide_seen", false))
+    val keymapGuideSeen: StateFlow<Boolean> = _keymapGuideSeen.asStateFlow()
+
+    private val _customKeyBindings = MutableStateFlow(loadCustomKeys())
+    val customKeyBindings: StateFlow<Map<String, DuoCustomKeyBinding>> = _customKeyBindings.asStateFlow()
+
+    private fun loadCustomKeys(): Map<String, DuoCustomKeyBinding> {
+        val raw = prefs.getString("custom_dpad_keys_json", null)
+        val out = linkedMapOf<String, DuoCustomKeyBinding>()
+        listOf("F9", "F10", "F11", "F12").forEach { s ->
+            out[s] = DuoCustomKeyBinding(s)
+        }
+        if (!raw.isNullOrBlank()) {
+            runCatching {
+                val obj = org.json.JSONObject(raw)
+                listOf("F9", "F10", "F11", "F12").forEach { s ->
+                    val item = obj.optJSONObject(s)
+                    if (item != null) {
+                        out[s] = DuoCustomKeyBinding(
+                            slot = s,
+                            kind = item.optString("kind", "unassigned"),
+                            action = item.optString("action", ""),
+                            label = item.optString("label", "Chưa gán (Tự học D-Pad)")
+                        )
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    fun setCustomKeyBinding(binding: DuoCustomKeyBinding) {
+        val next = _customKeyBindings.value.toMutableMap()
+        next[binding.slot] = binding
+        val obj = org.json.JSONObject()
+        next.forEach { (k, v) ->
+            obj.put(
+                k,
+                org.json.JSONObject()
+                    .put("kind", v.kind)
+                    .put("action", v.action)
+                    .put("label", v.label)
+            )
+        }
+        prefs.edit().putString("custom_dpad_keys_json", obj.toString()).apply()
+        _customKeyBindings.value = next
+    }
+
+    fun markKeymapGuideSeen() {
+        prefs.edit().putBoolean("keymap_guide_seen", true).apply()
+        _keymapGuideSeen.value = true
+    }
 
     fun setLangPref(pref: String) {
         val clean = if (pref in listOf("auto", "vi", "en", "zh", "ja", "ko")) pref else "auto"

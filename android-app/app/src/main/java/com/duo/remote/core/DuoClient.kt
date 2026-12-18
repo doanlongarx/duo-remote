@@ -287,8 +287,16 @@ class DuoClient(private val context: Context) {
     private val _kvmCursor = MutableStateFlow<KvmCursorOverlayState?>(null)
     val kvmCursor: StateFlow<KvmCursorOverlayState?> = _kvmCursor.asStateFlow()
 
+    private val _learningDpadSlot = MutableStateFlow<String?>(null)
+    val learningDpadSlot: StateFlow<String?> = _learningDpadSlot.asStateFlow()
+
+    private val _showKeymapGuide3s = MutableStateFlow(false)
+    val showKeymapGuide3s: StateFlow<Boolean> = _showKeymapGuide3s.asStateFlow()
+
     private var identifyDismissJob: Job? = null
     private var kvmCursorHideJob: Job? = null
+    private var learnDpadTimeoutJob: Job? = null
+    private var keymap3sDismissJob: Job? = null
 
     fun showIdentifyOverlay(overlay: IdentifyOverlayState) {
         _identifyOverlay.value = overlay
@@ -483,6 +491,108 @@ class DuoClient(private val context: Context) {
                 syncBackgroundRuntime(_state.value, list)
             }
         }
+        DuoAccessibilityService.onCustomSlotKeyPressed = { slot -> executeOrLearnCustomSlot(slot) }
+        DuoAccessibilityService.onHardwareLearnKeyCaptured = { keyCode -> consumeLearningDpadKey(keyCode) }
+        DuoAccessibilityService.onToggleAutoRotateFallback = { onRotateScreenRequested?.invoke("next") }
+    }
+
+    fun dismissKeymapGuide3s() {
+        keymap3sDismissJob?.cancel()
+        _showKeymapGuide3s.value = false
+    }
+
+    fun triggerFirstPairingKeymapGuideIfNeeded() {
+        if (prefsStore.keymapGuideSeen.value) return
+        prefsStore.markKeymapGuideSeen()
+        _showKeymapGuide3s.value = true
+        keymap3sDismissJob?.cancel()
+        keymap3sDismissJob = scope.launch {
+            delay(3000L)
+            _showKeymapGuide3s.value = false
+        }
+    }
+
+    fun startLearnDpadKey(slot: String) {
+        val clean = if (slot in listOf("F9", "F10", "F11", "F12")) slot else return
+        _learningDpadSlot.value = clean
+        learnDpadTimeoutJob?.cancel()
+        learnDpadTimeoutJob = scope.launch {
+            delay(12_000L)
+            if (_learningDpadSlot.value == clean) {
+                _learningDpadSlot.value = null
+                syncCustomKeysToHost()
+            }
+        }
+        syncCustomKeysToHost()
+        DuoAccessibilityService.instance?.showFeedbackToast("Đang chờ học $clean — Bấm 1 nút trên D-Pad Android...")
+    }
+
+    fun cancelLearnDpadKey() {
+        learnDpadTimeoutJob?.cancel()
+        _learningDpadSlot.value = null
+        syncCustomKeysToHost()
+    }
+
+    fun consumeLearningDpadKey(keyCode: Int): Boolean {
+        val slot = _learningDpadSlot.value ?: return false
+        if (keyCode == android.view.KeyEvent.KEYCODE_UNKNOWN) return false
+        learnDpadTimeoutJob?.cancel()
+        _learningDpadSlot.value = null
+        val niceName = android.view.KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")
+        prefsStore.setCustomKeyBinding(
+            DuoCustomKeyBinding(
+                slot = slot,
+                kind = "android_key",
+                action = keyCode.toString(),
+                label = "D-Pad: $niceName"
+            )
+        )
+        syncCustomKeysToHost()
+        DuoAccessibilityService.instance?.showFeedbackToast("Đã học phím $niceName → $slot")
+        return true
+    }
+
+    fun assignCustomKeyPreset(slot: String, kind: String, action: String, label: String) {
+        if (slot !in listOf("F9", "F10", "F11", "F12")) return
+        if (_learningDpadSlot.value == slot) {
+            learnDpadTimeoutJob?.cancel()
+            _learningDpadSlot.value = null
+        }
+        prefsStore.setCustomKeyBinding(DuoCustomKeyBinding(slot, kind, action, label))
+        syncCustomKeysToHost()
+        DuoAccessibilityService.instance?.showFeedbackToast("$slot → $label")
+    }
+
+    fun executeOrLearnCustomSlot(slot: String) {
+        val binding = prefsStore.customKeyBindings.value[slot]
+        if (binding == null || binding.kind == "unassigned" || binding.action.isBlank()) {
+            startLearnDpadKey(slot)
+            return
+        }
+        when (binding.kind) {
+            "android_action" -> DuoAccessibilityService.instance?.handleSystemAction(binding.action)
+            "android_key" -> binding.action.toIntOrNull()?.let { DuoAccessibilityService.instance?.dispatchAndroidKeyCode(it) }
+        }
+    }
+
+    fun syncCustomKeysToHost() {
+        if (!_state.value.connected) return
+        val obj = JSONObject()
+        prefsStore.customKeyBindings.value.forEach { (slot, b) ->
+            obj.put(
+                slot,
+                JSONObject()
+                    .put("kind", b.kind)
+                    .put("action", b.action)
+                    .put("label", b.label)
+            )
+        }
+        sendControl(
+            JSONObject()
+                .put("type", "custom_keys_state")
+                .put("bindings", obj)
+                .put("learningSlot", _learningDpadSlot.value ?: "")
+        )
     }
 
     private fun syncBackgroundRuntime(st: DuoUiState, tx: List<TransferRecord>) {
@@ -674,6 +784,7 @@ class DuoClient(private val context: Context) {
                         }
                     )
                     syncAndroidMusicToHost()
+                    syncCustomKeysToHost()
                     startPingAndClockSyncLoop(allowNetMesh)
                 }
 
@@ -1852,6 +1963,20 @@ class DuoClient(private val context: Context) {
             "set_battery_overlay" -> {
                 prefsStore.setShowBatteryOverlay(json.optBoolean("enabled", true))
             }
+            "start_learn_dpad_key" -> {
+                val slot = json.optString("slot", "F9")
+                startLearnDpadKey(slot)
+            }
+            "set_custom_key_binding" -> {
+                val slot = json.optString("slot", "")
+                val kind = json.optString("kind", "unassigned")
+                val action = json.optString("action", "")
+                val label = json.optString("label", "Chưa gán")
+                assignCustomKeyPreset(slot, kind, action, label)
+            }
+            "get_custom_keys" -> {
+                syncCustomKeysToHost()
+            }
             "installer_push_offer" -> {
                 val offerObj = json.optJSONObject("offer")
                 if (offerObj != null) {
@@ -1866,6 +1991,9 @@ class DuoClient(private val context: Context) {
                 val slot = json.optInt("displaySlot", _state.value.displaySlot)
                 val receiveHost = d == "win_to_android" && m !in listOf("source_only", "kvm")
                 DuoLogger.info("project", "Host project state: $m ($d) slot=#$slot")
+                if (m != "source_only") {
+                    triggerFirstPairingKeymapGuideIfNeeded()
+                }
                 if (receiveHost) {
                     audioEngine.ensurePlaybackStarted()
                     wakeAndroidScreen()

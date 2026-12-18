@@ -135,6 +135,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const pointerDownRef = useRef(false);
   const activeMouseBtnRef = useRef<'left' | 'right' | 'middle'>('left');
   const lastMoveTsRef = useRef(0);
+  const androidHoldTimersRef = useRef<Map<string, { timer: number; repeater?: number; held: boolean }>>(new Map());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showArrangement, setShowArrangement] = useState(true);
@@ -356,7 +357,66 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
 
     if (ev.key === 'Escape') {
       ev.preventDefault();
+      sendToPeer({ type: 'android_action', action: 'home' });
+      return;
+    }
+    if (ev.key === 'Backspace') {
+      ev.preventDefault();
       sendToPeer({ type: 'android_action', action: 'back' });
+      return;
+    }
+    if (ev.key === 'Meta') {
+      ev.preventDefault();
+      if (!ev.repeat) sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'VoiceAssist' });
+      return;
+    }
+    if (ev.key === 'PageUp' || ev.key === 'PageDown') {
+      ev.preventDefault();
+      const mapKey = ev.key;
+      if (androidHoldTimersRef.current.has(mapKey)) return;
+      const isPgUp = mapKey === 'PageUp';
+      const entry: { timer: number; repeater?: number; held: boolean } = {
+        held: false,
+        timer: window.setTimeout(() => {
+          entry.held = true;
+          const seekKey = isPgUp ? 'MediaRewind' : 'MediaFastForward';
+          sendToPeer({ type: 'key', action: 'repeat', code: mapKey, key: seekKey });
+          entry.repeater = window.setInterval(() => {
+            sendToPeer({ type: 'key', action: 'repeat', code: mapKey, key: seekKey });
+          }, 220);
+        }, 300),
+      };
+      androidHoldTimersRef.current.set(mapKey, entry);
+      return;
+    }
+    const androidSpecialMap: Record<string, string> = {
+      Enter: 'DPadCenter',
+      ArrowUp: 'DPadUp',
+      ArrowDown: 'DPadDown',
+      ArrowLeft: 'DPadLeft',
+      ArrowRight: 'DPadRight',
+      Home: 'MediaPlayPause',
+      End: 'MediaStop',
+      F1: 'VolumeMute',
+      F2: 'VolumeDown',
+      F3: 'VolumeUp',
+      F4: 'MicMuteToggle',
+      F5: 'BrightnessDown',
+      F6: 'BrightnessUp',
+      F7: 'ToggleAutoRotate',
+      F8: 'TakeScreenshot',
+      F9: 'F9',
+      F10: 'F10',
+      F11: 'F11',
+      F12: 'F12',
+      Tab: 'Tab',
+      Delete: 'Delete',
+    };
+    const mappedAndroidKey = androidSpecialMap[ev.key];
+    if (mappedAndroidKey) {
+      ev.preventDefault();
+      if (ev.repeat && ev.key.startsWith('F')) return;
+      sendToPeer({ type: 'key', action: 'press', code: ev.code, key: mappedAndroidKey });
       return;
     }
     if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
@@ -364,9 +424,25 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
       sendToPeer({ type: 'text', text: ev.key });
       return;
     }
-    if (['Backspace', 'Enter', 'Tab', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(ev.key)) {
-      ev.preventDefault();
-      sendToPeer({ type: 'key', action: 'press', code: ev.code, key: ev.key });
+  };
+
+  const handleKeyUp = (ev: React.KeyboardEvent<HTMLCanvasElement>) => {
+    if (!showLiveCanvas || viewOnlyLocked || isControllingRemotePc) return;
+    if (ev.key === 'PageUp' || ev.key === 'PageDown') {
+      const entry = androidHoldTimersRef.current.get(ev.key);
+      if (entry) {
+        window.clearTimeout(entry.timer);
+        if (entry.repeater) window.clearInterval(entry.repeater);
+        androidHoldTimersRef.current.delete(ev.key);
+        if (!entry.held) {
+          sendToPeer({
+            type: 'key',
+            action: 'press',
+            code: ev.key,
+            key: ev.key === 'PageUp' ? 'MediaPrevious' : 'MediaNext',
+          });
+        }
+      }
     }
   };
 
@@ -767,6 +843,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           onPointerCancel={handlePointerUp}
           onWheel={handleWheel}
           onKeyDown={handleKeyDown}
+          onKeyUp={handleKeyUp}
         />
 
         {/* Clean Warm Visual Card when Casting Windows -> Peer (True Native OS Multi-Display!) */}
