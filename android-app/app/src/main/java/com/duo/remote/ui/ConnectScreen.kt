@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -90,6 +91,7 @@ fun ConnectScreen(
     onShareAndroidToWin: () -> Unit,
     onOpenProjectDialog: () -> Unit = {},
     onWakeHost: (DiscoveredHost) -> Unit = {},
+    onRemoveHost: (String) -> Unit = {},
     onRunInBackground: () -> Unit = {}
 ) {
     var showMoreOptions by remember { mutableStateOf(false) }
@@ -99,6 +101,7 @@ fun ConnectScreen(
     var relayUrl by remember(savedRelayUrl) { mutableStateOf(savedRelayUrl) }
     var remoteDeviceId by remember(savedRemoteId) { mutableStateOf(savedRemoteId) }
     var wakingHostIp by remember { mutableStateOf("") }
+    var deleteRevealedIp by remember { mutableStateOf<String?>(null) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val metrics = computeLayoutMetrics(maxWidth, maxHeight)
@@ -470,19 +473,30 @@ fun ConnectScreen(
                     discoveredHosts.forEach { host ->
                         key(host.ip) {
                         val isWaking = wakingHostIp == host.ip
+                        val isDeleteShown = deleteRevealedIp == host.ip
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(DuoColors.Canvas)
                                 .border(
-                                    1.dp,
-                                    if (host.online) DuoColors.Hairline else DuoColors.Hairline.copy(alpha = 0.7f),
+                                    if (isDeleteShown) 1.5.dp else 1.dp,
+                                    if (isDeleteShown) DuoColors.Accent
+                                    else if (host.online) DuoColors.Hairline
+                                    else DuoColors.Hairline.copy(alpha = 0.7f),
                                     RoundedCornerShape(16.dp)
                                 )
-                                .duoInteractive(RoundedCornerShape(16.dp)) {
-                                    if (host.online) onConnect(host.ip, host.port)
-                                    else {
+                                .duoInteractiveHoldable(
+                                    shape = RoundedCornerShape(16.dp),
+                                    onLongClick = {
+                                        deleteRevealedIp = if (isDeleteShown) null else host.ip
+                                    }
+                                ) {
+                                    if (isDeleteShown) {
+                                        deleteRevealedIp = null
+                                    } else if (host.online) {
+                                        onConnect(host.ip, host.port)
+                                    } else {
                                         wakingHostIp = host.ip
                                         onWakeHost(host)
                                     }
@@ -552,7 +566,7 @@ fun ConnectScreen(
                                     }
                                 }
 
-                                if (host.online) {
+                                if (host.online && !isDeleteShown) {
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
@@ -568,10 +582,37 @@ fun ConnectScreen(
                                         )
                                     }
                                 }
+
+                                if (isDeleteShown) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(DuoColors.Accent)
+                                            .border(1.dp, DuoColors.InkPrimary, CircleShape)
+                                            .duoInteractive(CircleShape) {
+                                                deleteRevealedIp = null
+                                                onRemoveHost(host.ip)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Xóa thiết bị",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                         }
                     }
+                    Text(
+                        text = "Nhấn giữ chuột, chạm hoặc OK D-Pad trên thiết bị để hiện ✕ xóa",
+                        fontSize = 10.5.sp,
+                        color = DuoColors.InkMuted
+                    )
                 }
 
                 if (state.errorMsg != null) {

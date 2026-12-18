@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -19,8 +20,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +39,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -115,6 +122,79 @@ fun Modifier.duoInteractive(
             }
         }
         .clickable(enabled = enabled, onClick = onClick)
+}
+
+/**
+ * Interactive modifier supporting short tap/click/OK AND hold/long-press (Mouse, Touch, or D-Pad OK >= 480ms).
+ */
+fun Modifier.duoInteractiveHoldable(
+    shape: Shape = CircleShape,
+    enabled: Boolean = true,
+    onLongClick: () -> Unit,
+    onClick: () -> Unit
+): Modifier = composed {
+    var focused by remember { mutableStateOf(false) }
+    var okDownAtMs by remember { mutableLongStateOf(0L) }
+    var okLongTriggered by remember { mutableStateOf(false) }
+    var holdJob by remember { mutableStateOf<Job?>(null) }
+    val holdScope = rememberCoroutineScope()
+
+    this
+        .onFocusChanged { focused = it.isFocused || it.hasFocus }
+        .then(
+            if (focused) Modifier.border(2.5.dp, DuoColors.Accent, shape)
+            else Modifier
+        )
+        .onKeyEvent { ev ->
+            val isOk = ev.key == Key.DirectionCenter ||
+                ev.key == Key.Enter ||
+                ev.key == Key.NumPadEnter ||
+                ev.key == Key.Spacebar
+            if (!enabled || !isOk) return@onKeyEvent false
+            when (ev.type) {
+                KeyEventType.KeyDown -> {
+                    if (okDownAtMs == 0L) {
+                        okDownAtMs = System.currentTimeMillis()
+                        okLongTriggered = false
+                        holdJob?.cancel()
+                        holdJob = holdScope.launch {
+                            delay(480L)
+                            if (okDownAtMs > 0L && !okLongTriggered) {
+                                okLongTriggered = true
+                                onLongClick()
+                            }
+                        }
+                    }
+                    true
+                }
+                KeyEventType.KeyUp -> {
+                    holdJob?.cancel()
+                    holdJob = null
+                    val wasLong = okLongTriggered ||
+                        (okDownAtMs > 0L && System.currentTimeMillis() - okDownAtMs >= 480L)
+                    okDownAtMs = 0L
+                    okLongTriggered = false
+                    if (wasLong) {
+                        true
+                    } else {
+                        onClick()
+                        true
+                    }
+                }
+                else -> false
+            }
+        }
+        .pointerInput(enabled) {
+            detectTapGestures(
+                onLongPress = {
+                    if (enabled) onLongClick()
+                },
+                onTap = {
+                    if (enabled) onClick()
+                }
+            )
+        }
+        .focusable(enabled)
 }
 
 /**

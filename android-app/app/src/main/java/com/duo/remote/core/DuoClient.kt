@@ -611,6 +611,10 @@ class DuoClient(private val context: Context) {
         DuoBackgroundService.syncState(context, shouldKeepAlive, summary)
     }
 
+    fun removeDiscoveredHost(ip: String) {
+        discovery.removeHost(ip)
+    }
+
     fun refreshNetTelemetry() {
         val tel = netMesh.inspectHardwareLinks()
         _state.value = _state.value.copy(
@@ -635,6 +639,7 @@ class DuoClient(private val context: Context) {
     fun connect(ip: String, port: Int = DuoProtocol.HUB_PORT) {
         val cleanIp = ip.trim()
         if (cleanIp.isEmpty()) return
+        discovery.clearDismissedIp(cleanIp)
         if (cleanIp.startsWith("http://") || cleanIp.startsWith("https://") || cleanIp.startsWith("ws://") || cleanIp.startsWith("wss://")) {
             connectDirectUrl(cleanIp)
             return

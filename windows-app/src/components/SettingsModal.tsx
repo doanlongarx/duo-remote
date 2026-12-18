@@ -1,0 +1,501 @@
+import React from 'react';
+import {
+  Check,
+  DownloadCloud,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  Monitor,
+  MousePointer,
+  RefreshCw,
+  Settings,
+  Shield,
+  Volume2,
+  Wifi,
+  X,
+} from 'lucide-react';
+import { DuoStrings } from '../i18n';
+import { DuoLogEntry, HostInfo, OnlineUpdateInfo, VddStatusSnapshot } from '../types';
+import { LogsView } from './LogsView';
+
+export type SettingsTabId = 'permissions' | 'update' | 'logs';
+
+interface SettingsModalProps {
+  open: boolean;
+  activeTab: SettingsTabId;
+  onChangeTab: (tab: SettingsTabId) => void;
+  onClose: () => void;
+  t: DuoStrings;
+  host: HostInfo | null;
+  vddStatus: VddStatusSnapshot | null;
+  installingVdd: boolean;
+  onInstallVdd: () => void;
+  onOpenWinDisplaySettings: () => void;
+  onOpenDownloads: () => void;
+  updateInfo: OnlineUpdateInfo | null;
+  updateBannerMsg: string;
+  downloadingExe: boolean;
+  onCheckUpdate: () => void;
+  onDownloadExeUpdate: () => void;
+  logs: DuoLogEntry[];
+  onRefreshLogs: () => Promise<void>;
+  onClearLogs: () => Promise<void>;
+  onOpenLogFile: () => void;
+}
+
+interface WinPermissionRow {
+  id: string;
+  icon: React.ReactNode;
+  title: string;
+  subtitle: string;
+  granted: boolean;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  activeTab,
+  onChangeTab,
+  onClose,
+  t,
+  host,
+  vddStatus,
+  installingVdd,
+  onInstallVdd,
+  onOpenWinDisplaySettings,
+  onOpenDownloads,
+  updateInfo,
+  updateBannerMsg,
+  downloadingExe,
+  onCheckUpdate,
+  onDownloadExeUpdate,
+  logs,
+  onRefreshLogs,
+  onClearLogs,
+  onOpenLogFile,
+}) => {
+  if (!open) return null;
+
+  const vddReady = Boolean(vddStatus?.driverInstalled || (vddStatus?.osDisplayCount || 1) >= 2);
+  const lanReady = Boolean(host?.primaryIp);
+  const errorCount = logs.filter((l) => l.level === 'error').length;
+
+  const permRows: WinPermissionRow[] = [
+    {
+      id: 'lan',
+      icon: <Wifi size={17} />,
+      title: '1. Kết nối mạng LAN & Hub Server (:19840)',
+      subtitle: lanReady
+        ? `Máy chủ cục bộ đang mở tại ${host?.primaryIp}:${host?.port || 19840}`
+        : 'Chưa khởi chạy máy chủ cục bộ LAN/Wi-Fi.',
+      granted: lanReady,
+    },
+    {
+      id: 'kvm',
+      icon: <MousePointer size={17} />,
+      title: '2. Điều khiển chuột, bàn phím & KVM đa màn hình',
+      subtitle: 'Quyền SendInput / Hook sự kiện chuột phím sang các màn hình & thiết bị Android.',
+      granted: true,
+    },
+    {
+      id: 'vdd',
+      icon: <Monitor size={17} />,
+      title: '3. Driver Màn hình Ảo (Mở rộng Extend đa màn hình)',
+      subtitle: vddReady
+        ? `Sẵn sàng (${vddStatus?.osDisplayCount || 2} màn hình Windows đang hoạt động).`
+        : 'Cần cài Virtual Display Driver để mở rộng nhiều màn hình độc lập.',
+      granted: vddReady,
+      actionLabel: vddReady ? 'Cài đặt hiển thị' : installingVdd ? 'Đang cài...' : 'Cấp / Cài Driver',
+      onAction: vddReady ? onOpenWinDisplaySettings : onInstallVdd,
+    },
+    {
+      id: 'audio',
+      icon: <Volume2 size={17} />,
+      title: '4. Âm thanh Hi-Res & Chạy ẩn khay hệ thống (System Tray)',
+      subtitle: 'Cho phép phát nhạc đa phòng đồng bộ & chạy nền không ngắt KVM.',
+      granted: true,
+    },
+    {
+      id: 'files',
+      icon: <FolderOpen size={17} />,
+      title: '5. Quyền đọc/ghi Tệp tin & Thư mục Tải về',
+      subtitle: host?.downloadsDir || 'Downloads/DUO',
+      granted: Boolean(host?.downloadsDir),
+      actionLabel: 'Mở thư mục',
+      onAction: onOpenDownloads,
+    },
+  ];
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        background: 'rgba(11, 11, 11, 0.54)',
+        backdropFilter: 'blur(6px)',
+        zIndex: 150,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 20,
+      }}
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: 920,
+          maxWidth: '94vw',
+          height: '84vh',
+          maxHeight: 760,
+          background: 'var(--bg-canvas)',
+          border: '1px solid var(--border-hairline)',
+          borderRadius: 24,
+          boxShadow: '0 28px 72px rgba(0, 0, 0, 0.34)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+        }}
+      >
+        {/* Header */}
+        <div
+          style={{
+            padding: '16px 22px',
+            background: '#FFFFFF',
+            borderBottom: '1px solid var(--border-hairline)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: '50%',
+                background: '#0B0B0B',
+                color: '#FFFFFF',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Settings size={16} color="#D95D24" />
+            </div>
+            <div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>Cài đặt DUO</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                Quyền của ứng dụng · Cập nhật Online · Nhật ký hệ thống
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="win-btn"
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: '50%',
+              border: '1px solid var(--border-hairline)',
+              background: '#FFFFFF',
+            }}
+            onClick={onClose}
+            title={t.dismiss}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        {/* Settings Tab Strip */}
+        <div
+          style={{
+            padding: '12px 22px',
+            background: '#FFFFFF',
+            borderBottom: '1px solid var(--border-hairline)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          {(
+            [
+              { id: 'permissions' as const, icon: <Shield size={13} />, label: 'Quyền của ứng dụng' },
+              {
+                id: 'update' as const,
+                icon: <DownloadCloud size={13} />,
+                label: updateInfo?.updateAvailable
+                  ? `Cập nhật (v${updateInfo.latestVersion})`
+                  : 'Cập nhật',
+                badge: Boolean(updateInfo?.updateAvailable),
+              },
+              {
+                id: 'logs' as const,
+                icon: <FileText size={13} />,
+                label: errorCount > 0 ? `${t.navLogs} (${errorCount})` : t.navLogs,
+                badge: errorCount > 0,
+              },
+            ]
+          ).map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className="btn-pill"
+                onClick={() => onChangeTab(tab.id)}
+                style={{
+                  height: 36,
+                  padding: '0 16px',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  background: active ? '#0B0B0B' : 'var(--bg-canvas)',
+                  color: active ? '#FFFFFF' : '#0B0B0B',
+                  border: active ? '1px solid #D95D24' : '1px solid var(--border-hairline)',
+                }}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+                {tab.badge && (
+                  <span
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: '50%',
+                      background: '#D95D24',
+                      display: 'inline-block',
+                    }}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Body */}
+        <div style={{ flex: 1, overflowY: 'auto', padding: activeTab === 'logs' ? '14px 20px' : '18px 22px' }}>
+          {activeTab === 'permissions' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {/* Explicit DUO Palette Legend: Orange = Granted, Gray/Black = Not Granted */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 18,
+                  padding: '10px 14px',
+                  borderRadius: 14,
+                  background: '#FFFFFF',
+                  border: '1px solid var(--border-hairline)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, fontWeight: 700, color: '#D95D24' }}>
+                  <span style={{ width: 9, height: 9, borderRadius: '50%', background: '#D95D24', display: 'inline-block' }} />
+                  <span>Màu cam: Đã cấp quyền</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, fontWeight: 600, color: '#5F5C57' }}>
+                  <span style={{ width: 9, height: 9, borderRadius: '50%', background: '#0B0B0B', display: 'inline-block' }} />
+                  <span>Màu ghi / đen: Chưa cấp</span>
+                </div>
+              </div>
+
+              {permRows.map((row) => (
+                <div
+                  key={row.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 14,
+                    padding: '14px 16px',
+                    borderRadius: 18,
+                    background: row.granted ? '#FFFFFF' : '#F3F0EB',
+                    border: row.granted ? '1.5px solid #D95D24' : '1px solid #C9C4BC',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: '50%',
+                        background: row.granted ? 'rgba(217, 93, 36, 0.14)' : '#E3DFD7',
+                        color: row.granted ? '#D95D24' : '#2B2926',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {row.granted ? <Check size={17} strokeWidth={2.6} /> : row.icon}
+                    </div>
+                    <div>
+                      <div
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: 700,
+                          color: row.granted ? '#0B0B0B' : '#2B2926',
+                        }}
+                      >
+                        {row.title}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: row.granted ? 'var(--ink-secondary)' : '#7D7870',
+                          marginTop: 2,
+                        }}
+                      >
+                        {row.subtitle}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                    {row.onAction && (
+                      <button
+                        type="button"
+                        className="btn-pill"
+                        disabled={row.id === 'vdd' && installingVdd}
+                        onClick={row.onAction}
+                        style={{
+                          height: 32,
+                          padding: '0 12px',
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          background: row.granted ? '#FFFFFF' : '#0B0B0B',
+                          color: row.granted ? '#0B0B0B' : '#FFFFFF',
+                          border: '1px solid var(--border-hairline)',
+                        }}
+                      >
+                        {row.actionLabel}
+                      </button>
+                    )}
+                    <span
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: 99,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        background: row.granted ? '#D95D24' : '#2B2926',
+                        color: '#FFFFFF',
+                      }}
+                    >
+                      {row.granted ? 'Đã cấp' : 'Chưa cấp'}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeTab === 'update' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div
+                style={{
+                  background: '#FFFFFF',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 20,
+                  padding: 20,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.1em', color: '#D95D24', fontFamily: 'var(--font-mono)' }}>
+                  ONLINE AUTO-UPDATER · PHIÊN BẢN HIỆN TẠI v{updateInfo?.currentVersion || host?.version || '4.9.0'}
+                </div>
+                <div style={{ fontSize: 18, fontWeight: 700, color: '#0B0B0B' }}>
+                  {updateInfo?.updateAvailable
+                    ? `Có bản mới DUO v${updateInfo.latestVersion} (.exe)`
+                    : t.upToDate}
+                </div>
+                {updateInfo?.releaseNotes && (
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      color: 'var(--ink-secondary)',
+                      lineHeight: 1.55,
+                      whiteSpace: 'pre-wrap',
+                      background: 'var(--bg-canvas)',
+                      padding: 12,
+                      borderRadius: 12,
+                      border: '1px solid var(--border-hairline)',
+                    }}
+                  >
+                    {updateInfo.releaseNotes}
+                  </div>
+                )}
+                {updateBannerMsg && (
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      color: '#D95D24',
+                      background: 'rgba(217, 93, 36, 0.1)',
+                      padding: '8px 12px',
+                      borderRadius: 10,
+                    }}
+                  >
+                    {updateBannerMsg}
+                  </div>
+                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="btn-pill btn-dark"
+                    style={{ height: 40, padding: '0 18px', fontSize: 12.5 }}
+                    onClick={onCheckUpdate}
+                  >
+                    <RefreshCw size={13} />
+                    <span>Kiểm tra bản mới</span>
+                  </button>
+                  {updateInfo?.updateAvailable && (
+                    <button
+                      type="button"
+                      className="btn-pill btn-accent"
+                      style={{ height: 40, padding: '0 18px', fontSize: 12.5, fontWeight: 700 }}
+                      disabled={downloadingExe}
+                      onClick={onDownloadExeUpdate}
+                    >
+                      <DownloadCloud size={14} />
+                      <span>
+                        {downloadingExe
+                          ? 'Đang tải .exe...'
+                          : `${t.downloadExeNow} (${updateInfo.windowsAssetName || `DUO-Setup-${updateInfo.latestVersion}.exe`})`}
+                      </span>
+                    </button>
+                  )}
+                  {updateInfo?.htmlUrl && (
+                    <button
+                      type="button"
+                      className="btn-pill btn-light"
+                      style={{ height: 40, padding: '0 14px', fontSize: 12 }}
+                      onClick={() => void window.duo?.openExternalUrl(updateInfo.htmlUrl)}
+                    >
+                      <ExternalLink size={13} />
+                      <span>GitHub Release</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'logs' && (
+            <LogsView
+              t={t}
+              logs={logs}
+              onRefresh={onRefreshLogs}
+              onClear={onClearLogs}
+              onOpenLogFile={onOpenLogFile}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

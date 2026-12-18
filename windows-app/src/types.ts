@@ -1,4 +1,4 @@
-export type NavSection = 'connect' | 'display' | 'files' | 'music' | 'logs';
+export type NavSection = 'connect' | 'display' | 'files' | 'music';
 
 export interface DuoLogEntry {
   id: number;
@@ -537,6 +537,8 @@ export interface DuoBridgeApi {
   getRelayStatus: () => Promise<RelayStatus | null>;
 
   listAdbDevices: () => Promise<AdbDevice[]>;
+  removeDevice: (idOrIp: string) => Promise<{ ok: boolean; removed: boolean }>;
+  clearDismissedDevices: () => Promise<DiscoveredAndroidDevice[]>;
   enableUsbBridge: (serial?: string) => Promise<{ ok: boolean; serial?: string; error?: string }>;
   pickAndSendFiles: () => Promise<FileTransferItem[]>;
   sendFilePaths: (filePaths: string[]) => Promise<FileTransferItem[]>;

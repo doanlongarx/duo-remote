@@ -186,6 +186,9 @@ contextBridge.exposeInMainWorld('duo', {
   getRelayStatus: (): Promise<unknown> => ipcRenderer.invoke('duo:getRelayStatus'),
 
   listAdbDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:listAdbDevices'),
+  removeDevice: (idOrIp: string): Promise<{ ok: boolean; removed: boolean }> =>
+    ipcRenderer.invoke('duo:removeDevice', idOrIp),
+  clearDismissedDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:clearDismissedDevices'),
   enableUsbBridge: (serial?: string): Promise<{ ok: boolean; serial?: string; error?: string }> =>
     ipcRenderer.invoke('duo:enableUsbBridge', serial),
 

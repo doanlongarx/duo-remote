@@ -16,6 +16,7 @@ import {
   Smartphone,
   Unplug,
   Usb,
+  X,
   Zap,
 } from 'lucide-react';
 import { RemotePcSession } from '../codecs/remotePcClient';
@@ -59,6 +60,7 @@ interface HubViewProps {
   onConnectRemotePc: (ip: string, port?: number, name?: string, asMonitor2?: boolean) => void;
   onDisconnectRemotePc: () => void;
   onOpenRemotePcDisplay: () => void;
+  onRemoveDevice: (idOrIp: string) => Promise<void>;
 }
 
 export const HubView: React.FC<HubViewProps> = ({
@@ -85,6 +87,7 @@ export const HubView: React.FC<HubViewProps> = ({
   onConnectRemotePc,
   onDisconnectRemotePc,
   onOpenRemotePcDisplay,
+  onRemoveDevice,
 }) => {
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -96,6 +99,57 @@ export const HubView: React.FC<HubViewProps> = ({
   const [busyWakeId, setBusyWakeId] = useState<string>('');
   const [busyConnectId, setBusyConnectId] = useState<string>('');
   const [usbStatus, setUsbStatus] = useState('');
+  const [deleteRevealedId, setDeleteRevealedId] = useState<string | null>(null);
+  const holdTimerRef = React.useRef<number | null>(null);
+  const holdTriggeredRef = React.useRef<boolean>(false);
+
+  const startHoldForDelete = (cardId: string) => {
+    if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+    holdTriggeredRef.current = false;
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTriggeredRef.current = true;
+      setDeleteRevealedId((cur) => (cur === cardId ? null : cardId));
+      holdTimerRef.current = null;
+    }, 480);
+  };
+
+  const cancelHoldForDelete = () => {
+    if (holdTimerRef.current) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  const makeCardHoldProps = (cardId: string) => ({
+    tabIndex: 0,
+    onMouseDown: (e: React.MouseEvent) => {
+      if (e.button === 0) startHoldForDelete(cardId);
+    },
+    onMouseUp: cancelHoldForDelete,
+    onMouseLeave: cancelHoldForDelete,
+    onTouchStart: () => startHoldForDelete(cardId),
+    onTouchEnd: cancelHoldForDelete,
+    onTouchCancel: cancelHoldForDelete,
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === 'Escape' && deleteRevealedId === cardId) {
+        setDeleteRevealedId(null);
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget && !e.repeat) {
+        startHoldForDelete(cardId);
+      }
+    },
+    onKeyUp: (e: React.KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') cancelHoldForDelete();
+    },
+    onClickCapture: (e: React.MouseEvent) => {
+      if (holdTriggeredRef.current) {
+        e.stopPropagation();
+        e.preventDefault();
+        holdTriggeredRef.current = false;
+      }
+    },
+  });
   const [pendingInstallPrompt, setPendingInstallPrompt] = useState<{
     targetIdOrIp: string;
     targetOs: 'android' | 'windows';
@@ -115,7 +169,7 @@ export const HubView: React.FC<HubViewProps> = ({
     }
     return 0;
   };
-  const localVersion = host?.version || '4.8.0';
+  const localVersion = host?.version || '4.9.0';
 
   const addressText = host ? `${host.primaryIp}:${host.port}` : '127.0.0.1:19840';
   const deviceId = authState?.deviceId || host?.deviceId || '000-000-000';
@@ -287,13 +341,21 @@ export const HubView: React.FC<HubViewProps> = ({
       {/* Unified Auto-Discovered & Connected Devices Grid (Android + Windows PC!) — 1 Click & Use! */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--ink-primary)' }}>
-            {t.nearbyDevicesTitle} ({totalCount})
-          </span>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--ink-primary)' }}>
+              {t.nearbyDevicesTitle} ({totalCount})
+            </span>
+            <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+              Nhấn giữ chuột, chạm hoặc OK D-Pad trên thiết bị để hiện ✕ xóa
+            </span>
+          </div>
           <button
             className="btn-pill btn-light"
             style={{ height: 30, padding: '0 12px', fontSize: 11.5 }}
-            onClick={onRefreshAdb}
+            onClick={() => {
+              void window.duo?.clearDismissedDevices?.();
+              onRefreshAdb();
+            }}
           >
             <RefreshCw size={12} />
             <span>Scan</span>
@@ -424,12 +486,15 @@ export const HubView: React.FC<HubViewProps> = ({
             {peers.map((p) => {
               const waking = busyWakeId === p.peerId;
               const isWinPeer = p.os === 'windows';
+              const showDelete = deleteRevealedId === p.peerId;
               return (
                 <div
                   key={p.peerId}
+                  {...makeCardHoldProps(p.peerId)}
                   style={{
+                    position: 'relative',
                     background: '#FFFFFF',
-                    border: '1.5px solid #0B0B0B',
+                    border: showDelete ? '1.5px solid #D95D24' : '1.5px solid #0B0B0B',
                     borderRadius: 22,
                     padding: 20,
                     display: 'flex',
@@ -438,6 +503,35 @@ export const HubView: React.FC<HubViewProps> = ({
                     boxShadow: '0 12px 32px rgba(0, 0, 0, 0.06)',
                   }}
                 >
+                  {showDelete && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleteRevealedId(null);
+                        void onRemoveDevice(p.peerId);
+                      }}
+                      title="Xóa thiết bị"
+                      style={{
+                        position: 'absolute',
+                        top: 10,
+                        right: 10,
+                        width: 28,
+                        height: 28,
+                        borderRadius: '50%',
+                        border: '1.5px solid #0B0B0B',
+                        background: '#D95D24',
+                        color: '#FFFFFF',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        zIndex: 4,
+                      }}
+                    >
+                      <X size={14} strokeWidth={2.5} />
+                    </button>
+                  )}
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                       <div
@@ -517,12 +611,15 @@ export const HubView: React.FC<HubViewProps> = ({
               const waking = busyWakeId === dev.id;
               const connecting = busyConnectId === dev.id;
               const isPc = dev.os === 'windows';
+              const showDelete = deleteRevealedId === dev.id;
               return (
                 <div
                   key={dev.id}
+                  {...makeCardHoldProps(dev.id)}
                   style={{
+                    position: 'relative',
                     background: '#FFFFFF',
-                    border: '1px solid var(--border-hairline)',
+                    border: showDelete ? '1.5px solid #D95D24' : '1px solid var(--border-hairline)',
                     borderRadius: 22,
                     padding: 20,
                     display: 'flex',
@@ -530,6 +627,35 @@ export const HubView: React.FC<HubViewProps> = ({
                     gap: 16,
                   }}
                 >
+                  {showDelete && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleteRevealedId(null);
+                        void onRemoveDevice(dev.id || dev.ip);
+                      }}
+                      title="Xóa thiết bị"
+                      style={{
+                        position: 'absolute',
+                        top: 10,
+                        right: 10,
+                        width: 28,
+                        height: 28,
+                        borderRadius: '50%',
+                        border: '1.5px solid #0B0B0B',
+                        background: '#D95D24',
+                        color: '#FFFFFF',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        zIndex: 4,
+                      }}
+                    >
+                      <X size={14} strokeWidth={2.5} />
+                    </button>
+                  )}
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                       <div

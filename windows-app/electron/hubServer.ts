@@ -194,6 +194,7 @@ export class DuoHubServer {
   private pendingPeerAudioSockets = new Map<string, WebSocket>();
   private activePeerId: string | null = null;
   private discoveredDevices = new Map<string, DiscoveredDevice>();
+  private dismissedDeviceKeys = new Set<string>();
   private knownDevicesPath = path.join(os.homedir(), '.duo-known-devices.json');
 
   // Global Cloud Relay uplink sockets
@@ -683,31 +684,47 @@ export class DuoHubServer {
   private loadKnownDevices(): void {
     try {
       if (!fs.existsSync(this.knownDevicesPath)) return;
-      const parsed = JSON.parse(fs.readFileSync(this.knownDevicesPath, 'utf8'));
-      if (Array.isArray(parsed)) {
-        let idx = 0;
-        for (const item of parsed) {
-          idx++;
-          if (item && item.id && item.ip) {
-            const devOs: 'android' | 'windows' = item.os === 'windows' ? 'windows' : 'android';
-            this.discoveredDevices.set(String(item.id), {
-              id: String(item.id),
-              name: String(item.name || (devOs === 'windows' ? 'Windows PC' : 'Android')),
-              ip: String(item.ip),
-              port: Number(item.port || HUB_PORT),
-              os: devOs,
-              mac: item.mac ? String(item.mac) : undefined,
-              screenWidth: Number(item.screenWidth || (devOs === 'windows' ? 1920 : 1080)),
-              screenHeight: Number(item.screenHeight || (devOs === 'windows' ? 1080 : 2400)),
-              screenOn: false,
-              online: false,
-              connected: false,
-              version: item.version ? String(item.version) : undefined,
-              duoInstalled: typeof item.duoInstalled === 'boolean' ? item.duoInstalled : undefined,
-              firstSeenMs: Number(item.firstSeenMs || item.lastSeenMs || idx),
-              lastSeenMs: Number(item.lastSeenMs || 0),
-            });
-          }
+      const parsed = JSON.parse(fs.readFileSync(this.knownDevicesPath, 'utf8')) as
+        | unknown[]
+        | { devices?: unknown[]; dismissedKeys?: unknown[] };
+      const rawDevices = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.devices)
+          ? parsed.devices
+          : [];
+      const rawDismissed = !Array.isArray(parsed) && Array.isArray(parsed?.dismissedKeys)
+        ? parsed.dismissedKeys
+        : [];
+      for (const dk of rawDismissed) {
+        const s = String(dk || '').trim();
+        if (s) this.dismissedDeviceKeys.add(s);
+      }
+      let idx = 0;
+      for (const rawItem of rawDevices) {
+        const item = rawItem as Record<string, unknown>;
+        idx++;
+        if (item && item.id && item.ip) {
+          const idStr = String(item.id);
+          const ipStr = String(item.ip);
+          if (this.dismissedDeviceKeys.has(idStr) || this.dismissedDeviceKeys.has(ipStr)) continue;
+          const devOs: 'android' | 'windows' = item.os === 'windows' ? 'windows' : 'android';
+          this.discoveredDevices.set(idStr, {
+            id: idStr,
+            name: String(item.name || (devOs === 'windows' ? 'Windows PC' : 'Android')),
+            ip: ipStr,
+            port: Number(item.port || HUB_PORT),
+            os: devOs,
+            mac: item.mac ? String(item.mac) : undefined,
+            screenWidth: Number(item.screenWidth || (devOs === 'windows' ? 1920 : 1080)),
+            screenHeight: Number(item.screenHeight || (devOs === 'windows' ? 1080 : 2400)),
+            screenOn: false,
+            online: false,
+            connected: false,
+            version: item.version ? String(item.version) : undefined,
+            duoInstalled: typeof item.duoInstalled === 'boolean' ? item.duoInstalled : undefined,
+            firstSeenMs: Number(item.firstSeenMs || item.lastSeenMs || idx),
+            lastSeenMs: Number(item.lastSeenMs || 0),
+          });
         }
       }
     } catch {
@@ -717,11 +734,55 @@ export class DuoHubServer {
 
   private saveKnownDevices(): void {
     try {
-      const arr = Array.from(this.discoveredDevices.values()).slice(0, 20);
-      fs.writeFileSync(this.knownDevicesPath, JSON.stringify(arr, null, 2), 'utf8');
+      const payload = {
+        devices: Array.from(this.discoveredDevices.values()).slice(0, 20),
+        dismissedKeys: Array.from(this.dismissedDeviceKeys).slice(0, 64),
+      };
+      fs.writeFileSync(this.knownDevicesPath, JSON.stringify(payload, null, 2), 'utf8');
     } catch {
       // ignore
     }
+  }
+
+  public removeDiscoveredDevice(idOrIp: string): { ok: boolean; removed: boolean } {
+    const clean = String(idOrIp || '').trim();
+    if (!clean) return { ok: false, removed: false };
+    let removed = false;
+    for (const [k, d] of Array.from(this.discoveredDevices.entries())) {
+      if (d.id === clean || d.ip === clean) {
+        this.discoveredDevices.delete(k);
+        this.dismissedDeviceKeys.add(d.id);
+        this.dismissedDeviceKeys.add(d.ip);
+        removed = true;
+      }
+    }
+    this.dismissedDeviceKeys.add(clean);
+    const matchedPeer =
+      this.peers.get(clean) ||
+      Array.from(this.peers.values()).find((p) => p.info.remoteIp === clean);
+    if (matchedPeer) {
+      this.dismissedDeviceKeys.add(matchedPeer.info.peerId);
+      if (matchedPeer.info.remoteIp) this.dismissedDeviceKeys.add(matchedPeer.info.remoteIp);
+      try {
+        matchedPeer.controlWs?.close();
+      } catch {
+        // ignore
+      }
+      removed = true;
+    }
+    this.saveKnownDevices();
+    this.sendToLocal({ type: 'discovered_devices', devices: this.getDiscoveredDevices() });
+    return { ok: true, removed };
+  }
+
+  public clearDismissedDevices(): DiscoveredDevice[] {
+    if (this.dismissedDeviceKeys.size > 0) {
+      this.dismissedDeviceKeys.clear();
+      this.saveKnownDevices();
+    }
+    const list = this.getDiscoveredDevices();
+    this.sendToLocal({ type: 'discovered_devices', devices: list });
+    return list;
   }
 
   private upsertDiscoveredDevice(dev: {
@@ -739,6 +800,7 @@ export class DuoHubServer {
   }): void {
     if (!dev.ip || dev.ip === 'global-relay') return;
     const key = dev.id || `ip-${dev.ip}`;
+    if (this.dismissedDeviceKeys.has(key) || this.dismissedDeviceKeys.has(dev.ip)) return;
     const prev = this.discoveredDevices.get(key);
     const resolvedOs: 'android' | 'windows' = dev.os || prev?.os || 'android';
     const candidateName = (dev.name || '').trim();

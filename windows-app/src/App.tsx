@@ -7,11 +7,11 @@ import { AuthView } from './components/AuthView';
 import { DisplayView } from './components/DisplayView';
 import { FilesView } from './components/FilesView';
 import { HubView } from './components/HubView';
-import { LogsView } from './components/LogsView';
 import { MusicView } from './components/MusicView';
 import { CustomKeyBinding, KvmKeymapGuide } from './components/KvmKeymapGuide';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { ProjectDrawer } from './components/ProjectDrawer';
+import { SettingsModal, SettingsTabId } from './components/SettingsModal';
 import { TitleBar } from './components/TitleBar';
 import {
   AppLangPref,
@@ -156,6 +156,8 @@ export const App: React.FC = () => {
     }
   });
   const [guideInitialStep, setGuideInitialStep] = useState<number>(0);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('permissions');
   const [showKeymapAutoToast, setShowKeymapAutoToast] = useState<boolean>(false);
   const [customKeys, setCustomKeys] = useState<Record<string, CustomKeyBinding>>({});
   const [learningSlot, setLearningSlot] = useState<string>('');
@@ -1722,6 +1724,36 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      <SettingsModal
+        open={settingsOpen}
+        activeTab={settingsTab}
+        onChangeTab={setSettingsTab}
+        onClose={() => setSettingsOpen(false)}
+        t={t}
+        host={host}
+        vddStatus={vddStatus}
+        installingVdd={installingVdd}
+        onInstallVdd={() => void handleInstallVdd(4)}
+        onOpenWinDisplaySettings={() => void window.duo?.openWindowsDisplaySettings?.()}
+        onOpenDownloads={() => void window.duo?.openDownloadsFolder()}
+        updateInfo={updateInfo}
+        updateBannerMsg={updateBannerMsg}
+        downloadingExe={downloadingExe}
+        onCheckUpdate={() => void handleCheckUpdate()}
+        onDownloadExeUpdate={() => void handleDownloadExeUpdate()}
+        logs={logs}
+        onRefreshLogs={async () => {
+          const fresh = await window.duo?.getLogs?.({ limit: 400 });
+          if (Array.isArray(fresh)) setLogs(fresh);
+        }}
+        onClearLogs={async () => {
+          await window.duo?.clearLogs?.();
+          const fresh = await window.duo?.getLogs?.({ limit: 400 });
+          if (Array.isArray(fresh)) setLogs(fresh);
+        }}
+        onOpenLogFile={() => void window.duo?.openLogFile?.()}
+      />
+
       <ProjectDrawer
         open={projectDrawerOpen}
         t={t}
@@ -1769,7 +1801,7 @@ export const App: React.FC = () => {
         peers={peers}
         rttMs={rttMs}
         updateInfo={updateInfo}
-        onCheckUpdate={() => void handleCheckUpdate()}
+        onOpenSettings={() => setSettingsOpen(true)}
         langPref={langPref}
         effectiveLang={effectiveLang}
         syncLangAll={syncLangAll}
@@ -2115,6 +2147,9 @@ export const App: React.FC = () => {
                 onConnectRemotePc={handleConnectRemotePc}
                 onDisconnectRemotePc={handleDisconnectRemotePc}
                 onOpenRemotePcDisplay={() => setSection('display')}
+                onRemoveDevice={async (idOrIp) => {
+                  await window.duo?.removeDevice?.(idOrIp);
+                }}
               />
             )}
 
@@ -2364,23 +2399,6 @@ export const App: React.FC = () => {
                   const res = await window.duo?.rescanMusic();
                   if (res) setWindowsTracks(res.tracks);
                 }}
-              />
-            )}
-
-            {section === 'logs' && (
-              <LogsView
-                t={t}
-                logs={logs}
-                onRefresh={async () => {
-                  const fresh = await window.duo?.getLogs?.({ limit: 400 });
-                  if (Array.isArray(fresh)) setLogs(fresh);
-                }}
-                onClear={async () => {
-                  await window.duo?.clearLogs?.();
-                  const fresh = await window.duo?.getLogs?.({ limit: 400 });
-                  if (Array.isArray(fresh)) setLogs(fresh);
-                }}
-                onOpenLogFile={() => void window.duo?.openLogFile?.()}
               />
             )}
           </>

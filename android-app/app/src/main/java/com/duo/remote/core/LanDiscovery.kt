@@ -19,6 +19,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentHashMap
 
 class LanDiscovery(
     private val context: Context,
@@ -34,6 +35,7 @@ class LanDiscovery(
     val hosts: StateFlow<List<DiscoveredHost>> = _hosts.asStateFlow()
 
     private val knownMap = LinkedHashMap<String, DiscoveredHost>()
+    private val dismissedIps = ConcurrentHashMap.newKeySet<String>()
     private var listenJob: Job? = null
     private var probeJob: Job? = null
     private var socket: DatagramSocket? = null
@@ -45,12 +47,18 @@ class LanDiscovery(
 
     private fun loadSavedHosts() {
         runCatching {
+            val disRaw = prefs.getString("dismissed_ips", "[]") ?: "[]"
+            val disArr = JSONArray(disRaw)
+            for (i in 0 until disArr.length()) {
+                val dip = disArr.optString(i).trim()
+                if (dip.isNotBlank()) dismissedIps.add(dip)
+            }
             val raw = prefs.getString("hosts", "[]") ?: "[]"
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val ip = o.optString("ip")
-                if (ip.isBlank()) continue
+                if (ip.isBlank() || dismissedIps.contains(ip)) continue
                 val savedLast = o.optLong("lastSeenMs", 0L)
                 val savedFirst = o.optLong("firstSeenMs", if (savedLast > 0L) savedLast else System.currentTimeMillis() + i)
                 knownMap[ip] = DiscoveredHost(
@@ -95,6 +103,39 @@ class LanDiscovery(
                 }
             }
             prefs.edit().putString("hosts", arr.toString()).apply()
+        }
+    }
+
+    private fun saveDismissedIps() {
+        runCatching {
+            val arr = JSONArray()
+            dismissedIps.take(64).forEach { arr.put(it) }
+            prefs.edit().putString("dismissed_ips", arr.toString()).apply()
+        }
+    }
+
+    fun removeHost(ip: String) {
+        val clean = ip.trim()
+        if (clean.isBlank()) return
+        dismissedIps.add(clean)
+        synchronized(knownMap) {
+            knownMap.remove(clean)
+        }
+        saveHosts()
+        saveDismissedIps()
+        emitHosts()
+    }
+
+    fun clearDismissedIp(ip: String) {
+        if (dismissedIps.remove(ip.trim())) {
+            saveDismissedIps()
+        }
+    }
+
+    fun clearAllDismissed() {
+        if (dismissedIps.isNotEmpty()) {
+            dismissedIps.clear()
+            saveDismissedIps()
         }
     }
 
@@ -148,7 +189,7 @@ class LanDiscovery(
                         when (magic) {
                             "DUO_DISCOVER_V1" -> {
                                 val ip = json.optString("primaryIp").ifBlank { packet.address.hostAddress ?: "" }
-                                if (ip.isNotBlank()) {
+                                if (ip.isNotBlank() && !dismissedIps.contains(ip)) {
                                     var changed = false
                                     synchronized(knownMap) {
                                         val prev = knownMap[ip]
@@ -188,7 +229,7 @@ class LanDiscovery(
                                 val remotePid = json.optString("peerId")
                                 val myPid = peerIdProvider()
                                 val ip = packet.address.hostAddress ?: ""
-                                if (ip.isNotBlank() && remotePid.isNotBlank() && remotePid != myPid) {
+                                if (ip.isNotBlank() && remotePid.isNotBlank() && remotePid != myPid && !dismissedIps.contains(ip)) {
                                     var changed = false
                                     synchronized(knownMap) {
                                         val prev = knownMap[ip]
@@ -263,7 +304,8 @@ class LanDiscovery(
         }
     }
 
-    fun sendProbe() {
+    fun sendProbe(clearDismissed: Boolean = false) {
+        if (clearDismissed) clearAllDismissed()
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val (sw, sh) = resolutionProvider()

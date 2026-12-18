@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, DownloadCloud, Globe, HelpCircle, Minus, Monitor, Square, X } from 'lucide-react';
+import { Check, Globe, HelpCircle, Minus, Monitor, Settings, Square, X } from 'lucide-react';
 import { AppLangCode, AppLangPref, DuoStrings, LANG_OPTIONS } from '../i18n';
 import { NavSection, OnlineUpdateInfo, PeerInfo, ProjectMode } from '../types';
 
@@ -11,7 +11,7 @@ interface TitleBarProps {
   peers: PeerInfo[];
   rttMs: number;
   updateInfo: OnlineUpdateInfo | null;
-  onCheckUpdate: () => void;
+  onOpenSettings: () => void;
   langPref: AppLangPref;
   effectiveLang: AppLangCode;
   syncLangAll: boolean;
@@ -31,7 +31,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   peers,
   rttMs,
   updateInfo,
-  onCheckUpdate,
+  onOpenSettings,
   langPref,
   effectiveLang,
   syncLangAll,
@@ -61,7 +61,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     { id: 'display', num: '02', label: t.navDisplay },
     { id: 'files', num: '03', label: t.navFiles },
     { id: 'music', num: '04', label: t.navMusic },
-    { id: 'logs', num: '05', label: t.navLogs },
   ];
 
   const activeLangPill =
@@ -76,7 +75,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </div>
         <span className="duo-wordmark">DUO</span>
         <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-          v{updateInfo?.currentVersion || '4.8.0'}
+          v{updateInfo?.currentVersion || '4.9.0'}
         </span>
       </div>
 
@@ -89,18 +88,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           >
             <span className="duo-nav-num">{item.num}</span>
             <span>{item.label}</span>
-            {item.id === 'logs' && errorCount > 0 && (
-              <span
-                style={{
-                  marginLeft: 4,
-                  width: 6,
-                  height: 6,
-                  borderRadius: '50%',
-                  background: '#D95D24',
-                  display: 'inline-block',
-                }}
-              />
-            )}
           </button>
         ))}
       </nav>
@@ -240,21 +227,30 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </button>
 
         <button
-          className="status-pill"
+          className="win-btn"
           style={{
-            cursor: 'pointer',
-            borderColor: updateInfo?.updateAvailable ? 'var(--accent)' : 'var(--border-hairline)',
-            color: updateInfo?.updateAvailable ? 'var(--accent)' : 'var(--ink-secondary)',
+            position: 'relative',
+            border: '1px solid var(--border-hairline)',
+            background: updateInfo?.updateAvailable ? '#D95D24' : 'var(--bg-surface)',
+            color: updateInfo?.updateAvailable ? '#FFFFFF' : 'var(--ink-primary)',
           }}
-          onClick={onCheckUpdate}
-          title={t.onlineUpdate}
+          onClick={onOpenSettings}
+          title="Cài đặt (Quyền · Cập nhật · Nhật ký)"
         >
-          <DownloadCloud size={13} />
-          <span>
-            {updateInfo?.updateAvailable
-              ? `${t.updateAvailable} v${updateInfo.latestVersion}`
-              : t.onlineUpdate}
-          </span>
+          <Settings size={14} strokeWidth={1.9} />
+          {(updateInfo?.updateAvailable || errorCount > 0) && (
+            <span
+              style={{
+                position: 'absolute',
+                top: 3,
+                right: 3,
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: updateInfo?.updateAvailable ? '#FFFFFF' : '#D95D24',
+              }}
+            />
+          )}
         </button>
 
         <div className="status-pill">

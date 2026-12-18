@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -119,33 +120,6 @@ fun PermissionGateScreen(
     onCompleted: () -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var snap by remember { mutableStateOf(inspectMandatoryPermissions(context)) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            val next = inspectMandatoryPermissions(context)
-            snap = next
-            if (next.allMandatoryGranted) {
-                onCompleted()
-                break
-            }
-            delay(650L)
-        }
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, ev ->
-            if (ev == Lifecycle.Event.ON_RESUME) {
-                val next = inspectMandatoryPermissions(context)
-                snap = next
-                if (next.allMandatoryGranted) onCompleted()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -171,6 +145,95 @@ fun PermissionGateScreen(
             fontSize = 13.sp,
             color = DuoColors.InkSecondary
         )
+
+        val snap = PermissionsPanelContent(
+            onRequestRuntimePermissions = onRequestRuntimePermissions,
+            autoCompleteOnAllGranted = true,
+            onCompleted = onCompleted
+        )
+
+        Spacer(Modifier.height(4.dp))
+
+        Button(
+            onClick = {
+                val cur = inspectMandatoryPermissions(context)
+                if (cur.allMandatoryGranted) onCompleted()
+            },
+            enabled = snap.allMandatoryGranted,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .duoFocusRing(CircleShape),
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (snap.allMandatoryGranted) DuoColors.Accent else DuoColors.InkSecondary,
+                contentColor = Color.White
+            )
+        ) {
+            Text(
+                text = if (snap.allMandatoryGranted) "✓ Hoàn tất & Bắt đầu dùng DUO" else "Vui lòng cấp đủ 4 quyền bắt buộc ở trên",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+fun PermissionsPanelContent(
+    onRequestRuntimePermissions: () -> Unit,
+    autoCompleteOnAllGranted: Boolean = false,
+    onCompleted: () -> Unit = {}
+): PermissionSnapshot {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var snap by remember { mutableStateOf(inspectMandatoryPermissions(context)) }
+
+    LaunchedEffect(autoCompleteOnAllGranted) {
+        while (true) {
+            val next = inspectMandatoryPermissions(context)
+            snap = next
+            if (autoCompleteOnAllGranted && next.allMandatoryGranted) {
+                onCompleted()
+                break
+            }
+            delay(650L)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, autoCompleteOnAllGranted) {
+        val obs = LifecycleEventObserver { _, ev ->
+            if (ev == Lifecycle.Event.ON_RESUME) {
+                val next = inspectMandatoryPermissions(context)
+                snap = next
+                if (autoCompleteOnAllGranted && next.allMandatoryGranted) onCompleted()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Explicit DUO Palette Legend: Orange = Granted, Gray/Black = Not Granted
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(DuoColors.Surface)
+                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(DuoColors.Accent))
+                Text("Màu cam: Đã cấp quyền", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(DuoColors.InkPrimary))
+                Text("Ghi / Đen: Chưa cấp", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkSecondary)
+            }
+        }
 
         PermissionRowCard(
             icon = Icons.Rounded.Security,
@@ -245,33 +308,9 @@ fun PermissionGateScreen(
                 }
             }
         )
-
-        Spacer(Modifier.height(4.dp))
-
-        Button(
-            onClick = {
-                val cur = inspectMandatoryPermissions(context)
-                snap = cur
-                if (cur.allMandatoryGranted) onCompleted()
-            },
-            enabled = snap.allMandatoryGranted,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .duoFocusRing(CircleShape),
-            shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (snap.allMandatoryGranted) DuoColors.Accent else DuoColors.Subtle,
-                contentColor = Color.White
-            )
-        ) {
-            Text(
-                text = if (snap.allMandatoryGranted) "✓ Hoàn tất & Bắt đầu dùng DUO" else "Vui lòng cấp đủ 4 quyền bắt buộc ở trên",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
     }
+
+    return snap
 }
 
 @Composable
@@ -283,12 +322,18 @@ private fun PermissionRowCard(
     mandatory: Boolean,
     onClick: () -> Unit
 ) {
+    val ungrantedDark = Color(0xFF2B2926)
+    val ungrantedGray = Color(0xFF8C877E)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(DuoColors.Surface)
-            .border(1.dp, if (granted) Color(0xFF2FA85B) else DuoColors.Hairline, RoundedCornerShape(18.dp))
+            .background(if (granted) DuoColors.Surface else Color(0xFFF3F0EB))
+            .border(
+                if (granted) 1.5.dp else 1.dp,
+                if (granted) DuoColors.Accent else Color(0xFFC9C4BC),
+                RoundedCornerShape(18.dp)
+            )
             .duoInteractive(RoundedCornerShape(18.dp)) { onClick() }
             .padding(horizontal = 14.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -298,31 +343,40 @@ private fun PermissionRowCard(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(if (granted) Color(0xFFE7F7ED) else DuoColors.AccentSoft),
+                .background(if (granted) DuoColors.AccentSoft else Color(0xFFE3DFD7)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 if (granted) Icons.Rounded.Check else icon,
                 contentDescription = null,
-                tint = if (granted) Color(0xFF1F8A47) else DuoColors.Accent,
+                tint = if (granted) DuoColors.Accent else ungrantedDark,
                 modifier = Modifier.size(18.dp)
             )
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
-            Text(subtitle, fontSize = 11.5.sp, color = DuoColors.InkSecondary)
+            Text(
+                title,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (granted) DuoColors.InkPrimary else ungrantedDark
+            )
+            Text(
+                subtitle,
+                fontSize = 11.5.sp,
+                color = if (granted) DuoColors.InkSecondary else ungrantedGray
+            )
         }
         Box(
             modifier = Modifier
                 .clip(CircleShape)
-                .background(if (granted) Color(0xFF1F8A47) else if (mandatory) DuoColors.InkPrimary else DuoColors.Canvas)
+                .background(if (granted) DuoColors.Accent else if (mandatory) DuoColors.InkPrimary else Color(0xFF6B6760))
                 .padding(horizontal = 11.dp, vertical = 6.dp)
         ) {
             Text(
-                text = if (granted) "Đã cấp" else "Cấp quyền",
+                text = if (granted) "Đã cấp" else "Chưa cấp",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (granted || mandatory) Color.White else DuoColors.InkPrimary
+                color = Color.White
             )
         }
     }

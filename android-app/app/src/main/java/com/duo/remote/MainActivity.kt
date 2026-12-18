@@ -24,14 +24,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -41,16 +45,21 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Monitor
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -95,6 +104,7 @@ import com.duo.remote.ui.LogsScreen
 import com.duo.remote.ui.MusicScreen
 import com.duo.remote.ui.OnboardingOverlay
 import com.duo.remote.ui.PermissionGateScreen
+import com.duo.remote.ui.PermissionsPanelContent
 import com.duo.remote.ui.ProjectDialog
 import com.duo.remote.ui.duoFocusRing
 import com.duo.remote.ui.duoInteractive
@@ -204,6 +214,7 @@ class MainActivity : ComponentActivity() {
                         onOpenAccessibility = {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         },
+                        onRequestRuntimePermissions = { requestAppPermissions() },
                         onPickFiles = {
                             filePickerLauncher.launch(arrayOf("*/*"))
                         },
@@ -398,12 +409,16 @@ class MainActivity : ComponentActivity() {
 private fun DuoAndroidApp(
     client: DuoClient,
     onOpenAccessibility: () -> Unit,
+    onRequestRuntimePermissions: () -> Unit,
     onPickFiles: () -> Unit,
     onRunInBackground: () -> Unit,
     onSetRecentsLock: (Boolean) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(tab) {
+        if (tab !in 0..3) tab = 0
+    }
     var isDisplayFullscreen by rememberSaveable { mutableStateOf(false) }
 
     val state by client.state.collectAsState()
@@ -432,6 +447,8 @@ private fun DuoAndroidApp(
     val effectiveLangCode = remember(langPref) { DuoPreferencesStore.resolveEffectiveCode(langPref).uppercase() }
 
     var showLangDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var settingsTab by rememberSaveable { mutableIntStateOf(0) } // 0: Quyền, 1: Cập nhật, 2: Nhật ký
     var showProjectDialog by remember { mutableStateOf(false) }
     var showAndroidSecondOnlyConfirm by remember { mutableStateOf(false) }
     var pendingAndroidWakePrompt by remember { mutableStateOf<Pair<DiscoveredHost, Pair<Boolean, String>>?>(null) }
@@ -478,6 +495,7 @@ private fun DuoAndroidApp(
     val modalBlockingMainFocus = !onboardingDone ||
         showProjectDialog ||
         showLangDialog ||
+        showSettingsDialog ||
         showAndroidSecondOnlyConfirm ||
         pendingAndroidWakePrompt != null
 
@@ -593,49 +611,36 @@ private fun DuoAndroidApp(
                             )
                         }
 
-                        // Online GitHub Update Check / Install Pill
-                        Row(
+                        val hasUpdateOrError = (updateInfo?.updateAvailable == true) || logEntries.any { it.level == "ERROR" }
+                        // Settings Gear Button (Replaces Update Pill — Houses Quyền, Cập nhật, Nhật ký!)
+                        Box(
                             modifier = Modifier
+                                .size(28.dp)
                                 .clip(CircleShape)
-                                .background(if (updateInfo?.updateAvailable == true) DuoColors.Accent else DuoColors.Surface)
+                                .background(
+                                    if (updateInfo?.updateAvailable == true) DuoColors.Accent
+                                    else DuoColors.Surface
+                                )
                                 .border(1.dp, DuoColors.Hairline, CircleShape)
-                                .duoInteractive(CircleShape) {
-                                    if (downloadingUpdate) return@duoInteractive
-                                    scope.launch {
-                                        val info = client.appUpdater.checkForUpdate()
-                                        updateInfo = info
-                                        if (info.updateAvailable && info.apkDownloadUrl.isNotBlank()) {
-                                            downloadingUpdate = true
-                                            updateStatusText = "Downloading v${info.latestVersion}..."
-                                            val res = client.appUpdater.downloadAndInstallApk(info.apkDownloadUrl) { pct ->
-                                                updateStatusText = "Downloading v${info.latestVersion} · $pct%"
-                                            }
-                                            downloadingUpdate = false
-                                            updateStatusText = if (res.isSuccess) "Ready to install v${info.latestVersion}"
-                                            else "Update failed: ${res.exceptionOrNull()?.message}"
-                                        } else {
-                                            updateStatusText = "Up to date (v${info.currentVersion})"
-                                        }
-                                    }
-                                }
-                                .padding(horizontal = 9.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .duoInteractive(CircleShape) { showSettingsDialog = true },
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Default.SystemUpdate,
-                                contentDescription = strings.updateBtn,
-                                tint = if (updateInfo?.updateAvailable == true) Color.White else DuoColors.InkSecondary,
-                                modifier = Modifier.size(13.dp)
+                                Icons.Default.Settings,
+                                contentDescription = "Cài đặt",
+                                tint = if (updateInfo?.updateAvailable == true) Color.White else DuoColors.InkPrimary,
+                                modifier = Modifier.size(15.dp)
                             )
-                            Text(
-                                text = if (downloadingUpdate) "..."
-                                else if (updateInfo?.updateAvailable == true) "v${updateInfo?.latestVersion}"
-                                else strings.updateBtn,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (updateInfo?.updateAvailable == true) Color.White else DuoColors.InkSecondary
-                            )
+                            if (hasUpdateOrError && updateInfo?.updateAvailable != true) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = (-3).dp, y = 3.dp)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(DuoColors.Accent)
+                                )
+                            }
                         }
 
                         Row(
@@ -788,7 +793,8 @@ private fun DuoAndroidApp(
                             client.disconnect()
                             client.authManager.signOut()
                         },
-                        onRefreshDiscovery = { client.discovery.sendProbe() },
+                        onRefreshDiscovery = { client.discovery.sendProbe(clearDismissed = true) },
+                        onRemoveHost = { ip -> client.removeDiscoveredHost(ip) },
                         onOpenAccessibilitySettings = onOpenAccessibility,
                         onGoToDisplayControlWin = {
                             tab = 1
@@ -855,27 +861,6 @@ private fun DuoAndroidApp(
                         windowsTracks = windowsTracks,
                         androidTracks = androidTracks
                     )
-                    4 -> {
-                        val ctx = androidx.compose.ui.platform.LocalContext.current
-                        val logExporter = remember { DuoLogExporter(ctx.applicationContext) }
-                        val resolvedWinHost = remember(state.connected, state.hostIp, state.remoteOs, discovered) {
-                            when {
-                                state.connected && state.remoteOs == "windows" && state.hostIp.isNotBlank() ->
-                                    state.hostIp to state.hostPort
-                                else -> {
-                                    val winHost = discovered.firstOrNull { it.os == "windows" && it.ip.isNotBlank() }
-                                    if (winHost != null) winHost.ip to winHost.port else null
-                                }
-                            }
-                        }
-                        LogsScreen(
-                            strings = strings,
-                            entries = logEntries,
-                            logExporter = logExporter,
-                            windowsHostIp = resolvedWinHost?.first,
-                            windowsPort = resolvedWinHost?.second ?: DuoProtocol.HUB_PORT
-                        )
-                    }
                 }
             }
 
@@ -893,8 +878,7 @@ private fun DuoAndroidApp(
                         0 to ("01" to strings.navConnect),
                         1 to ("02" to strings.navDisplay),
                         2 to ("03" to strings.navFiles),
-                        3 to ("04" to strings.navMusic),
-                        4 to ("05" to strings.navLogs)
+                        3 to ("04" to strings.navMusic)
                     ).forEach { (idx, pair) ->
                         val active = tab == idx
                         Row(
@@ -930,6 +914,226 @@ private fun DuoAndroidApp(
                 }
             }
         }
+        }
+
+        if (showSettingsDialog) {
+            Dialog(
+                onDismissRequest = { showSettingsDialog = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val logExporter = remember { DuoLogExporter(ctx.applicationContext) }
+                val resolvedWinHost = remember(state.connected, state.hostIp, state.remoteOs, discovered) {
+                    when {
+                        state.connected && state.remoteOs == "windows" && state.hostIp.isNotBlank() ->
+                            state.hostIp to state.hostPort
+                        else -> {
+                            val winHost = discovered.firstOrNull { it.os == "windows" && it.ip.isNotBlank() }
+                            if (winHost != null) winHost.ip to winHost.port else null
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.94f)
+                        .widthIn(max = 780.dp)
+                        .fillMaxHeight(0.86f)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(24.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Cài đặt",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DuoColors.InkPrimary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { showSettingsDialog = false },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Đóng", tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            0 to "Quyền của ứng dụng",
+                            1 to "Cập nhật",
+                            2 to "Nhật ký"
+                        ).forEach { (idx, label) ->
+                            val selected = settingsTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(if (selected) DuoColors.InkPrimary else DuoColors.Surface)
+                                    .border(
+                                        1.dp,
+                                        if (selected) DuoColors.Accent else DuoColors.Hairline,
+                                        CircleShape
+                                    )
+                                    .duoInteractive(CircleShape) { settingsTab = idx }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) Color.White else DuoColors.InkPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (settingsTab) {
+                            0 -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    PermissionsPanelContent(
+                                        onRequestRuntimePermissions = onRequestRuntimePermissions,
+                                        autoCompleteOnAllGranted = false
+                                    )
+                                }
+                            }
+                            1 -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(DuoColors.Surface)
+                                            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(18.dp))
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "PHIÊN BẢN HIỆN TẠI: v${AppUpdater.CURRENT_VERSION}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DuoColors.Accent,
+                                            letterSpacing = 1.sp
+                                        )
+                                        Text(
+                                            text = if (updateInfo?.updateAvailable == true) {
+                                                "Có bản cập nhật mới v${updateInfo?.latestVersion} sẵn sàng tải về"
+                                            } else {
+                                                updateStatusText.ifBlank { "Ứng dụng đang ở phiên bản mới nhất." }
+                                            },
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DuoColors.InkPrimary
+                                        )
+                                        if (!updateInfo?.releaseNotes.isNullOrBlank()) {
+                                            Text(
+                                                text = updateInfo?.releaseNotes.orEmpty(),
+                                                fontSize = 12.sp,
+                                                color = DuoColors.InkSecondary
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    if (downloadingUpdate) return@Button
+                                                    scope.launch {
+                                                        updateStatusText = "Đang kiểm tra bản mới..."
+                                                        val info = client.appUpdater.checkForUpdate()
+                                                        updateInfo = info
+                                                        updateStatusText = if (info.updateAvailable) {
+                                                            "Tìm thấy bản mới v${info.latestVersion}!"
+                                                        } else {
+                                                            "Đã ở bản mới nhất (v${info.currentVersion})"
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f).height(42.dp).duoFocusRing(CircleShape),
+                                                shape = CircleShape,
+                                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
+                                            ) {
+                                                Text("Kiểm tra bản mới", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            }
+                                            if (updateInfo?.updateAvailable == true && !updateInfo?.apkDownloadUrl.isNullOrBlank()) {
+                                                Button(
+                                                    onClick = {
+                                                        val url = updateInfo?.apkDownloadUrl.orEmpty()
+                                                        val ver = updateInfo?.latestVersion.orEmpty()
+                                                        if (downloadingUpdate || url.isBlank()) return@Button
+                                                        scope.launch {
+                                                            downloadingUpdate = true
+                                                            updateStatusText = "Đang tải v$ver..."
+                                                            val res = client.appUpdater.downloadAndInstallApk(url) { pct ->
+                                                                updateStatusText = "Đang tải v$ver · $pct%"
+                                                            }
+                                                            downloadingUpdate = false
+                                                            updateStatusText = if (res.isSuccess) "Đã tải xong v$ver — mở cài đặt"
+                                                            else "Lỗi tải: ${res.exceptionOrNull()?.message}"
+                                                        }
+                                                    },
+                                                    modifier = Modifier.weight(1f).height(42.dp).duoFocusRing(CircleShape),
+                                                    shape = CircleShape,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent)
+                                                ) {
+                                                    Text(
+                                                        if (downloadingUpdate) "Đang tải..." else "Tải & Cài v${updateInfo?.latestVersion}",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            else -> {
+                                LogsScreen(
+                                    strings = strings,
+                                    entries = logEntries,
+                                    logExporter = logExporter,
+                                    windowsHostIp = resolvedWinHost?.first,
+                                    windowsPort = resolvedWinHost?.second ?: DuoProtocol.HUB_PORT
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Consent-Based Incoming Installer Push Dialog (only downloads & installs when user explicitly accepts!)
