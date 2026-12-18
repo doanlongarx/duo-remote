@@ -141,15 +141,23 @@ class H264HardwareDecoder(
     private fun initCodecLocked(surface: Surface, width: Int, height: Int) {
         releaseCodecLocked()
         try {
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            val primaryFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 }
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(width * height, 1024 * 1024))
             }
-            val mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            mc.configure(format, surface, null, 0)
+            var mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            try {
+                mc.configure(primaryFormat, surface, null, 0)
+            } catch (vendorEx: Exception) {
+                runCatching { mc.release() }
+                DuoLogger.warn("video", "Retrying H264 decoder with safe MediaFormat for ${width}x${height}", vendorEx.message ?: "")
+                mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                val safeFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+                mc.configure(safeFormat, surface, null, 0)
+            }
             mc.start()
             codec = mc
             configuredWidth = width
@@ -170,6 +178,7 @@ class H264HardwareDecoder(
                             val n = framesDecoded.incrementAndGet()
                             if (!firstFrameNotified && n == 1) {
                                 firstFrameNotified = true
+                                DuoLogger.info("video", "First frame rendered ${configuredWidth}x${configuredHeight}")
                                 onStats(configuredWidth, configuredHeight, 1, 0f)
                             }
                         }
@@ -204,6 +213,7 @@ class H264HardwareDecoder(
             configuredWidth = 0
             configuredHeight = 0
             cachedConfig = null
+            cachedKeyPacket = null
             waitingForKeyframe = true
             lastKeyframeReqMs = 0L
         }

@@ -69,9 +69,9 @@ export class WindowsScreenSender {
     try {
       media = await navigator.mediaDevices.getDisplayMedia({
         video: {
-          width: { ideal: targetW, max: targetW },
-          height: { ideal: targetH, max: targetH },
-          frameRate: { ideal: fps, max: fps },
+          width: { ideal: targetW },
+          height: { ideal: targetH },
+          frameRate: { ideal: fps },
         },
         audio: config.includeAudio,
       });
@@ -80,9 +80,9 @@ export class WindowsScreenSender {
       void window.duo?.addLog?.('warn', 'video', 'Loopback audio unavailable in getDisplayMedia; retrying video-only capture');
       media = await navigator.mediaDevices.getDisplayMedia({
         video: {
-          width: { ideal: targetW, max: targetW },
-          height: { ideal: targetH, max: targetH },
-          frameRate: { ideal: fps, max: fps },
+          width: { ideal: targetW },
+          height: { ideal: targetH },
+          frameRate: { ideal: fps },
         },
         audio: false,
       });

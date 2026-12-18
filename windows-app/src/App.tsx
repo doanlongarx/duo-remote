@@ -278,6 +278,7 @@ export const App: React.FC = () => {
     async (overrideSettings?: StreamSettings) => {
       const now = performance.now();
       if (!overrideSettings && telemetryRef.current.active && telemetryRef.current.direction === 'win_to_android' && now - lastWinStartTsRef.current < 800) {
+        screenSenderRef.current?.requestKeyframe();
         return;
       }
       lastWinStartTsRef.current = now;
@@ -838,6 +839,15 @@ export const App: React.FC = () => {
               screenSenderRef.current?.requestKeyframe();
               for (const entry of extendedSendersRef.current.values()) {
                 entry.sender.requestKeyframe();
+              }
+              break;
+            }
+
+            case 'peer_video_ready': {
+              const readyPeerId = String(msg.peerId || '');
+              screenSenderRef.current?.requestKeyframe();
+              if (readyPeerId) {
+                extendedSendersRef.current.get(readyPeerId)?.sender.requestKeyframe();
               }
               break;
             }

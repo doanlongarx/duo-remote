@@ -184,6 +184,8 @@ export class DuoHubServer {
 
   // True Multi-Device Peer Registry (supports Monitor #2, #3, ..., #N + Multi-Room Sync simultaneously!)
   private peers = new Map<string, PeerConnection>();
+  private pendingPeerVideoSockets = new Map<string, WebSocket>();
+  private pendingPeerAudioSockets = new Map<string, WebSocket>();
   private activePeerId: string | null = null;
   private discoveredDevices = new Map<string, DiscoveredDevice>();
   private knownDevicesPath = path.join(os.homedir(), '.duo-known-devices.json');
@@ -591,6 +593,13 @@ export class DuoHubServer {
     if (conn) {
       conn.info.projectMode = projectMode;
       conn.info.displayMode = projectMode === 'extend' ? 'extend' : 'mirror';
+      if (projectMode !== 'extend') {
+        const ded = this.localVideoSockets.get(peerId);
+        if (ded) {
+          this.localVideoSockets.delete(peerId);
+          try { ded.close(); } catch { /* ignore */ }
+        }
+      }
       this.emitPeersState();
     }
     return this.getPeers();
@@ -849,7 +858,7 @@ export class DuoHubServer {
       deviceId: this.authStore?.getDeviceId() || '000-000-000',
       relayUrl: this.authStore?.getRelayUrl() || '',
       os: 'windows' as const,
-      version: '4.1.4',
+      version: '4.1.5',
       port: HUB_PORT,
       androidMediaPort: ANDROID_MEDIA_PORT,
       ips: ifaces.map((i) => i.ip),
@@ -1150,13 +1159,26 @@ export class DuoHubServer {
       connectedAt: Date.now(),
     };
 
+    const pendingVideo = this.pendingPeerVideoSockets.get(peerId);
+    if (pendingVideo) this.pendingPeerVideoSockets.delete(peerId);
+    const pendingAudio = this.pendingPeerAudioSockets.get(peerId);
+    if (pendingAudio) this.pendingPeerAudioSockets.delete(peerId);
+
+    const resolvedVideo =
+      pendingVideo && pendingVideo.readyState === WebSocket.OPEN ? pendingVideo : existing?.videoWs || null;
+    const resolvedAudio =
+      pendingAudio && pendingAudio.readyState === WebSocket.OPEN ? pendingAudio : existing?.audioWs || null;
+
     const conn: PeerConnection = {
       info,
       controlWs,
-      videoWs: existing?.videoWs || null,
-      audioWs: existing?.audioWs || null,
+      videoWs: resolvedVideo,
+      audioWs: resolvedAudio,
     };
     this.peers.set(peerId, conn);
+    if (resolvedVideo && resolvedVideo.readyState === WebSocket.OPEN) {
+      this.sendToLocal({ type: 'peer_video_ready', peerId });
+    }
     if (!this.activePeerId || !this.peers.has(this.activePeerId)) {
       this.activePeerId = peerId;
     }
@@ -1185,7 +1207,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '4.1.4',
+      version: '4.1.5',
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1230,6 +1252,16 @@ export class DuoHubServer {
     if (!existing) return;
     duoLogger.info('network', `Peer disconnected: ${existing.info.deviceName}`, { peerId, ip: existing.info.remoteIp });
     this.peers.delete(peerId);
+    const pendingV = this.pendingPeerVideoSockets.get(peerId);
+    if (pendingV) {
+      this.pendingPeerVideoSockets.delete(peerId);
+      try { pendingV.close(); } catch { /* ignore */ }
+    }
+    const pendingA = this.pendingPeerAudioSockets.get(peerId);
+    if (pendingA) {
+      this.pendingPeerAudioSockets.delete(peerId);
+      try { pendingA.close(); } catch { /* ignore */ }
+    }
     this.androidTracks.delete(peerId);
     this.netMesh.removePeerNode(peerId);
 
@@ -1949,6 +1981,15 @@ export class DuoHubServer {
           try { existing.videoWs.close(); } catch { /* ignore */ }
         }
         existing.videoWs = ws;
+        if (ws.readyState === WebSocket.OPEN) {
+          this.sendToLocal({ type: 'peer_video_ready', peerId });
+        }
+      } else {
+        const oldPending = this.pendingPeerVideoSockets.get(peerId);
+        if (oldPending && oldPending !== ws) {
+          try { oldPending.close(); } catch { /* ignore */ }
+        }
+        this.pendingPeerVideoSockets.set(peerId, ws);
       }
 
       ws.on('message', (data, isBinary) => {
@@ -1957,6 +1998,9 @@ export class DuoHubServer {
       });
 
       ws.on('close', () => {
+        if (this.pendingPeerVideoSockets.get(peerId) === ws) {
+          this.pendingPeerVideoSockets.delete(peerId);
+        }
         const cur = this.peers.get(peerId);
         if (cur && cur.videoWs === ws) cur.videoWs = null;
       });
@@ -2000,12 +2044,21 @@ export class DuoHubServer {
           try { existing.audioWs.close(); } catch { /* ignore */ }
         }
         existing.audioWs = ws;
+      } else {
+        const oldPending = this.pendingPeerAudioSockets.get(peerId);
+        if (oldPending && oldPending !== ws) {
+          try { oldPending.close(); } catch { /* ignore */ }
+        }
+        this.pendingPeerAudioSockets.set(peerId, ws);
       }
       ws.on('message', (data, isBinary) => {
         if (!isBinary) return;
         this.forwardPeerAudioToLocal(data);
       });
       ws.on('close', () => {
+        if (this.pendingPeerAudioSockets.get(peerId) === ws) {
+          this.pendingPeerAudioSockets.delete(peerId);
+        }
         const cur = this.peers.get(peerId);
         if (cur && cur.audioWs === ws) cur.audioWs = null;
       });
@@ -2042,7 +2095,7 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '4.1.4',
+          version: '4.1.5',
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })

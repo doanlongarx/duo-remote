@@ -400,6 +400,7 @@ class DuoClient(private val context: Context) {
     private var controlWs: WebSocket? = null
     private var videoWs: WebSocket? = null
     private var audioWs: WebSocket? = null
+    @Volatile private var sessionGeneration = 0L
     private var pingJob: Job? = null
     private var musicTickJob: Job? = null
     private var scheduledSyncPlayJob: Job? = null
@@ -575,6 +576,7 @@ class DuoClient(private val context: Context) {
         allowNetMesh: Boolean
     ) {
         disconnect()
+        val gen = ++sessionGeneration
         if (allowNetMesh) netMesh.startProxy() else netMesh.stopProxy()
         val tel = netMesh.inspectHardwareLinks()
 
@@ -677,17 +679,60 @@ class DuoClient(private val context: Context) {
             }
         )
 
+        openVideoWebSocket(gen, videoUrl)
+        openAudioWebSocket(gen, audioUrl)
+    }
+
+    private fun openVideoWebSocket(gen: Long, videoUrl: String) {
+        if (gen != sessionGeneration) return
         videoWs = okHttp.newWebSocket(
             Request.Builder().url(videoUrl).build(),
             object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (webSocket !== videoWs || gen != sessionGeneration) return
+                    DuoLogger.info("video", "Video channel connected")
+                    val st = _state.value
+                    if (st.streamActive || st.projectMode in listOf("duplicate", "extend", "second_only")) {
+                        sendControl(JSONObject().put("type", "request_keyframe"))
+                    }
+                }
+
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                     if (webSocket !== videoWs) return
                     val pkt = DuoProtocol.unpackVideoFrame(bytes.toByteArray()) ?: return
                     decoder.feedPacket(pkt)
                 }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (webSocket !== videoWs || gen != sessionGeneration) return
+                    videoWs = null
+                    DuoLogger.warn("video", "Video channel error: ${t.message ?: t.javaClass.simpleName} — reconnecting")
+                    scope.launch {
+                        delay(900L)
+                        if (gen == sessionGeneration && controlWs != null) {
+                            openVideoWebSocket(gen, videoUrl)
+                        }
+                    }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (webSocket !== videoWs || gen != sessionGeneration) return
+                    videoWs = null
+                    if (code != 1000 && controlWs != null) {
+                        scope.launch {
+                            delay(900L)
+                            if (gen == sessionGeneration && controlWs != null) {
+                                openVideoWebSocket(gen, videoUrl)
+                            }
+                        }
+                    }
+                }
             }
         )
+    }
 
+    private fun openAudioWebSocket(gen: Long, audioUrl: String) {
+        if (gen != sessionGeneration) return
         audioWs = okHttp.newWebSocket(
             Request.Builder().url(audioUrl).build(),
             object : WebSocketListener() {
@@ -700,6 +745,30 @@ class DuoClient(private val context: Context) {
                     if (!expectingAudio) return
                     val pkt = DuoProtocol.unpackAudioFrame(bytes.toByteArray()) ?: return
                     audioEngine.writeIncomingAudio(pkt)
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (webSocket !== audioWs || gen != sessionGeneration) return
+                    audioWs = null
+                    scope.launch {
+                        delay(1200L)
+                        if (gen == sessionGeneration && controlWs != null) {
+                            openAudioWebSocket(gen, audioUrl)
+                        }
+                    }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (webSocket !== audioWs || gen != sessionGeneration) return
+                    audioWs = null
+                    if (code != 1000 && controlWs != null) {
+                        scope.launch {
+                            delay(1200L)
+                            if (gen == sessionGeneration && controlWs != null) {
+                                openAudioWebSocket(gen, audioUrl)
+                            }
+                        }
+                    }
                 }
             }
         )
@@ -894,6 +963,7 @@ class DuoClient(private val context: Context) {
     }
 
     fun disconnect() {
+        sessionGeneration++
         pingJob?.cancel()
         scheduledSyncPlayJob?.cancel()
         DuoCaptureService.instance?.stopStreaming()

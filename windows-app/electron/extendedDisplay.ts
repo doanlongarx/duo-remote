@@ -1291,6 +1291,19 @@ export class ExtendedDisplayManager {
     const slot = this.slots.get(peerId);
     if (!slot || slot.mode !== 'extend') return undefined;
 
+    if (process.platform === 'win32' && slot.osDeviceName) {
+      const winList = getWin32ActiveDisplays();
+      const winMon = winList.find((w) => w.deviceName.toUpperCase() === slot.osDeviceName!.toUpperCase());
+      if (winMon) {
+        return {
+          x: winMon.x,
+          y: winMon.y,
+          width: Math.max(1, winMon.width),
+          height: Math.max(1, winMon.height),
+        };
+      }
+    }
+
     const allDisplays = screen.getAllDisplays();
     const targetDisplay =
       slot.osDisplayId !== undefined ? allDisplays.find((d) => d.id === slot.osDisplayId) : undefined;
@@ -1298,8 +1311,8 @@ export class ExtendedDisplayManager {
     if (targetDisplay) {
       const sf = targetDisplay.scaleFactor || 1;
       return {
-        x: Math.round(targetDisplay.bounds.x * sf),
-        y: Math.round(targetDisplay.bounds.y * sf),
+        x: Math.round(targetDisplay.bounds.x),
+        y: Math.round(targetDisplay.bounds.y),
         width: Math.max(1, Math.round(targetDisplay.bounds.width * sf)),
         height: Math.max(1, Math.round(targetDisplay.bounds.height * sf)),
       };
@@ -1518,15 +1531,19 @@ export class ExtendedDisplayManager {
       let freeOsDisplay = keepOwn || secondaryDisplays.find((d) => !usedAfterIds.has(d.electronId));
 
       if (freeOsDisplay) {
-        // Auto-upgrade default 1280x720 virtual monitor to crisp native resolution (1920x1080 / 2560x1440 / portrait)
-        if (
-          freeOsDisplay.osDeviceName &&
-          (freeOsDisplay.width <= 1280 || (opts.height > opts.width) !== (freeOsDisplay.height > freeOsDisplay.width))
-        ) {
+        // Match virtual monitor resolution & orientation to connected device cleanly (handles landscape, portrait, ultrawide, 720p..4K)
+        const wantW = opts.width || 1920;
+        const wantH = opts.height || 1080;
+        const orientationMismatch = (wantH > wantW) !== (freeOsDisplay.height > freeOsDisplay.width);
+        const significantSizeDiff =
+          freeOsDisplay.width <= 1280 ||
+          Math.abs(freeOsDisplay.width - Math.min(2560, wantW)) > 320 ||
+          Math.abs(freeOsDisplay.height - Math.min(2560, wantH)) > 320;
+        if (freeOsDisplay.osDeviceName && (orientationMismatch || significantSizeDiff)) {
           const modeRes = setWindowsDisplayResolution(
             freeOsDisplay.osDeviceName,
-            opts.width || 1920,
-            opts.height || 1080
+            wantW,
+            wantH
           );
           if (modeRes.ok) {
             await new Promise((r) => setTimeout(r, 250));
