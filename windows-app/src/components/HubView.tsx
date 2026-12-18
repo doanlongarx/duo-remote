@@ -113,6 +113,7 @@ export const HubView: React.FC<HubViewProps> = ({
     }, 480);
   };
 
+  const [actionDeviceModal, setActionDeviceModal] = useState<DiscoveredAndroidDevice | null>(null);
   const cancelHoldForDelete = () => {
     if (holdTimerRef.current) {
       window.clearTimeout(holdTimerRef.current);
@@ -120,7 +121,7 @@ export const HubView: React.FC<HubViewProps> = ({
     }
   };
 
-  const makeCardHoldProps = (cardId: string) => ({
+  const makeCardHoldProps = (cardId: string, discoveredDev?: DiscoveredAndroidDevice) => ({
     tabIndex: 0,
     onMouseDown: (e: React.MouseEvent) => {
       if (e.button === 0) startHoldForDelete(cardId);
@@ -140,7 +141,12 @@ export const HubView: React.FC<HubViewProps> = ({
       }
     },
     onKeyUp: (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === ' ') cancelHoldForDelete();
+      if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+        cancelHoldForDelete();
+        if (!holdTriggeredRef.current && discoveredDev) {
+          setActionDeviceModal(discoveredDev);
+        }
+      }
     },
     onClickCapture: (e: React.MouseEvent) => {
       if (holdTriggeredRef.current) {
@@ -169,7 +175,7 @@ export const HubView: React.FC<HubViewProps> = ({
     }
     return 0;
   };
-  const localVersion = host?.version || '5.0.1';
+  const localVersion = host?.version || '5.1.0';
 
   const addressText = host ? `${host.primaryIp}:${host.port}` : '127.0.0.1:19840';
   const deviceId = authState?.deviceId || host?.deviceId || '000-000-000';
@@ -615,7 +621,7 @@ export const HubView: React.FC<HubViewProps> = ({
               return (
                 <div
                   key={dev.id}
-                  {...makeCardHoldProps(dev.id)}
+                  {...makeCardHoldProps(dev.id, dev)}
                   style={{
                     position: 'relative',
                     background: '#FFFFFF',
@@ -1045,6 +1051,91 @@ export const HubView: React.FC<HubViewProps> = ({
                 }}
               >
                 ✓ Gửi file cài đặt
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {actionDeviceModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(11,11,11,0.45)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 95,
+          }}
+          onClick={() => setActionDeviceModal(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setActionDeviceModal(null);
+            }}
+            style={{
+              width: 'min(400px, 92vw)',
+              background: '#FFFFFF',
+              borderRadius: 20,
+              padding: 20,
+              border: '1px solid var(--border-hairline)',
+              boxShadow: '0 24px 60px rgba(0,0,0,0.22)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>{actionDeviceModal.name}</div>
+            <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+              {actionDeviceModal.os === 'windows' ? 'Windows PC' : 'Android'} · {actionDeviceModal.ip}
+            </div>
+            <button
+              autoFocus
+              className="btn-pill btn-dark"
+              style={{ width: '100%', height: 42, fontSize: 13 }}
+              onClick={() => {
+                const d = actionDeviceModal;
+                setActionDeviceModal(null);
+                if (d.os === 'windows') onConnectRemotePc(d.ip, d.port || 19840, d.name, false);
+                else void handleConnectNearby(d);
+              }}
+            >
+              {t.connectNowBtn}
+            </button>
+            <button
+              className="btn-pill btn-accent"
+              style={{ width: '100%', height: 42, fontSize: 13 }}
+              onClick={() => {
+                const d = actionDeviceModal;
+                setActionDeviceModal(null);
+                void handleWake(d.id, d.os === 'windows' ? 'windows' : 'android');
+              }}
+            >
+              <Zap size={14} />
+              <span>{t.wakeBtn}</span>
+            </button>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                className="btn-pill btn-light"
+                style={{ flex: 1, height: 38, fontSize: 12 }}
+                onClick={() => {
+                  const d = actionDeviceModal;
+                  setActionDeviceModal(null);
+                  void onRemoveDevice(d.id || d.ip);
+                }}
+              >
+                <X size={13} color="#D95D24" />
+                <span>Xóa</span>
+              </button>
+              <button
+                className="btn-pill btn-light"
+                style={{ flex: 1, height: 38, fontSize: 12 }}
+                onClick={() => setActionDeviceModal(null)}
+              >
+                Đóng
               </button>
             </div>
           </div>

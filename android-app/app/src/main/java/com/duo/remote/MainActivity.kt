@@ -82,7 +82,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -150,6 +156,17 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (!uris.isNullOrEmpty()) {
                 client.uploadFilesToWindows(uris)
+            }
+        }
+
+    private val folderPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
+                val seg = uri.lastPathSegment?.substringAfter(':', uri.lastPathSegment ?: "")?.trim().orEmpty()
+                val label = seg.ifBlank { "Thư mục đã chọn" }
+                client.setCustomDownloadLocation(uri, label)
             }
         }
 
@@ -232,6 +249,9 @@ class MainActivity : ComponentActivity() {
                         onRequestRuntimePermissions = { requestAppPermissions() },
                         onPickFiles = {
                             filePickerLauncher.launch(arrayOf("*/*"))
+                        },
+                        onPickStorageFolder = {
+                            folderPickerLauncher.launch(null)
                         },
                         onRunInBackground = {
                             setTaskLockedInRecents(true)
@@ -426,13 +446,26 @@ private fun DuoAndroidApp(
     onOpenAccessibility: () -> Unit,
     onRequestRuntimePermissions: () -> Unit,
     onPickFiles: () -> Unit,
+    onPickStorageFolder: () -> Unit,
     onRunInBackground: () -> Unit,
     onSetRecentsLock: (Boolean) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tabFocusEpoch by remember { mutableIntStateOf(0) }
+    val connectEntryFocus = remember { FocusRequester() }
+    val filesEntryFocus = remember { FocusRequester() }
     LaunchedEffect(tab) {
         if (tab !in 0..3) tab = 0
+    }
+    LaunchedEffect(tab, tabFocusEpoch) {
+        if (tabFocusEpoch > 0) {
+            kotlinx.coroutines.delay(60L)
+            when (tab) {
+                0 -> runCatching { connectEntryFocus.requestFocus() }
+                2 -> runCatching { filesEntryFocus.requestFocus() }
+            }
+        }
     }
     var isDisplayFullscreen by rememberSaveable { mutableStateOf(false) }
 
@@ -456,6 +489,8 @@ private fun DuoAndroidApp(
     val customKeyBindings by client.prefsStore.customKeyBindings.collectAsState()
     val learningDpadSlot by client.learningDpadSlot.collectAsState()
     val accessibilityEnabled by DuoAccessibilityService.isServiceEnabled.collectAsState()
+    val customDownloadLabel by client.prefsStore.customDownloadLabel.collectAsState()
+    val customDownloadTreeUri by client.prefsStore.customDownloadTreeUri.collectAsState()
     val langPref by client.prefsStore.langPref.collectAsState()
     val onboardingDone by client.prefsStore.onboardingDone.collectAsState()
     val strings = remember(langPref) { DuoPreferencesStore.stringsFor(langPref) }
@@ -594,6 +629,12 @@ private fun DuoAndroidApp(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val topBarDownModifier = Modifier.focusProperties {
+                            when (tab) {
+                                0 -> down = connectEntryFocus
+                                2 -> down = filesEntryFocus
+                            }
+                        }
                         // Windows Win+P Style Project Mode Button (icon-only on portrait)
                         Row(
                             modifier = Modifier
@@ -604,6 +645,7 @@ private fun DuoAndroidApp(
                                     if (state.projectMode != "source_only") DuoColors.Accent else DuoColors.Hairline,
                                     CircleShape
                                 )
+                                .then(topBarDownModifier)
                                 .duoInteractive(CircleShape) {
                                     projectDirectionDraft = state.projectDirection
                                     showProjectDialog = true
@@ -636,6 +678,7 @@ private fun DuoAndroidApp(
                                 .clip(CircleShape)
                                 .background(DuoColors.Surface)
                                 .border(1.2.dp, gaugeColor, CircleShape)
+                                .then(topBarDownModifier)
                                 .duoInteractive(CircleShape) { showSpeedDialog = true },
                             contentAlignment = Alignment.Center
                         ) {
@@ -654,6 +697,7 @@ private fun DuoAndroidApp(
                                 .clip(CircleShape)
                                 .background(DuoColors.Surface)
                                 .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .then(topBarDownModifier)
                                 .duoInteractive(CircleShape) { client.prefsStore.reopenOnboarding() },
                             contentAlignment = Alignment.Center
                         ) {
@@ -676,6 +720,7 @@ private fun DuoAndroidApp(
                                     else DuoColors.Surface
                                 )
                                 .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .then(topBarDownModifier)
                                 .duoInteractive(CircleShape) { showSettingsDialog = true },
                             contentAlignment = Alignment.Center
                         ) {
@@ -920,7 +965,8 @@ private fun DuoAndroidApp(
                                 }
                             }
                         },
-                        onRunInBackground = onRunInBackground
+                        onRunInBackground = onRunInBackground,
+                        contentEntryFocus = connectEntryFocus
                     )
                     1 -> DisplayScreen(
                         client = client,
@@ -932,8 +978,15 @@ private fun DuoAndroidApp(
                         strings = strings,
                         state = state,
                         transfers = transfers,
+                        downloadLocationLabel = customDownloadLabel,
+                        hasCustomDownloadFolder = customDownloadTreeUri.isNotBlank(),
+                        contentEntryFocus = filesEntryFocus,
                         onPickFilesToSend = onPickFiles,
-                        onOpenTransfer = { record -> client.openTransferFile(record) }
+                        onPickStorageFolder = onPickStorageFolder,
+                        onResetStorageFolder = { client.setCustomDownloadLocation(null, "Download/DUO") },
+                        onOpenTransfer = { record -> client.openTransferFile(record) },
+                        onDeleteTransfers = { ids -> client.deleteTransferFiles(ids, deleteLocalFile = true) },
+                        onClearAllTransfers = { client.clearAllTransfers(deleteLocalFiles = true) }
                     )
                     3 -> MusicScreen(
                         strings = strings,
@@ -975,9 +1028,16 @@ private fun DuoAndroidApp(
                                 modifier = (if (narrowPortrait) Modifier.weight(1f) else Modifier)
                                     .clip(CircleShape)
                                     .background(if (active) DuoColors.InkPrimary else Color.Transparent)
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && (tab == 0 || tab == 2)) {
+                                            tabFocusEpoch++
+                                            true
+                                        } else false
+                                    }
                                     .duoInteractive(CircleShape) {
                                         isDisplayFullscreen = false
                                         tab = idx
+                                        if (idx == 0 || idx == 2) tabFocusEpoch++
                                     }
                                     .padding(
                                         horizontal = if (ultraCompact) 4.dp else if (narrowPortrait) 6.dp else 14.dp,

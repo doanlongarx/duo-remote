@@ -204,7 +204,7 @@ export class DuoHubServer {
   private relayRoomKey = '';
 
   public readonly musicLibrary: MusicLibrary;
-  public readonly downloadsDir: string;
+  public downloadsDir: string;
   public readonly dsdCacheDir: string;
   public readonly netMesh: DuoNetMesh;
   private authStore?: WindowsAuthStore;
@@ -482,9 +482,15 @@ export class DuoHubServer {
     this.onStateChanged = onStateChanged;
     this.authStore = authStore;
     this.musicLibrary = new MusicLibrary();
-    this.downloadsDir = path.join(os.homedir(), 'Downloads', 'DUO');
+    const savedDownloads = authStore?.getCustomDownloadsDir?.() || '';
+    this.downloadsDir = savedDownloads || path.join(os.homedir(), 'Downloads', 'DUO');
     this.dsdCacheDir = path.join(os.tmpdir(), 'duo_dsd_pcm_cache');
-    fs.mkdirSync(this.downloadsDir, { recursive: true });
+    try {
+      fs.mkdirSync(this.downloadsDir, { recursive: true });
+    } catch {
+      this.downloadsDir = path.join(os.homedir(), 'Downloads', 'DUO');
+      fs.mkdirSync(this.downloadsDir, { recursive: true });
+    }
     fs.mkdirSync(this.dsdCacheDir, { recursive: true });
     this.loadKnownDevices();
 
@@ -1087,6 +1093,41 @@ export class DuoHubServer {
 
   public getTransfers(): FileTransferRecord[] {
     return Array.from(this.transfers.values()).sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  public setDownloadsDir(dirPath?: string): string {
+    const next = (dirPath || '').trim() || path.join(os.homedir(), 'Downloads', 'DUO');
+    fs.mkdirSync(next, { recursive: true });
+    this.downloadsDir = next;
+    this.authStore?.setCustomDownloadsDir?.(dirPath ? next : '');
+    this.sendToLocal({ type: 'downloads_dir_updated', downloadsDir: next });
+    return next;
+  }
+
+  public deleteTransfers(ids: string[], deleteLocalFiles = true): FileTransferRecord[] {
+    const idSet = new Set(ids || []);
+    const resolvedDir = path.resolve(this.downloadsDir);
+    for (const id of idSet) {
+      const rec = this.transfers.get(id);
+      if (rec && deleteLocalFiles && rec.direction === 'incoming' && rec.localPath) {
+        try {
+          const resolvedFile = path.resolve(rec.localPath);
+          if (resolvedFile.startsWith(resolvedDir) && fs.existsSync(resolvedFile)) {
+            fs.unlinkSync(resolvedFile);
+          }
+        } catch {
+          // ignore unlink errors
+        }
+      }
+      this.transfers.delete(id);
+    }
+    const remaining = this.getTransfers();
+    this.sendToLocal({ type: 'transfers_sync', transfers: remaining });
+    return remaining;
+  }
+
+  public clearTransfers(deleteLocalFiles = true): FileTransferRecord[] {
+    return this.deleteTransfers(Array.from(this.transfers.keys()), deleteLocalFiles);
   }
 
   public getAndroidTracks(): MusicTrack[] {

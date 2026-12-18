@@ -42,6 +42,7 @@ export interface PersistedAuthState {
   relayUrl: string;
   session: VerifiedSession | null;
   providers: AuthProviderConfig;
+  customDownloadsDir?: string;
 }
 
 const DEFAULT_PROVIDERS: AuthProviderConfig = {
@@ -110,6 +111,7 @@ export class WindowsAuthStore {
           relayUrl: typeof parsed.relayUrl === 'string' ? parsed.relayUrl : '',
           session: parsed.session || null,
           providers: { ...DEFAULT_PROVIDERS, ...(parsed.providers || {}) },
+          customDownloadsDir: typeof parsed.customDownloadsDir === 'string' ? parsed.customDownloadsDir : '',
         };
       }
     } catch {
@@ -156,6 +158,16 @@ export class WindowsAuthStore {
   public setSession(session: VerifiedSession | null): void {
     this.state.session = session;
     this.save();
+  }
+
+  public getCustomDownloadsDir(): string {
+    return this.state.customDownloadsDir || '';
+  }
+
+  public setCustomDownloadsDir(dir: string): string {
+    this.state.customDownloadsDir = (dir || '').trim();
+    this.save();
+    return this.state.customDownloadsDir;
   }
 
   public getProviders(): AuthProviderConfig {

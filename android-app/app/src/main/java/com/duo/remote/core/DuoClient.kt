@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -251,7 +252,8 @@ class DuoClient(private val context: Context) {
             if (!_state.value.connected) {
                 _displayLayout.value = nodes
             }
-        }
+        },
+        openDownloadStreamProvider = { fileName -> openDownloadOutputStream(fileName) }
     )
 
     private val _state = MutableStateFlow(DuoUiState())
@@ -1743,7 +1745,7 @@ class DuoClient(private val context: Context) {
                                         lastNotify = now
                                         val elapsed = ((now - startTs).coerceAtLeast(50L)) / 1000.0
                                         upsertTransfer(
-                                            TransferRecord(transferId, fileName, fileSize.coerceAtLeast(sent), sent, "outgoing", "transferring", (sent / elapsed).toLong())
+                                            TransferRecord(transferId, fileName, fileSize.coerceAtLeast(sent), sent, "outgoing", "transferring", (sent / elapsed).toLong(), localUri = uriStr)
                                         )
                                     }
                                 }
@@ -1768,7 +1770,7 @@ class DuoClient(private val context: Context) {
                         }
                     }
                 } catch (e: Exception) {
-                    upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = e.message ?: "Upload failed"))
+                    upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = e.message ?: "Upload failed", localUri = uriStr))
                 }
             }
         }
@@ -1813,8 +1815,68 @@ class DuoClient(private val context: Context) {
         }
     }
 
-    private fun openDownloadOutputStream(fileName: String): Pair<java.io.OutputStream, String> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    fun setCustomDownloadLocation(uri: Uri?, label: String) {
+        if (uri == null) {
+            prefsStore.setCustomDownloadLocation("", "Download/DUO")
+            DuoLogger.info("files", "Đã đặt thư mục tải về mặc định: Download/DUO")
+        } else {
+            prefsStore.setCustomDownloadLocation(uri.toString(), label)
+            DuoLogger.info("files", "Đã chọn thư mục lưu tệp mới: $label")
+        }
+    }
+
+    fun deleteTransferFiles(ids: Collection<String>, deleteLocalFile: Boolean = true) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        val removed = _transfers.value.filter { it.id in idSet }
+        _transfers.value = _transfers.value.filterNot { it.id in idSet }
+        if (!deleteLocalFile) return
+        scope.launch(Dispatchers.IO) {
+            for (rec in removed) {
+                if (rec.direction != "incoming" || rec.localUri.isBlank()) continue
+                runCatching {
+                    if (rec.localUri.startsWith("content://")) {
+                        val u = Uri.parse(rec.localUri)
+                        val deletedDoc = runCatching { DocumentsContract.deleteDocument(context.contentResolver, u) }.getOrDefault(false)
+                        if (!deletedDoc) {
+                            context.contentResolver.delete(u, null, null)
+                        }
+                    } else {
+                        val f = File(rec.localUri)
+                        if (f.exists()) f.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearAllTransfers(deleteLocalFiles: Boolean = true) {
+        val allIds = _transfers.value.map { it.id }
+        deleteTransferFiles(allIds, deleteLocalFiles)
+    }
+
+    private fun openDownloadOutputStream(fileName: String): Pair<java.io.OutputStream, String> {
+        val customTreeStr = prefsStore.customDownloadTreeUri.value
+        if (customTreeStr.isNotBlank()) {
+            val treeUri = runCatching { Uri.parse(customTreeStr) }.getOrNull()
+            if (treeUri != null) {
+                val created = runCatching {
+                    val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                        treeUri,
+                        DocumentsContract.getTreeDocumentId(treeUri)
+                    )
+                    val ext = fileName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+                    val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+                    val docUri = DocumentsContract.createDocument(context.contentResolver, parentDocUri, mime, fileName)
+                        ?: throw IllegalStateException("createDocument returned null")
+                    val os = context.contentResolver.openOutputStream(docUri)
+                        ?: throw IllegalStateException("Unable to open SAF output stream")
+                    os to docUri.toString()
+                }.getOrNull()
+                if (created != null) return created
+            }
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DUO")
@@ -1831,6 +1893,7 @@ class DuoClient(private val context: Context) {
             val outFile = File(targetDir, fileName)
             FileOutputStream(outFile) to outFile.absolutePath
         }
+    }
 
     fun openTransferFile(record: TransferRecord): String {
         val ext = record.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)

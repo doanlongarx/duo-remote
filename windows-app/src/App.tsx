@@ -1021,6 +1021,18 @@ export const App: React.FC = () => {
               break;
             }
 
+            case 'transfers_sync':
+              if (Array.isArray(msg.transfers)) {
+                setTransfers(msg.transfers as FileTransferItem[]);
+              }
+              break;
+
+            case 'downloads_dir_updated':
+              if (typeof msg.downloadsDir === 'string') {
+                setHost((prev) => (prev ? { ...prev, downloadsDir: msg.downloadsDir as string } : prev));
+              }
+              break;
+
             case 'music_library_sync':
               if (msg.source === 'android' && Array.isArray(msg.tracks)) {
                 setAndroidTracks(msg.tracks as MusicTrack[]);
@@ -2441,7 +2453,26 @@ export const App: React.FC = () => {
                   }
                 }}
                 onOpenDownloads={() => void window.duo?.openDownloadsFolder()}
+                onSelectDownloadsFolder={async () => {
+                  const next = await window.duo?.selectDownloadsFolder?.();
+                  if (next) setHost((prev) => (prev ? { ...prev, downloadsDir: next } : prev));
+                }}
+                onResetDownloadsFolder={async () => {
+                  const next = await window.duo?.resetDownloadsFolder?.();
+                  if (next) setHost((prev) => (prev ? { ...prev, downloadsDir: next } : prev));
+                }}
+                onOpenFile={(fp) => void window.duo?.openFilePath?.(fp)}
                 onRevealFile={(fp) => void window.duo?.revealFile(fp)}
+                onDeleteTransfers={async (ids) => {
+                  const next = await window.duo?.deleteTransfers?.(ids, true);
+                  if (Array.isArray(next)) setTransfers(next);
+                  else setTransfers((prev) => prev.filter((item) => !ids.includes(item.id)));
+                }}
+                onClearTransfers={async () => {
+                  const next = await window.duo?.clearTransfers?.(true);
+                  if (Array.isArray(next)) setTransfers(next);
+                  else setTransfers([]);
+                }}
               />
             )}
 

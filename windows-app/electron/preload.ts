@@ -205,7 +205,14 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:downloadRemoteFile', url, fileName),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   getTransfers: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getTransfers'),
+  deleteTransfers: (ids: string[], deleteLocalFiles = true): Promise<unknown[]> =>
+    ipcRenderer.invoke('duo:deleteTransfers', ids, deleteLocalFiles),
+  clearTransfers: (deleteLocalFiles = true): Promise<unknown[]> =>
+    ipcRenderer.invoke('duo:clearTransfers', deleteLocalFiles),
+  selectDownloadsFolder: (): Promise<string> => ipcRenderer.invoke('duo:selectDownloadsFolder'),
+  resetDownloadsFolder: (): Promise<string> => ipcRenderer.invoke('duo:resetDownloadsFolder'),
   openDownloadsFolder: (): Promise<void> => ipcRenderer.invoke('duo:openDownloadsFolder'),
+  openFilePath: (filePath: string): Promise<string> => ipcRenderer.invoke('duo:openFilePath', filePath),
   revealFile: (filePath: string): Promise<void> => ipcRenderer.invoke('duo:revealFile', filePath),
 
   getWindowsMusic: (): Promise<{ tracks: unknown[]; folders: string[] }> => ipcRenderer.invoke('duo:getWindowsMusic'),

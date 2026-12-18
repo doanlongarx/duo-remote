@@ -60,7 +60,8 @@ class AndroidPeerHubServer(
     private val onIncomingInstallerOffer: (InstallerPushOffer) -> Unit = {},
     private val onInstallerDecisionReceived: (deviceName: String, accepted: Boolean, status: String, error: String) -> Unit = { _, _, _, _ -> },
     private val onIdentifyHostDisplay: (IdentifyOverlayState) -> Unit = {},
-    private val onHostLayoutChanged: (List<DisplayNode>) -> Unit = {}
+    private val onHostLayoutChanged: (List<DisplayNode>) -> Unit = {},
+    private val openDownloadStreamProvider: ((String) -> Pair<OutputStream, String>)? = null
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
@@ -1070,19 +1071,23 @@ class AndroidPeerHubServer(
         val startTs = System.currentTimeMillis()
         var received = 0L
 
-        val fileOut: OutputStream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val (fileOut, destRef) = if (openDownloadStreamProvider != null) {
+            openDownloadStreamProvider.invoke(safeName)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeName)
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DUO")
             }
             val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Unable to create Downloads/DUO entry")
-            context.contentResolver.openOutputStream(uri) ?: throw IllegalStateException("Cannot open output stream")
+            val os = context.contentResolver.openOutputStream(uri) ?: throw IllegalStateException("Cannot open output stream")
+            os to uri.toString()
         } else {
             val pubDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DUO")
             val dir = if (pubDir.exists() || pubDir.mkdirs()) pubDir
             else File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "DUO").apply { mkdirs() }
-            FileOutputStream(File(dir, safeName))
+            val outFile = File(dir, safeName)
+            FileOutputStream(outFile) to outFile.absolutePath
         }
 
         BufferedOutputStream(fileOut, 512 * 1024).use { fos ->
@@ -1121,7 +1126,8 @@ class AndroidPeerHubServer(
                 transferred = received,
                 direction = "incoming",
                 status = "done",
-                speedBps = speedBps
+                speedBps = speedBps,
+                localUri = destRef
             )
         )
         val resp = JSONObject().put("ok", true).put("id", transferId).put("savedAs", safeName).put("bytes", received)

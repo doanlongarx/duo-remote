@@ -363,6 +363,12 @@ class DuoPreferencesStore(context: Context) {
     private val _customKeyBindings = MutableStateFlow(loadCustomKeys())
     val customKeyBindings: StateFlow<Map<String, DuoCustomKeyBinding>> = _customKeyBindings.asStateFlow()
 
+    private val _customDownloadTreeUri = MutableStateFlow(prefs.getString("custom_download_tree_uri", "") ?: "")
+    val customDownloadTreeUri: StateFlow<String> = _customDownloadTreeUri.asStateFlow()
+
+    private val _customDownloadLabel = MutableStateFlow(prefs.getString("custom_download_label", "Download/DUO") ?: "Download/DUO")
+    val customDownloadLabel: StateFlow<String> = _customDownloadLabel.asStateFlow()
+
     private fun loadCustomKeys(): Map<String, DuoCustomKeyBinding> {
         val raw = prefs.getString("custom_dpad_keys_json", null)
         val out = linkedMapOf<String, DuoCustomKeyBinding>()
@@ -419,6 +425,17 @@ class DuoPreferencesStore(context: Context) {
     fun setShowBatteryOverlay(enabled: Boolean) {
         prefs.edit().putBoolean("show_battery_overlay", enabled).apply()
         _showBatteryOverlay.value = enabled
+    }
+
+    fun setCustomDownloadLocation(uriStr: String, label: String) {
+        val cleanUri = uriStr.trim()
+        val cleanLabel = label.trim().ifBlank { if (cleanUri.isBlank()) "Download/DUO" else cleanUri }
+        prefs.edit()
+            .putString("custom_download_tree_uri", cleanUri)
+            .putString("custom_download_label", cleanLabel)
+            .apply()
+        _customDownloadTreeUri.value = cleanUri
+        _customDownloadLabel.value = cleanLabel
     }
 
     fun markOnboardingDone() {

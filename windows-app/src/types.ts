@@ -571,7 +571,12 @@ export interface DuoBridgeApi {
   downloadRemoteFile: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; name?: string; bytes?: number; error?: string }>;
   getPathForFile: (file: File) => string;
   getTransfers: () => Promise<FileTransferItem[]>;
+  deleteTransfers: (ids: string[], deleteLocalFiles?: boolean) => Promise<FileTransferItem[]>;
+  clearTransfers: (deleteLocalFiles?: boolean) => Promise<FileTransferItem[]>;
+  selectDownloadsFolder: () => Promise<string>;
+  resetDownloadsFolder: () => Promise<string>;
   openDownloadsFolder: () => Promise<void>;
+  openFilePath: (filePath: string) => Promise<string>;
   revealFile: (filePath: string) => Promise<void>;
   getWindowsMusic: () => Promise<{ tracks: MusicTrack[]; folders: string[] }>;
   addMusicFolder: () => Promise<{ tracks: MusicTrack[]; folders: string[] }>;

@@ -763,8 +763,31 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('duo:getTransfers', () => hubServer?.getTransfers() || []);
+  ipcMain.handle('duo:deleteTransfers', (_ev, ids: string[], deleteLocalFiles = true) =>
+    hubServer?.deleteTransfers(Array.isArray(ids) ? ids : [], Boolean(deleteLocalFiles)) || []
+  );
+  ipcMain.handle('duo:clearTransfers', (_ev, deleteLocalFiles = true) =>
+    hubServer?.clearTransfers(Boolean(deleteLocalFiles)) || []
+  );
+  ipcMain.handle('duo:selectDownloadsFolder', async () => {
+    if (!mainWindow || !hubServer) return hubServer?.downloadsDir || '';
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn thư mục lưu tệp tải xuống DUO',
+      defaultPath: hubServer.downloadsDir,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (!res.canceled && res.filePaths[0]) {
+      return hubServer.setDownloadsDir(res.filePaths[0]);
+    }
+    return hubServer.downloadsDir;
+  });
+  ipcMain.handle('duo:resetDownloadsFolder', () => hubServer?.setDownloadsDir('') || '');
   ipcMain.handle('duo:openDownloadsFolder', async () => {
     if (hubServer) await shell.openPath(hubServer.downloadsDir);
+  });
+  ipcMain.handle('duo:openFilePath', async (_ev, filePath: string) => {
+    if (!filePath) return '';
+    return shell.openPath(filePath);
   });
   ipcMain.handle('duo:revealFile', (_ev, filePath: string) => {
     if (filePath) shell.showItemInFolder(filePath);
@@ -863,8 +886,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v5.0.1] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v5.0.1 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v5.1.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v5.1.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -874,8 +897,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v5.0.1] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v5.0.1 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v5.1.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v5.1.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

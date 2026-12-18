@@ -52,11 +52,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.runtime.LaunchedEffect
 import com.duo.remote.core.AndroidAuthSession
 import com.duo.remote.core.DiscoveredHost
 import com.duo.remote.core.DisplayNode
@@ -92,7 +97,8 @@ fun ConnectScreen(
     onOpenProjectDialog: () -> Unit = {},
     onWakeHost: (DiscoveredHost) -> Unit = {},
     onRemoveHost: (String) -> Unit = {},
-    onRunInBackground: () -> Unit = {}
+    onRunInBackground: () -> Unit = {},
+    contentEntryFocus: FocusRequester = remember { FocusRequester() }
 ) {
     var showMoreOptions by remember { mutableStateOf(false) }
     var moreTab by remember { mutableStateOf("lan") } // "lan" | "p2p" | "global"
@@ -102,6 +108,9 @@ fun ConnectScreen(
     var remoteDeviceId by remember(savedRemoteId) { mutableStateOf(savedRemoteId) }
     var wakingHostIp by remember { mutableStateOf("") }
     var deleteRevealedIp by remember { mutableStateOf<String?>(null) }
+    var selectedActionHost by remember { mutableStateOf<DiscoveredHost?>(null) }
+    val actionDialogFirstFocus = remember { FocusRequester() }
+    val firstDiscoveredFocus = remember { FocusRequester() }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val metrics = computeLayoutMetrics(maxWidth, maxHeight)
@@ -138,6 +147,7 @@ fun ConnectScreen(
                                 .clip(CircleShape)
                                 .background(DuoColors.Surface)
                                 .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .focusProperties { down = contentEntryFocus }
                                 .duoInteractive(CircleShape) { onSignOut() }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -154,6 +164,7 @@ fun ConnectScreen(
                             .clip(CircleShape)
                             .background(DuoColors.Surface)
                             .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .focusProperties { down = contentEntryFocus }
                             .duoInteractive(CircleShape) { onRefreshDiscovery() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -248,6 +259,7 @@ fun ConnectScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(46.dp)
+                                .then(if (state.connected) Modifier.focusRequester(contentEntryFocus) else Modifier)
                                 .duoFocusRing(CircleShape),
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = DuoColors.InkPrimary)
@@ -360,7 +372,7 @@ fun ConnectScreen(
                             color = DuoColors.InkSecondary
                         )
                     } else {
-                        displayNodes.forEach { node ->
+                        displayNodes.forEachIndexed { nodeIdx, node ->
                             key(node.deviceId) {
                             val isMe = localPeerId.isNotBlank() && node.deviceId == localPeerId
                             val modeBadge = when {
@@ -381,6 +393,20 @@ fun ConnectScreen(
                                         if (isMe) DuoColors.Accent else DuoColors.Hairline,
                                         RoundedCornerShape(14.dp)
                                     )
+                                    .then(
+                                        if (nodeIdx == displayNodes.lastIndex && discoveredHosts.isNotEmpty()) {
+                                            Modifier.focusProperties { down = firstDiscoveredFocus }
+                                        } else Modifier
+                                    )
+                                    .duoInteractive(RoundedCornerShape(14.dp)) {
+                                        if (!isMe) {
+                                            if (node.isPrimary) {
+                                                onGoToDisplayControlWin()
+                                            } else {
+                                                onOpenProjectDialog()
+                                            }
+                                        }
+                                    }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
@@ -470,13 +496,15 @@ fun ConnectScreen(
                         )
                     }
                 } else {
-                    discoveredHosts.forEach { host ->
+                    discoveredHosts.forEachIndexed { idx, host ->
                         key(host.ip) {
                         val isWaking = wakingHostIp == host.ip
                         val isDeleteShown = deleteRevealedIp == host.ip
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .then(if (idx == 0) Modifier.focusRequester(firstDiscoveredFocus) else Modifier)
+                                .then(if (idx == 0 && !state.connected) Modifier.focusRequester(contentEntryFocus) else Modifier)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(DuoColors.Canvas)
                                 .border(
@@ -494,11 +522,9 @@ fun ConnectScreen(
                                 ) {
                                     if (isDeleteShown) {
                                         deleteRevealedIp = null
-                                    } else if (host.online) {
-                                        onConnect(host.ip, host.port)
                                     } else {
-                                        wakingHostIp = host.ip
-                                        onWakeHost(host)
+                                        // Pressing OK (or tapping card body) opens Wake / Connect choice cleanly for D-Pad!
+                                        selectedActionHost = host
                                     }
                                 }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -543,12 +569,13 @@ fun ConnectScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                // 1-Tap Wake PC button (Wake-on-LAN + Display Wake)
+                                // 1-Tap Wake PC button (touch/mouse direct pill; D-Pad uses outer card + OK menu!)
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(DuoColors.Surface)
                                         .border(1.dp, DuoColors.Hairline, CircleShape)
+                                        .focusProperties { canFocus = false }
                                         .duoInteractive(CircleShape) {
                                             wakingHostIp = host.ip
                                             onWakeHost(host)
@@ -571,6 +598,7 @@ fun ConnectScreen(
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(DuoColors.InkPrimary)
+                                            .focusProperties { canFocus = false }
                                             .duoInteractive(CircleShape) { onConnect(host.ip, host.port) }
                                             .padding(horizontal = 13.dp, vertical = 7.dp)
                                     ) {
@@ -590,6 +618,7 @@ fun ConnectScreen(
                                             .clip(CircleShape)
                                             .background(DuoColors.Accent)
                                             .border(1.dp, DuoColors.InkPrimary, CircleShape)
+                                            .focusProperties { canFocus = false }
                                             .duoInteractive(CircleShape) {
                                                 deleteRevealedIp = null
                                                 onRemoveHost(host.ip)
@@ -932,6 +961,108 @@ fun ConnectScreen(
             }
 
             Spacer(Modifier.height(6.dp))
+        }
+
+        val targetHost = selectedActionHost
+        if (targetHost != null) {
+            LaunchedEffect(targetHost.ip) {
+                runCatching { actionDialogFirstFocus.requestFocus() }
+            }
+            Dialog(onDismissRequest = { selectedActionHost = null }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(DuoColors.InkPrimary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (targetHost.os == "android") Icons.Default.Smartphone else Icons.Default.Computer,
+                                contentDescription = null,
+                                tint = DuoColors.Accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column {
+                            Text(targetHost.name, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                            Text(
+                                "${if (targetHost.os == "android") "Android" else "Windows PC"} · ${targetHost.ip}",
+                                fontSize = 11.5.sp,
+                                color = DuoColors.InkSecondary
+                            )
+                        }
+                    }
+
+                    // 1. Kết nối (or primary if online)
+                    Button(
+                        onClick = {
+                            selectedActionHost = null
+                            onConnect(targetHost.ip, targetHost.port)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .focusRequester(actionDialogFirstFocus)
+                            .duoFocusRing(CircleShape),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
+                    ) {
+                        Text(strings.tapToConnect, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+
+                    // 2. Đánh thức
+                    Button(
+                        onClick = {
+                            selectedActionHost = null
+                            wakingHostIp = targetHost.ip
+                            onWakeHost(targetHost)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .duoFocusRing(CircleShape),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent)
+                    ) {
+                        Icon(Icons.Default.Bolt, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.wakePcBtn, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+
+                    // 3. Xóa thiết bị & Đóng
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                selectedActionHost = null
+                                onRemoveHost(targetHost.ip)
+                            },
+                            modifier = Modifier.weight(1f).height(40.dp).duoFocusRing(CircleShape),
+                            shape = CircleShape
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp), tint = DuoColors.Accent)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Xóa", fontSize = 12.sp, color = DuoColors.InkPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = { selectedActionHost = null },
+                            modifier = Modifier.weight(1f).height(40.dp).duoFocusRing(CircleShape),
+                            shape = CircleShape
+                        ) {
+                            Text("Đóng", fontSize = 12.sp, color = DuoColors.InkSecondary)
+                        }
+                    }
+                }
+            }
         }
     }
 }
