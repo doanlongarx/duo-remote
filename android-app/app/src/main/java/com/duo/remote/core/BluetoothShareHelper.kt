@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -32,7 +33,9 @@ data class BluetoothScanTarget(
     val name: String,
     val address: String,
     val deviceType: String, // "windows" | "android" | "other"
-    val paired: Boolean
+    val paired: Boolean,
+    val ready: Boolean = false,
+    val connected: Boolean = false
 )
 
 object BluetoothShareHelper {
@@ -72,18 +75,40 @@ object BluetoothShareHelper {
                 return@withContext emptyList()
             }
 
+            val connectedAddrs = HashSet<String>()
+            runCatching {
+                mgr.getConnectedDevices(BluetoothProfile.GATT)?.forEach { dev ->
+                    dev.address?.takeIf { it.isNotBlank() }?.let { connectedAddrs.add(it) }
+                }
+                mgr.getConnectedDevices(BluetoothProfile.GATT_SERVER)?.forEach { dev ->
+                    dev.address?.takeIf { it.isNotBlank() }?.let { connectedAddrs.add(it) }
+                }
+            }
+
+            fun isDeviceConnected(dev: BluetoothDevice): Boolean {
+                val addr = dev.address.orEmpty()
+                if (connectedAddrs.contains(addr)) return true
+                return runCatching {
+                    val m = dev.javaClass.getMethod("isConnected")
+                    (m.invoke(dev) as? Boolean) == true
+                }.getOrDefault(false)
+            }
+
             val foundMap = LinkedHashMap<String, BluetoothScanTarget>()
             runCatching {
                 adapter.bondedDevices?.forEach { dev ->
                     val addr = dev.address.orEmpty()
                     val nm = dev.name ?: addr.ifBlank { "Bluetooth Device" }
+                    val conn = isDeviceConnected(dev)
                     if (addr.isNotBlank()) {
                         foundMap[addr] = BluetoothScanTarget(
                             id = "bt-${addr.replace(":", "").lowercase()}",
                             name = nm,
                             address = addr,
                             deviceType = classifyDevice(nm, dev.bluetoothClass),
-                            paired = true
+                            paired = true,
+                            ready = conn,
+                            connected = conn
                         )
                     }
                 }
@@ -97,12 +122,15 @@ object BluetoothShareHelper {
                         val addr = dev.address.orEmpty()
                         if (addr.isBlank()) return
                         val nm = runCatching { dev.name }.getOrNull() ?: addr
+                        val conn = isDeviceConnected(dev)
                         foundMap[addr] = BluetoothScanTarget(
                             id = "bt-${addr.replace(":", "").lowercase()}",
                             name = nm,
                             address = addr,
                             deviceType = classifyDevice(nm, runCatching { dev.bluetoothClass }.getOrNull()),
-                            paired = runCatching { dev.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+                            paired = runCatching { dev.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false),
+                            ready = true,
+                            connected = conn
                         )
                     }
                 }
@@ -118,13 +146,17 @@ object BluetoothShareHelper {
             runCatching { context.unregisterReceiver(receiver) }
 
             foundMap.values.sortedWith(
-                compareBy<BluetoothScanTarget> {
-                    when (it.deviceType) {
-                        "android" -> 0
-                        "windows" -> 1
-                        else -> 2
+                compareByDescending<BluetoothScanTarget> { it.ready }
+                    .thenBy {
+                        when (it.deviceType) {
+                            "android" -> 0
+                            "windows" -> 1
+                            else -> 2
+                        }
                     }
-                }.thenByDescending { it.paired }.thenBy { it.name.lowercase() }
+                    .thenByDescending { it.connected }
+                    .thenByDescending { it.paired }
+                    .thenBy { it.name.lowercase() }
             )
         }
 

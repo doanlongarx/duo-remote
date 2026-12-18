@@ -687,11 +687,13 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:getCachedBluetoothDevices', () => hubServer?.getCachedBluetoothTargets() || []);
   ipcMain.handle(
     'duo:getInstallerQr',
-    async (_ev, osHint?: 'android' | 'windows' | 'auto') => {
+    async (_ev, osHint?: 'android' | 'windows' | 'auto' | 'pwa') => {
       const hostInfo = hubServer?.getHostInfo();
       const ip = hostInfo?.primaryIp || '127.0.0.1';
-      const suffix = osHint && osHint !== 'auto' ? `?os=${osHint}` : '';
-      const url = `http://${ip}:${HUB_PORT}/dl${suffix}`;
+      const url =
+        osHint === 'pwa'
+          ? `http://${ip}:${HUB_PORT}/app`
+          : `http://${ip}:${HUB_PORT}/dl${osHint && osHint !== 'auto' ? `?os=${osHint}` : ''}`;
       const dataUrl = await QRCode.toDataURL(url, { width: 220, margin: 1 });
       return { url, dataUrl };
     }
@@ -950,8 +952,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v5.3.2] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v5.3.2 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v5.4.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v5.4.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -961,8 +963,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v5.3.2] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v5.3.2 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v5.4.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v5.4.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

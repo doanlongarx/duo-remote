@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { WindowsAudioBridge } from './codecs/audioBridge';
 import { alignEven } from './codecs/h264Utils';
 import { RemoteHostClient, RemotePcSession } from './codecs/remotePcClient';
+import { PwaScreenStreamer } from './codecs/pwaStreamer';
 import { AndroidVideoReceiver, WindowsScreenSender } from './codecs/videoStreamer';
 import { AuthView } from './components/AuthView';
 import { DisplayView } from './components/DisplayView';
@@ -300,6 +301,7 @@ export const App: React.FC = () => {
   const audioElRef = useRef<HTMLAudioElement | null>(null);
 
   const screenSenderRef = useRef<WindowsScreenSender | null>(null);
+  const pwaStreamerRef = useRef<PwaScreenStreamer | null>(null);
   const extendedSendersRef = useRef<Map<string, { sender: WindowsScreenSender; ws: WebSocket }>>(new Map());
   const captureQueueLockRef = useRef<Promise<void>>(Promise.resolve());
   const videoReceiverRef = useRef<AndroidVideoReceiver | null>(null);
@@ -1253,6 +1255,24 @@ export const App: React.FC = () => {
               }
               break;
             }
+            case 'pwa_stream_state': {
+              const active = Boolean(msg.active);
+              const cfg = {
+                maxWidth: Number(msg.maxWidth || 1440),
+                fps: Number(msg.fps || 60),
+                quality: Number(msg.quality || 0.76),
+              };
+              if (active) {
+                if (!pwaStreamerRef.current) pwaStreamerRef.current = new PwaScreenStreamer();
+                pwaStreamerRef.current.updateConfig(cfg);
+                if (!pwaStreamerRef.current.isRunning()) {
+                  void pwaStreamerRef.current.start(`${HUB_WS}/ws/web?role=local_source`, cfg);
+                }
+              } else {
+                pwaStreamerRef.current?.stop();
+              }
+              break;
+            }
             default:
               break;
           }
@@ -1323,6 +1343,7 @@ export const App: React.FC = () => {
       clearInterval(syncInterval);
       clearInterval(adbInterval);
       screenSenderRef.current?.stop();
+      pwaStreamerRef.current?.stop();
       for (const entry of extendedSendersRef.current.values()) {
         entry.sender.stop();
         try { entry.ws.close(); } catch { /* ignore */ }

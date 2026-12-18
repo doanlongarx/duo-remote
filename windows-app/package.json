@@ -1,6 +1,6 @@
 {
   "name": "duo-windows",
-  "version": "5.3.2",
+  "version": "5.4.0",
   "description": "DUO — Ultra-Low-Latency Bidirectional Windows <-> Android Remote Desktop, File Bridge & Music Streamer",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -39,6 +39,10 @@
       {
         "from": "build/obex",
         "to": "obex"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
       }
     ],
     "win": {

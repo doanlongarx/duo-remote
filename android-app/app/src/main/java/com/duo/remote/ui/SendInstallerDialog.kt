@@ -276,9 +276,18 @@ fun SendInstallerDialog(
                 }
             }
 
-            // Scanned Bluetooth Targets (with Bluetooth Bait install.html -> LAN HTTP)
-            Text("THIẾT BỊ BLUETOOTH (${btTargets.size})", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkSecondary)
-            if (btTargets.isEmpty()) {
+            // Scanned Bluetooth Targets: Ready (Orange) on top + Unavailable collapsed in Gray waiting list
+            val readyBt = btTargets.filter { it.ready }
+            val waitingBt = btTargets.filter { !it.ready }
+            var showWaitingBt by remember { mutableStateOf(false) }
+
+            Text(
+                "BLUETOOTH SẴN SÀNG KẾT NỐI (${readyBt.size})",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = DuoColors.Accent
+            )
+            if (readyBt.isEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -290,7 +299,7 @@ fun SendInstallerDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (BluetoothShareHelper.hasBluetoothPermissions(context)) "Chưa thấy thiết bị Bluetooth — dùng BT mồi hoặc QR dưới." else "Cần quyền Bluetooth để quét máy xung quanh.",
+                        text = if (BluetoothShareHelper.hasBluetoothPermissions(context)) "Chưa thấy Bluetooth đang bật & sẵn sàng ngay — xem danh sách chờ hoặc QR dưới." else "Cần quyền Bluetooth để quét máy xung quanh.",
                         fontSize = 11.5.sp,
                         color = DuoColors.InkSecondary,
                         modifier = Modifier.weight(1f)
@@ -313,14 +322,14 @@ fun SendInstallerDialog(
                     }
                 }
             } else {
-                btTargets.forEach { bt ->
+                readyBt.forEach { bt ->
                     val isWin = bt.deviceType == "windows"
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(DuoColors.Canvas)
-                            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                            .background(Color(0xFFFFF5EF))
+                            .border(1.5.dp, DuoColors.Accent.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -329,15 +338,15 @@ fun SendInstallerDialog(
                             Icon(
                                 if (isWin) Icons.Rounded.Computer else Icons.Rounded.Smartphone,
                                 contentDescription = null,
-                                tint = if (isWin) DuoColors.InkPrimary else DuoColors.Accent,
+                                tint = DuoColors.Accent,
                                 modifier = Modifier.size(16.dp)
                             )
                             Column {
-                                Text(bt.name, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(bt.name, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = DuoColors.InkPrimary)
                                 Text(
-                                    "${if (isWin) "Windows/Laptop" else if (bt.deviceType == "android") "Phone/Android" else "Bluetooth"} · ${bt.address}",
+                                    "Sẵn sàng · ${if (isWin) "Windows/Laptop" else if (bt.deviceType == "android") "Phone/Android" else "Bluetooth"} · ${bt.address}",
                                     fontSize = 10.sp,
-                                    color = DuoColors.InkSecondary
+                                    color = DuoColors.Accent
                                 )
                             }
                         }
@@ -359,6 +368,94 @@ fun SendInstallerDialog(
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
                             Text("Gửi", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            }
+
+            if (waitingBt.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFF2F1EE))
+                        .border(1.dp, Color(0xFFDFDDD6), RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .duoInteractive(RoundedCornerShape(12.dp)) { showWaitingBt = !showWaitingBt }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Danh sách chờ · Không sẵn sàng (${waitingBt.size})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF7A766E)
+                        )
+                        Text(
+                            if (showWaitingBt) "Thu gọn" else "Mở xem",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF8E8A82)
+                        )
+                    }
+                    if (showWaitingBt) {
+                        Column(
+                            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            waitingBt.forEach { bt ->
+                                val isWin = bt.deviceType == "windows"
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFFECEAE5))
+                                        .border(1.dp, Color(0xFFDCD9D2), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(
+                                            if (isWin) Icons.Rounded.Computer else Icons.Rounded.Smartphone,
+                                            contentDescription = null,
+                                            tint = Color(0xFF7A766E),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Column {
+                                            Text(bt.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color(0xFF5A5751))
+                                            Text(
+                                                "Không sẵn sàng · ${if (isWin) "Windows/Laptop" else if (bt.deviceType == "android") "Phone/Android" else "Bluetooth"} · ${bt.address}",
+                                                fontSize = 9.5.sp,
+                                                color = Color(0xFF8E8A82)
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF8E8A82))
+                                            .duoInteractive(CircleShape) {
+                                                client.sendInstallerSmart(
+                                                    targetOs = if (isWin) "windows" else "auto",
+                                                    method = "bluetooth_bait",
+                                                    targetName = bt.name,
+                                                    btAddress = bt.address
+                                                )
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                                        Text("Gửi", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

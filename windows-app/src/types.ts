@@ -276,6 +276,7 @@ export interface BluetoothTarget {
   deviceType: 'windows' | 'android' | 'other';
   connected: boolean;
   remembered: boolean;
+  ready: boolean;
   classOfDevice: number;
 }
 
@@ -591,7 +592,7 @@ export interface DuoBridgeApi {
   sendFilePathsToPeers: (filePaths: string[], targetPeerIds: string[]) => Promise<FileTransferItem[]>;
   scanBluetoothDevices: () => Promise<BluetoothTarget[]>;
   getCachedBluetoothDevices: () => Promise<BluetoothTarget[]>;
-  getInstallerQr: (osHint?: 'android' | 'windows' | 'auto') => Promise<{ url: string; dataUrl: string }>;
+  getInstallerQr: (osHint?: 'android' | 'windows' | 'auto' | 'pwa') => Promise<{ url: string; dataUrl: string }>;
   sendInstallerSmart: (opts: {
     targetOs: 'android' | 'windows' | 'auto';
     method: 'auto' | 'nearby' | 'quickshare' | 'bluetooth_bait' | 'duo_lan';

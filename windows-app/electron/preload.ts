@@ -203,7 +203,7 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:sendFilePathsToPeers', filePaths, targetPeerIds),
   scanBluetoothDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:scanBluetoothDevices'),
   getCachedBluetoothDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getCachedBluetoothDevices'),
-  getInstallerQr: (osHint?: 'android' | 'windows' | 'auto'): Promise<{ url: string; dataUrl: string }> =>
+  getInstallerQr: (osHint?: 'android' | 'windows' | 'auto' | 'pwa'): Promise<{ url: string; dataUrl: string }> =>
     ipcRenderer.invoke('duo:getInstallerQr', osHint),
   sendInstallerSmart: (opts: {
     targetOs: 'android' | 'windows' | 'auto';

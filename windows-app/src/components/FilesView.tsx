@@ -84,6 +84,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [selectedTargetIds, setSelectedTargetIds] = useState<Set<string>>(new Set());
   const [btDevices, setBtDevices] = useState<BluetoothTarget[]>([]);
   const [scanningBt, setScanningBt] = useState(false);
+  const [showWaitingBtFiles, setShowWaitingBtFiles] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; item: FileTransferItem } | null>(null);
   const [statusNote, setStatusNote] = useState('');
 
@@ -476,59 +477,110 @@ export const FilesView: React.FC<FilesViewProps> = ({
                 )}
               </div>
             ) : (
-              btDevices.slice(0, 6).map((bt) => (
-                <div
-                  key={bt.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 6,
-                    padding: '6px 9px',
-                    borderRadius: 10,
-                    background: '#FAF8F5',
-                    border: '1px solid #E4E0D8',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
-                    {bt.deviceType === 'windows' ? <Laptop size={13} /> : <Smartphone size={13} color="#D95D24" />}
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 11.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {bt.name}
+              (() => {
+                const readyBt = btDevices.filter((b) => b.ready);
+                const waitingBt = btDevices.filter((b) => !b.ready);
+                const renderBtRow = (bt: BluetoothTarget, isReady: boolean) => (
+                  <div
+                    key={bt.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      padding: '6px 9px',
+                      borderRadius: 10,
+                      background: isReady ? '#FFF5EF' : '#ECEAE5',
+                      border: isReady ? '1.25px solid rgba(217, 93, 36, 0.55)' : '1px solid #DCD9D2',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
+                      {bt.deviceType === 'windows' ? (
+                        <Laptop size={13} color={isReady ? '#D95D24' : '#7A766E'} />
+                      ) : (
+                        <Smartphone size={13} color={isReady ? '#D95D24' : '#7A766E'} />
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 11.5, fontWeight: 600, color: isReady ? '#0B0B0B' : '#5A5751', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {bt.name}
+                        </div>
+                        <div style={{ fontSize: 9.5, color: isReady ? '#D95D24' : '#8E8A82', fontFamily: 'var(--font-mono)' }}>
+                          {isReady ? 'Sẵn sàng' : 'Không sẵn sàng'} · {bt.address}
+                        </div>
                       </div>
-                      <div style={{ fontSize: 9.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>{bt.address}</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      {onPickAndSendBluetooth && (
+                        <button
+                          type="button"
+                          className="btn-pill btn-light"
+                          style={{ height: 24, padding: '0 8px', fontSize: 10 }}
+                          onClick={() => onPickAndSendBluetooth(bt.address, bt.name)}
+                          title={`Đẩy thẳng tệp qua Bluetooth OBEX tới ${bt.name}`}
+                        >
+                          <Bluetooth size={10} />
+                          <span>Tệp BT</span>
+                        </button>
+                      )}
+                      {(onPushInstallerToBtTarget || onOpenSendInstaller) && (
+                        <button
+                          type="button"
+                          className="btn-pill"
+                          style={{
+                            height: 24,
+                            padding: '0 8px',
+                            fontSize: 10,
+                            background: isReady ? '#D95D24' : '#8E8A82',
+                            color: '#FFFFFF',
+                            border: 'none',
+                          }}
+                          onClick={() => {
+                            if (onPushInstallerToBtTarget) onPushInstallerToBtTarget(bt);
+                            else onOpenSendInstaller?.();
+                          }}
+                          title={`Đẩy thẳng bộ cài DUO qua Bluetooth OBEX tới ${bt.name}`}
+                        >
+                          <span>Cài DUO</span>
+                        </button>
+                      )}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    {onPickAndSendBluetooth && (
-                      <button
-                        type="button"
-                        className="btn-pill btn-light"
-                        style={{ height: 24, padding: '0 8px', fontSize: 10 }}
-                        onClick={() => onPickAndSendBluetooth(bt.address, bt.name)}
-                        title={`Đẩy thẳng tệp qua Bluetooth OBEX tới ${bt.name}`}
-                      >
-                        <Bluetooth size={10} />
-                        <span>Tệp BT</span>
-                      </button>
+                );
+                return (
+                  <>
+                    {readyBt.slice(0, 6).map((bt) => renderBtRow(bt, true))}
+                    {waitingBt.length > 0 && (
+                      <div style={{ borderRadius: 10, background: '#F2F1EE', border: '1px solid #E2DFD8', overflow: 'hidden' }}>
+                        <button
+                          type="button"
+                          onClick={() => setShowWaitingBtFiles((v) => !v)}
+                          style={{
+                            width: '100%',
+                            padding: '6px 9px',
+                            border: 'none',
+                            background: 'transparent',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            cursor: 'pointer',
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            color: '#7A766E',
+                          }}
+                        >
+                          <span>Danh sách chờ Bluetooth ({waitingBt.length})</span>
+                          <span>{showWaitingBtFiles ? 'Thu gọn' : 'Mở xem'}</span>
+                        </button>
+                        {showWaitingBtFiles && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, padding: '0 6px 6px' }}>
+                            {waitingBt.map((bt) => renderBtRow(bt, false))}
+                          </div>
+                        )}
+                      </div>
                     )}
-                    {(onPushInstallerToBtTarget || onOpenSendInstaller) && (
-                      <button
-                        type="button"
-                        className="btn-pill btn-accent"
-                        style={{ height: 24, padding: '0 8px', fontSize: 10 }}
-                        onClick={() => {
-                          if (onPushInstallerToBtTarget) onPushInstallerToBtTarget(bt);
-                          else onOpenSendInstaller?.();
-                        }}
-                        title={`Đẩy thẳng bộ cài DUO qua Bluetooth OBEX tới ${bt.name}`}
-                      >
-                        <span>Cài DUO</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))
+                  </>
+                );
+              })()
             )}
           </div>
 

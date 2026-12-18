@@ -33,6 +33,7 @@ import {
 } from './bluetoothInstaller';
 import { DuoLogExporter } from './logExporter';
 import { APP_VERSION } from './updater';
+import { getPwaHtml, getPwaManifestJson, getPwaServiceWorkerJs } from './pwaApp';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshSnapshot } from './netMesh';
 import {
@@ -189,12 +190,17 @@ export class DuoHubServer {
   private wssControl: WebSocketServer;
   private wssVideo: WebSocketServer;
   private wssAudio: WebSocketServer;
+  private wssWeb: WebSocketServer;
   private udpSocket: dgram.Socket | null = null;
   private beaconTimer: NodeJS.Timeout | null = null;
 
   private localControls = new Set<WebSocket>();
   private localVideoSockets = new Map<string, WebSocket>(); // 'default' or peerId
   private localAudio: WebSocket | null = null;
+  private localWebSource: WebSocket | null = null;
+  private webViewers = new Set<WebSocket>();
+  private pwaStreamConfig = { maxWidth: 1440, fps: 60, quality: 0.76 };
+  private pwaIconCache: Buffer | null = null;
 
   // True Multi-Device Peer Registry (supports Monitor #2, #3, ..., #N + Multi-Room Sync simultaneously!)
   private peers = new Map<string, PeerConnection>();
@@ -525,6 +531,7 @@ export class DuoHubServer {
     this.wssControl = new WebSocketServer({ noServer: true, perMessageDeflate: false });
     this.wssVideo = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 16 * 1024 * 1024 });
     this.wssAudio = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
+    this.wssWeb = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 8 * 1024 * 1024 });
 
     this.server = http.createServer((req, res) => this.handleHttp(req, res));
     this.server.on('connection', (socket) => {
@@ -553,6 +560,10 @@ export class DuoHubServer {
       } else if (parsed.pathname === '/ws/audio') {
         this.wssAudio.handleUpgrade(req, socket, head, (ws) =>
           this.handleAudioSocket(ws, role, remoteIp, paramPeerId)
+        );
+      } else if (parsed.pathname === '/ws/web') {
+        this.wssWeb.handleUpgrade(req, socket, head, (ws) =>
+          this.handleWebSocket(ws, parsed, remoteIp)
         );
       } else {
         socket.destroy();
@@ -594,6 +605,7 @@ export class DuoHubServer {
     this.wssControl.close();
     this.wssVideo.close();
     this.wssAudio.close();
+    this.wssWeb.close();
     this.server.close();
   }
 
@@ -1770,6 +1782,16 @@ export class DuoHubServer {
             ws.send(JSON.stringify({ type: 'display_layout_state', nodes, displays: nodes }));
           }
         });
+        if (this.webViewers.size > 0 && ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: 'pwa_stream_state',
+              active: true,
+              viewerCount: this.webViewers.size,
+              ...this.pwaStreamConfig,
+            })
+          );
+        }
       }
 
       ws.on('message', (data) => {
@@ -2547,6 +2569,157 @@ export class DuoHubServer {
     }
   }
 
+  private resolvePwaIcon(): Buffer | null {
+    if (this.pwaIconCache) return this.pwaIconCache;
+    const candidates = [
+      path.join(process.resourcesPath || '', 'icon.png'),
+      path.resolve(__dirname, '..', 'build', 'icon.png'),
+      'd:\\Remote Desktop - Android\\windows-app\\build\\icon.png',
+    ];
+    for (const p of candidates) {
+      if (p && fs.existsSync(p)) {
+        try {
+          this.pwaIconCache = fs.readFileSync(p);
+          return this.pwaIconCache;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return null;
+  }
+
+  private emitPwaStreamState(): void {
+    this.sendToLocal({
+      type: 'pwa_stream_state',
+      active: this.webViewers.size > 0,
+      viewerCount: this.webViewers.size,
+      ...this.pwaStreamConfig,
+    });
+  }
+
+  private handleWebSocket(ws: WebSocket, parsed: URL, remoteIp: string): void {
+    const role = parsed.searchParams.get('role') || 'pwa';
+    if (role === 'local_source') {
+      if (this.localWebSource && this.localWebSource !== ws) {
+        try {
+          this.localWebSource.close();
+        } catch {
+          /* ignore */
+        }
+      }
+      this.localWebSource = ws;
+      ws.on('message', (data, isBinary) => {
+        if (!isBinary) return;
+        for (const viewer of this.webViewers) {
+          if (viewer.readyState !== WebSocket.OPEN) continue;
+          if (viewer.bufferedAmount > 360_000) continue;
+          viewer.send(data, { binary: true });
+        }
+      });
+      ws.on('close', () => {
+        if (this.localWebSource === ws) this.localWebSource = null;
+      });
+      return;
+    }
+
+    const clientName = parsed.searchParams.get('name') || `Web (${remoteIp})`;
+    this.webViewers.add(ws);
+    duoLogger.info('network', `PWA Web client connected: ${clientName} (${remoteIp})`, {
+      viewers: this.webViewers.size,
+    });
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'pwa_hello', host: this.getHostInfo(), viewers: this.webViewers.size }));
+    }
+    this.emitPwaStreamState();
+
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      try {
+        const msg = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+        const type = String(msg.type || '');
+        switch (type) {
+          case 'ping':
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'pong', t: msg.t, serverNow: Date.now() }));
+            }
+            return;
+          case 'pwa_config':
+            this.pwaStreamConfig = {
+              maxWidth: Math.max(640, Math.min(2560, Number(msg.maxWidth ?? this.pwaStreamConfig.maxWidth))),
+              fps: Math.max(15, Math.min(60, Number(msg.fps ?? this.pwaStreamConfig.fps))),
+              quality: Math.max(0.4, Math.min(0.92, Number(msg.quality ?? this.pwaStreamConfig.quality))),
+            };
+            this.emitPwaStreamState();
+            return;
+          case 'rotate_screen':
+            rotatePrimaryDisplay(msg.rotation === 'next' ? 'next' : Number(msg.rotation ?? 'next'));
+            return;
+          case 'mouse_move':
+            if (msg.relative) moveMouseRelative(Number(msg.dx || 0), Number(msg.dy || 0));
+            else moveMouseNormalized(Number(msg.x || 0), Number(msg.y || 0));
+            return;
+          case 'mouse_button':
+            mouseButton(
+              (msg.button as 'left' | 'right' | 'middle') || 'left',
+              (msg.action as 'down' | 'up' | 'click' | 'dblclick') || 'click',
+              typeof msg.x === 'number' ? msg.x : undefined,
+              typeof msg.y === 'number' ? msg.y : undefined
+            );
+            return;
+          case 'mouse_scroll':
+            mouseScroll(
+              Number(msg.dx || 0),
+              Number(msg.dy || 0),
+              typeof msg.x === 'number' ? msg.x : undefined,
+              typeof msg.y === 'number' ? msg.y : undefined
+            );
+            return;
+          case 'touch': {
+            const act = String(msg.action || '');
+            const tx = Number(msg.x || 0);
+            const ty = Number(msg.y || 0);
+            if (act === 'down') mouseButton('left', 'down', tx, ty);
+            else if (act === 'move') moveMouseNormalized(tx, ty);
+            else if (act === 'up' || act === 'cancel') mouseButton('left', 'up', tx, ty);
+            return;
+          }
+          case 'key':
+            keyEvent(
+              (msg.action as 'down' | 'up' | 'press') || 'press',
+              msg.code ? String(msg.code) : undefined,
+              msg.key ? String(msg.key) : undefined,
+              {
+                ctrl: Boolean(msg.ctrl),
+                alt: Boolean(msg.alt),
+                shift: Boolean(msg.shift),
+                meta: Boolean(msg.meta),
+              }
+            );
+            return;
+          case 'text':
+            typeUnicodeText(String(msg.text || ''));
+            return;
+          case 'win_shortcut':
+            triggerWinShortcut(String(msg.shortcut || ''));
+            return;
+          default:
+            return;
+        }
+      } catch {
+        // ignore invalid json
+      }
+    });
+
+    ws.on('close', () => {
+      this.webViewers.delete(ws);
+      duoLogger.info('network', `PWA Web client disconnected: ${clientName} (${remoteIp})`, {
+        viewers: this.webViewers.size,
+      });
+      this.emitPwaStreamState();
+    });
+  }
+
   private handleHttp(req: http.IncomingMessage, res: http.ServerResponse): void {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -2560,6 +2733,74 @@ export class DuoHubServer {
 
     const parsed = new URL(req.url || '/', `http://localhost:${HUB_PORT}`);
     const pathname = parsed.pathname;
+
+    // ---- DUO Web App (PWA for iOS Safari / iPadOS / Linux / LAN Browsers) ----
+    if (req.method === 'GET' && (pathname === '/' || pathname === '/app' || pathname === '/pwa')) {
+      const info = this.getHostInfo();
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(
+        getPwaHtml({
+          deviceName: info.deviceName,
+          primaryIp: info.primaryIp,
+          port: HUB_PORT,
+          screenWidth: info.screenWidth,
+          screenHeight: info.screenHeight,
+          version: APP_VERSION,
+        })
+      );
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/pwa/manifest.webmanifest') {
+      res.writeHead(200, {
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(getPwaManifestJson());
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/pwa/sw.js') {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(getPwaServiceWorkerJs());
+      return;
+    }
+
+    if (
+      req.method === 'GET' &&
+      (pathname === '/pwa/icon-192.png' || pathname === '/pwa/icon-512.png' || pathname === '/apple-touch-icon.png')
+    ) {
+      const iconBuf = this.resolvePwaIcon();
+      if (iconBuf) {
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+        res.end(iconBuf);
+      } else {
+        res.writeHead(404);
+        res.end('Icon not found');
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/web/status') {
+      const info = this.getHostInfo();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          viewers: this.webViewers.size,
+          url: `http://${info.primaryIp}:${HUB_PORT}/app`,
+          hostName: info.deviceName,
+          version: APP_VERSION,
+        })
+      );
+      return;
+    }
 
     if (req.method === 'GET' && pathname === '/api/info') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -2875,6 +3116,16 @@ export class DuoHubServer {
     if (req.method === 'GET' && (pathname === '/dl' || pathname === '/setup.apk' || pathname === '/setup.exe')) {
       const qOs = parsed.searchParams.get('os');
       const ua = String(req.headers['user-agent'] || '');
+      if (pathname === '/dl' && qOs === 'pwa') {
+        res.writeHead(302, { Location: '/app' });
+        res.end();
+        return;
+      }
+      if (pathname === '/dl' && !qOs && /(iphone|ipad|ipod)/i.test(ua)) {
+        res.writeHead(302, { Location: '/app' });
+        res.end();
+        return;
+      }
       const targetOs: 'android' | 'windows' | null =
         pathname === '/setup.apk'
           ? 'android'
@@ -2913,6 +3164,7 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
 <p>Thiết bị của bạn vừa được chọn để nhận ứng dụng DUO. Hãy chọn đúng hệ điều hành bên dưới để tải file cài đặt trực tiếp qua mạng LAN tốc độ cao.</p>
 <a class="btn btn-accent" href="/api/installer/download/android">✓ Đồng ý & Tải cho Android — ${andLabel}</a>
 <a class="btn btn-dark" href="/api/installer/download/windows">✓ Đồng ý & Tải cho Windows — ${winLabel}</a>
+<a class="btn btn-light" style="border-color:#D95D24;color:#D95D24" href="/app">🌐 Mở ngay DUO Web App (PWA cho iOS · iPad · Linux)</a>
 <a class="btn btn-light" href="javascript:window.close()">Từ chối / Đóng</a>
 <div class="meta">Chỉ tải xuống và cài đặt khi bạn chủ động bấm đồng ý.</div></div></body></html>`;
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });

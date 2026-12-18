@@ -10,6 +10,7 @@ export interface BluetoothTarget {
   deviceType: 'windows' | 'android' | 'other';
   connected: boolean;
   remembered: boolean;
+  ready: boolean;
   classOfDevice: number;
 }
 
@@ -18,6 +19,7 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 public class DuoBtScanner {
     [StructLayout(LayoutKind.Sequential)]
@@ -51,6 +53,34 @@ public class DuoBtScanner {
         public IntPtr hRadio;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WSADATA {
+        public ushort wVersion, wHighVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 257)] public string szDescription;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 129)] public string szSystemStatus;
+        public ushort iMaxSockets, iMaxUdpDg;
+        public IntPtr lpVendorInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WSAQUERYSET {
+        public int dwSize;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpszServiceInstanceName;
+        public IntPtr lpServiceClassId;
+        public IntPtr lpVersion;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpszComment;
+        public uint dwNameSpace;
+        public IntPtr lpNSProviderId;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpszContext;
+        public uint dwNumberOfProtocols;
+        public IntPtr lpafpProtocols;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpszQueryString;
+        public uint dwNumberOfCsAddrs;
+        public IntPtr lpcsaBuffer;
+        public uint dwOutputFlags;
+        public IntPtr lpBlob;
+    }
+
     [DllImport("bthprops.cpl", SetLastError = true)]
     public static extern IntPtr BluetoothFindFirstDevice(ref BLUETOOTH_DEVICE_SEARCH_PARAMS pbtsp, ref BLUETOOTH_DEVICE_INFO pbtdi);
 
@@ -62,14 +92,23 @@ public class DuoBtScanner {
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool BluetoothFindDeviceClose(IntPtr hFind);
 
-    public static List<BLUETOOTH_DEVICE_INFO> EnumDevices(bool inquiry, byte timeoutMult) {
+    [DllImport("ws2_32.dll")]
+    public static extern int WSAStartup(ushort ver, out WSADATA d);
+
+    [DllImport("ws2_32.dll", CharSet = CharSet.Unicode)]
+    public static extern int WSALookupServiceBegin(ref WSAQUERYSET qs, uint flags, out IntPtr hLookup);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int WSALookupServiceEnd(IntPtr hLookup);
+
+    public static List<BLUETOOTH_DEVICE_INFO> EnumDevices(bool remembered, bool unknown, bool connected, bool inquiry, byte timeoutMult) {
         var list = new List<BLUETOOTH_DEVICE_INFO>();
         var sp = new BLUETOOTH_DEVICE_SEARCH_PARAMS {
             dwSize = Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_SEARCH_PARAMS)),
-            fReturnAuthenticated = true,
-            fReturnRemembered = true,
-            fReturnUnknown = true,
-            fReturnConnected = true,
+            fReturnAuthenticated = remembered,
+            fReturnRemembered = remembered,
+            fReturnUnknown = unknown,
+            fReturnConnected = connected,
             fIssueInquiry = inquiry,
             cTimeoutMultiplier = timeoutMult,
             hRadio = IntPtr.Zero
@@ -87,18 +126,113 @@ public class DuoBtScanner {
         }
         return list;
     }
+
+    public static bool ProbeSdpLive(string macWithParens) {
+        try {
+            WSADATA wsa;
+            WSAStartup(0x0202, out wsa);
+            // Probe L2CAP (0x0100) with LUP_FLUSHCACHE (0x1000) to confirm Bluetooth radio is ON and reachable now
+            Guid g = new Guid(0x00000100u, 0x0000, 0x1000, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB);
+            IntPtr pGuid = Marshal.AllocHGlobal(16);
+            try {
+                Marshal.Copy(g.ToByteArray(), 0, pGuid, 16);
+                var qs = new WSAQUERYSET {
+                    dwSize = Marshal.SizeOf(typeof(WSAQUERYSET)),
+                    lpServiceClassId = pGuid,
+                    dwNameSpace = 16, // NS_BTH
+                    lpszContext = macWithParens
+                };
+                IntPtr h;
+                int rc = WSALookupServiceBegin(ref qs, 0x1110, out h);
+                if (rc == 0) {
+                    WSALookupServiceEnd(h);
+                    return true;
+                }
+                return false;
+            } finally {
+                Marshal.FreeHGlobal(pGuid);
+            }
+        } catch {
+            return false;
+        }
+    }
+
+    public static Dictionary<string, bool> ProbeBatch(string[] priorityMacs, string[] otherMacs, int maxWaitMs) {
+        var res = new Dictionary<string, bool>();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (priorityMacs != null && priorityMacs.Length > 0) {
+            var pTasks = new Task<bool>[priorityMacs.Length];
+            for (int i = 0; i < priorityMacs.Length; i++) {
+                string m = priorityMacs[i];
+                pTasks[i] = Task.Run(() => ProbeSdpLive("(" + m + ")"));
+            }
+            try { Task.WaitAll(pTasks, Math.Min(7500, maxWaitMs)); } catch { }
+            for (int i = 0; i < priorityMacs.Length; i++) {
+                res[priorityMacs[i]] = pTasks[i].IsCompleted && !pTasks[i].IsFaulted && pTasks[i].Result;
+            }
+        }
+        int rem = maxWaitMs - (int)sw.ElapsedMilliseconds;
+        if (otherMacs != null && otherMacs.Length > 0 && rem > 1200) {
+            var oTasks = new Task<bool>[otherMacs.Length];
+            for (int i = 0; i < otherMacs.Length; i++) {
+                string m = otherMacs[i];
+                oTasks[i] = Task.Run(() => ProbeSdpLive("(" + m + ")"));
+            }
+            try { Task.WaitAll(oTasks, rem); } catch { }
+            for (int i = 0; i < otherMacs.Length; i++) {
+                res[otherMacs[i]] = oTasks[i].IsCompleted && !oTasks[i].IsFaulted && oTasks[i].Result;
+            }
+        }
+        return res;
+    }
 }
 "@
-$devs = [DuoBtScanner]::EnumDevices($true, 2)
-$out = foreach ($d in $devs) {
+$liveSet = New-Object 'System.Collections.Generic.HashSet[string]'
+$liveDevs = [DuoBtScanner]::EnumDevices($false, $true, $true, $true, 1)
+foreach ($d in $liveDevs) {
     $bytes = [BitConverter]::GetBytes($d.Address)
     $mac = ("{0:X2}:{1:X2}:{2:X2}:{3:X2}:{4:X2}:{5:X2}" -f $bytes[5],$bytes[4],$bytes[3],$bytes[2],$bytes[1],$bytes[0])
+    [void]$liveSet.Add($mac)
+}
+$allDevs = [DuoBtScanner]::EnumDevices($true, $true, $true, $false, 0)
+$byMac = @{}
+foreach ($d in $liveDevs + $allDevs) {
+    $bytes = [BitConverter]::GetBytes($d.Address)
+    $mac = ("{0:X2}:{1:X2}:{2:X2}:{3:X2}:{4:X2}:{5:X2}" -f $bytes[5],$bytes[4],$bytes[3],$bytes[2],$bytes[1],$bytes[0])
+    if (-not $byMac.ContainsKey($mac)) {
+        $byMac[$mac] = $d
+    }
+}
+$priorityMacs = New-Object 'System.Collections.Generic.List[string]'
+$otherMacs = New-Object 'System.Collections.Generic.List[string]'
+foreach ($k in $byMac.Keys) {
+    $d = $byMac[$k]
+    if (-not $d.fConnected -and -not $liveSet.Contains($k)) {
+        $major = ([uint32]$d.ulClassofDevice -shr 8) -band 0x1F
+        $nm = ($d.szName + "").ToLower()
+        if ($major -eq 1 -or $major -eq 2 -or $nm -match "(xiaomi|pad|phone|galaxy|redmi|pixel|oppo|vivo|htc|pc|desktop|laptop|thinkpad|surface|iphone|ipad)") {
+            $priorityMacs.Add($k)
+        } else {
+            $otherMacs.Add($k)
+        }
+    }
+}
+$pArr = @($priorityMacs.ToArray())
+$oArr = @($otherMacs | Select-Object -First 8)
+$probeRes = [DuoBtScanner]::ProbeBatch([string[]]$pArr, [string[]]$oArr, 9500)
+$out = foreach ($kv in $byMac.GetEnumerator()) {
+    $mac = $kv.Key
+    $d = $kv.Value
+    $sdpReady = $false
+    if ($probeRes.ContainsKey($mac)) { $sdpReady = [bool]$probeRes[$mac] }
+    $isReady = [bool]$d.fConnected -or $liveSet.Contains($mac) -or $sdpReady
     [PSCustomObject]@{
         name = $d.szName
         address = $mac
         cod = [uint32]$d.ulClassofDevice
         connected = [bool]$d.fConnected
         remembered = [bool]$d.fRemembered
+        ready = $isReady
     }
 }
 $out | ConvertTo-Json -Compress
@@ -133,7 +267,7 @@ export function scanBluetoothDevices(): Promise<BluetoothTarget[]> {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-      { timeout: 12000, windowsHide: true },
+      { timeout: 28000, windowsHide: true },
       (err, stdout) => {
         if (err || !stdout || !stdout.trim()) {
           resolve(cachedBtDevices);
@@ -157,13 +291,16 @@ export function scanBluetoothDevices(): Promise<BluetoothTarget[]> {
               deviceType: classifyBtDevice(name, cod),
               connected: Boolean(raw?.connected),
               remembered: Boolean(raw?.remembered),
+              ready: Boolean(raw?.ready ?? raw?.connected),
               classOfDevice: cod,
             });
           }
           cachedBtDevices = result.sort((a, b) => {
             const rank = (t: BluetoothTarget['deviceType']) => (t === 'android' ? 0 : t === 'windows' ? 1 : 2);
             return (
+              (a.ready === b.ready ? 0 : a.ready ? -1 : 1) ||
               rank(a.deviceType) - rank(b.deviceType) ||
+              (a.connected === b.connected ? 0 : a.connected ? -1 : 1) ||
               (a.remembered === b.remembered ? 0 : a.remembered ? -1 : 1) ||
               a.name.localeCompare(b.name)
             );

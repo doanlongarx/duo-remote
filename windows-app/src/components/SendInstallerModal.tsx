@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   Bluetooth,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Laptop,
   QrCode,
@@ -36,12 +38,13 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
 }) => {
   const [btDevices, setBtDevices] = useState<BluetoothTarget[]>([]);
   const [scanningBt, setScanningBt] = useState(false);
-  const [qrOsHint, setQrOsHint] = useState<'auto' | 'android' | 'windows'>('auto');
+  const [showWaitingBt, setShowWaitingBt] = useState(false);
+  const [qrOsHint, setQrOsHint] = useState<'auto' | 'android' | 'windows' | 'pwa'>('auto');
   const [qrInfo, setQrInfo] = useState<{ url: string; dataUrl: string }>({ url: '', dataUrl: '' });
   const [methodBanner, setMethodBanner] = useState('');
   const [copied, setCopied] = useState(false);
 
-  const loadQr = async (hint: 'auto' | 'android' | 'windows') => {
+  const loadQr = async (hint: 'auto' | 'android' | 'windows' | 'pwa') => {
     const res = await window.duo?.getInstallerQr(hint);
     if (res) setQrInfo(res);
   };
@@ -84,6 +87,14 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
       setMethodBanner(res.message);
     }
   };
+
+  const readyBtDevices = btDevices.filter((b) => b.ready);
+  const waitingBtDevices = btDevices.filter((b) => !b.ready);
+  const primaryBtTarget =
+    readyBtDevices.find((b) => b.deviceType === 'android') ||
+    readyBtDevices[0] ||
+    btDevices.find((b) => b.deviceType === 'android') ||
+    btDevices[0];
 
   const mergedLanTargets = [
     ...peers.map((p) => ({
@@ -225,17 +236,16 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
             className="btn-pill btn-accent"
             style={{ height: 34, padding: '0 14px', fontSize: 12 }}
             onClick={() => {
-              const firstPhone = btDevices.find((b) => b.deviceType === 'android') || btDevices[0];
               void handleSend({
-                targetOs: firstPhone?.deviceType === 'windows' ? 'windows' : 'auto',
+                targetOs: primaryBtTarget?.deviceType === 'windows' ? 'windows' : 'auto',
                 method: 'bluetooth_bait',
-                targetName: firstPhone?.name || 'Bluetooth thủ công',
-                btAddress: firstPhone?.address,
+                targetName: primaryBtTarget?.name || 'Bluetooth thủ công',
+                btAddress: primaryBtTarget?.address,
               });
             }}
           >
             <Bluetooth size={13} />
-            <span>{btDevices.length > 0 ? `Đẩy thẳng BT (${(btDevices.find((b) => b.deviceType === 'android') || btDevices[0]).name})` : 'Bluetooth thủ công'}</span>
+            <span>{primaryBtTarget ? `Đẩy thẳng BT (${primaryBtTarget.name})` : 'Bluetooth thủ công'}</span>
           </button>
           <button
             type="button"
@@ -306,23 +316,31 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
               </div>
             )}
 
-            {/* Scanned Bluetooth targets with Class of Device classification */}
+            {/* Scanned Bluetooth targets: Ready (Orange) at top + Unavailable collapsed in Gray waiting list */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: '#6E6B64', textTransform: 'uppercase' }}>
-                Thiết bị Bluetooth lân cận ({btDevices.length})
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: '#D95D24', textTransform: 'uppercase' }}>
+                  Bluetooth bật & sẵn sàng kết nối ({readyBtDevices.length})
+                </div>
+                {waitingBtDevices.length > 0 && (
+                  <span style={{ fontSize: 10.5, color: '#8E8A82' }}>
+                    {waitingBtDevices.length} chưa sẵn sàng
+                  </span>
+                )}
               </div>
-              {btDevices.length === 0 ? (
-                <div style={{ padding: 14, borderRadius: 12, background: '#FAF8F5', border: '1px dashed #DCD6CA', fontSize: 12, color: '#7A766E' }}>
+              {readyBtDevices.length === 0 ? (
+                <div style={{ padding: 12, borderRadius: 12, background: '#FAF8F5', border: '1px dashed #DCD6CA', fontSize: 12, color: '#7A766E' }}>
                   {scanningBt
-                    ? 'Đang tìm thiết bị Bluetooth xung quanh...'
-                    : 'Chưa phát hiện thiết bị Bluetooth hoặc Bluetooth đang tắt. Bạn vẫn có thể dùng nút Nearby Sharing / Quét QR bên phải.'}
+                    ? 'Đang kiểm tra các thiết bị Bluetooth sẵn sàng kết nối...'
+                    : 'Chưa thấy thiết bị Bluetooth nào đang bật & sẵn sàng kết nối ngay. Hãy bật Bluetooth trên máy nhận, mở danh sách chờ bên dưới hoặc quét QR bên phải.'}
                 </div>
               ) : (
-                btDevices.map((bt) => {
+                readyBtDevices.map((bt) => {
                   const isWin = bt.deviceType === 'windows';
                   return (
                     <div
                       key={bt.id}
+                      data-bt-ready="true"
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -330,15 +348,21 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
                         gap: 10,
                         padding: '9px 11px',
                         borderRadius: 12,
-                        background: '#FAF8F5',
-                        border: '1px solid #E4E0D8',
+                        background: '#FFF5EF',
+                        border: '1.5px solid rgba(217, 93, 36, 0.55)',
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
-                        {isWin ? <Laptop size={15} color="#0B0B0B" /> : <Smartphone size={15} color="#D95D24" />}
+                        {isWin ? <Laptop size={15} color="#D95D24" /> : <Smartphone size={15} color="#D95D24" />}
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 12.5, fontWeight: 700, color: '#0B0B0B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {bt.name}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#D95D24', flexShrink: 0 }} />
+                            <span style={{ fontSize: 12.5, fontWeight: 700, color: '#0B0B0B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {bt.name}
+                            </span>
+                            <span style={{ fontSize: 9.5, fontWeight: 700, color: '#D95D24', background: 'rgba(217,93,36,0.14)', padding: '1px 6px', borderRadius: 99, flexShrink: 0 }}>
+                              Sẵn sàng
+                            </span>
                           </div>
                           <div style={{ fontSize: 10.5, color: '#6E6B64', fontFamily: 'var(--font-mono)' }}>
                             {isWin ? 'PC/Laptop (.exe)' : bt.deviceType === 'android' ? 'Phone/Android (.apk)' : 'Bluetooth Device'} · {bt.address}
@@ -352,7 +376,7 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
                         onClick={() =>
                           void handleSend({
                             targetOs: isWin ? 'windows' : 'auto',
-                            method: isWin ? 'bluetooth_bait' : 'bluetooth_bait',
+                            method: 'bluetooth_bait',
                             targetName: bt.name,
                             btAddress: bt.address,
                           })
@@ -364,6 +388,96 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
                     </div>
                   );
                 })
+              )}
+
+              {/* Collapsed Waiting List for Unavailable / Offline Bluetooth Devices (Gray) */}
+              {waitingBtDevices.length > 0 && (
+                <div style={{ marginTop: 4, borderRadius: 12, border: '1px solid #E2DFD8', background: '#F4F3F0', overflow: 'hidden' }}>
+                  <button
+                    type="button"
+                    data-bt-waiting-toggle="true"
+                    onClick={() => setShowWaitingBt((v) => !v)}
+                    style={{
+                      width: '100%',
+                      padding: '8px 11px',
+                      border: 'none',
+                      background: 'transparent',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      cursor: 'pointer',
+                      color: '#6E6B64',
+                      fontSize: 11,
+                      fontWeight: 700,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      {showWaitingBt ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <span>Danh sách chờ · Không sẵn sàng ({waitingBtDevices.length})</span>
+                    </span>
+                    <span style={{ fontSize: 10, fontWeight: 600, color: '#8E8A82' }}>
+                      {showWaitingBt ? 'Thu gọn' : 'Mở xem'}
+                    </span>
+                  </button>
+                  {showWaitingBt && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '0 8px 8px' }}>
+                      {waitingBtDevices.map((bt) => {
+                        const isWin = bt.deviceType === 'windows';
+                        return (
+                          <div
+                            key={bt.id}
+                            data-bt-waiting="true"
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 10,
+                              padding: '8px 10px',
+                              borderRadius: 10,
+                              background: '#ECEAE5',
+                              border: '1px solid #DCD9D2',
+                              opacity: 0.9,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                              {isWin ? <Laptop size={14} color="#7A766E" /> : <Smartphone size={14} color="#7A766E" />}
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#8E8A82', flexShrink: 0 }} />
+                                  <span style={{ fontSize: 12, fontWeight: 600, color: '#5A5751', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                    {bt.name}
+                                  </span>
+                                  <span style={{ fontSize: 9.5, fontWeight: 600, color: '#7A766E', background: '#DFDDD7', padding: '1px 6px', borderRadius: 99, flexShrink: 0 }}>
+                                    Không sẵn sàng
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: 10, color: '#8E8A82', fontFamily: 'var(--font-mono)' }}>
+                                  {isWin ? 'PC/Laptop (.exe)' : bt.deviceType === 'android' ? 'Phone/Android (.apk)' : 'Bluetooth Device'} · {bt.address}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn-pill"
+                              style={{ height: 26, padding: '0 10px', fontSize: 10.5, background: '#8E8A82', color: '#FFFFFF', border: 'none' }}
+                              onClick={() =>
+                                void handleSend({
+                                  targetOs: isWin ? 'windows' : 'auto',
+                                  method: 'bluetooth_bait',
+                                  targetName: bt.name,
+                                  btAddress: bt.address,
+                                })
+                              }
+                            >
+                              <Send size={10} />
+                              <span>Gửi</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -387,12 +501,13 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
               <span>Quét QR tải qua LAN (Tốc độ tối đa)</span>
             </div>
 
-            <div className="segmented" style={{ padding: 2 }}>
+            <div className="segmented" style={{ padding: 2, flexWrap: 'wrap', justifyContent: 'center' }}>
               {(
                 [
                   ['auto', 'Tự động'],
                   ['android', '.APK'],
                   ['windows', '.EXE'],
+                  ['pwa', 'PWA (iOS / Linux)'],
                 ] as const
               ).map(([k, label]) => (
                 <button

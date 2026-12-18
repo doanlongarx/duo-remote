@@ -458,27 +458,73 @@ fun FilesScreen(
                         }
 
                         if (btTargets.isNotEmpty()) {
-                            btTargets.take(4).forEach { bt ->
+                            val readyBtFiles = btTargets.filter { it.ready }
+                            val waitingBtFiles = btTargets.filter { !it.ready }
+                            var showWaitingBtFiles by remember { mutableStateOf(false) }
+
+                            readyBtFiles.take(4).forEach { bt ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(DuoColors.Surface)
-                                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(10.dp))
+                                        .background(Color(0xFFFFF5EF))
+                                        .border(1.25.dp, DuoColors.Accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("${bt.name} (${bt.address})", fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text("${bt.name} · Sẵn sàng", fontSize = 10.5.sp, color = DuoColors.Accent, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                     Spacer(Modifier.width(6.dp))
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .background(DuoColors.InkPrimary)
+                                            .background(DuoColors.Accent)
                                             .duoInteractive(CircleShape) { onPickFilesBluetooth(bt.address, false) }
                                             .padding(horizontal = 8.dp, vertical = 3.dp)
                                     ) {
                                         Text("BT Tệp", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                            if (waitingBtFiles.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFFF2F1EE))
+                                        .border(1.dp, Color(0xFFDFDDD6), RoundedCornerShape(10.dp))
+                                        .duoInteractive(RoundedCornerShape(10.dp)) { showWaitingBtFiles = !showWaitingBtFiles }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Danh sách chờ BT (${waitingBtFiles.size})", fontSize = 10.sp, color = Color(0xFF7A766E), fontWeight = FontWeight.SemiBold)
+                                    Text(if (showWaitingBtFiles) "Thu gọn" else "Mở xem", fontSize = 9.5.sp, color = Color(0xFF8E8A82))
+                                }
+                                if (showWaitingBtFiles) {
+                                    waitingBtFiles.take(6).forEach { bt ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color(0xFFECEAE5))
+                                                .border(1.dp, Color(0xFFDCD9D2), RoundedCornerShape(10.dp))
+                                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("${bt.name} (${bt.address})", fontSize = 10.sp, color = Color(0xFF7A766E), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            Spacer(Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF8E8A82))
+                                                    .duoInteractive(CircleShape) { onPickFilesBluetooth(bt.address, false) }
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            ) {
+                                                Text("BT Tệp", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
                                     }
                                 }
                             }

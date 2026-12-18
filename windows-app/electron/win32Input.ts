@@ -921,6 +921,12 @@ export function triggerWinShortcut(shortcut: string): void {
     case 'close':
       keyEvent('press', 'F4', 'F4', { alt: true });
       break;
+    case 'explorer':
+      keyEvent('press', 'KeyE', 'e', { meta: true });
+      break;
+    case 'settings':
+      keyEvent('press', 'KeyI', 'i', { meta: true });
+      break;
     case 'lock':
       keyEvent('press', 'KeyL', 'l', { meta: true });
       break;
