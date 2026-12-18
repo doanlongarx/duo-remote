@@ -269,6 +269,27 @@ export interface MusicTrack {
   pcmStreamPath?: string;
 }
 
+export interface BluetoothTarget {
+  id: string;
+  name: string;
+  address: string;
+  deviceType: 'windows' | 'android' | 'other';
+  connected: boolean;
+  remembered: boolean;
+  classOfDevice: number;
+}
+
+export interface InstallerSendProgress {
+  active: boolean;
+  completed?: boolean;
+  percent: number;
+  fileName: string;
+  targetName?: string;
+  targetIp?: string;
+  method: string;
+  message?: string;
+}
+
 export type AudioOutputTarget = 'windows' | 'android' | 'both';
 export type AudioQualityMode = 'bit_perfect' | 'hires_192' | 'studio_96' | 'cd_48';
 
@@ -565,7 +586,25 @@ export interface DuoBridgeApi {
   clearDismissedDevices: () => Promise<DiscoveredAndroidDevice[]>;
   enableUsbBridge: (serial?: string) => Promise<{ ok: boolean; serial?: string; error?: string }>;
   pickAndSendFiles: () => Promise<FileTransferItem[]>;
+  pickAndSendFilesToPeers: (targetPeerIds: string[]) => Promise<FileTransferItem[]>;
   sendFilePaths: (filePaths: string[]) => Promise<FileTransferItem[]>;
+  sendFilePathsToPeers: (filePaths: string[], targetPeerIds: string[]) => Promise<FileTransferItem[]>;
+  scanBluetoothDevices: () => Promise<BluetoothTarget[]>;
+  getCachedBluetoothDevices: () => Promise<BluetoothTarget[]>;
+  getInstallerQr: (osHint?: 'android' | 'windows' | 'auto') => Promise<{ url: string; dataUrl: string }>;
+  sendInstallerSmart: (opts: {
+    targetOs: 'android' | 'windows' | 'auto';
+    method: 'auto' | 'nearby' | 'quickshare' | 'bluetooth_bait' | 'duo_lan';
+    targetIp?: string;
+    targetPort?: number;
+    peerId?: string;
+    targetName?: string;
+    btAddress?: string;
+  }) => Promise<{ ok: boolean; methodUsed: string; fileName: string; message: string; installUrl: string }>;
+  pickAndSendFileViaBluetooth: () => Promise<{ ok: boolean; channel: string; cancelled?: boolean; error?: string }>;
+  sendFileViaBluetooth: (filePath: string) => Promise<{ ok: boolean; channel: string; error?: string }>;
+  shareFileNearby: (filePath?: string) => Promise<{ ok: boolean; method: string; error?: string }>;
+  copyFilesClipboard: (filePaths: string[], mode: 'copy' | 'cut') => Promise<{ ok: boolean; count: number; error?: string }>;
   pickAndSendFilesToRemoteHost: (hostIp: string, port?: number) => Promise<{ ok: boolean; name: string; bytes?: number; error?: string }[]>;
   uploadFilePathsToRemoteHost: (hostIp: string, port: number, filePaths: string[]) => Promise<{ ok: boolean; name: string; bytes?: number; error?: string }[]>;
   downloadRemoteFile: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; name?: string; bytes?: number; error?: string }>;

@@ -60,6 +60,15 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
+data class InstallerSendState(
+    val active: Boolean = false,
+    val completed: Boolean = false,
+    val percent: Int = 0,
+    val fileName: String = "",
+    val method: String = "",
+    val message: String = ""
+)
+
 data class PendingAndroidStreamReq(
     val width: Int,
     val height: Int,
@@ -253,7 +262,21 @@ class DuoClient(private val context: Context) {
                 _displayLayout.value = nodes
             }
         },
-        openDownloadStreamProvider = { fileName -> openDownloadOutputStream(fileName) }
+        openDownloadStreamProvider = { fileName -> openDownloadOutputStream(fileName) },
+        onInstallerServeProgress = { active, pct, fName, clientIp ->
+            _installerSendState.value = InstallerSendState(
+                active = active,
+                completed = !active && pct >= 100,
+                percent = pct,
+                fileName = fName,
+                method = "LAN HTTP",
+                message = if (pct >= 100) "Đã gửi xong $fName (100%) tới $clientIp!" else "Đang truyền $fName ($pct%) qua LAN HTTP tới $clientIp..."
+            )
+        },
+        cachedWindowsHostProvider = {
+            _state.value.hostIp.takeIf { it.isNotBlank() && _state.value.remoteOs == "windows" }
+                ?: discovery.hosts.value.firstOrNull { it.os == "windows" && it.online }?.ip
+        }
     )
 
     private val _state = MutableStateFlow(DuoUiState())
@@ -261,6 +284,12 @@ class DuoClient(private val context: Context) {
 
     private val _transfers = MutableStateFlow<List<TransferRecord>>(emptyList())
     val transfers: StateFlow<List<TransferRecord>> = _transfers.asStateFlow()
+
+    private val _installerSendState = MutableStateFlow(InstallerSendState())
+    val installerSendState: StateFlow<InstallerSendState> = _installerSendState.asStateFlow()
+
+    private val _bluetoothTargets = MutableStateFlow<List<BluetoothScanTarget>>(emptyList())
+    val bluetoothTargets: StateFlow<List<BluetoothScanTarget>> = _bluetoothTargets.asStateFlow()
 
     private val _windowsTracks = MutableStateFlow<List<TrackInfo>>(emptyList())
     val windowsTracks: StateFlow<List<TrackInfo>> = _windowsTracks.asStateFlow()
@@ -2444,6 +2473,241 @@ class DuoClient(private val context: Context) {
             }
         }
         return name to size
+    }
+
+    fun clearInstallerSendBanner() {
+        _installerSendState.value = InstallerSendState()
+    }
+
+    fun scanBluetoothTargets() {
+        scope.launch(Dispatchers.IO) {
+            val found = BluetoothShareHelper.scanTargets(context, 3200L)
+            _bluetoothTargets.value = found
+        }
+    }
+
+    fun getInstallerDownloadUrl(osHint: String = "auto"): String {
+        val ip = DuoInstallerPush.getLocalIpv4().ifBlank { "127.0.0.1" }
+        val suffix = if (osHint == "android" || osHint == "windows") "?os=$osHint" else ""
+        return "http://$ip:${DuoProtocol.ANDROID_HUB_PORT}/dl$suffix"
+    }
+
+    fun sendInstallerSmart(
+        targetOs: String,
+        method: String,
+        targetIp: String = "",
+        targetPort: Int = 0,
+        targetName: String = "",
+        btAddress: String = ""
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val resolvedOs = if (targetOs == "windows") "windows" else "android"
+            val myIp = DuoInstallerPush.getLocalIpv4().ifBlank { "127.0.0.1" }
+            val myName = Build.MODEL ?: "Android"
+            val labelTarget = targetName.ifBlank { targetIp.ifBlank { "Thiết bị nhận" } }
+            val fName = if (resolvedOs == "windows") "DUO-Setup-${AppUpdater.CURRENT_VERSION}.exe" else "DUO-v${AppUpdater.CURRENT_VERSION}.apk"
+
+            if (method == "duo_lan" && targetIp.isNotBlank()) {
+                val port = if (targetPort > 0) targetPort else if (resolvedOs == "windows") DuoProtocol.HUB_PORT else DuoProtocol.ANDROID_HUB_PORT
+                val cachedWin = _state.value.hostIp.takeIf { it.isNotBlank() && _state.value.remoteOs == "windows" }
+                val offer = DuoInstallerPush.buildOutgoingOffer(context, resolvedOs, cachedWin)
+                _installerSendState.value = InstallerSendState(
+                    active = true,
+                    percent = 5,
+                    fileName = offer.fileName,
+                    method = "DUO LAN",
+                    message = "Đang gửi ${offer.fileName} tới $labelTarget qua DUO LAN..."
+                )
+                val ok = DuoInstallerPush.sendOfferHttp(targetIp, port, offer)
+                if (!ok) {
+                    _installerSendState.value = InstallerSendState(
+                        active = false,
+                        percent = 0,
+                        fileName = offer.fileName,
+                        method = "DUO LAN",
+                        message = "Không kết nối được DUO LAN tới $labelTarget — thử Quick Share hoặc Bluetooth mồi."
+                    )
+                }
+                return@launch
+            }
+
+            if (method == "quickshare" || (method == "auto" && resolvedOs == "android" && btAddress.isBlank())) {
+                val apk = DuoInstallerPush.getOwnApkFile(context)
+                if (apk != null) {
+                    val shareFile = File(File(context.cacheDir, "duo_share").apply { mkdirs() }, fName)
+                    runCatching { apk.copyTo(shareFile, overwrite = true) }
+                    val actualFile = if (shareFile.exists()) shareFile else apk
+                    _installerSendState.value = InstallerSendState(
+                        active = true,
+                        percent = 25,
+                        fileName = fName,
+                        method = "Quick Share (Chia sẻ nhanh)",
+                        message = "Đang mở Quick Share để gửi $fName tới $labelTarget (Android → Android)"
+                    )
+                    val ch = BluetoothShareHelper.pushFileViaObexOrShareSheet(
+                        context = context,
+                        file = actualFile,
+                        mimeType = "application/vnd.android.package-archive",
+                        preferQuickShare = true
+                    )
+                    _installerSendState.value = InstallerSendState(
+                        active = false,
+                        completed = true,
+                        percent = 100,
+                        fileName = fName,
+                        method = ch,
+                        message = "Đã chuyển $fName sang Quick Share tới $labelTarget"
+                    )
+                    return@launch
+                }
+            }
+
+            // Bluetooth bait (install.html < 1KB) + LAN HTTP User-Agent redirect
+            val (baitFile, targetUrl) = BluetoothShareHelper.createInstallBaitHtml(
+                context = context,
+                hostIp = myIp,
+                port = DuoProtocol.ANDROID_HUB_PORT,
+                hostName = myName,
+                targetOsHint = if (targetOs == "windows" || targetOs == "android") targetOs else "auto"
+            )
+            _installerSendState.value = InstallerSendState(
+                active = true,
+                percent = 10,
+                fileName = fName,
+                method = "Bluetooth mồi + LAN HTTP",
+                message = "Đang đẩy install.html qua Bluetooth mồi ($labelTarget) → tải $fName qua $targetUrl"
+            )
+            val ch = BluetoothShareHelper.pushFileViaObexOrShareSheet(
+                context = context,
+                file = baitFile,
+                mimeType = "text/html",
+                targetMac = btAddress.ifBlank { null },
+                preferQuickShare = false
+            )
+            val completedMsg = if (ch == "bluetooth_obex") {
+                "Đã đẩy install.html qua Bluetooth OBEX tới $labelTarget — chờ thiết bị mở để tải $fName"
+            } else {
+                "Đã mở chia sẻ Bluetooth (install.html → $targetUrl) gửi $fName tới $labelTarget"
+            }
+            _installerSendState.value = InstallerSendState(
+                active = false,
+                completed = ch == "bluetooth_obex",
+                percent = if (ch == "bluetooth_obex") 35 else 100,
+                fileName = fName,
+                method = ch,
+                message = completedMsg
+            )
+        }
+    }
+
+    fun sendFilesToDuoTargets(uris: List<Uri>, targets: List<Pair<String, Int>>) {
+        if (uris.isEmpty()) return
+        val effectiveTargets = if (targets.isNotEmpty()) {
+            targets
+        } else if (_state.value.connected && _state.value.hostIp.isNotBlank()) {
+            listOf(_state.value.hostIp to _state.value.hostPort)
+        } else {
+            return
+        }
+        for ((ip, port) in effectiveTargets) {
+            val base = "http://$ip:$port"
+            for (uri in uris) {
+                scope.launch(Dispatchers.IO) {
+                    val (fileName, fileSize) = queryUriMeta(uri)
+                    val transferId = UUID.randomUUID().toString().take(12)
+                    val uriStr = uri.toString()
+                    upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "transferring", localUri = uriStr))
+                    val startTs = System.currentTimeMillis()
+                    try {
+                        val body = object : RequestBody() {
+                            override fun contentType() = "application/octet-stream".toMediaType()
+                            override fun contentLength() = if (fileSize > 0) fileSize else -1L
+                            override fun writeTo(sink: BufferedSink) {
+                                context.contentResolver.openInputStream(uri)?.use { ins ->
+                                    val buf = ByteArray(512 * 1024)
+                                    var sent = 0L
+                                    var lastNotify = 0L
+                                    while (true) {
+                                        val n = ins.read(buf)
+                                        if (n <= 0) break
+                                        sink.write(buf, 0, n)
+                                        sent += n
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastNotify > 100L) {
+                                            lastNotify = now
+                                            val elapsed = ((now - startTs).coerceAtLeast(50L)) / 1000.0
+                                            upsertTransfer(
+                                                TransferRecord(transferId, fileName, fileSize.coerceAtLeast(sent), sent, "outgoing", "transferring", (sent / elapsed).toLong(), localUri = uriStr)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        val req = Request.Builder()
+                            .url("$base/api/files/upload")
+                            .addHeader("X-File-Name", URLEncoder.encode(fileName, "UTF-8").replace("+", "%20"))
+                            .addHeader("X-File-Size", fileSize.toString())
+                            .addHeader("X-Transfer-Id", transferId)
+                            .post(body)
+                            .build()
+                        fileHttp.newCall(req).execute().use { resp ->
+                            val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
+                            if (resp.isSuccessful) {
+                                upsertTransfer(TransferRecord(transferId, fileName, fileSize, fileSize, "outgoing", "done", (fileSize / elapsed).toLong(), localUri = uriStr))
+                            } else {
+                                upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = "HTTP ${resp.code}", localUri = uriStr))
+                            }
+                        }
+                    } catch (e: Exception) {
+                        upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = e.message ?: "Upload failed", localUri = uriStr))
+                    }
+                }
+            }
+        }
+    }
+
+    fun sendUriViaBluetoothOrQuickShare(uri: Uri, targetMac: String = "", preferQuickShare: Boolean = false) {
+        scope.launch(Dispatchers.IO) {
+            val (name, _) = queryUriMeta(uri)
+            val cacheDir = File(context.cacheDir, "duo_share").apply { mkdirs() }
+            val tempFile = File(cacheDir, name)
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { ins ->
+                    FileOutputStream(tempFile).use { fos -> ins.copyTo(fos) }
+                }
+            }
+            if (tempFile.exists()) {
+                val mime = context.contentResolver.getType(uri) ?: "*/*"
+                BluetoothShareHelper.pushFileViaObexOrShareSheet(
+                    context = context,
+                    file = tempFile,
+                    mimeType = mime,
+                    targetMac = targetMac.ifBlank { null },
+                    preferQuickShare = preferQuickShare
+                )
+            }
+        }
+    }
+
+    fun shareTransferWithApps(record: TransferRecord): String {
+        val rawPath = record.localUri.trim()
+        if (rawPath.isBlank()) return "Không tìm thấy tệp cục bộ để chia sẻ"
+        return runCatching {
+            val uri = Uri.parse(rawPath)
+            val resolvedUri = if (uri.scheme == "content") {
+                uri
+            } else {
+                val f = File(uri.path ?: rawPath)
+                if (!f.exists()) return "Tệp không tồn tại trên thiết bị"
+                androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+            }
+            val mime = context.contentResolver.getType(resolvedUri) ?: "*/*"
+            BluetoothShareHelper.shareUriWithApps(context, resolvedUri, mime, preferQuickShare = false)
+            "Đã mở menu chia sẻ cho ${record.name}"
+        }.getOrElse { e ->
+            "Không thể chia sẻ ${record.name}: ${e.message ?: "Lỗi"}"
+        }
     }
 
     fun getDeviceResolution(): Pair<Int, Int> {

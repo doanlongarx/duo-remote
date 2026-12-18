@@ -12,8 +12,8 @@ android {
         applicationId = "com.duo.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 34
-        versionName = "5.2.0"
+        versionCode = 35
+        versionName = "5.3.0"
     }
 
     buildTypes {
@@ -52,4 +52,5 @@ dependencies {
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.google.zxing:core:3.5.3")
 }

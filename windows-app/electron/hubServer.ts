@@ -23,6 +23,14 @@ import {
   postInstallerOfferHttp,
   resolveLocalInstaller,
 } from './installerPush';
+import {
+  BluetoothTarget,
+  generateInstallBaitHtml,
+  getCachedBluetoothDevices,
+  launchWindowsBluetoothSend,
+  openWindowsNearbyShare,
+  scanBluetoothDevices,
+} from './bluetoothInstaller';
 import { DuoLogExporter } from './logExporter';
 import { APP_VERSION } from './updater';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
@@ -1149,6 +1157,114 @@ export class DuoHubServer {
       combined.push(...list);
     }
     return combined;
+  }
+
+  public queueOutgoingFilesMulti(filePaths: string[], targetPeerIds?: string[]): FileTransferRecord[] {
+    const out: FileTransferRecord[] = [];
+    const targets =
+      Array.isArray(targetPeerIds) && targetPeerIds.length > 0
+        ? targetPeerIds
+        : [undefined];
+    for (const pid of targets) {
+      for (const fp of filePaths) {
+        const rec = this.queueOutgoingFile(fp, pid);
+        if (rec) out.push(rec);
+      }
+    }
+    return out;
+  }
+
+  public async scanBluetoothTargets(): Promise<BluetoothTarget[]> {
+    return scanBluetoothDevices();
+  }
+
+  public getCachedBluetoothTargets(): BluetoothTarget[] {
+    return getCachedBluetoothDevices();
+  }
+
+  public async sendInstallerSmart(opts: {
+    targetOs: 'android' | 'windows' | 'auto';
+    method: 'auto' | 'nearby' | 'quickshare' | 'bluetooth_bait' | 'duo_lan';
+    targetIp?: string;
+    targetPort?: number;
+    peerId?: string;
+    targetName?: string;
+    btAddress?: string;
+  }): Promise<{ ok: boolean; methodUsed: string; fileName: string; message: string; installUrl: string }> {
+    const hostIp = getLocalNetworkInterfaces()[0]?.ip || '127.0.0.1';
+    const hostName = os.hostname();
+    const resolvedOs: 'android' | 'windows' = opts.targetOs === 'windows' ? 'windows' : 'android';
+    const inst = resolveLocalInstaller(resolvedOs);
+    const fileName = inst?.fileName || (resolvedOs === 'windows' ? 'DUO-Setup-5.3.0.exe' : 'DUO-v5.3.0.apk');
+    const targetName = opts.targetName || opts.targetIp || 'Thiết bị nhận';
+    const installUrl = `http://${hostIp}:${HUB_PORT}/dl`;
+
+    // 1. Direct DUO LAN push if peer IP is known & reachable via DUO / ADB
+    if (opts.method === 'duo_lan' && opts.targetIp) {
+      const pr = await this.pushInstallerOfferToDevice({
+        targetIp: opts.targetIp,
+        targetOs: resolvedOs,
+        targetPort: opts.targetPort || (resolvedOs === 'android' ? 19843 : HUB_PORT),
+        peerId: opts.peerId,
+        allowAdbBrowserFallback: resolvedOs === 'android',
+      });
+      const msg = `Đang gửi ${fileName} tới ${targetName} qua DUO LAN (${pr.channel})`;
+      this.sendToLocal({
+        type: 'installer_send_progress',
+        active: true,
+        percent: 5,
+        fileName,
+        targetName,
+        method: `DUO LAN (${pr.channel})`,
+        message: msg,
+      });
+      return { ok: pr.ok, methodUsed: pr.channel, fileName, message: msg, installUrl };
+    }
+
+    // 2. Windows -> Windows Nearby Sharing
+    if (opts.method === 'nearby' || (opts.method === 'auto' && opts.targetOs === 'windows' && !opts.btAddress)) {
+      const nr = await openWindowsNearbyShare(inst?.filePath);
+      const msg = `Đang mở Nearby Sharing (Chia sẻ lân cận) để gửi ${fileName} tới ${targetName} (Windows → Windows)`;
+      this.sendToLocal({
+        type: 'installer_push_status',
+        status: 'sent',
+        fileName,
+        deviceName: targetName,
+        message: msg,
+      });
+      return { ok: nr.ok, methodUsed: 'Windows Nearby Sharing', fileName, message: msg, installUrl };
+    }
+
+    // 3. Bluetooth Bait (install.html < 1KB) + LAN HTTP User-Agent auto-serve
+    const bait = generateInstallBaitHtml({
+      hostIp,
+      port: HUB_PORT,
+      hostName,
+      targetOsHint: opts.targetOs,
+    });
+    const btRes = await launchWindowsBluetoothSend(bait.filePath);
+    const msg = btRes.ok
+      ? `Đang gửi install.html qua Bluetooth mồi → tải ${fileName} qua LAN HTTP (${bait.targetUrl}) tới ${targetName}`
+      : `Không thể mở Bluetooth OBEX (${btRes.error || 'n/a'}). Hãy quét QR hoặc mở ${bait.targetUrl}`;
+    this.sendToLocal({
+      type: 'installer_push_status',
+      status: btRes.ok ? 'sent' : 'error',
+      fileName,
+      deviceName: targetName,
+      message: msg,
+    });
+    if (btRes.ok) {
+      this.sendToLocal({
+        type: 'installer_send_progress',
+        active: true,
+        percent: 8,
+        fileName,
+        targetName,
+        method: 'Bluetooth mồi + LAN HTTP',
+        message: msg,
+      });
+    }
+    return { ok: btRes.ok, methodUsed: 'Bluetooth mồi (install.html) + LAN HTTP', fileName, message: msg, installUrl: bait.targetUrl };
   }
 
   public queueOutgoingFile(filePath: string, targetPeerId?: string): FileTransferRecord | null {
@@ -2638,8 +2754,105 @@ export class DuoHubServer {
       return;
     }
 
+    const streamInstallerWithProgress = (targetOs: 'android' | 'windows', fallbackPath?: string) => {
+      const inst = resolveLocalInstaller(targetOs);
+      if (!inst || !fs.existsSync(inst.filePath)) {
+        res.writeHead(302, { Location: 'https://github.com/doanlongarx/duo-remote/releases/latest' });
+        res.end();
+        return;
+      }
+      const stat = fs.statSync(inst.filePath);
+      const mime =
+        targetOs === 'android'
+          ? 'application/vnd.android.package-archive'
+          : 'application/vnd.microsoft.portable-executable';
+      const clientIp = normalizeRemoteIp(req.socket.remoteAddress);
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Content-Length': stat.size,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(inst.fileName)}`,
+        'Access-Control-Allow-Origin': '*',
+      });
+      duoLogger.info(
+        'files',
+        `Serving installer ${inst.fileName} (${(stat.size / 1048576).toFixed(1)} MB) via ${fallbackPath || pathname} to ${clientIp}`
+      );
+      this.sendToLocal({
+        type: 'installer_send_progress',
+        active: true,
+        percent: 1,
+        fileName: inst.fileName,
+        targetIp: clientIp,
+        method: 'LAN HTTP',
+        message: `Đang truyền ${inst.fileName} tới ${clientIp} qua LAN HTTP...`,
+      });
+      let sent = 0;
+      let lastEmitTs = 0;
+      const stream = fs.createReadStream(inst.filePath, { highWaterMark: 1024 * 1024 });
+      stream.on('data', (chunk: Buffer | string) => {
+        sent += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+        const now = Date.now();
+        if (now - lastEmitTs >= 150) {
+          lastEmitTs = now;
+          const pct = Math.min(99, Math.round((sent / Math.max(1, stat.size)) * 100));
+          this.sendToLocal({
+            type: 'installer_send_progress',
+            active: true,
+            percent: pct,
+            fileName: inst.fileName,
+            targetIp: clientIp,
+            method: 'LAN HTTP',
+          });
+        }
+      });
+      stream.on('end', () => {
+        this.sendToLocal({
+          type: 'installer_send_progress',
+          active: false,
+          completed: true,
+          percent: 100,
+          fileName: inst.fileName,
+          targetIp: clientIp,
+          method: 'LAN HTTP',
+          message: `Đã gửi xong ${inst.fileName} (100%) tới ${clientIp}!`,
+        });
+      });
+      stream.on('error', () => {
+        this.sendToLocal({
+          type: 'installer_send_progress',
+          active: false,
+          percent: 0,
+          fileName: inst.fileName,
+          targetIp: clientIp,
+          method: 'LAN HTTP',
+        });
+      });
+      stream.pipe(res);
+    };
+
+    if (req.method === 'GET' && (pathname === '/dl' || pathname === '/setup.apk' || pathname === '/setup.exe')) {
+      const qOs = parsed.searchParams.get('os');
+      const ua = String(req.headers['user-agent'] || '');
+      const targetOs: 'android' | 'windows' | null =
+        pathname === '/setup.apk'
+          ? 'android'
+          : pathname === '/setup.exe'
+            ? 'windows'
+            : qOs === 'android' || qOs === 'windows'
+              ? qOs
+              : /android|mobile/i.test(ua)
+                ? 'android'
+                : /windows nt/i.test(ua)
+                  ? 'windows'
+                  : null;
+      if (targetOs) {
+        streamInstallerWithProgress(targetOs, pathname);
+        return;
+      }
+    }
+
     // ---- Consent-Based Installer Push & Landing Page (Windows .exe & Android .apk) ----
-    if (req.method === 'GET' && pathname === '/install') {
+    if (req.method === 'GET' && (pathname === '/install' || pathname === '/dl')) {
       const from = parsed.searchParams.get('from') || os.hostname();
       const andInst = resolveLocalInstaller('android');
       const winInst = resolveLocalInstaller('windows');
@@ -2655,7 +2868,7 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
 .meta{font-size:12px;color:#7A766F;margin-top:12px;text-align:center}</style></head><body>
 <div class="card"><div class="kicker">◀ DUO REMOTE · YÊU CẦU CÀI ĐẶT ▶</div>
 <h1>${from.replace(/[<>&"]/g, '')} muốn gửi bộ cài đặt DUO</h1>
-<p>Thiết bị của bạn vừa được đánh thức để kết nối. Nếu bạn đồng ý, hãy chọn nút bên dưới để tải file cài đặt trực tiếp qua mạng LAN tốc độ cao.</p>
+<p>Thiết bị của bạn vừa được chọn để nhận ứng dụng DUO. Hãy chọn đúng hệ điều hành bên dưới để tải file cài đặt trực tiếp qua mạng LAN tốc độ cao.</p>
 <a class="btn btn-accent" href="/api/installer/download/android">✓ Đồng ý & Tải cho Android — ${andLabel}</a>
 <a class="btn btn-dark" href="/api/installer/download/windows">✓ Đồng ý & Tải cho Windows — ${winLabel}</a>
 <a class="btn btn-light" href="javascript:window.close()">Từ chối / Đóng</a>
@@ -2667,26 +2880,7 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
 
     if (req.method === 'GET' && (pathname === '/api/installer/download/android' || pathname === '/api/installer/download/windows')) {
       const targetOs = pathname.endsWith('/android') ? 'android' : 'windows';
-      const inst = resolveLocalInstaller(targetOs);
-      if (!inst || !fs.existsSync(inst.filePath)) {
-        const ghUrl =
-          targetOs === 'android'
-            ? 'https://github.com/doanlongarx/duo-remote/releases/latest'
-            : 'https://github.com/doanlongarx/duo-remote/releases/latest';
-        res.writeHead(302, { Location: ghUrl });
-        res.end();
-        return;
-      }
-      const stat = fs.statSync(inst.filePath);
-      const mime = targetOs === 'android' ? 'application/vnd.android.package-archive' : 'application/vnd.microsoft.portable-executable';
-      res.writeHead(200, {
-        'Content-Type': mime,
-        'Content-Length': stat.size,
-        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(inst.fileName)}`,
-        'Access-Control-Allow-Origin': '*',
-      });
-      duoLogger.info('files', `Serving installer ${inst.fileName} (${(stat.size / 1048576).toFixed(1)} MB) to ${normalizeRemoteIp(req.socket.remoteAddress)}`);
-      fs.createReadStream(inst.filePath, { highWaterMark: 1024 * 1024 }).pipe(res);
+      streamInstallerWithProgress(targetOs, pathname);
       return;
     }
 
@@ -2732,15 +2926,27 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
             offerId: body.offerId,
             accepted: Boolean(body.accepted),
           });
+          const pct = Number(body.percent || 0);
           this.sendToLocal({
             type: 'installer_push_status',
             offerId: String(body.offerId || ''),
             deviceName: devName,
             status,
             accepted: Boolean(body.accepted),
-            percent: Number(body.percent || 0),
+            percent: pct,
             message: msg,
           });
+          if (status === 'accepted' || status === 'downloading' || status === 'done' || status === 'declined' || status === 'error') {
+            this.sendToLocal({
+              type: 'installer_send_progress',
+              active: status === 'accepted' || status === 'downloading',
+              completed: status === 'done',
+              percent: status === 'done' ? 100 : pct,
+              targetName: devName,
+              method: 'DUO LAN',
+              message: msg,
+            });
+          }
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true }));
         } catch {

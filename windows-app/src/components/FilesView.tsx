@@ -1,20 +1,44 @@
-import React, { useRef, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Check, FolderOpen, Trash2, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Bluetooth,
+  Check,
+  Copy,
+  FolderOpen,
+  Laptop,
+  RefreshCw,
+  Scissors,
+  Send,
+  Share2,
+  Smartphone,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { DuoStrings } from '../i18n';
-import { FileTransferItem, PeerInfo } from '../types';
+import { BluetoothTarget, DiscoveredAndroidDevice, FileTransferItem, PeerInfo } from '../types';
 
 interface FilesViewProps {
   t: DuoStrings;
   peer: PeerInfo | null;
+  peers: PeerInfo[];
+  discoveredDevices: DiscoveredAndroidDevice[];
   downloadsDir: string;
   transfers: FileTransferItem[];
   onPickAndSend: () => void;
-  onDropFiles: (paths: string[]) => void;
+  onPickAndSendToPeers?: (targetPeerIds: string[]) => void;
+  onDropFiles: (paths: string[], targetPeerIds?: string[]) => void;
   onOpenDownloads: () => void;
   onSelectDownloadsFolder?: () => void;
   onResetDownloadsFolder?: () => void;
   onOpenFile?: (filePath: string) => void;
   onRevealFile: (filePath: string) => void;
+  onShareFileNearby?: (filePath: string) => void;
+  onSendFileViaBluetooth?: (filePath: string) => void;
+  onPickAndSendBluetooth?: () => void;
+  onOpenSendInstaller?: () => void;
+  onCopyFilesClipboard?: (filePaths: string[], mode: 'copy' | 'cut') => Promise<{ ok: boolean; count: number; error?: string }>;
   onDeleteTransfers?: (ids: string[]) => void;
   onClearTransfers?: () => void;
 }
@@ -29,15 +53,23 @@ function formatBytes(bytes: number): string {
 export const FilesView: React.FC<FilesViewProps> = ({
   t,
   peer,
+  peers,
+  discoveredDevices,
   downloadsDir,
   transfers,
   onPickAndSend,
+  onPickAndSendToPeers,
   onDropFiles,
   onOpenDownloads,
   onSelectDownloadsFolder,
   onResetDownloadsFolder,
   onOpenFile,
   onRevealFile,
+  onShareFileNearby,
+  onSendFileViaBluetooth,
+  onPickAndSendBluetooth,
+  onOpenSendInstaller,
+  onCopyFilesClipboard,
   onDeleteTransfers,
   onClearTransfers,
 }) => {
@@ -47,11 +79,97 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [slideSelectArmed, setSlideSelectArmed] = useState(false);
   const [slideAnchorIdx, setSlideAnchorIdx] = useState<number>(-1);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedTargetIds, setSelectedTargetIds] = useState<Set<string>>(new Set());
+  const [btDevices, setBtDevices] = useState<BluetoothTarget[]>([]);
+  const [scanningBt, setScanningBt] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; item: FileTransferItem } | null>(null);
   const [statusNote, setStatusNote] = useState('');
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef(false);
+
+  const duoTargets = useMemo(() => {
+    const out: Array<{ id: string; name: string; ip: string; os: 'android' | 'windows'; slot: number; connected: boolean }> = [];
+    for (const p of peers) {
+      out.push({ id: p.peerId, name: p.deviceName, ip: p.remoteIp, os: p.os, slot: p.displaySlot, connected: true });
+    }
+    if (out.length === 0 && peer) {
+      out.push({ id: peer.peerId, name: peer.deviceName, ip: peer.remoteIp, os: peer.os, slot: peer.displaySlot, connected: true });
+    }
+    return out;
+  }, [peers, peer]);
+
+  const nonDuoDiscovered = useMemo(
+    () => discoveredDevices.filter((d) => !d.duoInstalled && d.online && !duoTargets.some((tItem) => tItem.ip === d.ip)),
+    [discoveredDevices, duoTargets]
+  );
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [contextMenu]);
+
+  useEffect(() => {
+    void window.duo?.getCachedBluetoothDevices?.().then((list) => {
+      if (Array.isArray(list)) setBtDevices(list);
+    });
+  }, []);
+
+  const refreshBluetoothList = async () => {
+    setScanningBt(true);
+    try {
+      const list = await window.duo?.scanBluetoothDevices?.();
+      if (Array.isArray(list)) setBtDevices(list);
+    } finally {
+      setScanningBt(false);
+    }
+  };
+
+  const toggleTargetPeer = (peerId: string) => {
+    setSelectedTargetIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(peerId)) next.delete(peerId);
+      else next.add(peerId);
+      return next;
+    });
+  };
+
+  const resolvedBatchTargets = (): string[] => {
+    const checked = Array.from(selectedTargetIds).filter((id) => duoTargets.some((d) => d.id === id));
+    if (checked.length > 0) return checked;
+    if (peer) return [peer.peerId];
+    return duoTargets.map((d) => d.id);
+  };
+
+  const triggerSendFiles = () => {
+    const targets = resolvedBatchTargets();
+    if (targets.length === 0) {
+      setStatusNote('Chưa kết nối thiết bị DUO — dùng Bluetooth lân cận hoặc kết nối mục 01');
+      return;
+    }
+    if (onPickAndSendToPeers && peers.length > 0) {
+      onPickAndSendToPeers(targets);
+    } else {
+      onPickAndSend();
+    }
+  };
+
+  const handleClipboardAction = async (item: FileTransferItem, mode: 'copy' | 'cut') => {
+    if (!item.localPath || !onCopyFilesClipboard) return;
+    const res = await onCopyFilesClipboard([item.localPath], mode);
+    if (res.ok) {
+      setStatusNote(
+        mode === 'cut'
+          ? `Đã cắt "${item.name}" vào Clipboard Windows (Ctrl+V để di chuyển)`
+          : `Đã sao chép "${item.name}" vào Clipboard Windows (Ctrl+V để dán)`
+      );
+    } else {
+      setStatusNote(res.error || 'Không thể thao tác Clipboard');
+    }
+  };
 
   const focusTransferAt = (idx: number) => {
     const el = listRef.current?.querySelector<HTMLElement>(`[data-transfer-idx="${idx}"]`);
@@ -120,7 +238,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
         // ignore
       }
     }
-    if (paths.length > 0) onDropFiles(paths);
+    if (paths.length > 0) onDropFiles(paths, resolvedBatchTargets());
   };
 
   return (
@@ -170,16 +288,13 @@ export const FilesView: React.FC<FilesViewProps> = ({
         >
           <button
             type="button"
-            onClick={() => {
-              if (peer) onPickAndSend();
-              else setStatusNote('Chưa kết nối thiết bị — hãy kết nối ở mục 01 trước');
-            }}
+            onClick={triggerSendFiles}
             title={t.selectFiles}
             style={{
-              width: 68,
-              height: 68,
+              width: 60,
+              height: 60,
               borderRadius: '50%',
-              background: peer ? '#0A0A0A' : '#4A4742',
+              background: duoTargets.length > 0 ? '#0A0A0A' : '#4A4742',
               color: '#FFFFFF',
               border: 'none',
               cursor: 'pointer',
@@ -188,24 +303,20 @@ export const FilesView: React.FC<FilesViewProps> = ({
               justifyContent: 'center',
             }}
           >
-            <Upload size={24} strokeWidth={1.6} />
+            <Upload size={22} strokeWidth={1.6} />
           </button>
-          <div style={{ fontSize: 17, fontWeight: 600 }}>{t.dropFilesHere}</div>
-          <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', maxWidth: 280, lineHeight: 1.5 }}>
-            {peer
-              ? `Monitor #${peer.displaySlot} (${peer.deviceName} · ${peer.remoteIp})`
-              : 'LAN · USB 0ms · Direct P2P · Global WAN'}
+          <div style={{ fontSize: 16, fontWeight: 600 }}>{t.dropFilesHere}</div>
+          <div style={{ fontSize: 12, color: 'var(--ink-secondary)', maxWidth: 320, lineHeight: 1.45 }}>
+            {duoTargets.length > 0
+              ? `${duoTargets.length} thiết bị DUO sẵn sàng · LAN · USB 0ms · Direct P2P`
+              : 'LAN · USB 0ms · Direct P2P · Bluetooth / Nearby'}
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 8 }}>
-            <button
-              className="btn-pill btn-dark"
-              onClick={() => {
-                if (peer) onPickAndSend();
-                else setStatusNote('Chưa kết nối thiết bị — hãy kết nối ở mục 01 trước');
-              }}
-            >
-              {t.selectFiles}
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 6, marginTop: 4 }}>
+            <button className="btn-pill btn-dark" onClick={triggerSendFiles}>
+              {selectedTargetIds.size > 0
+                ? `Gửi tới ${selectedTargetIds.size} máy DUO`
+                : t.selectFiles}
             </button>
             <button className="btn-pill btn-ghost" onClick={onOpenDownloads}>
               <FolderOpen size={14} />
@@ -223,7 +334,200 @@ export const FilesView: React.FC<FilesViewProps> = ({
             )}
           </div>
 
-          <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 8, wordBreak: 'break-all' }}>
+          {/* Left Panel Target Device Lists: DUO Peers (single or multi-select) + Non-DUO / Bluetooth Devices */}
+          <div
+            style={{
+              width: '100%',
+              marginTop: 10,
+              paddingTop: 10,
+              borderTop: '1px solid var(--border-hairline)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              textAlign: 'left',
+              maxHeight: 230,
+              overflowY: 'auto',
+            }}
+          >
+            {/* 1. Devices with DUO installed */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--ink-secondary)', textTransform: 'uppercase' }}>
+                Thiết bị có DUO ({duoTargets.length})
+              </span>
+              {duoTargets.length > 1 && (
+                <button
+                  type="button"
+                  className="btn-pill btn-light"
+                  style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                  onClick={() => {
+                    if (selectedTargetIds.size >= duoTargets.length) setSelectedTargetIds(new Set());
+                    else setSelectedTargetIds(new Set(duoTargets.map((d) => d.id)));
+                  }}
+                >
+                  {selectedTargetIds.size >= duoTargets.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                </button>
+              )}
+            </div>
+
+            {duoTargets.map((d) => {
+              const checked = selectedTargetIds.has(d.id);
+              return (
+                <div
+                  key={d.id}
+                  onClick={() => toggleTargetPeer(d.id)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '6px 9px',
+                    borderRadius: 10,
+                    background: checked ? '#FFF4EE' : '#FAF8F5',
+                    border: checked ? '1.2px solid #D95D24' : '1px solid #E4E0D8',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
+                    <span
+                      style={{
+                        width: 16,
+                        height: 16,
+                        borderRadius: 5,
+                        background: checked ? '#D95D24' : '#FFFFFF',
+                        border: checked ? 'none' : '1px solid #CFC9BE',
+                        color: '#FFFFFF',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {checked && <Check size={11} strokeWidth={3} />}
+                    </span>
+                    {d.os === 'windows' ? <Laptop size={13} /> : <Smartphone size={13} color="#D95D24" />}
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        #{d.slot} · {d.name}
+                      </div>
+                      <div style={{ fontSize: 10, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>{d.ip}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-pill btn-dark"
+                    style={{ height: 24, padding: '0 9px', fontSize: 10.5 }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (onPickAndSendToPeers && peers.length > 0) onPickAndSendToPeers([d.id]);
+                      else onPickAndSend();
+                    }}
+                  >
+                    <Send size={10} />
+                    <span>Gửi</span>
+                  </button>
+                </div>
+              );
+            })}
+
+            {/* 2. Non-DUO / Nearby Bluetooth targets */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 4 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--ink-secondary)', textTransform: 'uppercase' }}>
+                Thiết bị ngoài DUO / Bluetooth ({btDevices.length + nonDuoDiscovered.length})
+              </span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  type="button"
+                  className="btn-pill btn-light"
+                  style={{ height: 22, padding: '0 8px', fontSize: 10 }}
+                  disabled={scanningBt}
+                  onClick={() => void refreshBluetoothList()}
+                >
+                  <RefreshCw size={10} />
+                  <span>{scanningBt ? '...' : 'Quét BT'}</span>
+                </button>
+                {onOpenSendInstaller && (
+                  <button
+                    type="button"
+                    className="btn-pill btn-accent"
+                    style={{ height: 22, padding: '0 8px', fontSize: 10 }}
+                    onClick={onOpenSendInstaller}
+                  >
+                    <Send size={10} />
+                    <span>Đẩy cài DUO</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {btDevices.length === 0 && nonDuoDiscovered.length === 0 ? (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {onPickAndSendBluetooth && (
+                  <button
+                    type="button"
+                    className="btn-pill btn-light"
+                    style={{ height: 28, padding: '0 10px', fontSize: 11 }}
+                    onClick={onPickAndSendBluetooth}
+                  >
+                    <Bluetooth size={12} color="#D95D24" />
+                    <span>Gửi tệp qua Bluetooth</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              btDevices.slice(0, 6).map((bt) => (
+                <div
+                  key={bt.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    padding: '6px 9px',
+                    borderRadius: 10,
+                    background: '#FAF8F5',
+                    border: '1px solid #E4E0D8',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
+                    {bt.deviceType === 'windows' ? <Laptop size={13} /> : <Smartphone size={13} color="#D95D24" />}
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {bt.name}
+                      </div>
+                      <div style={{ fontSize: 9.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>{bt.address}</div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    {onPickAndSendBluetooth && (
+                      <button
+                        type="button"
+                        className="btn-pill btn-light"
+                        style={{ height: 24, padding: '0 8px', fontSize: 10 }}
+                        onClick={onPickAndSendBluetooth}
+                        title="Gửi tệp tới thiết bị Bluetooth này"
+                      >
+                        <Bluetooth size={10} />
+                        <span>Tệp BT</span>
+                      </button>
+                    )}
+                    {onOpenSendInstaller && (
+                      <button
+                        type="button"
+                        className="btn-pill btn-accent"
+                        style={{ height: 24, padding: '0 8px', fontSize: 10 }}
+                        onClick={onOpenSendInstaller}
+                        title="Đẩy bộ cài DUO cho thiết bị này"
+                      >
+                        <span>Cài DUO</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 4, wordBreak: 'break-all' }}>
             {t.savedTo} {downloadsDir}
           </div>
         </div>
@@ -333,6 +637,13 @@ export const FilesView: React.FC<FilesViewProps> = ({
                   className={`transfer-row ${isSelected ? 'selected' : ''}`}
                   onMouseDown={(e) => {
                     if (e.button === 0) startHold(idx, item.id);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cancelHold();
+                    setSelectedId(item.id);
+                    setContextMenu({ x: e.clientX, y: e.clientY, item });
                   }}
                   onMouseUp={cancelHold}
                   onMouseLeave={cancelHold}
@@ -470,16 +781,32 @@ export const FilesView: React.FC<FilesViewProps> = ({
                       ) : (
                         item.status === 'done' &&
                         item.localPath && (
-                          <button
-                            className="btn-pill btn-light"
-                            style={{ height: 28, padding: '0 10px', fontSize: 11 }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onRevealFile(item.localPath);
-                            }}
-                          >
-                            {t.revealBtn}
-                          </button>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            {onShareFileNearby && (
+                              <button
+                                className="btn-pill btn-light"
+                                style={{ height: 28, padding: '0 9px', fontSize: 11 }}
+                                title="Chia sẻ tới ứng dụng khác / Nearby Sharing"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onShareFileNearby(item.localPath);
+                                }}
+                              >
+                                <Share2 size={11} />
+                                <span>Chia sẻ</span>
+                              </button>
+                            )}
+                            <button
+                              className="btn-pill btn-light"
+                              style={{ height: 28, padding: '0 10px', fontSize: 11 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRevealFile(item.localPath);
+                              }}
+                            >
+                              {t.revealBtn}
+                            </button>
+                          </div>
                         )
                       )}
                     </div>
@@ -493,6 +820,101 @@ export const FilesView: React.FC<FilesViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Windows Right-Click Context Menu: Copy, Cut, Share, Delete */}
+      {contextMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            left: Math.min(contextMenu.x, Math.max(20, window.innerWidth - 220)),
+            top: Math.min(contextMenu.y, Math.max(20, window.innerHeight - 210)),
+            zIndex: 1300,
+            minWidth: 205,
+            background: '#FFFFFF',
+            borderRadius: 14,
+            border: '1px solid #DDD7CC',
+            boxShadow: '0 18px 44px rgba(0,0,0,0.22)',
+            padding: 6,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+          }}
+        >
+          <div style={{ padding: '5px 9px', fontSize: 10.5, fontWeight: 700, color: '#6E6B64', borderBottom: '1px solid #F0ECE4', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 210 }}>
+            {contextMenu.item.name}
+          </div>
+          {contextMenu.item.localPath && (
+            <>
+              <button
+                type="button"
+                className="btn-pill btn-light"
+                style={{ justifyContent: 'flex-start', borderRadius: 9, border: 'none', height: 32, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  const target = contextMenu.item;
+                  setContextMenu(null);
+                  void handleClipboardAction(target, 'copy');
+                }}
+              >
+                <Copy size={13} />
+                <span>Sao chép (Copy)</span>
+              </button>
+              <button
+                type="button"
+                className="btn-pill btn-light"
+                style={{ justifyContent: 'flex-start', borderRadius: 9, border: 'none', height: 32, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  const target = contextMenu.item;
+                  setContextMenu(null);
+                  void handleClipboardAction(target, 'cut');
+                }}
+              >
+                <Scissors size={13} />
+                <span>Cắt (Cut)</span>
+              </button>
+              <button
+                type="button"
+                className="btn-pill btn-light"
+                style={{ justifyContent: 'flex-start', borderRadius: 9, border: 'none', height: 32, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  const lp = contextMenu.item.localPath;
+                  setContextMenu(null);
+                  onShareFileNearby?.(lp);
+                }}
+              >
+                <Share2 size={13} />
+                <span>Chia sẻ (Nearby / Khác)</span>
+              </button>
+              <button
+                type="button"
+                className="btn-pill btn-light"
+                style={{ justifyContent: 'flex-start', borderRadius: 9, border: 'none', height: 32, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  const lp = contextMenu.item.localPath;
+                  setContextMenu(null);
+                  onSendFileViaBluetooth?.(lp);
+                }}
+              >
+                <Bluetooth size={13} color="#D95D24" />
+                <span>Gửi qua Bluetooth</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="btn-pill btn-light"
+            style={{ justifyContent: 'flex-start', borderRadius: 9, border: 'none', height: 32, padding: '0 10px', fontSize: 12, color: '#C0392B', fontWeight: 600 }}
+            onClick={() => {
+              const id = contextMenu.item.id;
+              setContextMenu(null);
+              onDeleteTransfers?.([id]);
+            }}
+          >
+            <Trash2 size={13} />
+            <span>Xóa tệp</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

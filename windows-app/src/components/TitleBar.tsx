@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Battery, BatteryCharging, Gauge, HelpCircle, Minus, Monitor, Settings, Square, X } from 'lucide-react';
+import { Battery, BatteryCharging, Gauge, HelpCircle, Minus, Monitor, Send, Settings, Square, X } from 'lucide-react';
 import { DuoStrings } from '../i18n';
 import { NavSection, NetworkSpeedSnapshot, OnlineUpdateInfo, PeerInfo, ProjectMode, WindowsBatterySnapshot } from '../types';
 import { speedColorForScore } from './NetworkSpeedModal';
@@ -19,6 +19,8 @@ interface TitleBarProps {
   onOpenGuide: () => void;
   projectMode: ProjectMode;
   onOpenProjectDrawer: () => void;
+  onOpenSendInstaller: () => void;
+  installerSendPercent: number | null;
   errorCount?: number;
 }
 
@@ -37,6 +39,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onOpenGuide,
   projectMode,
   onOpenProjectDrawer,
+  onOpenSendInstaller,
+  installerSendPercent,
   errorCount = 0,
 }) => {
   const [isPortraitWin, setIsPortraitWin] = useState<boolean>(() =>
@@ -57,6 +61,15 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   ];
 
   const gaugeColor = speedColorForScore(networkSpeed.score);
+  const isConnected = peers.length > 0;
+  const gearBg = updateInfo?.updateAvailable
+    ? '#D95D24'
+    : isPortraitWin
+      ? isConnected
+        ? '#D95D24'
+        : '#8E8A82'
+      : 'var(--bg-surface)';
+  const gearFg = updateInfo?.updateAvailable || isPortraitWin ? '#FFFFFF' : 'var(--ink-primary)';
 
   return (
     <header className="duo-titlebar">
@@ -67,7 +80,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </div>
         <span className="duo-wordmark">DUO</span>
         <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-          v{updateInfo?.currentVersion || '5.2.0'}
+          v{updateInfo?.currentVersion || '5.3.0'}
         </span>
       </div>
 
@@ -133,12 +146,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           className="win-btn"
           style={{
             position: 'relative',
-            border: '1px solid var(--border-hairline)',
-            background: updateInfo?.updateAvailable ? '#D95D24' : 'var(--bg-surface)',
-            color: updateInfo?.updateAvailable ? '#FFFFFF' : 'var(--ink-primary)',
+            border: `1px solid ${isPortraitWin ? gearBg : 'var(--border-hairline)'}`,
+            background: gearBg,
+            color: gearFg,
           }}
           onClick={onOpenSettings}
-          title="Cài đặt (Quyền · Cập nhật · Nhật ký)"
+          title={
+            isConnected
+              ? `Đã kết nối (${peers.length} thiết bị) · Cài đặt`
+              : 'Chưa kết nối · Cài đặt (Quyền · Cập nhật · Nhật ký)'
+          }
         >
           <Settings size={14} strokeWidth={1.9} />
           {(updateInfo?.updateAvailable || errorCount > 0) && (
@@ -156,29 +173,50 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           )}
         </button>
 
-        <div className="status-pill">
-          <span className={`status-dot ${peers.length > 0 ? 'online' : ''}`} />
-          {peers.length > 1 ? (
-            <span>
-              {peers.length} {t.devicesConnected}
-              {rttMs > 0 ? ` · ${rttMs}ms` : ''}
-            </span>
-          ) : peer ? (
-            <span>
-              {peer.deviceName} ·{' '}
-              {peer.transport === 'usb'
-                ? 'USB 0ms'
-                : peer.transport === 'p2p'
-                  ? 'Wi-Fi Direct'
-                  : peer.transport === 'cloud'
-                    ? 'Global WAN'
-                    : 'LAN'}
-              {rttMs > 0 ? ` · ${rttMs}ms` : ''}
-            </span>
-          ) : (
-            <span>{t.awaitingDevices}</span>
-          )}
-        </div>
+        {/* Paper-Plane Send DUO Installer Button — morphs into live % during installer transfer */}
+        <button
+          className="win-btn"
+          style={{
+            minWidth: installerSendPercent !== null ? 44 : undefined,
+            padding: installerSendPercent !== null ? '0 7px' : undefined,
+            border: `1px solid ${installerSendPercent !== null ? '#D95D24' : 'var(--border-hairline)'}`,
+            background: installerSendPercent !== null ? '#FFF4EE' : 'var(--bg-surface)',
+            color: installerSendPercent !== null ? '#D95D24' : 'var(--ink-primary)',
+            fontFamily: 'var(--font-mono)',
+            fontSize: 11,
+            fontWeight: 800,
+          }}
+          onClick={onOpenSendInstaller}
+          title="Gửi bộ cài đặt DUO (Nearby Sharing · Bluetooth mồi + LAN · QR)"
+        >
+          {installerSendPercent !== null ? `${installerSendPercent}%` : <Send size={13.5} strokeWidth={2} />}
+        </button>
+
+        {!isPortraitWin && (
+          <div className="status-pill">
+            <span className={`status-dot ${peers.length > 0 ? 'online' : ''}`} />
+            {peers.length > 1 ? (
+              <span>
+                {peers.length} {t.devicesConnected}
+                {rttMs > 0 ? ` · ${rttMs}ms` : ''}
+              </span>
+            ) : peer ? (
+              <span>
+                {peer.deviceName} ·{' '}
+                {peer.transport === 'usb'
+                  ? 'USB 0ms'
+                  : peer.transport === 'p2p'
+                    ? 'Wi-Fi Direct'
+                    : peer.transport === 'cloud'
+                      ? 'Global WAN'
+                      : 'LAN'}
+                {rttMs > 0 ? ` · ${rttMs}ms` : ''}
+              </span>
+            ) : (
+              <span>{t.awaitingDevices}</span>
+            )}
+          </div>
+        )}
 
         {/* Local Host Battery % right after Connection Status at top-right */}
         <div

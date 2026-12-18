@@ -12,6 +12,7 @@ import { CustomKeyBinding, KvmKeymapGuide } from './components/KvmKeymapGuide';
 import { NetworkSpeedModal } from './components/NetworkSpeedModal';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { ProjectDrawer } from './components/ProjectDrawer';
+import { SendInstallerModal } from './components/SendInstallerModal';
 import { SettingsModal, SettingsTabId } from './components/SettingsModal';
 import { TitleBar } from './components/TitleBar';
 import {
@@ -36,6 +37,7 @@ import {
   HostInfo,
   InstallerDownloadProgress,
   InstallerPushOffer,
+  InstallerSendProgress,
   MeshSnapshot,
   MusicTrack,
   NavSection,
@@ -219,6 +221,8 @@ export const App: React.FC = () => {
   const [incomingInstallerOffer, setIncomingInstallerOffer] = useState<InstallerPushOffer | null>(null);
   const [installerProgress, setInstallerProgress] = useState<InstallerDownloadProgress | null>(null);
   const [installerToast, setInstallerToast] = useState<string>('');
+  const [showSendInstallerModal, setShowSendInstallerModal] = useState<boolean>(false);
+  const [installerSendProgress, setInstallerSendProgress] = useState<InstallerSendProgress | null>(null);
   const [remotePcSession, setRemotePcSession] = useState<RemotePcSession | null>(null);
   const [settings, setSettings] = useState<StreamSettings>({
     mode: 'auto',
@@ -1187,6 +1191,22 @@ export const App: React.FC = () => {
               }
               break;
             }
+            case 'installer_send_progress': {
+              const prog = msg as unknown as InstallerSendProgress;
+              setInstallerSendProgress(prog);
+              if (prog.message) {
+                setInstallerToast(prog.message);
+                setTimeout(() => {
+                  setInstallerToast((cur) => (cur === prog.message ? '' : cur));
+                }, 8500);
+              }
+              if (!prog.active && prog.completed) {
+                setTimeout(() => {
+                  setInstallerSendProgress((cur) => (cur?.completed ? null : cur));
+                }, 1800);
+              }
+              break;
+            }
             case 'display_layout_state': {
               if (Array.isArray(msg.nodes)) {
                 setDisplayNodes(msg.nodes as DisplayNode[]);
@@ -2019,7 +2039,23 @@ export const App: React.FC = () => {
         }}
         projectMode={projectMode}
         onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
+        onOpenSendInstaller={() => setShowSendInstallerModal(true)}
+        installerSendPercent={
+          installerSendProgress && (installerSendProgress.active || (installerSendProgress.percent > 0 && installerSendProgress.percent < 100))
+            ? installerSendProgress.percent
+            : installerSendProgress?.completed
+              ? 100
+              : null
+        }
         errorCount={logs.filter((l) => l.level === 'error').length}
+      />
+
+      <SendInstallerModal
+        open={showSendInstallerModal}
+        peers={peers}
+        discoveredDevices={discoveredDevices}
+        sendProgress={installerSendProgress}
+        onClose={() => setShowSendInstallerModal(false)}
       />
 
       {installerToast && (
@@ -2497,6 +2533,8 @@ export const App: React.FC = () => {
                       }
                     : null)
                 }
+                peers={peers}
+                discoveredDevices={discoveredDevices}
                 downloadsDir={host?.downloadsDir || 'Downloads/DUO'}
                 transfers={transfers}
                 onPickAndSend={async () => {
@@ -2526,7 +2564,10 @@ export const App: React.FC = () => {
                     void window.duo?.pickAndSendFiles();
                   }
                 }}
-                onDropFiles={async (paths) => {
+                onPickAndSendToPeers={(targetIds) => {
+                  void window.duo?.pickAndSendFilesToPeers?.(targetIds);
+                }}
+                onDropFiles={async (paths, targetIds) => {
                   if (remotePcSession?.connected && !peer) {
                     const res = await window.duo?.uploadFilePathsToRemoteHost?.(
                       remotePcSession.hostIp,
@@ -2550,10 +2591,25 @@ export const App: React.FC = () => {
                         ...prev,
                       ]);
                     }
+                  } else if (targetIds && targetIds.length > 0 && window.duo?.sendFilePathsToPeers) {
+                    void window.duo.sendFilePathsToPeers(paths, targetIds);
                   } else {
                     void window.duo?.sendFilePaths(paths);
                   }
                 }}
+                onPickAndSendBluetooth={() => {
+                  void window.duo?.pickAndSendFileViaBluetooth?.();
+                }}
+                onOpenSendInstaller={() => setShowSendInstallerModal(true)}
+                onShareFileNearby={(fp) => {
+                  void window.duo?.shareFileNearby?.(fp);
+                }}
+                onSendFileViaBluetooth={(fp) => {
+                  void window.duo?.sendFileViaBluetooth?.(fp);
+                }}
+                onCopyFilesClipboard={(fps, mode) =>
+                  window.duo?.copyFilesClipboard?.(fps, mode) || Promise.resolve({ ok: false, count: 0 })
+                }
                 onOpenDownloads={() => void window.duo?.openDownloadsFolder()}
                 onSelectDownloadsFolder={async () => {
                   const next = await window.duo?.selectDownloadsFolder?.();

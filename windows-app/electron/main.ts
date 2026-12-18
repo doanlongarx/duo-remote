@@ -11,6 +11,11 @@ import { duoLogger, LogCategory, LogLevel } from './duoLogger';
 import { ExtendedDisplayManager, ProjectMode } from './extendedDisplay';
 import { ANDROID_MEDIA_PORT, DuoHubServer, HUB_PORT } from './hubServer';
 import {
+  copyFilesToWindowsClipboard,
+  launchWindowsBluetoothSend,
+  openWindowsNearbyShare,
+} from './bluetoothInstaller';
+import {
   acceptAndDownloadWindowsInstaller,
   InstallerPushOffer,
   reportInstallerDecisionToSender,
@@ -678,6 +683,65 @@ function registerIpcHandlers(): void {
     enableUsbBridge(serial, HUB_PORT, ANDROID_MEDIA_PORT)
   );
 
+  ipcMain.handle('duo:scanBluetoothDevices', () => hubServer?.scanBluetoothTargets() || []);
+  ipcMain.handle('duo:getCachedBluetoothDevices', () => hubServer?.getCachedBluetoothTargets() || []);
+  ipcMain.handle(
+    'duo:getInstallerQr',
+    async (_ev, osHint?: 'android' | 'windows' | 'auto') => {
+      const hostInfo = hubServer?.getHostInfo();
+      const ip = hostInfo?.primaryIp || '127.0.0.1';
+      const suffix = osHint && osHint !== 'auto' ? `?os=${osHint}` : '';
+      const url = `http://${ip}:${HUB_PORT}/dl${suffix}`;
+      const dataUrl = await QRCode.toDataURL(url, { width: 220, margin: 1 });
+      return { url, dataUrl };
+    }
+  );
+  ipcMain.handle(
+    'duo:sendInstallerSmart',
+    (
+      _ev,
+      opts: {
+        targetOs: 'android' | 'windows' | 'auto';
+        method: 'auto' | 'nearby' | 'quickshare' | 'bluetooth_bait' | 'duo_lan';
+        targetIp?: string;
+        targetPort?: number;
+        peerId?: string;
+        targetName?: string;
+        btAddress?: string;
+      }
+    ) => hubServer?.sendInstallerSmart(opts) || { ok: false, methodUsed: 'none', fileName: '', message: 'Hub unavailable', installUrl: '' }
+  );
+  ipcMain.handle('duo:pickAndSendFilesToPeers', async (_ev, targetPeerIds: string[]) => {
+    if (!mainWindow || !hubServer) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn tệp gửi tới các thiết bị DUO',
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return [];
+    return hubServer.queueOutgoingFilesMulti(res.filePaths, targetPeerIds);
+  });
+  ipcMain.handle('duo:sendFilePathsToPeers', (_ev, filePaths: string[], targetPeerIds: string[]) => {
+    if (!hubServer || !Array.isArray(filePaths)) return [];
+    return hubServer.queueOutgoingFilesMulti(filePaths, targetPeerIds);
+  });
+  ipcMain.handle('duo:pickAndSendFileViaBluetooth', async () => {
+    if (!mainWindow) return { ok: false, channel: 'bluetooth', error: 'No window' };
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn tệp gửi qua Bluetooth',
+      properties: ['openFile'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return { ok: false, channel: 'bluetooth', cancelled: true };
+    return launchWindowsBluetoothSend(res.filePaths[0]);
+  });
+  ipcMain.handle('duo:sendFileViaBluetooth', (_ev, filePath: string) =>
+    launchWindowsBluetoothSend(filePath)
+  );
+  ipcMain.handle('duo:shareFileNearby', (_ev, filePath?: string) =>
+    openWindowsNearbyShare(filePath)
+  );
+  ipcMain.handle('duo:copyFilesClipboard', (_ev, filePaths: string[], mode: 'copy' | 'cut') =>
+    copyFilesToWindowsClipboard(filePaths, mode)
+  );
   ipcMain.handle('duo:pickAndSendFiles', async () => {
     if (!mainWindow || !hubServer) return [];
     const res = await dialog.showOpenDialog(mainWindow, {
@@ -886,8 +950,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v5.2.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v5.2.0 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v5.3.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v5.3.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -897,8 +961,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v5.2.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v5.2.0 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v5.3.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v5.3.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

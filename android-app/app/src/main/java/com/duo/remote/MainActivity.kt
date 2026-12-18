@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -49,6 +50,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Close
@@ -127,6 +129,7 @@ import com.duo.remote.ui.OnboardingOverlay
 import com.duo.remote.ui.PermissionGateScreen
 import com.duo.remote.ui.PermissionsPanelContent
 import com.duo.remote.ui.ProjectDialog
+import com.duo.remote.ui.SendInstallerDialog
 import com.duo.remote.ui.duoFocusRing
 import com.duo.remote.ui.duoInteractive
 import com.duo.remote.ui.inspectMandatoryPermissions
@@ -135,6 +138,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private lateinit var client: DuoClient
     private var pendingProjectionCallback: (() -> Unit)? = null
+    private var pendingFilePickAction: ((List<Uri>) -> Unit)? = null
     private var currentRotationIndex = 0 // 0, 1, 2, 3
 
     private val projectionLauncher =
@@ -154,8 +158,10 @@ class MainActivity : ComponentActivity() {
 
     private val filePickerLauncher =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            val act = pendingFilePickAction
+            pendingFilePickAction = null
             if (!uris.isNullOrEmpty()) {
-                client.uploadFilesToWindows(uris)
+                if (act != null) act(uris) else client.uploadFilesToWindows(uris)
             }
         }
 
@@ -247,7 +253,8 @@ class MainActivity : ComponentActivity() {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         },
                         onRequestRuntimePermissions = { requestAppPermissions() },
-                        onPickFiles = {
+                        onPickFiles = { action ->
+                            pendingFilePickAction = action
                             filePickerLauncher.launch(arrayOf("*/*"))
                         },
                         onPickStorageFolder = {
@@ -368,6 +375,10 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.ACCESS_FINE_LOCATION
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.add(Manifest.permission.BLUETOOTH_SCAN)
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.READ_MEDIA_AUDIO)
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -445,7 +456,7 @@ private fun DuoAndroidApp(
     client: DuoClient,
     onOpenAccessibility: () -> Unit,
     onRequestRuntimePermissions: () -> Unit,
-    onPickFiles: () -> Unit,
+    onPickFiles: (((List<Uri>) -> Unit)?) -> Unit,
     onPickStorageFolder: () -> Unit,
     onRunInBackground: () -> Unit,
     onSetRecentsLock: (Boolean) -> Unit
@@ -482,6 +493,8 @@ private fun DuoAndroidApp(
     val incomingInstallerOffer by client.incomingInstallerOffer.collectAsState()
     val installerProgress by client.installerProgress.collectAsState()
     val installerStatusBanner by client.installerStatusBanner.collectAsState()
+    val installerSendState by client.installerSendState.collectAsState()
+    val bluetoothTargets by client.bluetoothTargets.collectAsState()
     val identifyOverlay by client.identifyOverlay.collectAsState()
     val displayLayout by client.displayLayout.collectAsState()
     val kvmCursor by client.kvmCursor.collectAsState()
@@ -499,6 +512,7 @@ private fun DuoAndroidApp(
     var showLangDialog by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showSendInstallerDialog by remember { mutableStateOf(false) }
     var settingsTab by rememberSaveable { mutableIntStateOf(0) } // 0: Quyền, 1: Cập nhật, 2: Nhật ký, 3: Ngôn ngữ
     var showProjectDialog by remember { mutableStateOf(false) }
     var showAndroidSecondOnlyConfirm by remember { mutableStateOf(false) }
@@ -589,6 +603,7 @@ private fun DuoAndroidApp(
         showLangDialog ||
         showSpeedDialog ||
         showSettingsDialog ||
+        showSendInstallerDialog ||
         showAndroidSecondOnlyConfirm ||
         pendingAndroidWakePrompt != null
 
@@ -710,24 +725,31 @@ private fun DuoAndroidApp(
                         }
 
                         val hasUpdateOrError = (updateInfo?.updateAvailable == true) || logEntries.any { it.level == "ERROR" }
-                        // Settings Gear Button (Replaces Update Pill — Houses Quyền, Cập nhật, Nhật ký!)
+                        // Settings Gear Button (On Portrait, Gear color shows connection status: Gray = Disconnected, Orange = Connected!)
+                        val portraitGearColor = when {
+                            updateInfo?.updateAvailable == true -> DuoColors.Accent
+                            isPortrait && state.connected -> DuoColors.Accent
+                            isPortrait && !state.connected -> Color(0xFF8E8A82)
+                            else -> DuoColors.Surface
+                        }
+                        val portraitGearIconColor = when {
+                            updateInfo?.updateAvailable == true || isPortrait -> Color.White
+                            else -> DuoColors.InkPrimary
+                        }
                         Box(
                             modifier = Modifier
                                 .size(28.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (updateInfo?.updateAvailable == true) DuoColors.Accent
-                                    else DuoColors.Surface
-                                )
-                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .background(portraitGearColor)
+                                .border(1.dp, if (isPortrait) portraitGearColor else DuoColors.Hairline, CircleShape)
                                 .then(topBarDownModifier)
                                 .duoInteractive(CircleShape) { showSettingsDialog = true },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 Icons.Default.Settings,
-                                contentDescription = "Cài đặt",
-                                tint = if (updateInfo?.updateAvailable == true) Color.White else DuoColors.InkPrimary,
+                                contentDescription = if (state.connected) "Đã kết nối · Cài đặt" else "Chưa kết nối · Cài đặt",
+                                tint = portraitGearIconColor,
                                 modifier = Modifier.size(15.dp)
                             )
                             if (hasUpdateOrError && updateInfo?.updateAvailable != true) {
@@ -742,35 +764,69 @@ private fun DuoAndroidApp(
                             }
                         }
 
-                        Row(
+                        // Paper-Plane DUO Installer Share Button (shows live % during transfer, returns to Paper Plane on finish!)
+                        val sendingPct = when {
+                            installerSendState.active || (installerSendState.percent in 1..99) -> installerSendState.percent
+                            installerSendState.completed -> 100
+                            else -> null
+                        }
+                        Box(
                             modifier = Modifier
+                                .size(width = if (sendingPct != null) 42.dp else 28.dp, height = 28.dp)
                                 .clip(CircleShape)
-                                .background(DuoColors.Surface)
-                                .border(1.dp, DuoColors.Hairline, CircleShape)
-                                .duoInteractive(CircleShape) {
-                                    if (authSession == null) showAuthScreen = !showAuthScreen
-                                }
-                                .padding(horizontal = if (isPortrait) 7.dp else 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .background(if (sendingPct != null) Color(0xFFFFF4EE) else DuoColors.Surface)
+                                .border(1.dp, if (sendingPct != null) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                                .then(topBarDownModifier)
+                                .duoInteractive(CircleShape) { showSendInstallerDialog = true },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
+                            if (sendingPct != null) {
+                                Text(
+                                    text = "$sendingPct%",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = DuoColors.Accent
+                                )
+                            } else {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Gửi cài đặt DUO",
+                                    tint = DuoColors.InkPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+
+                        if (!isPortrait) {
+                            Row(
                                 modifier = Modifier
-                                    .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(if (state.connected) DuoColors.Accent else Color(0xFFC5C0B7))
-                            )
-                            Text(
-                                text = if (state.connected) {
-                                    if (isPortrait) "#${state.displaySlot}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
-                                    else "#${state.displaySlot} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
-                                } else if (authSession == null) strings.verifyFirst
-                                else strings.standby,
-                                fontSize = if (isPortrait) 10.sp else 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = DuoColors.InkSecondary,
-                                maxLines = 1
-                            )
+                                    .background(DuoColors.Surface)
+                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) {
+                                        if (authSession == null) showAuthScreen = !showAuthScreen
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (state.connected) DuoColors.Accent else Color(0xFFC5C0B7))
+                                )
+                                Text(
+                                    text = if (state.connected) {
+                                        "#${state.displaySlot} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
+                                    } else if (authSession == null) strings.verifyFirst
+                                    else strings.standby,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = DuoColors.InkSecondary,
+                                    maxLines = 1
+                                )
+                            }
                         }
 
                         // Local Device Battery % right after Connection Status at top-right
@@ -978,13 +1034,32 @@ private fun DuoAndroidApp(
                         strings = strings,
                         state = state,
                         transfers = transfers,
+                        discoveredHosts = discovered,
+                        btTargets = bluetoothTargets,
                         downloadLocationLabel = customDownloadLabel,
                         hasCustomDownloadFolder = customDownloadTreeUri.isNotBlank(),
                         contentEntryFocus = filesEntryFocus,
-                        onPickFilesToSend = onPickFiles,
+                        onPickFilesToSend = { onPickFiles(null) },
+                        onSendFilesToDuoTargets = { targets ->
+                            onPickFiles { uris -> client.sendFilesToDuoTargets(uris, targets) }
+                        },
+                        onScanBluetooth = {
+                            if (!com.duo.remote.core.BluetoothShareHelper.hasBluetoothPermissions(appCtx)) {
+                                onRequestRuntimePermissions()
+                            } else {
+                                client.scanBluetoothTargets()
+                            }
+                        },
+                        onPickFilesBluetooth = { btMac, preferQuickShare ->
+                            onPickFiles { uris ->
+                                uris.forEach { client.sendUriViaBluetoothOrQuickShare(it, btMac, preferQuickShare) }
+                            }
+                        },
+                        onOpenSendInstaller = { showSendInstallerDialog = true },
                         onPickStorageFolder = onPickStorageFolder,
                         onResetStorageFolder = { client.setCustomDownloadLocation(null, "Download/DUO") },
                         onOpenTransfer = { record -> client.openTransferFile(record) },
+                        onShareTransfer = { record -> client.shareTransferWithApps(record) },
                         onDeleteTransfers = { ids -> client.deleteTransferFiles(ids, deleteLocalFile = true) },
                         onClearAllTransfers = { client.clearAllTransfers(deleteLocalFiles = true) }
                     )
@@ -1682,6 +1757,17 @@ private fun DuoAndroidApp(
                     }
                 }
             }
+        }
+
+        if (showSendInstallerDialog) {
+            SendInstallerDialog(
+                client = client,
+                discoveredHosts = discovered,
+                btTargets = bluetoothTargets,
+                sendState = installerSendState,
+                onRequestBtPermission = onRequestRuntimePermissions,
+                onDismiss = { showSendInstallerDialog = false }
+            )
         }
 
         // In-app KVM cursor overlay: scaled to actual display dimensions + transparent hollow outline-only!

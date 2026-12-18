@@ -61,7 +61,9 @@ class AndroidPeerHubServer(
     private val onInstallerDecisionReceived: (deviceName: String, accepted: Boolean, status: String, error: String) -> Unit = { _, _, _, _ -> },
     private val onIdentifyHostDisplay: (IdentifyOverlayState) -> Unit = {},
     private val onHostLayoutChanged: (List<DisplayNode>) -> Unit = {},
-    private val openDownloadStreamProvider: ((String) -> Pair<OutputStream, String>)? = null
+    private val openDownloadStreamProvider: ((String) -> Pair<OutputStream, String>)? = null,
+    private val onInstallerServeProgress: (active: Boolean, percent: Int, fileName: String, targetIp: String) -> Unit = { _, _, _, _ -> },
+    private val cachedWindowsHostProvider: () -> String? = { null }
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
@@ -957,32 +959,55 @@ class AndroidPeerHubServer(
                 return
             }
 
-            if (method == "GET" && path == "/api/installer/download/android") {
-                val apk = DuoInstallerPush.getOwnApkFile(context)
-                if (apk == null) {
-                    out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            if (method == "GET" && (path.startsWith("/dl") || path == "/setup.apk" || path == "/setup.exe" || path.startsWith("/install"))) {
+                val basePath = path.substringBefore('?')
+                val query = path.substringAfter('?', "")
+                val qOs = Regex("(?:^|&)os=(android|windows)").find(query)?.groupValues?.get(1)
+                val ua = headers["user-agent"].orEmpty()
+                val resolvedOs = when {
+                    basePath == "/setup.apk" || qOs == "android" -> "android"
+                    basePath == "/setup.exe" || qOs == "windows" -> "windows"
+                    basePath == "/dl" && ua.contains("android", ignoreCase = true) -> "android"
+                    basePath == "/dl" && ua.contains("windows nt", ignoreCase = true) -> "windows"
+                    else -> null
+                }
+                if (resolvedOs == "android") {
+                    serveOwnApk(socket, out)
+                    return
+                }
+                if (resolvedOs == "windows") {
+                    val winIp = cachedWindowsHostProvider()?.takeIf { it.isNotBlank() }
+                    val target = if (winIp != null) "http://$winIp:${DuoProtocol.HUB_PORT}/api/installer/download/windows"
+                    else "https://github.com/${AppUpdater.GITHUB_REPO}/releases/latest/download/DUO-Setup-${AppUpdater.CURRENT_VERSION}.exe"
+                    out.write("HTTP/1.1 302 Found\r\nLocation: $target\r\nConnection: close\r\n\r\n".toByteArray())
                     out.flush()
                     return
                 }
-                val fileName = "DUO-v${AppUpdater.CURRENT_VERSION}.apk"
-                val hdr = "HTTP/1.1 200 OK\r\n" +
-                    "Content-Type: application/vnd.android.package-archive\r\n" +
-                    "Content-Length: ${apk.length()}\r\n" +
-                    "Content-Disposition: attachment; filename=\"$fileName\"\r\n" +
-                    "Access-Control-Allow-Origin: *\r\n" +
-                    "Connection: close\r\n\r\n"
-                out.write(hdr.toByteArray(Charsets.ISO_8859_1))
-                val bos = BufferedOutputStream(out, 512 * 1024)
-                apk.inputStream().use { ins ->
-                    val buf = ByteArray(512 * 1024)
-                    while (true) {
-                        val n = ins.read(buf)
-                        if (n <= 0) break
-                        bos.write(buf, 0, n)
-                    }
-                }
-                bos.flush()
-                DuoLogger.info("files", "Served own APK $fileName to ${socket.inetAddress?.hostAddress}")
+                // Landing HTML for QR / browser selection
+                val myIp = DuoInstallerPush.getLocalIpv4().ifBlank { "127.0.0.1" }
+                val apkLenMb = DuoInstallerPush.getOwnApkFile(context)?.let { String.format(java.util.Locale.US, "%.1f MB", it.length() / 1048576.0) } ?: "APK"
+                val winIp = cachedWindowsHostProvider()?.takeIf { it.isNotBlank() }
+                val winUrl = if (winIp != null) "http://$winIp:${DuoProtocol.HUB_PORT}/api/installer/download/windows" else "/setup.exe"
+                val html = """<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DUO · Cài đặt thiết bị</title>
+<style>body{margin:0;background:#F6F4F0;color:#0B0B0B;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px;box-sizing:border-box}
+.card{max-width:440px;width:100%;background:#fff;border:1px solid #E2DDD5;border-radius:24px;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,.08)}
+.kicker{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#D95D24;font-weight:700;margin-bottom:8px}
+.btn{display:block;width:100%;text-align:center;text-decoration:none;padding:13px 16px;border-radius:999px;font-weight:700;font-size:14px;margin-bottom:10px;box-sizing:border-box}
+.btn-accent{background:#D95D24;color:#fff}.btn-dark{background:#0B0B0B;color:#fff}</style></head><body>
+<div class="card"><div class="kicker">◀ DUO REMOTE · CÀI ĐẶT NHANH ▶</div>
+<h2>${Build.MODEL ?: "Android"} gửi ứng dụng DUO</h2>
+<p style="color:#5E5A52;font-size:13.5px">Chọn đúng hệ điều hành bên dưới để tải file cài đặt qua LAN HTTP (${myIp}):</p>
+<a class="btn btn-accent" href="/api/installer/download/android">✓ Tải cho Android (DUO-v${AppUpdater.CURRENT_VERSION}.apk · $apkLenMb)</a>
+<a class="btn btn-dark" href="$winUrl">✓ Tải cho Windows (DUO-Setup-${AppUpdater.CURRENT_VERSION}.exe)</a>
+</div></body></html>""".toByteArray(Charsets.UTF_8)
+                out.write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${html.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                out.write(html)
+                out.flush()
+                return
+            }
+
+            if (method == "GET" && path == "/api/installer/download/android") {
+                serveOwnApk(socket, out)
                 return
             }
 
@@ -995,6 +1020,52 @@ class AndroidPeerHubServer(
             out.flush()
         } finally {
             runCatching { socket.close() }
+        }
+    }
+
+    private fun serveOwnApk(socket: Socket, out: OutputStream) {
+        val apk = DuoInstallerPush.getOwnApkFile(context)
+        if (apk == null) {
+            out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            out.flush()
+            return
+        }
+        val fileName = "DUO-v${AppUpdater.CURRENT_VERSION}.apk"
+        val total = apk.length().coerceAtLeast(1L)
+        val clientIp = socket.inetAddress?.hostAddress.orEmpty()
+        val hdr = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/vnd.android.package-archive\r\n" +
+            "Content-Length: $total\r\n" +
+            "Content-Disposition: attachment; filename=\"$fileName\"\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+        val bos = BufferedOutputStream(out, 512 * 1024)
+        var sent = 0L
+        var lastEmit = 0L
+        onInstallerServeProgress(true, 1, fileName, clientIp)
+        try {
+            apk.inputStream().use { ins ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    bos.write(buf, 0, n)
+                    sent += n
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmit >= 120L) {
+                        lastEmit = now
+                        val pct = ((sent * 100L) / total).toInt().coerceIn(1, 99)
+                        onInstallerServeProgress(true, pct, fileName, clientIp)
+                    }
+                }
+            }
+            bos.flush()
+            onInstallerServeProgress(false, 100, fileName, clientIp)
+            DuoLogger.info("files", "Served own APK $fileName (100%) to $clientIp")
+        } catch (t: Throwable) {
+            onInstallerServeProgress(false, 0, fileName, clientIp)
+            throw t
         }
     }
 

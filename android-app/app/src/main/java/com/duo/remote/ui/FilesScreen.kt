@@ -19,16 +19,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -56,10 +64,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.duo.remote.core.BluetoothScanTarget
+import com.duo.remote.core.DiscoveredHost
 import com.duo.remote.core.DuoAndroidStrings
+import com.duo.remote.core.DuoProtocol
 import com.duo.remote.core.DuoUiState
 import com.duo.remote.core.TransferRecord
 import kotlinx.coroutines.launch
+
+private data class DuoFileTarget(
+    val id: String,
+    val name: String,
+    val ip: String,
+    val port: Int,
+    val os: String
+)
 
 private fun formatFileBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
@@ -74,13 +93,20 @@ fun FilesScreen(
     strings: DuoAndroidStrings,
     state: DuoUiState,
     transfers: List<TransferRecord>,
+    discoveredHosts: List<DiscoveredHost> = emptyList(),
+    btTargets: List<BluetoothScanTarget> = emptyList(),
     downloadLocationLabel: String = "Download/DUO",
     hasCustomDownloadFolder: Boolean = false,
     contentEntryFocus: FocusRequester = remember { FocusRequester() },
     onPickFilesToSend: () -> Unit,
+    onSendFilesToDuoTargets: (List<Pair<String, Int>>) -> Unit = {},
+    onScanBluetooth: () -> Unit = {},
+    onPickFilesBluetooth: (btMac: String, preferQuickShare: Boolean) -> Unit = { _, _ -> },
+    onOpenSendInstaller: () -> Unit = {},
     onPickStorageFolder: () -> Unit = {},
     onResetStorageFolder: () -> Unit = {},
     onOpenTransfer: (TransferRecord) -> String = { "" },
+    onShareTransfer: (TransferRecord) -> String = { "" },
     onDeleteTransfers: (List<String>) -> Unit = {},
     onClearAllTransfers: () -> Unit = {}
 ) {
@@ -90,6 +116,27 @@ fun FilesScreen(
     var slideSelectArmed by remember { mutableStateOf(false) }
     var slideAnchorIdx by remember { mutableIntStateOf(-1) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedTargetIps by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val duoTargets = remember(state.connected, state.hostIp, state.hostPort, state.hostName, state.remoteOs, discoveredHosts) {
+        val map = LinkedHashMap<String, DuoFileTarget>()
+        if (state.connected && state.hostIp.isNotBlank()) {
+            map[state.hostIp] = DuoFileTarget(
+                id = state.remoteDeviceId.ifBlank { state.hostIp },
+                name = state.hostName,
+                ip = state.hostIp,
+                port = state.hostPort,
+                os = state.remoteOs
+            )
+        }
+        discoveredHosts.filter { it.online && it.duoInstalled && it.ip.isNotBlank() }.forEach { h ->
+            if (!map.containsKey(h.ip)) {
+                val p = if (h.port > 0) h.port else if (h.os == "android") DuoProtocol.ANDROID_HUB_PORT else DuoProtocol.HUB_PORT
+                map[h.ip] = DuoFileTarget(h.peerId.ifBlank { h.ip }, h.name, h.ip, p, h.os)
+            }
+        }
+        map.values.toList()
+    }
 
     val firstTransferFocus = remember { FocusRequester() }
     val toolbarFocus = remember { FocusRequester() }
@@ -141,10 +188,13 @@ fun FilesScreen(
             }
 
             val handleSendFilesClick = {
-                if (!state.connected) {
-                    selectionNote = "Chưa kết nối thiết bị — hãy kết nối ở mục 01 Kết nối trước"
+                val checked = duoTargets.filter { selectedTargetIps.contains(it.ip) }
+                if (checked.isNotEmpty()) {
+                    onSendFilesToDuoTargets(checked.map { it.ip to it.port })
+                } else if (duoTargets.isNotEmpty()) {
+                    onSendFilesToDuoTargets(listOf(duoTargets.first().ip to duoTargets.first().port))
                 } else {
-                    onPickFilesToSend()
+                    selectionNote = "Chưa có thiết bị DUO — dùng Bluetooth/Quick Share hoặc kết nối mục 01"
                 }
             }
 
@@ -154,9 +204,10 @@ fun FilesScreen(
                         .clip(RoundedCornerShape(22.dp))
                         .background(DuoColors.Surface)
                         .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
-                        .padding(if (metrics.isWide) 20.dp else 14.dp),
+                        .padding(if (metrics.isWide) 16.dp else 12.dp)
+                        .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Focusable Upload Logo for D-Pad -> pressing OK opens device folder/file picker!
                     Box(
@@ -204,9 +255,13 @@ fun FilesScreen(
                             }
                             .duoFocusRing(CircleShape)
                     ) {
-                        Text(strings.selectFilesToSend, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        Text(
+                            text = if (selectedTargetIps.isNotEmpty()) "Gửi tới ${selectedTargetIps.size} máy DUO" else strings.selectFilesToSend,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
                     }
-                    Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center,
@@ -250,6 +305,182 @@ fun FilesScreen(
                                     .padding(horizontal = 9.dp, vertical = 7.dp)
                             ) {
                                 Text("Mặc định", fontSize = 10.5.sp, color = DuoColors.InkSecondary)
+                            }
+                        }
+                    }
+
+                    // Device list with DUO (single or batch multi-send) + Bluetooth / Non-DUO options
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(14.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Thiết bị có DUO (${duoTargets.size})",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DuoColors.InkSecondary
+                            )
+                            if (duoTargets.size > 1) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(DuoColors.Surface)
+                                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                                        .duoInteractive(CircleShape) {
+                                            selectedTargetIps = if (selectedTargetIps.size >= duoTargets.size) emptySet()
+                                            else duoTargets.map { it.ip }.toSet()
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        if (selectedTargetIps.size >= duoTargets.size) "Bỏ chọn hết" else "Chọn tất cả",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
+                        duoTargets.forEach { target ->
+                            val checked = selectedTargetIps.contains(target.ip)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (checked) Color(0xFFFFF4EE) else DuoColors.Surface)
+                                    .border(
+                                        1.dp,
+                                        if (checked) DuoColors.Accent else DuoColors.Hairline,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .duoInteractive(RoundedCornerShape(10.dp)) {
+                                        selectedTargetIps = if (checked) selectedTargetIps - target.ip else selectedTargetIps + target.ip
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(if (checked) DuoColors.Accent else DuoColors.Canvas)
+                                            .border(1.dp, if (checked) DuoColors.Accent else DuoColors.Hairline, RoundedCornerShape(4.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (checked) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                                    }
+                                    Icon(
+                                        if (target.os == "windows") Icons.Rounded.Computer else Icons.Rounded.Smartphone,
+                                        contentDescription = null,
+                                        tint = if (target.os == "windows") DuoColors.InkPrimary else DuoColors.Accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Column {
+                                        Text(target.name, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(target.ip, fontSize = 9.5.sp, color = DuoColors.InkMuted)
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(DuoColors.InkPrimary)
+                                        .duoInteractive(CircleShape) {
+                                            onSendFilesToDuoTargets(listOf(target.ip to target.port))
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Gửi", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                            }
+                        }
+
+                        // Non-DUO / Bluetooth fallback row
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Surface)
+                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) { onPickFilesBluetooth("", false) }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(12.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Gửi qua Bluetooth", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Accent)
+                                    .duoInteractive(CircleShape) { onOpenSendInstaller() }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Gửi cài DUO", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Surface)
+                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) { onScanBluetooth() }
+                                    .padding(horizontal = 7.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Quét Bluetooth", tint = DuoColors.InkPrimary, modifier = Modifier.size(13.dp))
+                            }
+                        }
+
+                        if (btTargets.isNotEmpty()) {
+                            btTargets.take(4).forEach { bt ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(DuoColors.Surface)
+                                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("${bt.name} (${bt.address})", fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(DuoColors.InkPrimary)
+                                            .duoInteractive(CircleShape) { onPickFilesBluetooth(bt.address, false) }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Text("BT Tệp", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                         }
                     }
@@ -526,16 +757,38 @@ fun FilesScreen(
                                                 Icon(Icons.Default.Close, contentDescription = "Xóa tệp", tint = Color.White, modifier = Modifier.size(14.dp))
                                             }
                                         } else {
-                                            Text(
-                                                text = when (item.status) {
-                                                    "done" -> "Done"
-                                                    "error" -> "Error"
-                                                    else -> "${(frac * 100).toInt()}%"
-                                                },
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (item.status == "done") DuoColors.Accent else DuoColors.InkPrimary
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                if (item.status == "done" && item.localUri.isNotBlank()) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .background(DuoColors.Surface)
+                                                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                                                            .duoInteractive(CircleShape) {
+                                                                selectionNote = onShareTransfer(item)
+                                                            }
+                                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Share, contentDescription = "Chia sẻ", tint = DuoColors.Accent, modifier = Modifier.size(12.dp))
+                                                        Text("Chia sẻ", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                                                    }
+                                                }
+                                                Text(
+                                                    text = when (item.status) {
+                                                        "done" -> "Done"
+                                                        "error" -> "Error"
+                                                        else -> "${(frac * 100).toInt()}%"
+                                                    },
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (item.status == "done") DuoColors.Accent else DuoColors.InkPrimary
+                                                )
+                                            }
                                         }
                                     }
 

@@ -196,7 +196,33 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:enableUsbBridge', serial),
 
   pickAndSendFiles: (): Promise<unknown[]> => ipcRenderer.invoke('duo:pickAndSendFiles'),
+  pickAndSendFilesToPeers: (targetPeerIds: string[]): Promise<unknown[]> =>
+    ipcRenderer.invoke('duo:pickAndSendFilesToPeers', targetPeerIds),
   sendFilePaths: (filePaths: string[]): Promise<unknown[]> => ipcRenderer.invoke('duo:sendFilePaths', filePaths),
+  sendFilePathsToPeers: (filePaths: string[], targetPeerIds: string[]): Promise<unknown[]> =>
+    ipcRenderer.invoke('duo:sendFilePathsToPeers', filePaths, targetPeerIds),
+  scanBluetoothDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:scanBluetoothDevices'),
+  getCachedBluetoothDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getCachedBluetoothDevices'),
+  getInstallerQr: (osHint?: 'android' | 'windows' | 'auto'): Promise<{ url: string; dataUrl: string }> =>
+    ipcRenderer.invoke('duo:getInstallerQr', osHint),
+  sendInstallerSmart: (opts: {
+    targetOs: 'android' | 'windows' | 'auto';
+    method: 'auto' | 'nearby' | 'quickshare' | 'bluetooth_bait' | 'duo_lan';
+    targetIp?: string;
+    targetPort?: number;
+    peerId?: string;
+    targetName?: string;
+    btAddress?: string;
+  }): Promise<{ ok: boolean; methodUsed: string; fileName: string; message: string; installUrl: string }> =>
+    ipcRenderer.invoke('duo:sendInstallerSmart', opts),
+  pickAndSendFileViaBluetooth: (): Promise<{ ok: boolean; channel: string; cancelled?: boolean; error?: string }> =>
+    ipcRenderer.invoke('duo:pickAndSendFileViaBluetooth'),
+  sendFileViaBluetooth: (filePath: string): Promise<{ ok: boolean; channel: string; error?: string }> =>
+    ipcRenderer.invoke('duo:sendFileViaBluetooth', filePath),
+  shareFileNearby: (filePath?: string): Promise<{ ok: boolean; method: string; error?: string }> =>
+    ipcRenderer.invoke('duo:shareFileNearby', filePath),
+  copyFilesClipboard: (filePaths: string[], mode: 'copy' | 'cut'): Promise<{ ok: boolean; count: number; error?: string }> =>
+    ipcRenderer.invoke('duo:copyFilesClipboard', filePaths, mode),
   pickAndSendFilesToRemoteHost: (hostIp: string, port?: number): Promise<unknown[]> =>
     ipcRenderer.invoke('duo:pickAndSendFilesToRemoteHost', hostIp, port),
   uploadFilePathsToRemoteHost: (hostIp: string, port: number, filePaths: string[]): Promise<unknown[]> =>
