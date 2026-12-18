@@ -67,6 +67,19 @@ function ProjectModeSchematic({ mode, active }: { mode: ProjectMode; active: boo
     );
   }
 
+  if (mode === 'kvm') {
+    return (
+      <svg width="56" height="36" viewBox="0 0 56 36" fill="none" aria-hidden="true">
+        <rect x="2" y="6" width="22" height="19" rx="3" stroke={strokeMain} strokeWidth="1.7" />
+        <rect x="32" y="6" width="22" height="19" rx="3" stroke={accent} strokeWidth="1.7" />
+        <line x1="18" y1="15.5" x2="37" y2="15.5" stroke={accent} strokeWidth="1.8" strokeLinecap="round" />
+        <circle cx="39" cy="15.5" r="2.6" fill={accent} />
+        <line x1="9" y1="29" x2="17" y2="29" stroke={strokeMain} strokeWidth="1.7" strokeLinecap="round" />
+        <line x1="39" y1="29" x2="47" y2="29" stroke={accent} strokeWidth="1.7" strokeLinecap="round" />
+      </svg>
+    );
+  }
+
   return (
     <svg width="56" height="36" viewBox="0 0 56 36" fill="none" aria-hidden="true">
       <rect x="3" y="8" width="20" height="16" rx="3" stroke={muted} strokeWidth="1.5" strokeDasharray="3 2.5" />
@@ -136,6 +149,11 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
       id: 'second_only',
       title: t.projectSecondOnlyTitle,
       desc: t.projectSecondOnlyDesc,
+    },
+    {
+      id: 'kvm',
+      title: 'Chuột & Phím chung (KVM)',
+      desc: 'Giữ nguyên màn hình riêng từng thiết bị; 1 chuột, bàn phím & D-Pad điều khiển xuyên biên giới qua lại giữa các máy.',
     },
   ];
 

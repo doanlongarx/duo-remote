@@ -185,7 +185,7 @@ fun DisplayArrangementCard(
                     val leftPx = (originX + node.x * scale).roundToInt()
                     val topPx = (originY + node.y * scale).roundToInt()
                     val isSel = node.deviceId == selectedId
-                    val isExt = node.mode == "extend"
+                    val isExt = node.mode == "extend" || node.mode == "kvm"
 
                     Box(
                         modifier = Modifier

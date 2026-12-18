@@ -858,10 +858,10 @@ class DuoClient(private val context: Context) {
      * "source_only" (PC/Android screen only) | "duplicate" | "extend" | "second_only"
      */
     fun requestProjectMode(mode: String, direction: String = _state.value.projectDirection, position: String = "right") {
-        val cleanMode = if (mode in listOf("source_only", "duplicate", "extend", "second_only")) mode else "duplicate"
+        val cleanMode = if (mode in listOf("source_only", "duplicate", "extend", "second_only", "kvm")) mode else "duplicate"
         val cleanDir = if (direction == "android_to_win") "android_to_win" else "win_to_android"
         val shouldBlank = cleanDir == "android_to_win" && cleanMode == "second_only"
-        val receivingHostScreen = cleanDir == "win_to_android" && cleanMode != "source_only"
+        val receivingHostScreen = cleanDir == "win_to_android" && cleanMode !in listOf("source_only", "kvm")
         DuoLogger.info("project", "Project -> $cleanMode ($cleanDir)")
 
         if (receivingHostScreen) {
@@ -874,12 +874,12 @@ class DuoClient(private val context: Context) {
             projectMode = cleanMode,
             projectDirection = cleanDir,
             screenBlanked = shouldBlank,
-            streamActive = if (receivingHostScreen) true else if (cleanMode == "source_only") false else _state.value.streamActive,
+            streamActive = if (receivingHostScreen) true else if (cleanMode in listOf("source_only", "kvm")) false else _state.value.streamActive,
             streamDirection = if (receivingHostScreen) "win_to_android" else _state.value.streamDirection
         )
         onScreenBlankChanged?.invoke(shouldBlank)
-        if (cleanMode == "source_only") {
-            stopAllStreams(notifyHost = true)
+        if (cleanMode == "source_only" || cleanMode == "kvm") {
+            stopAllStreams(notifyHost = cleanMode == "source_only")
         }
         sendControl(
             JSONObject().apply {
@@ -1669,7 +1669,7 @@ class DuoClient(private val context: Context) {
                 val m = json.optString("mode", "source_only")
                 val d = json.optString("direction", _state.value.projectDirection)
                 val slot = json.optInt("displaySlot", _state.value.displaySlot)
-                val receiveHost = d == "win_to_android" && m != "source_only"
+                val receiveHost = d == "win_to_android" && m !in listOf("source_only", "kvm")
                 DuoLogger.info("project", "Host project state: $m ($d) slot=#$slot")
                 if (receiveHost) {
                     audioEngine.ensurePlaybackStarted()
@@ -1692,12 +1692,24 @@ class DuoClient(private val context: Context) {
                     projectMode = m,
                     projectDirection = d,
                     displaySlot = slot,
-                    streamActive = if (receiveHost) true else if (m == "source_only") false else _state.value.streamActive,
+                    streamActive = if (receiveHost) true else if (m in listOf("source_only", "kvm")) false else _state.value.streamActive,
                     streamDirection = if (receiveHost) "win_to_android" else _state.value.streamDirection
                 )
-                if (m == "source_only" && d == "win_to_android") {
+                if ((m == "source_only" || m == "kvm") && d == "win_to_android") {
                     stopAllStreams(notifyHost = false)
+                    if (m == "kvm") {
+                        wakeAndroidScreen()
+                    } else {
+                        DuoAccessibilityService.instance?.updateKvmCursor(false, 0.5f, 0.5f)
+                    }
                 }
+            }
+            "kvm_cursor" -> {
+                val visible = json.optBoolean("visible", false)
+                val nx = json.optDouble("nx", 0.5).toFloat()
+                val ny = json.optDouble("ny", 0.5).toFloat()
+                if (visible) wakeAndroidScreen()
+                DuoAccessibilityService.instance?.updateKvmCursor(visible, nx, ny)
             }
             "stream_status" -> {
                 val act = json.optBoolean("active", false)

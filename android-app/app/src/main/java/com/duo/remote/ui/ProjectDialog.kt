@@ -75,6 +75,11 @@ fun ProjectDialog(
             id = "second_only",
             title = strings.projectSecondOnly,
             desc = strings.projectSecondOnlyDesc
+        ),
+        ProjectOptionItem(
+            id = "kvm",
+            title = "Chuột & Phím chung (KVM)",
+            desc = "Giữ nguyên màn hình riêng từng thiết bị; 1 chuột, bàn phím & D-Pad chạy qua lại giữa các màn."
         )
     )
 
@@ -294,6 +299,35 @@ private fun ProjectSchematicCanvas(mode: String, active: Boolean) {
                     end = Offset(w * 0.84f, h * 0.82f),
                     strokeWidth = 3f,
                     cap = StrokeCap.Round
+                )
+            }
+
+            "kvm" -> {
+                drawRoundRect(
+                    color = mainStroke,
+                    topLeft = Offset(w * 0.04f, h * 0.16f),
+                    size = Size(w * 0.40f, h * 0.56f),
+                    cornerRadius = CornerRadius(6f, 6f),
+                    style = Stroke(width = 2.6f)
+                )
+                drawRoundRect(
+                    color = accent,
+                    topLeft = Offset(w * 0.56f, h * 0.16f),
+                    size = Size(w * 0.40f, h * 0.56f),
+                    cornerRadius = CornerRadius(6f, 6f),
+                    style = Stroke(width = 2.6f)
+                )
+                drawLine(
+                    color = accent,
+                    start = Offset(w * 0.34f, h * 0.44f),
+                    end = Offset(w * 0.66f, h * 0.44f),
+                    strokeWidth = 3f,
+                    cap = StrokeCap.Round
+                )
+                drawCircle(
+                    color = accent,
+                    radius = 4.2f,
+                    center = Offset(w * 0.68f, h * 0.44f)
                 )
             }
 

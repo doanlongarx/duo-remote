@@ -2,8 +2,14 @@ package com.duo.remote.control
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +17,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -62,6 +71,53 @@ class DuoAccessibilityService : AccessibilityService() {
     private var continuousWasCancelled = false
     private val activePoints = mutableListOf<Pair<Float, Float>>()
 
+    // Floating KVM Hardware/Software Pointer Overlay (renders above ANY Android app via TYPE_ACCESSIBILITY_OVERLAY!)
+    private var cursorView: KvmPointerView? = null
+    private var cursorLp: WindowManager.LayoutParams? = null
+    private var lastCursorNx = 0.5f
+    private var lastCursorNy = 0.5f
+    private val hideKvmCursorRunnable = Runnable { hideKvmCursorLocked() }
+
+    private class KvmPointerView(context: Context) : View(context) {
+        private val density = context.resources.displayMetrics.density
+        private val arrowPath = Path().apply {
+            val s = 24f * density
+            moveTo(0f, 0f)
+            lineTo(0f, s)
+            lineTo(s * 0.28f, s * 0.74f)
+            lineTo(s * 0.48f, s * 1.08f)
+            lineTo(s * 0.62f, s * 1.01f)
+            lineTo(s * 0.43f, s * 0.68f)
+            lineTo(s * 0.74f, s * 0.68f)
+            close()
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#111111")
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 2.2f * density
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val tipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#D95D24")
+            style = Paint.Style.FILL
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val pad = 3f * density
+            canvas.save()
+            canvas.translate(pad, pad)
+            canvas.drawPath(arrowPath, strokePaint)
+            canvas.drawPath(arrowPath, fillPaint)
+            canvas.drawCircle(1.5f * density, 1.5f * density, 2.2f * density, tipPaint)
+            canvas.restore()
+        }
+    }
+
     private val longPressStartRunnable = Runnable {
         if (pointerDown && activeStroke == null && !strokeInFlight) {
             beginContinuousStroke(downX, downY, latestX, latestY, 60L)
@@ -84,9 +140,77 @@ class DuoAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
+        removeKvmCursorView()
         if (instance === this) instance = null
         _enabled.value = false
         Log.i(TAG, "DuoAccessibilityService destroyed")
+    }
+
+    fun updateKvmCursor(visible: Boolean, nx: Float, ny: Float) {
+        mainHandler.post {
+            mainHandler.removeCallbacks(hideKvmCursorRunnable)
+            if (!visible) {
+                hideKvmCursorLocked()
+                return@post
+            }
+            lastCursorNx = nx.coerceIn(0f, 1f)
+            lastCursorNy = ny.coerceIn(0f, 1f)
+            val (w, h) = screenSize()
+            val px = (lastCursorNx * (w - 1f)).toInt()
+            val py = (lastCursorNy * (h - 1f)).toInt()
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+            if (cursorView == null) {
+                runCatching {
+                    val density = resources.displayMetrics.density
+                    val sizePx = (36f * density).toInt().coerceAtLeast(48)
+                    val lp = WindowManager.LayoutParams(
+                        sizePx,
+                        sizePx,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        x = px
+                        y = py
+                    }
+                    val v = KvmPointerView(this)
+                    wm.addView(v, lp)
+                    cursorView = v
+                    cursorLp = lp
+                }.onFailure {
+                    Log.w(TAG, "Failed to attach KVM cursor overlay: ${it.message}")
+                }
+            } else {
+                val v = cursorView
+                val lp = cursorLp
+                if (v != null && lp != null) {
+                    lp.x = px
+                    lp.y = py
+                    if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
+                    runCatching { wm.updateViewLayout(v, lp) }
+                }
+            }
+            mainHandler.postDelayed(hideKvmCursorRunnable, 12_000L)
+        }
+    }
+
+    private fun hideKvmCursorLocked() {
+        cursorView?.visibility = View.GONE
+    }
+
+    private fun removeKvmCursorView() {
+        val v = cursorView ?: return
+        cursorView = null
+        cursorLp = null
+        runCatching {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            wm.removeViewImmediate(v)
+        }
     }
 
     private fun screenSize(): Pair<Float, Float> {
@@ -355,7 +479,8 @@ class DuoAccessibilityService : AccessibilityService() {
         if (text.isEmpty()) return
         mainHandler.post {
             val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
-            val current = focused.text?.toString() ?: ""
+            val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
+            val current = if (isHint) "" else (focused.text?.toString() ?: "")
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, current + text)
             }
@@ -368,7 +493,8 @@ class DuoAccessibilityService : AccessibilityService() {
             when (key) {
                 "Backspace" -> {
                     val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
-                    val current = focused.text?.toString() ?: ""
+                    val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
+                    val current = if (isHint) "" else (focused.text?.toString() ?: "")
                     if (current.isNotEmpty()) {
                         val args = Bundle().apply {
                             putCharSequence(
@@ -379,7 +505,7 @@ class DuoAccessibilityService : AccessibilityService() {
                         focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
                     }
                 }
-                "Enter" -> {
+                "Enter", "DPadCenter" -> {
                     val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     if (focused != null) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -387,14 +513,75 @@ class DuoAccessibilityService : AccessibilityService() {
                         } else {
                             focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                         }
+                    } else {
+                        // Tap at current KVM pointer position when no input field is focused
+                        val (w, h) = screenSize()
+                        val px = (lastCursorNx.coerceIn(0f, 1f) * (w - 1f)).coerceIn(2f, (w - 3f).coerceAtLeast(2f))
+                        val py = (lastCursorNy.coerceIn(0f, 1f) * (h - 1f)).coerceIn(2f, (h - 3f).coerceAtLeast(2f))
+                        val path = Path().apply {
+                            moveTo(px, py)
+                            lineTo((px + 1f).coerceAtMost(w - 2f), (py + 1f).coerceAtMost(h - 2f))
+                        }
+                        dispatchOneShotPath(path, 55L)
                     }
+                }
+                "Space" -> handleTextInput(" ")
+                "Tab" -> {
+                    val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                    focused?.focusSearch(View.FOCUS_FORWARD)?.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                }
+                "Delete" -> {
+                    val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
+                    val args = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                    }
+                    focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                }
+                "Copy" -> findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_COPY)
+                "Paste" -> findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                "Cut" -> findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_CUT)
+                "SelectAll" -> {
+                    val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
+                    val len = focused.text?.length ?: 0
+                    val args = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+                    }
+                    focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
                 }
                 "Escape" -> performGlobalAction(GLOBAL_ACTION_BACK)
                 "Home" -> performGlobalAction(GLOBAL_ACTION_HOME)
-                "ArrowUp" -> handleScroll(0f, 1f, 0.5f, 0.5f)
-                "ArrowDown" -> handleScroll(0f, -1f, 0.5f, 0.5f)
-                "ArrowLeft" -> handleScroll(1f, 0f, 0.5f, 0.5f)
-                "ArrowRight" -> handleScroll(-1f, 0f, 0.5f, 0.5f)
+                "ArrowUp" -> handleScroll(0f, 1f, lastCursorNx, lastCursorNy)
+                "ArrowDown" -> handleScroll(0f, -1f, lastCursorNx, lastCursorNy)
+                "ArrowLeft" -> handleScroll(1f, 0f, lastCursorNx, lastCursorNy)
+                "ArrowRight" -> handleScroll(-1f, 0f, lastCursorNx, lastCursorNy)
+                "VolumeUp" -> {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                }
+                "VolumeDown" -> {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                }
+                "VolumeMute" -> {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+                }
+                "MediaPlayPause" -> {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+                }
+                "MediaNext" -> {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
+                }
+                "MediaPrevious" -> {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
+                }
             }
         }
     }

@@ -55,6 +55,9 @@ interface DisplayViewProps {
   onIdentifyDisplays: () => Promise<void>;
   onSetDeviceProjectMode: (deviceId: string, mode: ProjectMode) => Promise<void>;
   onExtendAllPeers: () => Promise<void>;
+  onKvmAllPeers: () => Promise<void>;
+  kvmFocusedDeviceId?: string;
+  onFocusKvmPeer?: (peerId: string | null) => Promise<void>;
   onInstallVdd: (count?: number) => void;
   onOpenWinDisplaySettings: () => void;
   onWakePeer: (peerId: string) => void;
@@ -96,6 +99,9 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   onIdentifyDisplays,
   onSetDeviceProjectMode,
   onExtendAllPeers,
+  onKvmAllPeers,
+  kvmFocusedDeviceId,
+  onFocusKvmPeer,
   onInstallVdd,
   onOpenWinDisplaySettings,
   onWakePeer,
@@ -185,7 +191,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const isCastingWindows =
     !isControllingRemotePc &&
     direction === 'win_to_android' &&
-    (telemetry.active || projectMode === 'extend' || projectMode === 'duplicate' || projectMode === 'second_only');
+    (telemetry.active || projectMode === 'extend' || projectMode === 'duplicate' || projectMode === 'second_only' || projectMode === 'kvm');
   const showLiveCanvas = isControllingRemotePc || isControllingAndroid;
   const hasRealMultiDisplay = Boolean(vddStatus && (vddStatus.driverInstalled || vddStatus.osDisplayCount >= 2));
 
@@ -612,6 +618,8 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           onIdentify={onIdentifyDisplays}
           onSetDeviceMode={onSetDeviceProjectMode}
           onExtendAll={onExtendAllPeers}
+          onKvmAll={onKvmAllPeers}
+          kvmFocusedDeviceId={kvmFocusedDeviceId}
           onClose={() => setShowArrangement(false)}
         />
       )}
@@ -668,35 +676,64 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               <div className="editorial-kicker" style={{ marginBottom: 8 }}>
                 <span className="tri-left" />
                 <span>
-                  {projectMode === 'extend'
-                    ? `${t.projectExtendTitle} · Monitor #${peer.displaySlot}`
-                    : projectMode === 'second_only'
-                      ? t.projectSecondOnlyTitle
-                      : t.projectDuplicateTitle}
+                  {projectMode === 'kvm'
+                    ? `KVM CHUỘT & PHÍM CHUNG · MONITOR #${peer.displaySlot}`
+                    : projectMode === 'extend'
+                      ? `${t.projectExtendTitle} · Monitor #${peer.displaySlot}`
+                      : projectMode === 'second_only'
+                        ? t.projectSecondOnlyTitle
+                        : t.projectDuplicateTitle}
                 </span>
                 <span className="tri-right" />
               </div>
               <h2 style={{ margin: 0, fontSize: 24, fontWeight: 700, letterSpacing: '-0.02em' }}>
-                {host?.deviceName || 'Windows'} → {peer.deviceName}
+                {projectMode === 'kvm'
+                  ? `${host?.deviceName || 'Windows'} ↔ ${peer.deviceName} (Màn riêng giữ nguyên)`
+                  : `${host?.deviceName || 'Windows'} → ${peer.deviceName}`}
               </h2>
               <p style={{ margin: '8px 0 0', fontSize: 13.5, color: 'var(--ink-secondary)', lineHeight: 1.55 }}>
-                {projectMode === 'extend'
-                  ? hasRealMultiDisplay
-                    ? t.castingExtendDesc
-                    : vddAlert || t.vddNeededHint
-                  : projectMode === 'second_only'
-                    ? t.castingSecondOnlyDesc
-                    : t.liveDesktopDesc}
+                {projectMode === 'kvm'
+                  ? 'Màn hình gốc của các thiết bị giữ nguyên hoàn toàn. Di chuột xuyên qua mép màn hình trong bảng Sắp xếp để chuyển toàn quyền chuột, bàn phím, D-Pad & phím tắt sang máy đó (Ctrl+Alt+Home để kéo về #1).'
+                  : projectMode === 'extend'
+                    ? hasRealMultiDisplay
+                      ? t.castingExtendDesc
+                      : vddAlert || t.vddNeededHint
+                    : projectMode === 'second_only'
+                      ? t.castingSecondOnlyDesc
+                      : t.liveDesktopDesc}
               </p>
             </div>
 
-            {/* Direct 1-Click 4-Mode Project Switcher Pills */}
+            {projectMode === 'kvm' && onFocusKvmPeer && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 6 }}>
+                <button
+                  className={`btn-pill ${!kvmFocusedDeviceId || kvmFocusedDeviceId === 'windows-host' ? 'btn-dark' : 'btn-light'}`}
+                  style={{ height: 30, padding: '0 12px', fontSize: 11 }}
+                  onClick={() => void onFocusKvmPeer('windows-host')}
+                >
+                  <span>#1 · {host?.deviceName || 'Primary'}</span>
+                </button>
+                {peers.map((p) => (
+                  <button
+                    key={p.peerId}
+                    className={`btn-pill ${kvmFocusedDeviceId === p.peerId ? 'btn-accent' : 'btn-light'}`}
+                    style={{ height: 30, padding: '0 12px', fontSize: 11 }}
+                    onClick={() => void onFocusKvmPeer(p.peerId)}
+                  >
+                    <span>#{p.displaySlot} · {p.deviceName}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Direct 1-Click 5-Mode Project Switcher Pills */}
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 4 }}>
               {(
                 [
                   ['source_only', t.projectPcOnlyTitle],
                   ['duplicate', t.projectDuplicateTitle],
                   ['extend', t.projectExtendTitle],
+                  ['kvm', 'Chuột chung (KVM)'],
                   ['second_only', t.projectSecondOnlyTitle],
                 ] as [ProjectMode, string][]
               ).map(([m, label]) => (

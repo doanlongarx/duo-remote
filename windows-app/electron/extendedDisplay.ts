@@ -15,7 +15,7 @@ import {
   Win32ActiveDisplay,
 } from './win32Input';
 
-export type ProjectMode = 'source_only' | 'duplicate' | 'extend' | 'second_only';
+export type ProjectMode = 'source_only' | 'duplicate' | 'extend' | 'second_only' | 'kvm';
 
 export interface OsDisplayInfo {
   id: string;
@@ -58,7 +58,7 @@ export interface DisplayNode {
   isPrimary: boolean;
   connected: boolean;
   mode: ProjectMode;
-  backingType: 'os_monitor' | 'virtual_workspace' | 'presentation';
+  backingType: 'os_monitor' | 'virtual_workspace' | 'presentation' | 'kvm_input';
   osDisplayId?: number;
   osDeviceName?: string;
   sourceId?: string;
@@ -83,7 +83,7 @@ export interface VirtualDisplaySlot {
   osDeviceName?: string;
   desiredWidth?: number;
   desiredHeight?: number;
-  backingType: 'os_monitor' | 'virtual_workspace';
+  backingType: 'os_monitor' | 'virtual_workspace' | 'kvm_input';
   isRealOsMonitor: boolean;
 }
 
@@ -484,9 +484,10 @@ export class ExtendedDisplayManager {
 
     for (const p of sortedPeers) {
       const slot = this.slots.get(p.peerId);
-      const osMon = slot ? this.findSlotOsMonitor(slot, osDisplays) : undefined;
-      const w = osMon?.width || slot?.width || p.screenWidth || 1920;
-      const h = osMon?.height || slot?.height || p.screenHeight || 1080;
+      const effectiveMode = slot?.projectMode || p.projectMode || 'source_only';
+      const osMon = slot && effectiveMode === 'extend' ? this.findSlotOsMonitor(slot, osDisplays) : undefined;
+      const w = osMon?.width || (effectiveMode === 'kvm' ? p.screenWidth || slot?.width : slot?.width || p.screenWidth) || 1920;
+      const h = osMon?.height || (effectiveMode === 'kvm' ? p.screenHeight || slot?.height : slot?.height || p.screenHeight) || 1080;
       const savedPos = this.prefs.positions[p.peerId];
 
       let x: number;
@@ -522,11 +523,11 @@ export class ExtendedDisplayManager {
         platform: p.os,
         isPrimary: false,
         connected: true,
-        mode: slot?.projectMode || p.projectMode || 'source_only',
-        backingType: 'os_monitor',
-        osDisplayId: osMon?.electronId ?? slot?.osDisplayId,
-        osDeviceName: osMon?.osDeviceName ?? slot?.osDeviceName,
-        sourceId: osMon?.sourceId ?? slot?.sourceId,
+        mode: effectiveMode,
+        backingType: effectiveMode === 'kvm' ? 'kvm_input' : 'os_monitor',
+        osDisplayId: effectiveMode === 'kvm' ? undefined : (osMon?.electronId ?? slot?.osDisplayId),
+        osDeviceName: effectiveMode === 'kvm' ? undefined : (osMon?.osDeviceName ?? slot?.osDeviceName),
+        sourceId: effectiveMode === 'kvm' ? '' : (osMon?.sourceId ?? slot?.sourceId),
       });
     }
 
@@ -776,7 +777,7 @@ export class ExtendedDisplayManager {
       this.prefs.positions[item.deviceId] = { x: nx, y: ny };
 
       const slot = this.slots.get(item.deviceId);
-      if (slot) {
+      if (slot && slot.projectMode !== 'kvm') {
         slot.x = nx;
         slot.y = ny;
         if (nx < 0) slot.position = 'left';
@@ -789,6 +790,9 @@ export class ExtendedDisplayManager {
           usedWinDevs.add(osMon.osDeviceName.toUpperCase());
           winPositions.push({ deviceName: osMon.osDeviceName, x: nx, y: ny, isPrimary: false });
         }
+      } else if (slot && slot.projectMode === 'kvm') {
+        slot.x = nx;
+        slot.y = ny;
       } else {
         unslottedItems.push({ deviceId: item.deviceId, x: nx, y: ny });
       }
@@ -1403,8 +1407,48 @@ export class ExtendedDisplayManager {
 
     this.disablePrimaryBlankCurtain();
 
-    if (opts.mode === 'source_only') {
-      this.slots.delete(opts.peerId);
+    if (opts.mode === 'source_only' || opts.mode === 'kvm') {
+      if (opts.mode === 'source_only') {
+        this.slots.delete(opts.peerId);
+      } else {
+        const osDisplays = await this.getOsDisplays(false);
+        const primaryOs = osDisplays.find((d) => d.isPrimary) || osDisplays[0];
+        const w = Math.max(320, opts.width || 1080);
+        const h = Math.max(240, opts.height || 1920);
+        const occupiedRects: Array<{ x: number; y: number; width: number; height: number }> = [
+          { x: 0, y: 0, width: primaryOs?.width || 1920, height: primaryOs?.height || 1080 },
+          ...Array.from(this.slots.values())
+            .filter((s) => s.peerId !== opts.peerId)
+            .map((s) => ({ x: s.x, y: s.y, width: s.width, height: s.height })),
+        ];
+        const savedPos = this.prefs.positions[opts.peerId];
+        const savedValid =
+          savedPos &&
+          !occupiedRects.some(
+            (r) => savedPos.x < r.x + r.width && savedPos.x + w > r.x && savedPos.y < r.y + r.height && savedPos.y + h > r.y
+          );
+        const targetPos = savedValid
+          ? savedPos!
+          : this.computeDefaultNonOverlappingPos(w, h, opts.position || 'right', occupiedRects);
+        this.slots.set(opts.peerId, {
+          slotIndex,
+          peerId: opts.peerId,
+          peerName: opts.peerName,
+          customName,
+          label: `KVM Mouse Share · ${customName}`,
+          mode: 'mirror',
+          projectMode: 'kvm',
+          width: w,
+          height: h,
+          refreshRate: 60,
+          x: targetPos.x,
+          y: targetPos.y,
+          position: opts.position || 'right',
+          sourceId: '',
+          backingType: 'kvm_input',
+          isRealOsMonitor: false,
+        });
+      }
       const otherActiveExtends = Array.from(this.slots.values()).filter((s) => s.mode === 'extend');
       const status = await this.getVddStatus();
       let nativeOk = false;
@@ -1418,9 +1462,13 @@ export class ExtendedDisplayManager {
         this.lastNativeTopology = 'internal';
       }
       void this.syncCursorHelpers();
+      const kvmSlot = this.slots.get(opts.peerId) || null;
+      if (opts.mode === 'kvm') {
+        duoLogger.info('project', `KVM Mouse & Keyboard Share active on #${slotIndex} · ${customName} (${kvmSlot?.width}×${kvmSlot?.height} @ (${kvmSlot?.x},${kvmSlot?.y}))`);
+      }
       return {
-        mode: 'source_only',
-        slot: null,
+        mode: opts.mode,
+        slot: kvmSlot,
         curtainActive: false,
         excludedFromCapture: false,
         needsVddDriver: false,

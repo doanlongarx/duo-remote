@@ -15,7 +15,8 @@ import {
 } from './adbBridge';
 import { AuthChannel, WindowsAuthStore } from './authStore';
 import { duoLogger, LogCategory, LogLevel } from './duoLogger';
-import { DisplayNode, ExtendedDisplayManager } from './extendedDisplay';
+import { DisplayNode, ExtendedDisplayManager, ProjectMode } from './extendedDisplay';
+import { KvmController, KvmFocusState } from './kvmController';
 import {
   buildInstallerOffer,
   InstallerPushOffer,
@@ -63,7 +64,7 @@ export interface PeerInfo {
   transport: 'usb' | 'lan' | 'p2p' | 'cloud';
   displaySlot: number; // 2 = Monitor #2, 3 = Monitor #3, ...
   displayMode: 'mirror' | 'extend';
-  projectMode: 'source_only' | 'duplicate' | 'extend' | 'second_only';
+  projectMode: ProjectMode;
   audioSyncEnabled: boolean;
   cachedTracks: Record<string, number>; // trackId -> 0..100
   clockOffsetMs: number;
@@ -212,6 +213,7 @@ export class DuoHubServer {
   private onIncomingInstallerOffer?: (offer: InstallerPushOffer) => void;
   private pendingInstallerOffers = new Map<string, InstallerPushOffer>();
   private lastAudioDropWarnTs = 0;
+  private kvm: KvmController;
 
   public setDisplayManager(dm: ExtendedDisplayManager): void {
     this.displayManager = dm;
@@ -229,12 +231,23 @@ export class DuoHubServer {
 
   public async broadcastDisplayLayout(): Promise<DisplayNode[]> {
     const nodes = await this.getDisplayLayoutNodes();
-    const payload = { type: 'display_layout_state', nodes, displays: nodes };
+    this.kvm.updateLayout(nodes);
+    const kvmState = this.kvm.getStatus();
+    const payload = { type: 'display_layout_state', nodes, displays: nodes, kvm: kvmState };
     this.sendToLocal(payload);
     for (const p of this.peers.values()) {
       this.sendToSpecificPeer(p, payload);
     }
     return nodes;
+  }
+
+  public getKvmStatus(): KvmFocusState {
+    return this.kvm.getStatus();
+  }
+
+  public focusKvmPeer(peerId: string | null): KvmFocusState {
+    this.kvm.focusPeer(peerId);
+    return this.kvm.getStatus();
   }
 
   public async identifyAllDisplays(durationMs = 3000): Promise<DisplayNode[]> {
@@ -473,6 +486,17 @@ export class DuoHubServer {
       this.sendToLocal({ type: 'mesh_state', mesh: snap });
     });
 
+    this.kvm = new KvmController({
+      sendToPeer: (peerId, msg) => {
+        const p = this.peers.get(peerId);
+        if (p) this.sendToSpecificPeer(p, msg);
+      },
+      getPeerOs: (peerId) => this.peers.get(peerId)?.info.os,
+      onFocusChanged: (kvmState) => {
+        this.sendToLocal({ type: 'kvm_focus_state', kvm: kvmState });
+      },
+    });
+
     // Forward every live log entry to Windows renderer Logs tab in real time
     duoLogger.subscribe((entry) => {
       this.sendToLocal({ type: 'log_entry', entry });
@@ -545,6 +569,7 @@ export class DuoHubServer {
     } catch {
       // ignore
     }
+    this.kvm.dispose();
     this.netMesh.stop();
     this.wssControl.close();
     this.wssVideo.close();
@@ -587,7 +612,7 @@ export class DuoHubServer {
 
   public setPeerProjectMode(
     peerId: string,
-    projectMode: 'source_only' | 'duplicate' | 'extend' | 'second_only'
+    projectMode: ProjectMode
   ): PeerInfo[] {
     const conn = this.peers.get(peerId);
     if (conn) {
@@ -858,7 +883,7 @@ export class DuoHubServer {
       deviceId: this.authStore?.getDeviceId() || '000-000-000',
       relayUrl: this.authStore?.getRelayUrl() || '',
       os: 'windows' as const,
-      version: '4.1.5',
+      version: '4.2.0',
       port: HUB_PORT,
       androidMediaPort: ANDROID_MEDIA_PORT,
       ips: ifaces.map((i) => i.ip),
@@ -1207,7 +1232,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '4.1.5',
+      version: '4.2.0',
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1409,13 +1434,14 @@ export class DuoHubServer {
           // Sync Windows-style Project Mode state (PC/Android only, Duplicate, Extend, Second screen only)
           if (type === 'project_mode_state') {
             const targetId = msg.targetPeerId ? String(msg.targetPeerId) : this.activePeerId;
-            const mode = String(msg.mode || 'source_only') as 'source_only' | 'duplicate' | 'extend' | 'second_only';
+            const mode = String(msg.mode || 'source_only') as ProjectMode;
             if (targetId && this.peers.has(targetId)) {
               const p = this.peers.get(targetId)!;
               p.info.projectMode = mode;
               p.info.displayMode = mode === 'extend' ? 'extend' : 'mirror';
               this.sendToSpecificPeer(p, msg);
               this.emitPeersState();
+              void this.broadcastDisplayLayout();
             } else {
               this.broadcastToPeers(msg, false);
             }
@@ -2095,7 +2121,7 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '4.1.5',
+          version: '4.2.0',
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })
@@ -2275,6 +2301,30 @@ export class DuoHubServer {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, count: nodes.length, nodes, displays: nodes }));
         });
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/kvm/status') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, kvm: this.getKvmStatus() }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/kvm/focus') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const targetId = body.peerId ? String(body.peerId) : null;
+          const kvm = this.focusKvmPeer(targetId);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, kvm }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));
+        }
       });
       return;
     }

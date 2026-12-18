@@ -26,6 +26,8 @@ interface DisplayArrangementPanelProps {
   onIdentify: () => Promise<void>;
   onSetDeviceMode: (deviceId: string, mode: ProjectMode) => Promise<void>;
   onExtendAll?: () => Promise<void>;
+  onKvmAll?: () => Promise<void>;
+  kvmFocusedDeviceId?: string;
   onClose?: () => void;
 }
 
@@ -38,6 +40,8 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
   onIdentify,
   onSetDeviceMode,
   onExtendAll,
+  onKvmAll,
+  kvmFocusedDeviceId,
   onClose,
 }) => {
   const [draft, setDraft] = useState<DisplayNode[]>(() => normalizeDisplayLayout(nodes));
@@ -266,6 +270,17 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
               <span>Mở rộng tất cả ({secondaryCount} màn phụ)</span>
             </button>
           )}
+          {secondaryCount >= 1 && onKvmAll && (
+            <button
+              className="btn-pill btn-dark"
+              style={{ height: 32, padding: '0 12px', fontSize: 11.5, fontWeight: 700 }}
+              onClick={() => void onKvmAll()}
+              title="Giữ nguyên màn hình riêng từng thiết bị; dùng 1 chuột, bàn phím & D-Pad điều khiển xuyên biên giới qua lại giữa tất cả"
+            >
+              <Monitor size={13} />
+              <span>Chuột chung KVM ({secondaryCount})</span>
+            </button>
+          )}
           <button
             className="btn-pill btn-light"
             style={{ height: 32, padding: '0 12px', fontSize: 11.5, fontWeight: 600 }}
@@ -397,22 +412,31 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                       fontSize: 9.5,
                       fontWeight: 700,
                       letterSpacing: '0.04em',
-                      color: node.isPrimary || isSelected ? '#B8B4AC' : '#706D67',
+                      color:
+                        kvmFocusedDeviceId === node.deviceId
+                          ? '#34C759'
+                          : node.isPrimary || isSelected
+                            ? '#B8B4AC'
+                            : '#706D67',
                       textTransform: 'uppercase',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {node.isPrimary
-                      ? 'PRIMARY'
-                      : node.mode === 'extend'
-                        ? node.backingType === 'os_monitor'
-                          ? 'OS EXTEND'
-                          : 'WORKSPACE'
-                        : node.mode === 'duplicate'
-                          ? 'DUPLICATE'
-                          : 'STANDBY'}
+                    {kvmFocusedDeviceId === node.deviceId
+                      ? '● ACTIVE FOCUS'
+                      : node.isPrimary
+                        ? 'PRIMARY'
+                        : node.mode === 'extend'
+                          ? node.backingType === 'os_monitor'
+                            ? 'OS EXTEND'
+                            : 'WORKSPACE'
+                          : node.mode === 'kvm'
+                            ? 'KVM MOUSE'
+                            : node.mode === 'duplicate'
+                              ? 'DUPLICATE'
+                              : 'STANDBY'}
                   </span>
                 </div>
                 <button
@@ -572,6 +596,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                 {(
                   [
                     ['extend', `Extend #${activeNode.displayIndex}`],
+                    ['kvm', 'KVM (Chuột)'],
                     ['duplicate', 'Duplicate'],
                     ['source_only', 'Tắt'],
                   ] as Array<[ProjectMode, string]>

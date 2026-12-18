@@ -12,8 +12,8 @@ android {
         applicationId = "com.duo.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "4.1.5"
+        versionCode = 22
+        versionName = "4.2.0"
     }
 
     buildTypes {

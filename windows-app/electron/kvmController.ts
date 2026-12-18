@@ -1,0 +1,881 @@
+import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
+import { EventEmitter } from 'events';
+import { duoLogger } from './duoLogger';
+import { DisplayNode } from './extendedDisplay';
+
+export interface KvmFocusState {
+  enabled: boolean;
+  focusedDeviceId: string;
+  cursorX: number;
+  cursorY: number;
+  kvmPeerIds: string[];
+}
+
+export interface KvmForwardHandlers {
+  sendToPeer: (peerId: string, msg: Record<string, unknown>) => void;
+  getPeerOs: (peerId: string) => 'android' | 'windows' | undefined;
+  onFocusChanged?: (state: KvmFocusState) => void;
+}
+
+interface KvmRect {
+  deviceId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isHost: boolean;
+}
+
+const KVM_HOOK_PS_SCRIPT = `
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+public static class DuoKvmHook {
+  private const int WH_KEYBOARD_LL = 13;
+  private const int WH_MOUSE_LL = 14;
+  private const int WM_MOUSEMOVE = 0x0200;
+  private const int WM_LBUTTONDOWN = 0x0201;
+  private const int WM_LBUTTONUP = 0x0202;
+  private const int WM_RBUTTONDOWN = 0x0204;
+  private const int WM_RBUTTONUP = 0x0205;
+  private const int WM_MBUTTONDOWN = 0x0207;
+  private const int WM_MBUTTONUP = 0x0208;
+  private const int WM_MOUSEWHEEL = 0x020A;
+  private const int WM_MOUSEHWHEEL = 0x020E;
+  private const int WM_KEYDOWN = 0x0100;
+  private const int WM_KEYUP = 0x0101;
+  private const int WM_SYSKEYDOWN = 0x0104;
+  private const int WM_SYSKEYUP = 0x0105;
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct POINT { public int x; public int y; }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct MSLLHOOKSTRUCT {
+    public POINT pt;
+    public uint mouseData;
+    public uint flags;
+    public uint time;
+    public IntPtr dwExtraInfo;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct KBDLLHOOKSTRUCT {
+    public uint vkCode;
+    public uint scanCode;
+    public uint flags;
+    public uint time;
+    public IntPtr dwExtraInfo;
+  }
+
+  private struct RectNode {
+    public string Id;
+    public int X, Y, W, H;
+    public bool Contains(int px, int py) {
+      return px >= X && px < X + W && py >= Y && py < Y + H;
+    }
+  }
+
+  private delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+  [DllImport("user32.dll", SetLastError = true)]
+  private static extern IntPtr SetWindowsHookExW(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
+  [DllImport("user32.dll", SetLastError = true)]
+  private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+  [DllImport("user32.dll")]
+  private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")]
+  private static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")]
+  private static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll")]
+  private static extern short GetKeyState(int nVirtKey);
+  [DllImport("user32.dll")]
+  private static extern int ToUnicodeEx(uint wVirtKey, uint wScanCode, byte[] lpKeyState, [Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pwszBuff, int cchBuff, uint wFlags, IntPtr dwhkl);
+  [DllImport("user32.dll")]
+  private static extern IntPtr GetKeyboardLayout(uint idThread);
+  [DllImport("user32.dll")]
+  private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+  private static extern IntPtr GetModuleHandleW(string lpModuleName);
+
+  private static IntPtr mouseHook = IntPtr.Zero;
+  private static IntPtr keyHook = IntPtr.Zero;
+  private static HookProc mouseProc;
+  private static HookProc keyProc;
+  private static ApplicationContext appCtx;
+
+  private static readonly object stateLock = new object();
+  private static volatile bool remoteMode = false;
+  private static int parkX = 640;
+  private static int parkY = 360;
+  private static List<RectNode> hostRects = new List<RectNode>();
+  private static List<RectNode> kvmRects = new List<RectNode>();
+
+  private static void Emit(string line) {
+    try { Console.Out.WriteLine(line); Console.Out.Flush(); } catch {}
+  }
+
+  private static IntPtr MouseCallback(int nCode, IntPtr wParam, IntPtr lParam) {
+    if (nCode >= 0) {
+      var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+      if ((info.flags & 0x01) != 0) {
+        return CallNextHookEx(mouseHook, nCode, wParam, lParam);
+      }
+      int msg = wParam.ToInt32();
+
+      if (!remoteMode) {
+        if (msg == WM_MOUSEMOVE) {
+          string enterId = null;
+          int px = info.pt.x;
+          int py = info.pt.y;
+          lock (stateLock) {
+            if (kvmRects.Count > 0) {
+              bool insideHost = false;
+              for (int i = 0; i < hostRects.Count; i++) {
+                if (hostRects[i].Contains(px, py)) { insideHost = true; break; }
+              }
+              if (!insideHost) {
+                for (int i = 0; i < kvmRects.Count; i++) {
+                  if (kvmRects[i].Contains(px, py)) {
+                    enterId = kvmRects[i].Id;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+          if (enterId != null) {
+            remoteMode = true;
+            SetCursorPos(parkX, parkY);
+            Emit("ENTER " + enterId + " " + px + " " + py);
+            return (IntPtr)1;
+          }
+        }
+        return CallNextHookEx(mouseHook, nCode, wParam, lParam);
+      }
+
+      // Remote KVM Mode: swallow local mouse events and stream deltas/buttons/wheel
+      if (msg == WM_MOUSEMOVE) {
+        int dx = info.pt.x - parkX;
+        int dy = info.pt.y - parkY;
+        if (dx != 0 || dy != 0) {
+          SetCursorPos(parkX, parkY);
+          Emit("M " + dx + " " + dy);
+        }
+        return (IntPtr)1;
+      }
+      if (msg == WM_LBUTTONDOWN) { Emit("B left down"); return (IntPtr)1; }
+      if (msg == WM_LBUTTONUP)   { Emit("B left up");   return (IntPtr)1; }
+      if (msg == WM_RBUTTONDOWN) { Emit("B right down"); return (IntPtr)1; }
+      if (msg == WM_RBUTTONUP)   { Emit("B right up");   return (IntPtr)1; }
+      if (msg == WM_MBUTTONDOWN) { Emit("B middle down"); return (IntPtr)1; }
+      if (msg == WM_MBUTTONUP)   { Emit("B middle up");   return (IntPtr)1; }
+      if (msg == WM_MOUSEWHEEL) {
+        int delta = (short)((info.mouseData >> 16) & 0xFFFF);
+        Emit("W 0 " + (delta / 120.0).ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
+        return (IntPtr)1;
+      }
+      if (msg == WM_MOUSEHWHEEL) {
+        int delta = (short)((info.mouseData >> 16) & 0xFFFF);
+        Emit("W " + (delta / 120.0).ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + " 0");
+        return (IntPtr)1;
+      }
+      return (IntPtr)1;
+    }
+    return CallNextHookEx(mouseHook, nCode, wParam, lParam);
+  }
+
+  private static IntPtr KeyCallback(int nCode, IntPtr wParam, IntPtr lParam) {
+    if (nCode >= 0 && remoteMode) {
+      var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
+      if ((info.flags & 0x10) != 0) {
+        return CallNextHookEx(keyHook, nCode, wParam, lParam);
+      }
+      int msg = wParam.ToInt32();
+      bool isDown = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+      bool isUp = (msg == WM_KEYUP || msg == WM_SYSKEYUP);
+      uint vk = info.vkCode;
+      bool ctrl = (GetAsyncKeyState(0x11) & 0x8000) != 0;
+      bool alt = (GetAsyncKeyState(0x12) & 0x8000) != 0;
+      bool shift = (GetAsyncKeyState(0x10) & 0x8000) != 0;
+      bool meta = (GetAsyncKeyState(0x5B) & 0x8000) != 0 || (GetAsyncKeyState(0x5C) & 0x8000) != 0;
+
+      // Failsafe: Ctrl + Alt + Home or Ctrl + Alt + Esc immediately unlocks back to Host!
+      if (isDown && ctrl && alt && (vk == 0x24 || vk == 0x1B)) {
+        remoteMode = false;
+        Emit("ESCAPE");
+        return CallNextHookEx(keyHook, nCode, wParam, lParam);
+      }
+
+      string b64 = "";
+      if (isDown && !ctrl && !alt && !meta) {
+        byte[] ks = new byte[256];
+        if (shift) ks[0x10] = 0x80;
+        if ((GetKeyState(0x14) & 0x0001) != 0) ks[0x14] = 0x01; // CapsLock
+        var sb = new StringBuilder(8);
+        int rc = ToUnicodeEx(vk, info.scanCode, ks, sb, sb.Capacity, 0, GetKeyboardLayout(0));
+        if (rc > 0) {
+          string ch = sb.ToString(0, rc);
+          if (ch.Length > 0 && ch[0] >= 32) {
+            b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(ch));
+          }
+        }
+      }
+      int mods = (ctrl ? 1 : 0) | (alt ? 2 : 0) | (shift ? 4 : 0) | (meta ? 8 : 0);
+      if (isDown || isUp) {
+        Emit("K " + (isDown ? "down" : "up") + " " + vk + " " + mods + " " + b64);
+      }
+      return (IntPtr)1;
+    }
+    return CallNextHookEx(keyHook, nCode, wParam, lParam);
+  }
+
+  private static List<RectNode> ParseRects(string spec) {
+    var list = new List<RectNode>();
+    if (string.IsNullOrEmpty(spec)) return list;
+    foreach (var part in spec.Split(';')) {
+      if (string.IsNullOrEmpty(part)) continue;
+      int colon = part.LastIndexOf(':');
+      if (colon <= 0) continue;
+      string id = part.Substring(0, colon);
+      string[] nums = part.Substring(colon + 1).Split(',');
+      if (nums.Length != 4) continue;
+      int x, y, w, h;
+      if (int.TryParse(nums[0], out x) && int.TryParse(nums[1], out y) && int.TryParse(nums[2], out w) && int.TryParse(nums[3], out h)) {
+        list.Add(new RectNode { Id = id, X = x, Y = y, W = w, H = h });
+      }
+    }
+    return list;
+  }
+
+  public static void Run() {
+    try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch {}
+    appCtx = new ApplicationContext();
+    mouseProc = MouseCallback;
+    keyProc = KeyCallback;
+    using (var proc = Process.GetCurrentProcess())
+    using (var mod = proc.MainModule) {
+      IntPtr hMod = GetModuleHandleW(mod.ModuleName);
+      mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouseProc, hMod, 0);
+      keyHook = SetWindowsHookExW(WH_KEYBOARD_LL, keyProc, hMod, 0);
+    }
+
+    var cmdThread = new Thread(() => {
+      try {
+        while (true) {
+          string line = Console.In.ReadLine();
+          if (line == null) break;
+          string trimmed = line.Trim();
+          if (trimmed == "EXIT") break;
+          if (trimmed.StartsWith("LAYOUT ")) {
+            string body = trimmed.Substring(7);
+            int bar = body.IndexOf('|');
+            string hPart = bar >= 0 ? body.Substring(0, bar) : body;
+            string kPart = bar >= 0 ? body.Substring(bar + 1) : "";
+            var hList = ParseRects(hPart);
+            var kList = ParseRects(kPart);
+            lock (stateLock) {
+              hostRects = hList;
+              kvmRects = kList;
+            }
+          } else if (trimmed.StartsWith("PARK ")) {
+            var p = trimmed.Substring(5).Split(' ');
+            int px, py;
+            if (p.Length >= 2 && int.TryParse(p[0], out px) && int.TryParse(p[1], out py)) {
+              parkX = px;
+              parkY = py;
+            }
+          } else if (trimmed.StartsWith("HOST ")) {
+            var p = trimmed.Substring(5).Split(' ');
+            int hx, hy;
+            remoteMode = false;
+            if (p.Length >= 2 && int.TryParse(p[0], out hx) && int.TryParse(p[1], out hy)) {
+              SetCursorPos(hx, hy);
+            }
+          } else if (trimmed == "REMOTE") {
+            remoteMode = true;
+            SetCursorPos(parkX, parkY);
+          }
+        }
+      } catch {}
+      try { appCtx.ExitThread(); } catch {}
+    });
+    cmdThread.IsBackground = true;
+    cmdThread.Start();
+
+    Emit("READY");
+    Application.Run(appCtx);
+    if (mouseHook != IntPtr.Zero) UnhookWindowsHookEx(mouseHook);
+    if (keyHook != IntPtr.Zero) UnhookWindowsHookEx(keyHook);
+  }
+}
+"@
+[DuoKvmHook]::Run()
+`;
+
+const VK_TO_KEY: Record<number, { code: string; key: string; androidKey?: string }> = {
+  0x08: { code: 'Backspace', key: 'Backspace', androidKey: 'Backspace' },
+  0x09: { code: 'Tab', key: 'Tab', androidKey: 'Tab' },
+  0x0d: { code: 'Enter', key: 'Enter', androidKey: 'Enter' },
+  0x1b: { code: 'Escape', key: 'Escape', androidKey: 'Escape' },
+  0x20: { code: 'Space', key: ' ', androidKey: 'Space' },
+  0x21: { code: 'PageUp', key: 'PageUp' },
+  0x22: { code: 'PageDown', key: 'PageDown' },
+  0x23: { code: 'End', key: 'End' },
+  0x24: { code: 'Home', key: 'Home', androidKey: 'Home' },
+  0x25: { code: 'ArrowLeft', key: 'ArrowLeft', androidKey: 'ArrowLeft' },
+  0x26: { code: 'ArrowUp', key: 'ArrowUp', androidKey: 'ArrowUp' },
+  0x27: { code: 'ArrowRight', key: 'ArrowRight', androidKey: 'ArrowRight' },
+  0x28: { code: 'ArrowDown', key: 'ArrowDown', androidKey: 'ArrowDown' },
+  0x2e: { code: 'Delete', key: 'Delete', androidKey: 'Delete' },
+  0x10: { code: 'ShiftLeft', key: 'Shift' },
+  0xa0: { code: 'ShiftLeft', key: 'Shift' },
+  0xa1: { code: 'ShiftRight', key: 'Shift' },
+  0x11: { code: 'ControlLeft', key: 'Control' },
+  0xa2: { code: 'ControlLeft', key: 'Control' },
+  0xa3: { code: 'ControlRight', key: 'Control' },
+  0x12: { code: 'AltLeft', key: 'Alt' },
+  0xa4: { code: 'AltLeft', key: 'Alt' },
+  0xa5: { code: 'AltRight', key: 'Alt' },
+  0x5b: { code: 'MetaLeft', key: 'Meta' },
+  0x5c: { code: 'MetaRight', key: 'Meta' },
+  0xad: { code: 'VolumeMute', key: 'AudioVolumeMute', androidKey: 'VolumeMute' },
+  0xae: { code: 'VolumeDown', key: 'AudioVolumeDown', androidKey: 'VolumeDown' },
+  0xaf: { code: 'VolumeUp', key: 'AudioVolumeUp', androidKey: 'VolumeUp' },
+  0xb0: { code: 'MediaTrackNext', key: 'MediaTrackNext', androidKey: 'MediaNext' },
+  0xb1: { code: 'MediaTrackPrevious', key: 'MediaTrackPrevious', androidKey: 'MediaPrevious' },
+  0xb3: { code: 'MediaPlayPause', key: 'MediaPlayPause', androidKey: 'MediaPlayPause' },
+  0x70: { code: 'F1', key: 'F1' },
+  0x71: { code: 'F2', key: 'F2' },
+  0x72: { code: 'F3', key: 'F3' },
+  0x73: { code: 'F4', key: 'F4' },
+  0x74: { code: 'F5', key: 'F5' },
+  0x75: { code: 'F6', key: 'F6' },
+  0x76: { code: 'F7', key: 'F7' },
+  0x77: { code: 'F8', key: 'F8' },
+  0x78: { code: 'F9', key: 'F9' },
+  0x79: { code: 'F10', key: 'F10' },
+  0x7a: { code: 'F11', key: 'F11' },
+  0x7b: { code: 'F12', key: 'F12' },
+};
+
+export class KvmController extends EventEmitter {
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private ready = false;
+  private stdoutBuf = '';
+  private rects: KvmRect[] = [];
+  private handlers: KvmForwardHandlers;
+
+  private focusedDeviceId = 'windows-host';
+  private cursorX = 0;
+  private cursorY = 0;
+  private leftButtonDown = false;
+  private lastCursorPushMs = 0;
+  private pendingCursorFlush: NodeJS.Timeout | null = null;
+  private lastWheelMs = 0;
+
+  constructor(handlers: KvmForwardHandlers) {
+    super();
+    this.handlers = handlers;
+  }
+
+  public getStatus(): KvmFocusState {
+    return {
+      enabled: this.kvmRects().length > 0,
+      focusedDeviceId: this.focusedDeviceId,
+      cursorX: Math.round(this.cursorX),
+      cursorY: Math.round(this.cursorY),
+      kvmPeerIds: this.kvmRects().map((r) => r.deviceId),
+    };
+  }
+
+  private kvmRects(): KvmRect[] {
+    return this.rects.filter((r) => !r.isHost);
+  }
+
+  private hostRects(): KvmRect[] {
+    return this.rects.filter((r) => r.isHost);
+  }
+
+  public updateLayout(nodes: DisplayNode[]): void {
+    const nextRects: KvmRect[] = [];
+    for (const n of nodes) {
+      if (n.isPrimary || (n.mode === 'extend' && n.backingType === 'os_monitor')) {
+        nextRects.push({
+          deviceId: n.deviceId,
+          x: Math.round(n.x),
+          y: Math.round(n.y),
+          width: Math.max(320, Math.round(n.width)),
+          height: Math.max(240, Math.round(n.height)),
+          isHost: true,
+        });
+      } else if (n.connected && n.mode === 'kvm') {
+        nextRects.push({
+          deviceId: n.deviceId,
+          x: Math.round(n.x),
+          y: Math.round(n.y),
+          width: Math.max(320, Math.round(n.width)),
+          height: Math.max(240, Math.round(n.height)),
+          isHost: false,
+        });
+      }
+    }
+    this.rects = nextRects;
+
+    const kvmList = this.kvmRects();
+    if (kvmList.length === 0) {
+      if (this.focusedDeviceId !== 'windows-host') {
+        this.returnToHostCenter();
+      }
+      this.stopHook();
+      this.emitStatus();
+      return;
+    }
+
+    // If currently focused peer disappeared or exited KVM mode, return focus to Windows Host safely
+    if (this.focusedDeviceId !== 'windows-host' && !kvmList.some((k) => k.deviceId === this.focusedDeviceId)) {
+      this.returnToHostCenter();
+    }
+
+    this.ensureHook();
+    this.syncHookLayout();
+    this.emitStatus();
+  }
+
+  public focusPeer(peerId: string | null): boolean {
+    if (!peerId || peerId === 'windows-host') {
+      this.returnToHostCenter();
+      return true;
+    }
+    const target = this.kvmRects().find((r) => r.deviceId === peerId);
+    if (!target) return false;
+    this.ensureHook();
+    this.syncHookLayout();
+    if (this.focusedDeviceId !== 'windows-host' && this.focusedDeviceId !== peerId) {
+      this.hideRemoteCursor(this.focusedDeviceId);
+    }
+    this.focusedDeviceId = peerId;
+    this.cursorX = target.x + target.width / 2;
+    this.cursorY = target.y + target.height / 2;
+    this.writeHook('REMOTE');
+    this.pushCursorToFocused(true);
+    this.emitStatus();
+    return true;
+  }
+
+  public dispose(): void {
+    if (this.focusedDeviceId !== 'windows-host') {
+      this.hideRemoteCursor(this.focusedDeviceId);
+    }
+    this.stopHook();
+  }
+
+  private ensureHook(): void {
+    if (process.platform !== 'win32') return;
+    if (this.proc && !this.proc.killed) return;
+    try {
+      this.ready = false;
+      this.stdoutBuf = '';
+      const encoded = Buffer.from("$ProgressPreference = 'SilentlyContinue';\n" + KVM_HOOK_PS_SCRIPT, 'utf16le').toString('base64');
+      const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      this.proc = proc;
+
+      proc.stdout.on('data', (chunk: Buffer) => {
+        this.stdoutBuf += chunk.toString('utf8');
+        let nl = this.stdoutBuf.indexOf('\n');
+        while (nl >= 0) {
+          const line = this.stdoutBuf.slice(0, nl).trim();
+          this.stdoutBuf = this.stdoutBuf.slice(nl + 1);
+          if (line) this.handleHookLine(line);
+          nl = this.stdoutBuf.indexOf('\n');
+        }
+      });
+
+      proc.stderr.on('data', (chunk: Buffer) => {
+        const msg = chunk.toString('utf8').trim();
+        if (!msg || msg.startsWith('#< CLIXML') || msg.includes('<Obj S="progress"') || msg.includes('Preparing modules for first use')) {
+          return;
+        }
+        duoLogger.warn('control', `KVM hook stderr: ${msg}`);
+      });
+
+      proc.on('exit', () => {
+        if (this.proc === proc) {
+          this.proc = null;
+          this.ready = false;
+          if (this.focusedDeviceId !== 'windows-host') {
+            this.hideRemoteCursor(this.focusedDeviceId);
+            this.focusedDeviceId = 'windows-host';
+            this.emitStatus();
+          }
+        }
+      });
+    } catch (err) {
+      duoLogger.error('control', 'Failed to start KVM hook', { error: String(err) });
+    }
+  }
+
+  private stopHook(): void {
+    if (this.pendingCursorFlush) {
+      clearTimeout(this.pendingCursorFlush);
+      this.pendingCursorFlush = null;
+    }
+    if (this.proc) {
+      try {
+        this.proc.stdin.write('EXIT\n');
+      } catch {
+        // ignore
+      }
+      const p = this.proc;
+      setTimeout(() => {
+        try {
+          if (!p.killed) p.kill();
+        } catch {
+          // ignore
+        }
+      }, 250);
+      this.proc = null;
+      this.ready = false;
+    }
+  }
+
+  private writeHook(line: string): void {
+    if (!this.proc || this.proc.killed || !this.ready) return;
+    try {
+      this.proc.stdin.write(line + '\n');
+    } catch {
+      // ignore
+    }
+  }
+
+  private syncHookLayout(): void {
+    if (!this.ready) return;
+    const primary = this.hostRects()[0];
+    if (primary) {
+      const px = Math.round(primary.x + primary.width / 2);
+      const py = Math.round(primary.y + primary.height / 2);
+      this.writeHook(`PARK ${px} ${py}`);
+    }
+    const hSpec = this.hostRects()
+      .map((r) => `${r.deviceId}:${r.x},${r.y},${r.width},${r.height}`)
+      .join(';');
+    const kSpec = this.kvmRects()
+      .map((r) => `${r.deviceId}:${r.x},${r.y},${r.width},${r.height}`)
+      .join(';');
+    this.writeHook(`LAYOUT ${hSpec}|${kSpec}`);
+  }
+
+  private handleHookLine(line: string): void {
+    if (line === 'READY') {
+      this.ready = true;
+      this.syncHookLayout();
+      if (this.focusedDeviceId !== 'windows-host') {
+        this.writeHook('REMOTE');
+      }
+      duoLogger.info('control', `KVM universal mouse/keyboard hook ready (${this.kvmRects().length} remote screens)`);
+      return;
+    }
+
+    if (line === 'ESCAPE') {
+      this.returnToHostCenter();
+      return;
+    }
+
+    if (line.startsWith('ENTER ')) {
+      const parts = line.split(' ');
+      const targetId = parts[1];
+      const rx = Number(parts[2] || 0);
+      const ry = Number(parts[3] || 0);
+      const target = this.kvmRects().find((r) => r.deviceId === targetId);
+      if (!target) {
+        this.returnToHostCenter();
+        return;
+      }
+      this.focusedDeviceId = targetId;
+      this.cursorX = Math.max(target.x, Math.min(target.x + target.width - 1, rx));
+      this.cursorY = Math.max(target.y, Math.min(target.y + target.height - 1, ry));
+      this.leftButtonDown = false;
+      this.pushCursorToFocused(true);
+      this.emitStatus();
+      duoLogger.info('control', `KVM focus -> ${targetId} at (${Math.round(this.cursorX)}, ${Math.round(this.cursorY)})`);
+      return;
+    }
+
+    if (line.startsWith('M ')) {
+      const parts = line.split(' ');
+      const dx = Number(parts[1] || 0);
+      const dy = Number(parts[2] || 0);
+      this.handleRemoteMoveDelta(dx, dy);
+      return;
+    }
+
+    if (line.startsWith('B ')) {
+      const parts = line.split(' ');
+      const btn = parts[1] as 'left' | 'right' | 'middle';
+      const action = parts[2] as 'down' | 'up';
+      this.handleRemoteButton(btn, action);
+      return;
+    }
+
+    if (line.startsWith('W ')) {
+      const parts = line.split(' ');
+      const dx = Number(parts[1] || 0);
+      const dy = Number(parts[2] || 0);
+      this.handleRemoteWheel(dx, dy);
+      return;
+    }
+
+    if (line.startsWith('K ')) {
+      const parts = line.split(' ');
+      const action = parts[1] as 'down' | 'up';
+      const vk = Number(parts[2] || 0);
+      const mods = Number(parts[3] || 0);
+      const b64 = parts[4] || '';
+      const text = b64 ? Buffer.from(b64, 'base64').toString('utf8') : '';
+      this.handleRemoteKey(action, vk, mods, text);
+    }
+  }
+
+  private returnToHostCenter(targetX?: number, targetY?: number): void {
+    const oldId = this.focusedDeviceId;
+    if (oldId !== 'windows-host') {
+      this.hideRemoteCursor(oldId);
+    }
+    this.focusedDeviceId = 'windows-host';
+    this.leftButtonDown = false;
+    const primary = this.hostRects()[0] || { x: 0, y: 0, width: 1920, height: 1080 };
+    const hx = targetX !== undefined ? Math.round(targetX) : Math.round(primary.x + primary.width / 2);
+    const hy = targetY !== undefined ? Math.round(targetY) : Math.round(primary.y + primary.height / 2);
+    this.cursorX = hx;
+    this.cursorY = hy;
+    this.writeHook(`HOST ${hx} ${hy}`);
+    this.emitStatus();
+  }
+
+  private hideRemoteCursor(peerId: string): void {
+    if (this.leftButtonDown) {
+      this.leftButtonDown = false;
+      const os = this.handlers.getPeerOs(peerId);
+      if (os === 'android') {
+        this.handlers.sendToPeer(peerId, { type: 'touch', action: 'up', x: 0.5, y: 0.5 });
+      } else if (os === 'windows') {
+        this.handlers.sendToPeer(peerId, { type: 'kvm_input', kind: 'mouse_button', button: 'left', action: 'up' });
+      }
+    }
+    this.handlers.sendToPeer(peerId, { type: 'kvm_cursor', visible: false });
+  }
+
+  private normalizedFor(node: KvmRect): { nx: number; ny: number } {
+    return {
+      nx: Math.max(0, Math.min(1, (this.cursorX - node.x) / Math.max(1, node.width - 1))),
+      ny: Math.max(0, Math.min(1, (this.cursorY - node.y) / Math.max(1, node.height - 1))),
+    };
+  }
+
+  private pushCursorToFocused(force = false): void {
+    if (this.focusedDeviceId === 'windows-host') return;
+    const node = this.kvmRects().find((r) => r.deviceId === this.focusedDeviceId);
+    if (!node) return;
+    const now = Date.now();
+    const sendNow = () => {
+      this.lastCursorPushMs = Date.now();
+      const { nx, ny } = this.normalizedFor(node);
+      const os = this.handlers.getPeerOs(node.deviceId);
+      this.handlers.sendToPeer(node.deviceId, { type: 'kvm_cursor', visible: true, nx, ny });
+      if (this.leftButtonDown) {
+        if (os === 'android') {
+          this.handlers.sendToPeer(node.deviceId, { type: 'touch', action: 'move', x: nx, y: ny });
+        } else if (os === 'windows') {
+          this.handlers.sendToPeer(node.deviceId, { type: 'kvm_input', kind: 'mouse_move', x: nx, y: ny });
+        }
+      } else if (os === 'windows') {
+        this.handlers.sendToPeer(node.deviceId, { type: 'kvm_input', kind: 'mouse_move', x: nx, y: ny });
+      }
+    };
+
+    if (force || now - this.lastCursorPushMs >= 11) {
+      if (this.pendingCursorFlush) {
+        clearTimeout(this.pendingCursorFlush);
+        this.pendingCursorFlush = null;
+      }
+      sendNow();
+    } else if (!this.pendingCursorFlush) {
+      this.pendingCursorFlush = setTimeout(() => {
+        this.pendingCursorFlush = null;
+        if (this.focusedDeviceId === node.deviceId) sendNow();
+      }, 11);
+    }
+  }
+
+  private handleRemoteMoveDelta(dx: number, dy: number): void {
+    if (this.focusedDeviceId === 'windows-host') return;
+    const curNode = this.kvmRects().find((r) => r.deviceId === this.focusedDeviceId);
+    if (!curNode) {
+      this.returnToHostCenter();
+      return;
+    }
+
+    const nextX = this.cursorX + dx;
+    const nextY = this.cursorY + dy;
+
+    if (
+      nextX >= curNode.x &&
+      nextX < curNode.x + curNode.width &&
+      nextY >= curNode.y &&
+      nextY < curNode.y + curNode.height
+    ) {
+      this.cursorX = nextX;
+      this.cursorY = nextY;
+      this.pushCursorToFocused(false);
+      return;
+    }
+
+    // Cursor exited curNode — find which neighboring Host/Extend or KVM node owns (nextX, nextY)
+    const neighbor = this.rects.find(
+      (r) =>
+        r.deviceId !== curNode.deviceId &&
+        nextX >= r.x &&
+        nextX < r.x + r.width &&
+        nextY >= r.y &&
+        nextY < r.y + r.height
+    );
+
+    if (neighbor) {
+      if (neighbor.isHost) {
+        const clampedX = Math.max(neighbor.x, Math.min(neighbor.x + neighbor.width - 1, nextX));
+        const clampedY = Math.max(neighbor.y, Math.min(neighbor.y + neighbor.height - 1, nextY));
+        this.returnToHostCenter(clampedX, clampedY);
+        duoLogger.info('control', `KVM focus returned -> Host (${Math.round(clampedX)}, ${Math.round(clampedY)})`);
+        return;
+      }
+
+      this.hideRemoteCursor(curNode.deviceId);
+      this.focusedDeviceId = neighbor.deviceId;
+      this.cursorX = Math.max(neighbor.x, Math.min(neighbor.x + neighbor.width - 1, nextX));
+      this.cursorY = Math.max(neighbor.y, Math.min(neighbor.y + neighbor.height - 1, nextY));
+      this.pushCursorToFocused(true);
+      this.emitStatus();
+      duoLogger.info('control', `KVM focus hopped -> ${neighbor.deviceId}`);
+      return;
+    }
+
+    // Dead outer border with no adjacent screen -> clamp inside curNode cleanly
+    this.cursorX = Math.max(curNode.x, Math.min(curNode.x + curNode.width - 1, nextX));
+    this.cursorY = Math.max(curNode.y, Math.min(curNode.y + curNode.height - 1, nextY));
+    this.pushCursorToFocused(false);
+  }
+
+  private handleRemoteButton(btn: 'left' | 'right' | 'middle', action: 'down' | 'up'): void {
+    if (this.focusedDeviceId === 'windows-host') return;
+    const node = this.kvmRects().find((r) => r.deviceId === this.focusedDeviceId);
+    if (!node) return;
+    const { nx, ny } = this.normalizedFor(node);
+    const os = this.handlers.getPeerOs(node.deviceId);
+
+    if (os === 'windows') {
+      if (btn === 'left') this.leftButtonDown = action === 'down';
+      this.handlers.sendToPeer(node.deviceId, { type: 'kvm_input', kind: 'mouse_button', button: btn, action, x: nx, y: ny });
+      return;
+    }
+
+    if (os === 'android') {
+      if (btn === 'left') {
+        this.leftButtonDown = action === 'down';
+        this.handlers.sendToPeer(node.deviceId, { type: 'touch', action, x: nx, y: ny });
+      } else if (btn === 'right' && action === 'down') {
+        this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'back' });
+      } else if (btn === 'middle' && action === 'down') {
+        this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'home' });
+      }
+    }
+  }
+
+  private handleRemoteWheel(dx: number, dy: number): void {
+    if (this.focusedDeviceId === 'windows-host') return;
+    const node = this.kvmRects().find((r) => r.deviceId === this.focusedDeviceId);
+    if (!node) return;
+    const { nx, ny } = this.normalizedFor(node);
+    const os = this.handlers.getPeerOs(node.deviceId);
+
+    if (os === 'windows') {
+      this.handlers.sendToPeer(node.deviceId, { type: 'kvm_input', kind: 'mouse_scroll', dx, dy, x: nx, y: ny });
+      return;
+    }
+    if (os === 'android') {
+      const now = Date.now();
+      if (now - this.lastWheelMs < 85) return; // Coalesce smooth touch-fling scrolls on Android
+      this.lastWheelMs = now;
+      this.handlers.sendToPeer(node.deviceId, { type: 'mouse_scroll', dx, dy, x: nx, y: ny });
+    }
+  }
+
+  private handleRemoteKey(action: 'down' | 'up', vk: number, mods: number, unicodeText: string): void {
+    if (this.focusedDeviceId === 'windows-host') return;
+    const node = this.kvmRects().find((r) => r.deviceId === this.focusedDeviceId);
+    if (!node) return;
+    const os = this.handlers.getPeerOs(node.deviceId);
+    const ctrl = (mods & 1) !== 0;
+    const alt = (mods & 2) !== 0;
+    const shift = (mods & 4) !== 0;
+    const meta = (mods & 8) !== 0;
+
+    if (os === 'windows') {
+      const mapped = VK_TO_KEY[vk];
+      const code = mapped?.code || (vk >= 0x41 && vk <= 0x5a ? `Key${String.fromCharCode(vk)}` : vk >= 0x30 && vk <= 0x39 ? `Digit${String.fromCharCode(vk)}` : undefined);
+      const key = mapped?.key || (vk >= 0x41 && vk <= 0x5a ? String.fromCharCode(vk).toLowerCase() : vk >= 0x30 && vk <= 0x39 ? String.fromCharCode(vk) : undefined);
+      if (action === 'down' && unicodeText && !ctrl && !alt && !meta && unicodeText.length === 1 && unicodeText.charCodeAt(0) >= 32 && !mapped) {
+        this.handlers.sendToPeer(node.deviceId, { type: 'kvm_input', kind: 'text', text: unicodeText });
+      } else {
+        this.handlers.sendToPeer(node.deviceId, {
+          type: 'kvm_input',
+          kind: 'key',
+          action,
+          code,
+          key,
+          ctrl,
+          alt,
+          shift,
+          meta,
+        });
+      }
+      return;
+    }
+
+    if (os === 'android' && action === 'down') {
+      // System & clipboard shortcuts on Android
+      if (ctrl && !alt && !meta) {
+        if (vk === 0x43) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Copy' }); return; }
+        if (vk === 0x56) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Paste' }); return; }
+        if (vk === 0x58) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Cut' }); return; }
+        if (vk === 0x41) { this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'SelectAll' }); return; }
+      }
+      const mapped = VK_TO_KEY[vk];
+      if (mapped?.androidKey) {
+        if (mapped.androidKey === 'Space' && unicodeText === ' ') {
+          this.handlers.sendToPeer(node.deviceId, { type: 'text', text: ' ' });
+        } else {
+          this.handlers.sendToPeer(node.deviceId, { type: 'key', key: mapped.androidKey });
+        }
+        return;
+      }
+      if (unicodeText && !ctrl && !alt && !meta) {
+        this.handlers.sendToPeer(node.deviceId, { type: 'text', text: unicodeText });
+      }
+    }
+  }
+
+  private emitStatus(): void {
+    this.handlers.onFocusChanged?.(this.getStatus());
+  }
+}

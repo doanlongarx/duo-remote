@@ -281,6 +281,10 @@ export class RemoteHostClient {
         void window.duo?.wakeHostDisplay?.();
         return;
 
+      case 'kvm_input':
+        void window.duo?.injectLocalInput?.(msg);
+        return;
+
       default:
         return;
     }

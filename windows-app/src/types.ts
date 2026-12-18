@@ -12,7 +12,19 @@ export interface DuoLogEntry {
 
 export type AuthChannel = 'email' | 'phone' | 'telegram' | 'zalo';
 export type StreamDirection = 'android_to_win' | 'win_to_android';
-export type ProjectMode = 'source_only' | 'duplicate' | 'extend' | 'second_only';
+export type ProjectMode = 'source_only' | 'duplicate' | 'extend' | 'second_only' | 'kvm';
+
+export interface KvmFocusState {
+  enabled: boolean;
+  focusedDeviceId: string;
+  focusedDisplayIndex: number;
+  focusedDeviceName: string;
+  focusedPlatform: 'windows' | 'android';
+  cursorNormX: number;
+  cursorNormY: number;
+  kvmPeerIds: string[];
+  hookStatus: string;
+}
 export type ExtendedPosition = 'right' | 'left' | 'top' | 'bottom';
 export type ResolutionMode =
   | 'auto'
@@ -288,7 +300,7 @@ export interface DisplayNode {
   isPrimary: boolean;
   connected: boolean;
   mode: ProjectMode;
-  backingType: 'os_monitor' | 'virtual_workspace' | 'presentation';
+  backingType: 'os_monitor' | 'virtual_workspace' | 'presentation' | 'kvm_input';
   osDisplayId?: number;
   osDeviceName?: string;
   sourceId?: string;
@@ -348,6 +360,9 @@ export interface DuoBridgeApi {
     customName: string
   ) => Promise<{ ok: boolean; deviceId?: string; customName?: string; nodes?: DisplayNode[] }>;
   identifyDisplays: (durationMs?: number) => Promise<DisplayNode[]>;
+  getKvmStatus?: () => Promise<KvmFocusState | null>;
+  focusKvmPeer?: (peerId: string | null) => Promise<KvmFocusState | null>;
+  injectLocalInput?: (msg: Record<string, unknown>) => Promise<boolean>;
   getVddStatus: () => Promise<VddStatusSnapshot | null>;
   installVddDriver: (count?: number) => Promise<{ ok: boolean; error?: string; status?: VddStatusSnapshot }>;
   setVddMonitorCount: (count: number) => Promise<{ ok: boolean; status?: VddStatusSnapshot }>;

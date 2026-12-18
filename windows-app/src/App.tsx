@@ -166,6 +166,7 @@ export const App: React.FC = () => {
   const [projectDrawerOpen, setProjectDrawerOpen] = useState<boolean>(false);
   const [vddStatus, setVddStatus] = useState<VddStatusSnapshot | null>(null);
   const [displayNodes, setDisplayNodes] = useState<DisplayNode[]>([]);
+  const [kvmFocusedDeviceId, setKvmFocusedDeviceId] = useState<string>('');
   const [installingVdd, setInstallingVdd] = useState<boolean>(false);
   const [vddAlert, setVddAlert] = useState<string>('');
   const [incomingInstallerOffer, setIncomingInstallerOffer] = useState<InstallerPushOffer | null>(null);
@@ -938,6 +939,15 @@ export const App: React.FC = () => {
               if (Array.isArray(msg.nodes)) {
                 setDisplayNodes(msg.nodes as DisplayNode[]);
               }
+              if (msg.kvm && typeof (msg.kvm as { focusedDeviceId?: unknown }).focusedDeviceId === 'string') {
+                setKvmFocusedDeviceId((msg.kvm as { focusedDeviceId: string }).focusedDeviceId);
+              }
+              break;
+            }
+            case 'kvm_focus_state': {
+              if (msg.kvm && typeof (msg.kvm as { focusedDeviceId?: unknown }).focusedDeviceId === 'string') {
+                setKvmFocusedDeviceId((msg.kvm as { focusedDeviceId: string }).focusedDeviceId);
+              }
               break;
             }
             case 'peer_stream_cleanup': {
@@ -1408,7 +1418,7 @@ export const App: React.FC = () => {
     if (targetDir === 'win_to_android') {
       sendControl({ type: 'set_android_screen_blank', blank: false, targetPeerId: targetPeer.peerId });
 
-      if (mode === 'source_only') {
+      if (mode === 'source_only' || mode === 'kvm') {
         stopExtendedSender(targetPeer.peerId);
         const hasOtherMirrorPeers = peersRef.current.some(
           (p) => p.peerId !== targetPeer.peerId && (p.projectMode === 'duplicate' || p.projectMode === 'second_only')
@@ -1475,7 +1485,7 @@ export const App: React.FC = () => {
     } else {
       // Source is Android -> Projecting to Windows PC as Second Screen!
       await window.duo.disablePrimaryBlank();
-      if (mode === 'source_only') {
+      if (mode === 'source_only' || mode === 'kvm') {
         sendControl({ type: 'set_android_screen_blank', blank: false, targetPeerId: targetPeer.peerId });
         stopStream(true);
         return;
@@ -1891,6 +1901,16 @@ export const App: React.FC = () => {
                   for (const p of peers) {
                     await handleApplyProjectMode('extend', 'win_to_android', p);
                   }
+                }}
+                onKvmAllPeers={async () => {
+                  for (const p of peers) {
+                    await handleApplyProjectMode('kvm', 'win_to_android', p);
+                  }
+                }}
+                kvmFocusedDeviceId={kvmFocusedDeviceId}
+                onFocusKvmPeer={async (pid) => {
+                  const st = await window.duo?.focusKvmPeer?.(pid);
+                  if (st?.focusedDeviceId) setKvmFocusedDeviceId(st.focusedDeviceId);
                 }}
                 onInstallVdd={(cnt) => void handleInstallVdd(cnt)}
                 onOpenWinDisplaySettings={() => void window.duo?.openWindowsDisplaySettings?.()}

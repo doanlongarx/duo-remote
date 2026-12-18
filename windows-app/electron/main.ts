@@ -21,11 +21,16 @@ import { DuoRelayClient } from './relayClient';
 import { checkOnlineUpdate, downloadUpdateAsset } from './updater';
 import {
   getWindowsMasterVolume,
+  keyEvent,
+  mouseButton,
+  mouseScroll,
+  moveMouseNormalized,
   rotatePrimaryDisplay,
   setWindowsMasterMute,
   setWindowsMasterVolume,
   stepWindowsMasterVolume,
   stopWindowsVolumeHelper,
+  typeUnicodeText,
   wakeWindowsDisplay,
 } from './win32Input';
 
@@ -319,6 +324,43 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:identifyDisplays', async (_ev, durationMs?: number) => {
     if (!hubServer) return [];
     return hubServer.identifyAllDisplays(durationMs ?? 3000);
+  });
+  ipcMain.handle('duo:getKvmStatus', () => hubServer?.getKvmStatus() || null);
+  ipcMain.handle('duo:focusKvmPeer', (_ev, peerId: string | null) => hubServer?.focusKvmPeer(peerId) || null);
+  ipcMain.handle('duo:injectLocalInput', (_ev, msg: Record<string, unknown>) => {
+    const kind = String(msg.kind || '');
+    if (kind === 'mouse_move') {
+      moveMouseNormalized(Number(msg.x || 0), Number(msg.y || 0));
+    } else if (kind === 'mouse_button') {
+      mouseButton(
+        (msg.button as 'left' | 'right' | 'middle') || 'left',
+        (msg.action as 'down' | 'up' | 'click' | 'dblclick') || 'click',
+        typeof msg.x === 'number' ? msg.x : undefined,
+        typeof msg.y === 'number' ? msg.y : undefined
+      );
+    } else if (kind === 'mouse_scroll') {
+      mouseScroll(
+        Number(msg.dx || 0),
+        Number(msg.dy || 0),
+        typeof msg.x === 'number' ? msg.x : undefined,
+        typeof msg.y === 'number' ? msg.y : undefined
+      );
+    } else if (kind === 'key') {
+      keyEvent(
+        (msg.action as 'down' | 'up' | 'press') || 'press',
+        msg.code ? String(msg.code) : undefined,
+        msg.key ? String(msg.key) : undefined,
+        {
+          ctrl: Boolean(msg.ctrl),
+          alt: Boolean(msg.alt),
+          shift: Boolean(msg.shift),
+          meta: Boolean(msg.meta),
+        }
+      );
+    } else if (kind === 'text') {
+      typeUnicodeText(String(msg.text || ''));
+    }
+    return true;
   });
 
   // Real Windows Win+P 4-Mode Project Switcher (uses Win32 SetDisplayConfig + MttVDD real OS monitors!)
@@ -777,8 +819,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v4.1.5] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v4.1.5 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v4.2.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v4.2.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -788,8 +830,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v4.1.5] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v4.1.5 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v4.2.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v4.2.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

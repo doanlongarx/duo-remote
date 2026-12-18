@@ -65,10 +65,14 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:setDisplayAlias', deviceId, customName),
   identifyDisplays: (durationMs?: number): Promise<unknown[]> =>
     ipcRenderer.invoke('duo:identifyDisplays', durationMs),
+  getKvmStatus: (): Promise<unknown> => ipcRenderer.invoke('duo:getKvmStatus'),
+  focusKvmPeer: (peerId: string | null): Promise<unknown> => ipcRenderer.invoke('duo:focusKvmPeer', peerId),
+  injectLocalInput: (msg: Record<string, unknown>): Promise<boolean> =>
+    ipcRenderer.invoke('duo:injectLocalInput', msg),
   setProjectMode: (opts: {
     peerId: string;
     peerName: string;
-    mode: 'source_only' | 'duplicate' | 'extend' | 'second_only';
+    mode: 'source_only' | 'duplicate' | 'extend' | 'second_only' | 'kvm';
     direction: 'win_to_android' | 'android_to_win';
     width: number;
     height: number;
