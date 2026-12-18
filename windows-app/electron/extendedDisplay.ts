@@ -482,14 +482,49 @@ export class ExtendedDisplayManager {
     const sortedPeers = [...connectedPeers].sort((a, b) => a.displaySlot - b.displaySlot);
     this.reconcileActiveSlotsWithOs(osDisplays);
 
+    const isActiveLayoutMode = (m: ProjectMode) => m === 'extend' || m === 'kvm';
+    const passiveNodesToPlace: Array<{
+      peerId: string;
+      deviceName: string;
+      os: 'android' | 'windows';
+      w: number;
+      h: number;
+      displayIndex: number;
+      refreshRate: number;
+      mode: ProjectMode;
+      osDisplayId?: number;
+      osDeviceName?: string;
+      sourceId?: string;
+    }> = [];
+
     for (const p of sortedPeers) {
       const slot = this.slots.get(p.peerId);
       const effectiveMode = slot?.projectMode || p.projectMode || 'source_only';
       const osMon = slot && effectiveMode === 'extend' ? this.findSlotOsMonitor(slot, osDisplays) : undefined;
       const w = osMon?.width || (effectiveMode === 'kvm' ? p.screenWidth || slot?.width : slot?.width || p.screenWidth) || 1920;
       const h = osMon?.height || (effectiveMode === 'kvm' ? p.screenHeight || slot?.height : slot?.height || p.screenHeight) || 1080;
-      const savedPos = this.prefs.positions[p.peerId];
+      const displayIndex = slot?.slotIndex || p.displaySlot || nodes.length + passiveNodesToPlace.length + 1;
 
+      if (!isActiveLayoutMode(effectiveMode)) {
+        // Defer inactive (source_only / duplicate) peers until after active Extend/KVM displays collapse gaps,
+        // so disabling/turning off display #2 never ghosts and blocks #3 from snapping cleanly onto #1.
+        passiveNodesToPlace.push({
+          peerId: p.peerId,
+          deviceName: p.deviceName,
+          os: p.os,
+          w,
+          h,
+          displayIndex,
+          refreshRate: osMon?.refreshRate || slot?.refreshRate || 60,
+          mode: effectiveMode,
+          osDisplayId: osMon?.electronId ?? slot?.osDisplayId,
+          osDeviceName: osMon?.osDeviceName ?? slot?.osDeviceName,
+          sourceId: osMon?.sourceId ?? slot?.sourceId,
+        });
+        continue;
+      }
+
+      const savedPos = this.prefs.positions[p.peerId];
       let x: number;
       let y: number;
       if (osMon && !osMon.isPrimary) {
@@ -509,7 +544,6 @@ export class ExtendedDisplayManager {
       placedRects.push({ x, y, width: w, height: h });
       nextRightEdge = Math.max(nextRightEdge, x + w);
 
-      const displayIndex = slot?.slotIndex || p.displaySlot || nodes.length + 1;
       nodes.push({
         deviceId: p.peerId,
         customName: this.getAlias(p.peerId, p.deviceName),
@@ -530,6 +564,118 @@ export class ExtendedDisplayManager {
         sourceId: effectiveMode === 'kvm' ? '' : (osMon?.sourceId ?? slot?.sourceId),
       });
     }
+
+    // Ensure every active (extend / kvm) display remains edge-connected to Primary #1!
+    // If a bridging screen #2 exited or switched off and left #3/#4 stranded across a gap, collapse cleanly onto nearest edge.
+    const isTouching = (a: DisplayNode, b: DisplayNode): boolean => {
+      const horizTouch = Math.abs(a.x + a.width - b.x) <= 4 || Math.abs(b.x + b.width - a.x) <= 4;
+      const vertOverlap = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) >= 8;
+      const vertTouch = Math.abs(a.y + a.height - b.y) <= 4 || Math.abs(b.y + b.height - a.y) <= 4;
+      const horizOverlap = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) >= 8;
+      return (horizTouch && vertOverlap) || (vertTouch && horizOverlap);
+    };
+    const overlapsAny = (x: number, y: number, w: number, h: number, skipId: string, pool: DisplayNode[]): boolean =>
+      pool.some((r) => r.deviceId !== skipId && x < r.x + r.width && x + w > r.x && y < r.y + r.height && y + h > r.y);
+
+    const activePool = nodes.filter((n) => n.isPrimary || isActiveLayoutMode(n.mode));
+    if (activePool.length > 1) {
+      const computeReachable = (): Set<string> => {
+        const seen = new Set<string>(['windows-host']);
+        const q = [nodes[0]];
+        while (q.length > 0) {
+          const cur = q.shift()!;
+          for (const cand of activePool) {
+            if (!seen.has(cand.deviceId) && isTouching(cur, cand)) {
+              seen.add(cand.deviceId);
+              q.push(cand);
+            }
+          }
+        }
+        return seen;
+      };
+
+      let reachable = computeReachable();
+      const stranded = activePool.filter((n) => !reachable.has(n.deviceId));
+      // Sort stranded nodes closest to origin first so chains (#3 -> #4) snap sequentially!
+      stranded.sort((a, b) => Math.abs(a.x) - Math.abs(b.x));
+      let prefsDirty = false;
+      for (const sNode of stranded) {
+        if (reachable.has(sNode.deviceId)) continue;
+        // Skip physically OS-backed extend monitors (Windows owns their coordinates)
+        if (sNode.mode === 'extend' && sNode.osDeviceName) continue;
+        const reachNodes = activePool.filter((n) => reachable.has(n.deviceId));
+        const preferLeft = sNode.x < 0;
+        const candidates: Array<{ x: number; y: number }> = [];
+        for (const anchor of reachNodes) {
+          const cy = Math.max(anchor.y - sNode.height + 64, Math.min(anchor.y + anchor.height - 64, sNode.y));
+          if (preferLeft) {
+            candidates.push({ x: anchor.x - sNode.width, y: cy });
+            candidates.push({ x: anchor.x + anchor.width, y: cy });
+          } else {
+            candidates.push({ x: anchor.x + anchor.width, y: cy });
+            candidates.push({ x: anchor.x - sNode.width, y: cy });
+          }
+          candidates.push({ x: anchor.x, y: anchor.y + anchor.height });
+          candidates.push({ x: anchor.x, y: anchor.y - sNode.height });
+        }
+        const valid = candidates.filter((c) => !overlapsAny(c.x, c.y, sNode.width, sNode.height, sNode.deviceId, activePool));
+        if (valid.length > 0) {
+          valid.sort((a, b) => Math.hypot(a.x - sNode.x, a.y - sNode.y) - Math.hypot(b.x - sNode.x, b.y - sNode.y));
+          sNode.x = valid[0].x;
+          sNode.y = valid[0].y;
+          this.prefs.positions[sNode.deviceId] = { x: sNode.x, y: sNode.y };
+          const slotRef = this.slots.get(sNode.deviceId);
+          if (slotRef) {
+            slotRef.x = sNode.x;
+            slotRef.y = sNode.y;
+          }
+          prefsDirty = true;
+          reachable = computeReachable();
+        }
+      }
+      if (prefsDirty) this.savePrefs();
+    }
+
+    // Place inactive (source_only / duplicate) peers in non-overlapping rects after active layout finalized
+    const finalActiveRects = nodes.map((n) => ({ x: n.x, y: n.y, width: n.width, height: n.height }));
+    let finalRightEdge = Math.max(primaryW, ...nodes.map((n) => n.x + n.width));
+    for (const p of passiveNodesToPlace) {
+      const savedPos = this.prefs.positions[p.peerId];
+      let x: number;
+      let y: number;
+      if (
+        savedPos &&
+        !finalActiveRects.some((r) => savedPos.x < r.x + r.width && savedPos.x + p.w > r.x && savedPos.y < r.y + r.height && savedPos.y + p.h > r.y)
+      ) {
+        x = savedPos.x;
+        y = savedPos.y;
+      } else {
+        x = finalRightEdge;
+        y = 0;
+      }
+      finalActiveRects.push({ x, y, width: p.w, height: p.h });
+      finalRightEdge = Math.max(finalRightEdge, x + p.w);
+      nodes.push({
+        deviceId: p.peerId,
+        customName: this.getAlias(p.peerId, p.deviceName),
+        deviceName: p.deviceName,
+        displayIndex: p.displayIndex,
+        width: p.w,
+        height: p.h,
+        refreshRate: p.refreshRate,
+        x,
+        y,
+        platform: p.os,
+        isPrimary: false,
+        connected: true,
+        mode: p.mode,
+        backingType: 'os_monitor',
+        osDisplayId: p.osDisplayId,
+        osDeviceName: p.osDeviceName,
+        sourceId: p.sourceId,
+      });
+    }
+    nodes.sort((a, b) => (a.isPrimary ? -1 : b.isPrimary ? 1 : a.displayIndex - b.displayIndex));
 
     return nodes;
   }

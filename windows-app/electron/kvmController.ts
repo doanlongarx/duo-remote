@@ -339,6 +339,8 @@ public static class DuoKvmHook {
             lock (stateLock) {
               hostRects = hList;
               kvmRects = kList;
+              edgeBumpCount = 0;
+              lastEdgeTargetId = null;
             }
           } else if (trimmed.StartsWith("PARK ")) {
             var p = trimmed.Substring(5).Split(' ');
@@ -460,6 +462,7 @@ export class KvmController extends EventEmitter {
   }
 
   public updateLayout(nodes: DisplayNode[]): void {
+    const prevKvmIds = new Set(this.kvmRects().map((r) => r.deviceId));
     const nextRects: KvmRect[] = [];
     for (const n of nodes) {
       if (n.isPrimary || (n.mode === 'extend' && n.backingType === 'os_monitor')) {
@@ -485,6 +488,12 @@ export class KvmController extends EventEmitter {
     this.rects = nextRects;
 
     const kvmList = this.kvmRects();
+    for (const oldId of prevKvmIds) {
+      if (!kvmList.some((k) => k.deviceId === oldId)) {
+        this.hideRemoteCursor(oldId);
+      }
+    }
+
     if (kvmList.length === 0) {
       if (this.focusedDeviceId !== 'windows-host') {
         this.returnToHostCenter();
@@ -494,13 +503,22 @@ export class KvmController extends EventEmitter {
       return;
     }
 
-    // If currently focused peer disappeared or exited KVM mode, return focus to Windows Host safely
-    if (this.focusedDeviceId !== 'windows-host' && !kvmList.some((k) => k.deviceId === this.focusedDeviceId)) {
+    // If currently focused peer disappeared or exited KVM mode, return focus cleanly to Host
+    const activeTarget = kvmList.find((k) => k.deviceId === this.focusedDeviceId);
+    if (this.focusedDeviceId !== 'windows-host' && !activeTarget) {
       this.returnToHostCenter();
+    } else if (activeTarget) {
+      // Keep cursor safely inside updated bounds if neighbor collapse shifted coordinates
+      this.cursorX = Math.max(activeTarget.x, Math.min(activeTarget.x + activeTarget.width - 1, this.cursorX));
+      this.cursorY = Math.max(activeTarget.y, Math.min(activeTarget.y + activeTarget.height - 1, this.cursorY));
     }
 
     this.ensureHook();
     this.syncHookLayout();
+    if (this.focusedDeviceId !== 'windows-host' && activeTarget) {
+      this.writeHook('REMOTE');
+      this.pushCursorToFocused(true);
+    }
     this.emitStatus();
   }
 
@@ -768,7 +786,23 @@ export class KvmController extends EventEmitter {
       this.lastCursorPushMs = Date.now();
       const { nx, ny } = this.normalizedFor(node);
       const os = this.handlers.getPeerOs(node.deviceId);
-      this.handlers.sendToPeer(node.deviceId, { type: 'kvm_cursor', visible: true, nx, ny });
+      const primary = this.hostRects()[0];
+      const hostW = primary?.width || 1920;
+      const hostH = primary?.height || 1080;
+      const scale = Number(
+        Math.max(0.55, Math.min(1.85, Math.min(node.width, node.height) / Math.max(1, Math.min(hostW, hostH)))).toFixed(3)
+      );
+      this.handlers.sendToPeer(node.deviceId, {
+        type: 'kvm_cursor',
+        visible: true,
+        nx,
+        ny,
+        scale,
+        targetWidth: node.width,
+        targetHeight: node.height,
+        hostWidth: hostW,
+        hostHeight: hostH,
+      });
       if (this.leftButtonDown) {
         if (os === 'android') {
           this.handlers.sendToPeer(node.deviceId, { type: 'touch', action: 'move', x: nx, y: ny });

@@ -71,6 +71,7 @@ import com.duo.remote.core.AppUpdateInfo
 import com.duo.remote.core.AppUpdater
 import com.duo.remote.core.DUO_LANG_OPTIONS
 import com.duo.remote.core.DuoClient
+import com.duo.remote.core.DuoClientHolder
 import com.duo.remote.core.DuoLogExporter
 import com.duo.remote.core.DuoLogger
 import com.duo.remote.core.DuoPreferencesStore
@@ -131,7 +132,7 @@ class MainActivity : ComponentActivity() {
             runCatching { window.decorView.isForceDarkAllowed = false }
         }
 
-        client = DuoClient(applicationContext).apply {
+        client = DuoClientHolder.get(applicationContext).apply {
             onRequestMediaProjection = { onGranted ->
                 runOnUiThread {
                     pendingProjectionCallback = onGranted
@@ -178,6 +179,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onPickFiles = {
                         filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onRunInBackground = {
+                        moveTaskToBack(true)
                     }
                 )
             }
@@ -325,7 +329,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        client.release()
+        client.setForegroundState(false)
+        // Do NOT call client.release() here — DuoClientHolder + DuoBackgroundService keep
+        // KVM, Background File Transfers & Music Streaming alive seamlessly when switching apps!
     }
 }
 
@@ -333,7 +339,8 @@ class MainActivity : ComponentActivity() {
 private fun DuoAndroidApp(
     client: DuoClient,
     onOpenAccessibility: () -> Unit,
-    onPickFiles: () -> Unit
+    onPickFiles: () -> Unit,
+    onRunInBackground: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -734,7 +741,8 @@ private fun DuoAndroidApp(
                         },
                         onWakeHost = { host ->
                             client.wakeWindowsHost(host)
-                        }
+                        },
+                        onRunInBackground = onRunInBackground
                     )
                     1 -> DisplayScreen(
                         client = client,
@@ -1054,13 +1062,20 @@ private fun DuoAndroidApp(
             }
         }
 
-        // In-app KVM cursor overlay (renders cleanly whenever DUO is in foreground, even if Accessibility overlay is off/restricted!)
+        // In-app KVM cursor overlay: scaled to actual display dimensions + transparent hollow outline-only!
         val activeKvmCursor = kvmCursor
         if (activeKvmCursor != null && activeKvmCursor.visible) {
+            val dm = androidx.compose.ui.platform.LocalContext.current.resources.displayMetrics
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val px = activeKvmCursor.nx * size.width
                 val py = activeKvmCursor.ny * size.height
-                val s = 26.dp.toPx()
+                val diagIn = kotlin.math.hypot(
+                    (size.width / dm.xdpi.coerceAtLeast(72f)).toDouble(),
+                    (size.height / dm.ydpi.coerceAtLeast(72f)).toDouble()
+                ).toFloat().coerceIn(3.5f, 16f)
+                val physRatio = (diagIn / 8.5f).coerceIn(0.65f, 1.45f)
+                val s = (24.dp.toPx() * physRatio * activeKvmCursor.scale.coerceIn(0.55f, 1.85f))
+                    .coerceIn(18.dp.toPx(), 52.dp.toPx())
                 val p = Path().apply {
                     moveTo(px, py)
                     lineTo(px, py + s)
@@ -1071,9 +1086,15 @@ private fun DuoAndroidApp(
                     lineTo(px + s * 0.74f, py + s * 0.68f)
                     close()
                 }
-                drawPath(p, color = Color.White, style = Stroke(width = 2.6.dp.toPx(), join = StrokeJoin.Round))
-                drawPath(p, color = Color(0xFF111111))
-                drawCircle(color = DuoColors.Accent, radius = 2.6.dp.toPx(), center = androidx.compose.ui.geometry.Offset(px + 1.5.dp.toPx(), py + 1.5.dp.toPx()))
+                // Transparent inside — only double-contrast outline border drawn!
+                drawPath(p, color = Color(0xD8000000), style = Stroke(width = 3.0.dp.toPx(), join = StrokeJoin.Round))
+                drawPath(p, color = Color.White, style = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round))
+                drawCircle(
+                    color = DuoColors.Accent,
+                    radius = 2.2.dp.toPx(),
+                    center = androidx.compose.ui.geometry.Offset(px, py),
+                    style = Stroke(width = 1.4.dp.toPx())
+                )
             }
         }
 

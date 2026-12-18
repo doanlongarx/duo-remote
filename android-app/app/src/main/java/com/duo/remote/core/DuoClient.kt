@@ -70,6 +70,7 @@ data class KvmCursorOverlayState(
     val visible: Boolean,
     val nx: Float,
     val ny: Float,
+    val scale: Float = 1f,
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -470,6 +471,32 @@ class DuoClient(private val context: Context) {
                 }
             }
         }
+        scope.launch {
+            _state.collect { st ->
+                syncBackgroundRuntime(st, _transfers.value)
+            }
+        }
+        scope.launch {
+            _transfers.collect { list ->
+                syncBackgroundRuntime(_state.value, list)
+            }
+        }
+    }
+
+    private fun syncBackgroundRuntime(st: DuoUiState, tx: List<TransferRecord>) {
+        val activeTx = tx.any { it.status == "transferring" }
+        val shouldKeepAlive = st.connected || st.incomingPeerConnected || st.projectMode == "kvm" || st.musicPlaying || activeTx
+        val parts = mutableListOf<String>()
+        if (st.projectMode == "kvm") parts.add("KVM")
+        if (st.musicPlaying) parts.add("Nhạc")
+        if (activeTx) parts.add("Truyền file")
+        if (parts.isEmpty() && st.connected) parts.add(st.hostName)
+        val summary = if (parts.isNotEmpty()) {
+            "Đang chạy nền: ${parts.joinToString(" · ")}"
+        } else {
+            "Đang duy trì kết nối DUO"
+        }
+        DuoBackgroundService.syncState(context, shouldKeepAlive, summary)
     }
 
     fun refreshNetTelemetry() {
@@ -986,7 +1013,7 @@ class DuoClient(private val context: Context) {
         DuoAccessibilityService.setAppForeground(inForeground)
         val cur = _kvmCursor.value
         if (!inForeground && cur != null && cur.visible) {
-            DuoAccessibilityService.instance?.updateKvmCursor(true, cur.nx, cur.ny)
+            DuoAccessibilityService.instance?.updateKvmCursor(true, cur.nx, cur.ny, cur.scale)
         }
     }
 
@@ -1750,10 +1777,11 @@ class DuoClient(private val context: Context) {
                 val visible = json.optBoolean("visible", false)
                 val nx = json.optDouble("nx", 0.5).toFloat().coerceIn(0f, 1f)
                 val ny = json.optDouble("ny", 0.5).toFloat().coerceIn(0f, 1f)
+                val scale = json.optDouble("scale", 1.0).toFloat().coerceIn(0.55f, 1.85f)
                 kvmCursorHideJob?.cancel()
                 if (visible) {
                     wakeAndroidScreen()
-                    _kvmCursor.value = KvmCursorOverlayState(true, nx, ny, System.currentTimeMillis())
+                    _kvmCursor.value = KvmCursorOverlayState(true, nx, ny, scale, System.currentTimeMillis())
                     kvmCursorHideJob = scope.launch {
                         delay(12_000L)
                         _kvmCursor.value = null
@@ -1761,7 +1789,7 @@ class DuoClient(private val context: Context) {
                 } else {
                     _kvmCursor.value = null
                 }
-                DuoAccessibilityService.instance?.updateKvmCursor(visible, nx, ny)
+                DuoAccessibilityService.instance?.updateKvmCursor(visible, nx, ny, scale)
             }
             "stream_status" -> {
                 val act = json.optBoolean("active", false)

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, session, shell } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, session, shell, Tray } from 'electron';
 import { execFile } from 'child_process';
 import fs from 'fs';
 import http from 'http';
@@ -114,6 +114,8 @@ function reclaimPortFromStaleDuo(port: number): Promise<{ reclaimed: boolean; ow
 }
 
 let mainWindow: BrowserWindow | null = null;
+let appTray: Tray | null = null;
+let isQuitting = false;
 let authStore: WindowsAuthStore | null = null;
 let hubServer: DuoHubServer | null = null;
 let logExporter: DuoLogExporter | null = null;
@@ -179,6 +181,13 @@ async function createWindow(): Promise<void> {
   } else {
     await mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
+
+  mainWindow.on('close', (ev) => {
+    if (!isQuitting && (hubServer?.getPeers().length || 0) > 0) {
+      ev.preventDefault();
+      mainWindow?.hide();
+    }
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -834,8 +843,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v4.3.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v4.3.0 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v4.4.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v4.4.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -845,8 +854,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v4.3.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v4.3.0 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v4.4.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v4.4.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);
@@ -872,6 +881,57 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   await createWindow();
 
+  // Persistent Windows System Tray so KVM, File Transfers & Music keep running seamlessly in background!
+  try {
+    const iconPng = path.join(__dirname, '..', 'build', 'icon.png');
+    const iconIco = path.join(__dirname, '..', 'build', 'icon.ico');
+    const trayPath = fs.existsSync(iconPng) ? iconPng : fs.existsSync(iconIco) ? iconIco : '';
+    const trayImg = trayPath ? nativeImage.createFromPath(trayPath).resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
+    appTray = new Tray(trayImg);
+    appTray.setToolTip('DUO Remote Desktop · KVM, Files & Music');
+    appTray.setContextMenu(
+      Menu.buildFromTemplate([
+        {
+          label: 'Mở cửa sổ DUO',
+          click: () => {
+            if (!mainWindow || mainWindow.isDestroyed()) {
+              void createWindow();
+            } else {
+              if (mainWindow.isMinimized()) mainWindow.restore();
+              mainWindow.show();
+              mainWindow.focus();
+            }
+          },
+        },
+        {
+          label: 'Kéo chuột KVM về Màn chính #1',
+          click: () => {
+            hubServer?.focusKvmPeer('windows-host');
+          },
+        },
+        { type: 'separator' },
+        {
+          label: 'Thoát hoàn toàn DUO',
+          click: () => {
+            isQuitting = true;
+            app.quit();
+          },
+        },
+      ])
+    );
+    appTray.on('double-click', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        void createWindow();
+      } else {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+  } catch {
+    // ignore tray creation failure on headless sessions
+  }
+
   // Global shortcut Ctrl+Shift+P opens the Windows-style Project Panel (like Win+P!)
   try {
     globalShortcut.register('CommandOrControl+Shift+P', () => {
@@ -896,8 +956,14 @@ app.whenReady().then(async () => {
 });
 }
 
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
 app.on('will-quit', () => {
   try {
+    appTray?.destroy();
+    appTray = null;
     globalShortcut.unregisterAll();
   } catch {
     // ignore

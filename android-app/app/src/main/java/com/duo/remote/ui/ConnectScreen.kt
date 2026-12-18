@@ -88,7 +88,8 @@ fun ConnectScreen(
     onGoToDisplayControlWin: () -> Unit,
     onShareAndroidToWin: () -> Unit,
     onOpenProjectDialog: () -> Unit = {},
-    onWakeHost: (DiscoveredHost) -> Unit = {}
+    onWakeHost: (DiscoveredHost) -> Unit = {},
+    onRunInBackground: () -> Unit = {}
 ) {
     var showMoreOptions by remember { mutableStateOf(false) }
     var moreTab by remember { mutableStateOf("lan") } // "lan" | "p2p" | "global"
@@ -295,6 +296,25 @@ fun ConnectScreen(
                         ) {
                             Text(strings.shareAndroidToPc, fontSize = 12.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(Color(0xFF1E1D1B))
+                            .border(1.dp, Color(0xFF33302B), CircleShape)
+                            .duoInteractive(CircleShape) { onRunInBackground() }
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Chạy ẩn nền (Dùng chuột/phím KVM, Nhạc & Tệp trên mọi app)",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFE7E2D8)
+                        )
                     }
                 }
             }
