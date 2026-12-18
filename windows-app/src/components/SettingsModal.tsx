@@ -5,6 +5,7 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
+  Globe,
   Monitor,
   MousePointer,
   RefreshCw,
@@ -14,11 +15,11 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { DuoStrings } from '../i18n';
+import { AppLangCode, AppLangPref, DuoStrings, LANG_OPTIONS } from '../i18n';
 import { DuoLogEntry, HostInfo, OnlineUpdateInfo, VddStatusSnapshot } from '../types';
 import { LogsView } from './LogsView';
 
-export type SettingsTabId = 'permissions' | 'update' | 'logs';
+export type SettingsTabId = 'permissions' | 'update' | 'logs' | 'language';
 
 interface SettingsModalProps {
   open: boolean;
@@ -41,6 +42,11 @@ interface SettingsModalProps {
   onRefreshLogs: () => Promise<void>;
   onClearLogs: () => Promise<void>;
   onOpenLogFile: () => void;
+  langPref: AppLangPref;
+  effectiveLang: AppLangCode;
+  syncLangAll: boolean;
+  onChangeLang: (pref: AppLangPref) => void;
+  onToggleSyncLangAll: (sync: boolean) => void;
 }
 
 interface WinPermissionRow {
@@ -74,6 +80,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRefreshLogs,
   onClearLogs,
   onOpenLogFile,
+  langPref,
+  effectiveLang,
+  syncLangAll,
+  onChangeLang,
+  onToggleSyncLangAll,
 }) => {
   if (!open) return null;
 
@@ -188,7 +199,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div>
               <div style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>Cài đặt DUO</div>
               <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                Quyền của ứng dụng · Cập nhật Online · Nhật ký hệ thống
+                Quyền của ứng dụng · Cập nhật Online · Nhật ký · Ngôn ngữ
               </div>
             </div>
           </div>
@@ -238,6 +249,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 icon: <FileText size={13} />,
                 label: errorCount > 0 ? `${t.navLogs} (${errorCount})` : t.navLogs,
                 badge: errorCount > 0,
+              },
+              {
+                id: 'language' as const,
+                icon: <Globe size={13} />,
+                label: `${t.languageLabel} (${langPref === 'auto' ? `AUTO·${effectiveLang.toUpperCase()}` : effectiveLang.toUpperCase()})`,
               },
             ]
           ).map((tab) => {
@@ -406,7 +422,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }}
               >
                 <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.1em', color: '#D95D24', fontFamily: 'var(--font-mono)' }}>
-                  ONLINE AUTO-UPDATER · PHIÊN BẢN HIỆN TẠI v{updateInfo?.currentVersion || host?.version || '4.9.1'}
+                  ONLINE AUTO-UPDATER · PHIÊN BẢN HIỆN TẠI v{updateInfo?.currentVersion || host?.version || '5.0.0'}
                 </div>
                 <div style={{ fontSize: 18, fontWeight: 700, color: '#0B0B0B' }}>
                   {updateInfo?.updateAvailable
@@ -493,6 +509,74 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClear={onClearLogs}
               onOpenLogFile={onOpenLogFile}
             />
+          )}
+
+          {activeTab === 'language' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div
+                style={{
+                  background: '#FFFFFF',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 20,
+                  padding: 18,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.09em', textTransform: 'uppercase', color: '#D95D24', fontFamily: 'var(--font-mono)' }}>
+                  {t.languageLabel}
+                </div>
+                {LANG_OPTIONS.map((opt) => {
+                  const selected = langPref === opt.code;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => onChangeLang(opt.code)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '10px 14px',
+                        borderRadius: 12,
+                        border: selected ? '1.5px solid #D95D24' : '1px solid var(--border-hairline)',
+                        background: selected ? '#0B0B0B' : 'var(--bg-canvas)',
+                        color: selected ? '#FFFFFF' : '#0B0B0B',
+                        fontSize: 13,
+                        fontWeight: selected ? 700 : 500,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <span>{opt.code === 'auto' ? t.autoSystem : opt.nativeLabel}</span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 11.5 }}>
+                        <span>{opt.shortLabel}</span>
+                        {selected && <Check size={14} color="#D95D24" />}
+                      </span>
+                    </button>
+                  );
+                })}
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingTop: 6,
+                    fontSize: 12.5,
+                    color: 'var(--ink-secondary)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={syncLangAll}
+                    onChange={(e) => onToggleSyncLangAll(e.target.checked)}
+                  />
+                  <span>{t.syncAllDevices}</span>
+                </label>
+              </div>
+            </div>
           )}
         </div>
       </div>

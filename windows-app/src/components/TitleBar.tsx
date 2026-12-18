@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Check, Globe, HelpCircle, Minus, Monitor, Settings, Square, X } from 'lucide-react';
-import { AppLangCode, AppLangPref, DuoStrings, LANG_OPTIONS } from '../i18n';
-import { NavSection, OnlineUpdateInfo, PeerInfo, ProjectMode } from '../types';
+import React, { useEffect, useState } from 'react';
+import { Battery, BatteryCharging, Gauge, HelpCircle, Minus, Monitor, Settings, Square, X } from 'lucide-react';
+import { DuoStrings } from '../i18n';
+import { NavSection, NetworkSpeedSnapshot, OnlineUpdateInfo, PeerInfo, ProjectMode, WindowsBatterySnapshot } from '../types';
+import { speedColorForScore } from './NetworkSpeedModal';
 
 interface TitleBarProps {
   t: DuoStrings;
@@ -12,11 +13,9 @@ interface TitleBarProps {
   rttMs: number;
   updateInfo: OnlineUpdateInfo | null;
   onOpenSettings: () => void;
-  langPref: AppLangPref;
-  effectiveLang: AppLangCode;
-  syncLangAll: boolean;
-  onChangeLang: (pref: AppLangPref) => void;
-  onToggleSyncLangAll: (sync: boolean) => void;
+  networkSpeed: NetworkSpeedSnapshot;
+  onOpenNetworkSpeed: () => void;
+  battery: WindowsBatterySnapshot;
   onOpenGuide: () => void;
   projectMode: ProjectMode;
   onOpenProjectDrawer: () => void;
@@ -32,29 +31,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   rttMs,
   updateInfo,
   onOpenSettings,
-  langPref,
-  effectiveLang,
-  syncLangAll,
-  onChangeLang,
-  onToggleSyncLangAll,
+  networkSpeed,
+  onOpenNetworkSpeed,
+  battery,
   onOpenGuide,
   projectMode,
   onOpenProjectDrawer,
   errorCount = 0,
 }) => {
-  const [langMenuOpen, setLangMenuOpen] = useState(false);
-  const langMenuRef = useRef<HTMLDivElement | null>(null);
+  const [isPortraitWin, setIsPortraitWin] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false
+  );
 
   useEffect(() => {
-    if (!langMenuOpen) return;
-    const onOutsideClick = (ev: MouseEvent) => {
-      if (langMenuRef.current && !langMenuRef.current.contains(ev.target as Node)) {
-        setLangMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onOutsideClick);
-    return () => document.removeEventListener('mousedown', onOutsideClick);
-  }, [langMenuOpen]);
+    const onResize = () => setIsPortraitWin(window.innerHeight > window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const navItems: { id: NavSection; num: string; label: string }[] = [
     { id: 'connect', num: '01', label: t.navConnect },
@@ -63,8 +56,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     { id: 'music', num: '04', label: t.navMusic },
   ];
 
-  const activeLangPill =
-    langPref === 'auto' ? `AUTO · ${effectiveLang.toUpperCase()}` : effectiveLang.toUpperCase();
+  const gaugeColor = speedColorForScore(networkSpeed.score);
 
   return (
     <header className="duo-titlebar">
@@ -75,7 +67,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </div>
         <span className="duo-wordmark">DUO</span>
         <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-          v{updateInfo?.currentVersion || '4.9.1'}
+          v{updateInfo?.currentVersion || '5.0.0'}
         </span>
       </div>
 
@@ -93,11 +85,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </nav>
 
       <div className="duo-titlebar-right" style={{ gap: 8 }}>
-        {/* Windows Win+P Style Project Mode Button */}
+        {/* Windows Win+P Style Project Mode Button (icon-only on portrait) */}
         <button
           className="status-pill"
           style={{
             cursor: 'pointer',
+            padding: isPortraitWin ? '0 9px' : undefined,
             borderColor: projectMode !== 'source_only' ? 'var(--accent)' : 'var(--border-hairline)',
             background: projectMode !== 'source_only' ? '#0B0B0B' : 'var(--bg-surface)',
             color: projectMode !== 'source_only' ? '#FFFFFF' : 'var(--ink-primary)',
@@ -105,113 +98,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           onClick={onOpenProjectDrawer}
           title={`${t.projectTitle} (Ctrl+Shift+P)`}
         >
-          <Monitor size={13} color={projectMode !== 'source_only' ? '#D95D24' : 'var(--accent)'} />
-          <span style={{ fontWeight: 600 }}>{t.projectBtn}</span>
+          <Monitor size={14} color={projectMode !== 'source_only' ? '#D95D24' : 'var(--accent)'} />
+          {!isPortraitWin && <span style={{ fontWeight: 600 }}>{t.projectBtn}</span>}
         </button>
 
-        {/* Language Selector Pill with Fleet-Wide All-Device Sync */}
-        <div ref={langMenuRef} style={{ position: 'relative' }}>
-          <button
-            className="status-pill"
-            style={{
-              cursor: 'pointer',
-              borderColor: langMenuOpen ? 'var(--ink-primary)' : 'var(--border-hairline)',
-              color: 'var(--ink-primary)',
-            }}
-            onClick={() => setLangMenuOpen((v) => !v)}
-            title={t.languageLabel}
-          >
-            <Globe size={13} color="var(--accent)" />
-            <span style={{ fontWeight: 600 }}>{activeLangPill}</span>
-          </button>
-
-          {langMenuOpen && (
-            <div
-              style={{
-                position: 'absolute',
-                top: 'calc(100% + 8px)',
-                right: 0,
-                width: 230,
-                background: '#FFFFFF',
-                border: '1px solid var(--border-hairline)',
-                borderRadius: 16,
-                boxShadow: '0 18px 48px rgba(0, 0, 0, 0.14)',
-                padding: 8,
-                zIndex: 5000,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
-            >
-              <div
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  letterSpacing: '0.08em',
-                  textTransform: 'uppercase',
-                  color: 'var(--ink-muted)',
-                  padding: '4px 8px 6px',
-                }}
-              >
-                {t.languageLabel}
-              </div>
-
-              {LANG_OPTIONS.map((opt) => {
-                const selected = langPref === opt.code;
-                return (
-                  <button
-                    key={opt.code}
-                    onClick={() => {
-                      onChangeLang(opt.code);
-                      setLangMenuOpen(false);
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '7px 10px',
-                      borderRadius: 10,
-                      border: 'none',
-                      background: selected ? '#0B0B0B' : 'transparent',
-                      color: selected ? '#FFFFFF' : 'var(--ink-primary)',
-                      fontSize: 12,
-                      fontWeight: selected ? 600 : 500,
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                    }}
-                  >
-                    <span>{opt.code === 'auto' ? t.autoSystem : opt.nativeLabel}</span>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 10.5, opacity: 0.8 }}>
-                      <span>{opt.shortLabel}</span>
-                      {selected && <Check size={12} color="#D95D24" />}
-                    </span>
-                  </button>
-                );
-              })}
-
-              <div className="divider-line" style={{ margin: '4px 0' }} />
-
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '5px 8px',
-                  fontSize: 11.5,
-                  color: 'var(--ink-secondary)',
-                  cursor: 'pointer',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={syncLangAll}
-                  onChange={(e) => onToggleSyncLangAll(e.target.checked)}
-                />
-                <span>{t.syncAllDevices}</span>
-              </label>
-            </div>
-          )}
-        </div>
+        {/* Live Network Speedometer Gauge (replaces Language pill; icon turns Gray -> Orange with network quality) */}
+        <button
+          className="win-btn"
+          style={{
+            border: `1px solid ${gaugeColor}`,
+            background: 'var(--bg-surface)',
+            color: gaugeColor,
+          }}
+          onClick={onOpenNetworkSpeed}
+          title={`Kiểm tra tốc độ mạng · ${networkSpeed.ratingLabel} (${networkSpeed.downloadMbps.toFixed(1)} Mbps)`}
+        >
+          <Gauge size={15} color={gaugeColor} strokeWidth={2.1} />
+        </button>
 
         {/* Visual Quick Guide Re-open Button */}
         <button
@@ -275,6 +178,25 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           ) : (
             <span>{t.awaitingDevices}</span>
           )}
+        </div>
+
+        {/* Local Host Battery % right after Connection Status at top-right */}
+        <div
+          className="status-pill"
+          style={{
+            padding: '0 9px',
+            gap: 4,
+            color: battery.percent <= 20 && !battery.charging ? '#D95D24' : 'var(--ink-primary)',
+            fontWeight: 700,
+          }}
+          title={battery.hasBattery ? `Pin máy: ${battery.percent}%` : `Nguồn AC · ${battery.percent}%`}
+        >
+          {battery.charging ? (
+            <BatteryCharging size={13} color="#D95D24" />
+          ) : (
+            <Battery size={13} color={battery.percent <= 20 ? '#D95D24' : '#0B0B0B'} />
+          )}
+          <span style={{ fontSize: 11 }}>{battery.percent}%</span>
         </div>
 
         <div className="win-controls">

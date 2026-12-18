@@ -326,6 +326,28 @@ export interface InstallerPushOffer {
   createdAt: number;
 }
 
+export interface NetworkSpeedSnapshot {
+  downloadMbps: number;
+  uploadMbps: number;
+  pingMs: number;
+  jitterMs: number;
+  packetLossPct: number;
+  rssiDbm: number | null;
+  snrDb: number | null;
+  linkType: string;
+  score: number;
+  ratingTier: number;
+  ratingLabel: string;
+  testing: boolean;
+  testedAtMs: number;
+}
+
+export interface WindowsBatterySnapshot {
+  percent: number;
+  charging: boolean;
+  hasBattery: boolean;
+}
+
 export interface InstallerDownloadProgress {
   offerId: string;
   fileName: string;
@@ -513,6 +535,8 @@ export interface DuoBridgeApi {
   ) => Promise<{ ok: boolean; filePath?: string; launched?: boolean; error?: string }>;
   openExternalUrl: (url: string) => Promise<void>;
   getSystemLocale: () => Promise<string>;
+  runNetworkSpeedTest: () => Promise<NetworkSpeedSnapshot>;
+  getBatteryStatus: () => Promise<WindowsBatterySnapshot>;
 
   getAuthState: () => Promise<AuthStateSnapshot>;
   requestOtp: (

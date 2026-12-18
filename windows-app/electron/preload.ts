@@ -171,6 +171,9 @@ contextBridge.exposeInMainWorld('duo', {
 
   // OS Locale Auto-Detection
   getSystemLocale: (): Promise<string> => ipcRenderer.invoke('duo:getSystemLocale'),
+  runNetworkSpeedTest: (): Promise<unknown> => ipcRenderer.invoke('duo:runNetworkSpeedTest'),
+  getBatteryStatus: (): Promise<{ percent: number; charging: boolean; hasBattery: boolean }> =>
+    ipcRenderer.invoke('duo:getBatteryStatus'),
 
   // First-Time Multi-Channel Auth (Email / Phone / Telegram / Zalo) + Global Relay
   getAuthState: (): Promise<unknown> => ipcRenderer.invoke('duo:getAuthState'),

@@ -9,11 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.RectF
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.util.DisplayMetrics
@@ -121,6 +124,11 @@ class DuoAccessibilityService : AccessibilityService() {
     private var lastCursorNx = 0.5f
     private var lastCursorNy = 0.5f
     private val hideKvmCursorRunnable = Runnable { removeKvmCursorView() }
+    private val clearDpadHighlightRunnable = Runnable { clearDpadHighlight() }
+    private var dpadFocusRect: Rect? = null
+    private var dpadLastPkg: String = ""
+    @Volatile
+    private var micMutedState: Boolean? = null
     private var recentsModeActive = false
     private var recentsOpenedAtMs = 0L
     private val undoTextHistory = java.util.ArrayDeque<String>()
@@ -139,10 +147,15 @@ class DuoAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString().orEmpty().lowercase(java.util.Locale.ROOT)
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg.isNotEmpty() && pkg != dpadLastPkg) {
+            dpadLastPkg = pkg
+            dpadFocusRect = null
+            cursorView?.setDpadFocusRect(null)
+        }
         if (recentsModeActive && event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             if (System.currentTimeMillis() - recentsOpenedAtMs > 550L) {
-                val pkg = event.packageName?.toString().orEmpty().lowercase(java.util.Locale.ROOT)
-                val stillInRecents = pkg.contains("systemui") || pkg.contains("launcher") || pkg.contains("recents") || pkg.contains("miui.home")
+                val stillInRecents = pkg.contains("systemui") || pkg.contains("launcher") || pkg.contains("launchpad") || pkg.contains("recents") || pkg.contains("miui.home") || pkg.contains("home")
                 if (pkg.isNotEmpty() && !stillInRecents) {
                     recentsModeActive = false
                 }
@@ -161,6 +174,15 @@ class DuoAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        mainHandler.removeCallbacksAndMessages(null)
+        removeKvmCursorView()
+        if (instance === this) instance = null
+        _enabled.value = false
+        Log.i(TAG, "DuoAccessibilityService unbound cleanly")
+        return super.onUnbind(intent)
+    }
 
     override fun onDestroy() {
         super.onDestroy()
@@ -516,17 +538,107 @@ class DuoAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun clearDpadHighlight() {
+        dpadFocusRect = null
+        cursorView?.setDpadFocusRect(null)
+    }
+
+    private fun ensureCursorOverlayAttached(): KvmPointerView? {
+        if (suppressOverlayWhileAppForeground) return null
+        cursorView?.let { return it }
+        val (w, h) = screenSize()
+        val px = lastCursorNx * (w - 1f)
+        val py = lastCursorNy * (h - 1f)
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        return runCatching {
+            val lp = WindowManager.LayoutParams(
+                w.toInt().coerceAtLeast(1),
+                h.toInt().coerceAtLeast(1),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = 0
+                y = 0
+            }
+            val v = KvmPointerView(this)
+            v.setPointer(false, px, py, 1f, "crosshair")
+            wm.addView(v, lp)
+            cursorView = v
+            isOverlayAttached = true
+            v
+        }.onFailure {
+            isOverlayAttached = false
+            Log.w(TAG, "Failed to attach cursor overlay: ${it.message}")
+        }.getOrNull()
+    }
+
+    private fun showDpadFocusHighlight(rect: Rect) {
+        dpadFocusRect = Rect(rect)
+        mainHandler.removeCallbacks(clearDpadHighlightRunnable)
+        val (w, h) = screenSize()
+        lastCursorNx = (rect.centerX() / (w - 1f)).coerceIn(0f, 1f)
+        lastCursorNy = (rect.centerY() / (h - 1f)).coerceIn(0f, 1f)
+        val v = ensureCursorOverlayAttached()
+        v?.setDpadFocusRect(RectF(rect))
+        mainHandler.postDelayed(clearDpadHighlightRunnable, 6500L)
+    }
+
+    private fun findActiveEditableNode(): AccessibilityNodeInfo? {
+        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { if (it.isEditable) return it }
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        runCatching { windows.forEach { w -> w.root?.let { roots.add(it) } } }
+        rootInActiveWindow?.let { if (roots.none { r -> r == it }) roots.add(it) }
+        for (root in roots) {
+            findEditableCandidate(root)?.let { return it }
+        }
+        return findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+    }
+
+    private fun findEditableCandidate(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 14) return null
+        if (node.isVisibleToUser && node.isEnabled && node.isEditable && node.isFocused) return node
+        for (i in 0 until node.childCount) {
+            findEditableCandidate(node.getChild(i), depth + 1)?.let { return it }
+        }
+        if (depth == 0) {
+            return findFirstVisibleEditable(node)
+        }
+        return null
+    }
+
+    private fun findFirstVisibleEditable(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 14) return null
+        if (node.isVisibleToUser && node.isEnabled && node.isEditable) return node
+        for (i in 0 until node.childCount) {
+            findFirstVisibleEditable(node.getChild(i), depth + 1)?.let { return it }
+        }
+        return null
+    }
+
     fun handleTextInput(text: String) {
         if (text.isEmpty()) return
         mainHandler.post {
-            val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
+            val focused = findActiveEditableNode() ?: return@post
             val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
             val current = if (isHint) "" else (focused.text?.toString() ?: "")
             pushUndoSnapshot(current)
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, current + text)
             }
-            focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (!focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val prevClip = cm?.primaryClip
+                cm?.setPrimaryClip(ClipData.newPlainText("duo_key", text))
+                focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                if (prevClip != null) {
+                    mainHandler.postDelayed({ runCatching { cm.setPrimaryClip(prevClip) } }, 120L)
+                }
+            }
         }
     }
 
@@ -560,7 +672,7 @@ class DuoAccessibilityService : AccessibilityService() {
                     }
                 }
                 "Backspace" -> {
-                    val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
+                    val focused = findActiveEditableNode() ?: return@post
                     val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
                     val current = if (isHint) "" else (focused.text?.toString() ?: "")
                     if (current.isNotEmpty()) {
@@ -587,7 +699,7 @@ class DuoAccessibilityService : AccessibilityService() {
                     focused?.focusSearch(View.FOCUS_FORWARD)?.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
                 }
                 "Delete" -> {
-                    val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
+                    val focused = findActiveEditableNode() ?: return@post
                     val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
                     val current = if (isHint) "" else (focused.text?.toString() ?: "")
                     if (current.isNotEmpty()) {
@@ -602,12 +714,12 @@ class DuoAccessibilityService : AccessibilityService() {
                     }
                 }
                 "Copy" -> {
-                    val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                    val node = findActiveEditableNode() ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
                     node?.performAction(AccessibilityNodeInfo.ACTION_COPY)
                     showFeedbackToast("Đã sao chép (Ctrl+C)")
                 }
                 "Paste" -> {
-                    val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    val node = findActiveEditableNode()
                     if (node != null) {
                         val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
                         pushUndoSnapshot(if (isHint) "" else (node.text?.toString() ?: ""))
@@ -615,7 +727,7 @@ class DuoAccessibilityService : AccessibilityService() {
                     }
                 }
                 "Cut" -> {
-                    val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                    val node = findActiveEditableNode() ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
                     if (node != null) {
                         val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
                         pushUndoSnapshot(if (isHint) "" else (node.text?.toString() ?: ""))
@@ -631,7 +743,7 @@ class DuoAccessibilityService : AccessibilityService() {
                 "OpenSettings" -> openAndroidSettings()
                 "CloseCurrentApp" -> closeCurrentForegroundApp()
                 "SelectAll" -> {
-                    val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@post
+                    val focused = findActiveEditableNode() ?: return@post
                     val len = focused.text?.length ?: 0
                     val args = Bundle().apply {
                         putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
@@ -641,6 +753,7 @@ class DuoAccessibilityService : AccessibilityService() {
                 }
                 "Home" -> {
                     recentsModeActive = false
+                    clearDpadHighlight()
                     performGlobalAction(GLOBAL_ACTION_HOME)
                 }
                 "DPadUp", "ArrowUp" -> performDpadMove(View.FOCUS_UP, KeyEvent.KEYCODE_DPAD_UP, 0f, 1f)
@@ -661,15 +774,15 @@ class DuoAccessibilityService : AccessibilityService() {
                 }
                 "VolumeUp" -> {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    am.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
                 }
                 "VolumeDown" -> {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    am.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
                 }
                 "VolumeMute" -> {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    am.adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
                 }
                 "MicMuteToggle" -> toggleMicMute()
                 "BrightnessDown" -> adjustScreenBrightness(-28)
@@ -691,7 +804,7 @@ class DuoAccessibilityService : AccessibilityService() {
     private fun isRecentsOverlayLikelyOpen(): Boolean {
         if (!recentsModeActive) return false
         val pkg = rootInActiveWindow?.packageName?.toString().orEmpty().lowercase(java.util.Locale.ROOT)
-        if (pkg.isNotEmpty() && !pkg.contains("systemui") && !pkg.contains("launcher") && !pkg.contains("recents") && !pkg.contains("miui.home")) {
+        if (pkg.isNotEmpty() && !pkg.contains("systemui") && !pkg.contains("launcher") && !pkg.contains("launchpad") && !pkg.contains("recents") && !pkg.contains("miui.home") && !pkg.contains("home")) {
             if (System.currentTimeMillis() - recentsOpenedAtMs > 550L) {
                 recentsModeActive = false
                 return false
@@ -851,6 +964,71 @@ class DuoAccessibilityService : AccessibilityService() {
         }
     }
 
+    private data class DpadCandidate(val node: AccessibilityNodeInfo, val rect: Rect)
+
+    private fun collectInteractiveNodes(): List<DpadCandidate> {
+        val (w, h) = screenSize()
+        val sw = w.toInt().coerceAtLeast(1)
+        val sh = h.toInt().coerceAtLeast(1)
+        val out = mutableListOf<DpadCandidate>()
+        val seenRects = HashSet<String>()
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 16) return
+            if (node.isVisibleToUser && node.isEnabled) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                val valid = r.width() in 8 until (sw * 0.94f).toInt() &&
+                    r.height() in 8 until (sh * 0.94f).toInt() &&
+                    r.right > 0 && r.bottom > 0 && r.left < sw && r.top < sh
+                if (valid && (node.isClickable || node.isFocusable || node.isEditable || node.isCheckable)) {
+                    val key = "${r.left},${r.top},${r.right},${r.bottom}"
+                    if (seenRects.add(key)) {
+                        out.add(DpadCandidate(node, r))
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        runCatching { windows.forEach { win -> win.root?.let { roots.add(it) } } }
+        rootInActiveWindow?.let { if (roots.none { r -> r == it }) roots.add(it) }
+        roots.forEach { walk(it, 0) }
+        return out
+    }
+
+    private fun scoreDpadCandidate(src: Rect, dst: Rect, dir: Int): Long? {
+        val majorDist: Int
+        val minorDist: Int
+        when (dir) {
+            View.FOCUS_LEFT -> {
+                if (dst.centerX() >= src.centerX() - 2) return null
+                majorDist = (src.centerX() - dst.centerX()).coerceAtLeast(1)
+                minorDist = abs(src.centerY() - dst.centerY())
+            }
+            View.FOCUS_RIGHT -> {
+                if (dst.centerX() <= src.centerX() + 2) return null
+                majorDist = (dst.centerX() - src.centerX()).coerceAtLeast(1)
+                minorDist = abs(src.centerY() - dst.centerY())
+            }
+            View.FOCUS_UP -> {
+                if (dst.centerY() >= src.centerY() - 2) return null
+                majorDist = (src.centerY() - dst.centerY()).coerceAtLeast(1)
+                minorDist = abs(src.centerX() - dst.centerX())
+            }
+            View.FOCUS_DOWN -> {
+                if (dst.centerY() <= src.centerY() + 2) return null
+                majorDist = (dst.centerY() - src.centerY()).coerceAtLeast(1)
+                minorDist = abs(src.centerX() - dst.centerX())
+            }
+            else -> return null
+        }
+        return 13L * majorDist * majorDist + minorDist.toLong() * minorDist
+    }
+
     private fun performDpadMove(focusDir: Int, keyCode: Int, scrollDx: Float, scrollDy: Float) {
         if (suppressOverlayWhileAppForeground && onForwardForegroundDpad?.invoke(keyCode) == true) {
             return
@@ -858,33 +1036,58 @@ class DuoAccessibilityService : AccessibilityService() {
         val cur = findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) ?: findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (cur != null) {
             val next = cur.focusSearch(focusDir)
-            if (next != null) {
-                next.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                next.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
-                return
+            if (next != null && next != cur) {
+                val r = Rect()
+                next.getBoundsInScreen(r)
+                if (r.width() > 4 && r.height() > 4) {
+                    next.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    next.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                    showDpadFocusHighlight(r)
+                    return
+                }
             }
         }
-        val root = rootInActiveWindow
-        if (cur == null && root != null) {
-            val first = findFirstFocusableNode(root)
-            if (first != null) {
-                first.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                first.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+
+        val candidates = collectInteractiveNodes()
+        if (candidates.isNotEmpty()) {
+            val (w, h) = screenSize()
+            val curRect = dpadFocusRect ?: run {
+                val nr = Rect()
+                if (cur != null) {
+                    cur.getBoundsInScreen(nr)
+                    if (nr.width() > 0 && nr.height() > 0 && nr.width() < (w * 0.92f).toInt()) nr else null
+                } else null
+            } ?: run {
+                val cx = (lastCursorNx.coerceIn(0f, 1f) * w).toInt()
+                val cy = (lastCursorNy.coerceIn(0f, 1f) * h).toInt()
+                Rect(cx - 2, cy - 2, cx + 2, cy + 2)
+            }
+
+            var best: DpadCandidate? = null
+            var bestScore = Long.MAX_VALUE
+            for (c in candidates) {
+                if (c.rect == curRect) continue
+                val sc = scoreDpadCandidate(curRect, c.rect, focusDir) ?: continue
+                if (sc < bestScore) {
+                    bestScore = sc
+                    best = c
+                }
+            }
+            if (best != null) {
+                best.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                best.node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                showDpadFocusHighlight(best.rect)
+                return
+            }
+            if (dpadFocusRect == null) {
+                val first = candidates.first()
+                first.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                first.node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                showDpadFocusHighlight(first.rect)
                 return
             }
         }
         handleScroll(scrollDx, scrollDy, lastCursorNx, lastCursorNy)
-    }
-
-    private fun findFirstFocusableNode(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
-        if (node == null || depth > 10) return null
-        if (node.isVisibleToUser && node.isEnabled && (node.isFocusable || node.isClickable)) return node
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val hit = findFirstFocusableNode(child, depth + 1)
-            if (hit != null) return hit
-        }
-        return null
     }
 
     private fun handleDpadCenterAction() {
@@ -892,16 +1095,44 @@ class DuoAccessibilityService : AccessibilityService() {
             return
         }
         val inputFocused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (inputFocused != null && inputFocused.isEditable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                inputFocused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            ) {
+                return
+            }
+            val submit = findClickableByLabels(rootInActiveWindow, listOf("search", "tìm", "send", "gửi", "go", "done", "xong", "ok"))
+            if (submit != null && submit.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+        }
+
+        val activeRect = dpadFocusRect
+        if (activeRect != null) {
+            val matched = collectInteractiveNodes().firstOrNull { it.rect == activeRect }
+            var clickNode = matched?.node
+            while (clickNode != null && !clickNode.isClickable) {
+                clickNode = clickNode.parent
+            }
+            if (clickNode != null && clickNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return
+            }
+            val (w, h) = screenSize()
+            val px = activeRect.centerX().toFloat().coerceIn(2f, (w - 3f).coerceAtLeast(2f))
+            val py = activeRect.centerY().toFloat().coerceIn(2f, (h - 3f).coerceAtLeast(2f))
+            val path = Path().apply {
+                moveTo(px, py)
+                lineTo((px + 1f).coerceAtMost(w - 2f), (py + 1f).coerceAtMost(h - 2f))
+            }
+            dispatchOneShotPath(path, 55L)
+            return
+        }
+
         val a11yFocused = findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
-        val target = a11yFocused ?: inputFocused
-        if (target != null) {
-            if (target.isEditable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                return
-            }
-            if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                return
-            }
+        var target = a11yFocused ?: inputFocused
+        while (target != null && !target.isClickable) {
+            target = target.parent
+        }
+        if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return
         }
         val (w, h) = screenSize()
         val px = (lastCursorNx.coerceIn(0f, 1f) * (w - 1f)).coerceIn(2f, (w - 3f).coerceAtLeast(2f))
@@ -943,8 +1174,9 @@ class DuoAccessibilityService : AccessibilityService() {
 
     private fun dispatchMediaKey(keyCode: Int) {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        val now = SystemClock.uptimeMillis()
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        am.dispatchMediaKeyEvent(KeyEvent(now, now + 15L, KeyEvent.ACTION_UP, keyCode, 0))
     }
 
     private fun launchVoiceAssistant() {
@@ -958,8 +1190,19 @@ class DuoAccessibilityService : AccessibilityService() {
 
     private fun toggleMicMute() {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val nextMute = !am.isMicrophoneMute
-        am.isMicrophoneMute = nextMute
+        val curMuted = micMutedState ?: am.isMicrophoneMute
+        val nextMute = !curMuted
+        micMutedState = nextMute
+        runCatching { am.isMicrophoneMute = nextMute }
+        runCatching { am.setParameters("mic_mute=${if (nextMute) "true" else "false"}") }
+        if (am.isMicrophoneMute != nextMute) {
+            runCatching {
+                dispatchMediaKey(KeyEvent.KEYCODE_MUTE)
+                mainHandler.postDelayed({
+                    runCatching { am.isMicrophoneMute = nextMute }
+                }, 40L)
+            }
+        }
         showFeedbackToast(if (nextMute) "Mic: Đã tắt" else "Mic: Đã bật")
     }
 
@@ -974,6 +1217,8 @@ class DuoAccessibilityService : AccessibilityService() {
                 showFeedbackToast("Độ sáng: $pct%")
                 return
             }
+        } else {
+            showFeedbackToast("Cần bật quyền 'Sửa cài đặt hệ thống' cho DUO")
         }
         onAdjustBrightnessFallback?.invoke(delta)
     }
@@ -987,6 +1232,8 @@ class DuoAccessibilityService : AccessibilityService() {
                 showFeedbackToast(if (next == 1) "Xoay màn hình: Tự động" else "Xoay màn hình: Đã khóa")
                 return
             }
+        } else {
+            showFeedbackToast("Cần bật quyền 'Sửa cài đặt hệ thống' cho DUO")
         }
         onToggleAutoRotateFallback?.invoke()
     }

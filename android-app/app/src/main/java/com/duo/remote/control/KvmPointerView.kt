@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.view.View
 import kotlin.math.hypot
 
@@ -22,6 +23,7 @@ class KvmPointerView(context: Context) : View(context) {
     private var curY = -1000f
     private var curScale = 1f
     private var curShape = "crosshair"
+    private var dpadFocusRect: RectF? = null
     private val arrowPath = Path()
 
     init {
@@ -50,12 +52,28 @@ class KvmPointerView(context: Context) : View(context) {
         strokeWidth = 1.5f * density
     }
 
+    private val dpadFocusStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#D95D24")
+        style = Paint.Style.STROKE
+        strokeWidth = 2.6f * density
+    }
+
+    private val dpadFocusFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(28, 217, 93, 36)
+        style = Paint.Style.FILL
+    }
+
     fun setPointer(visible: Boolean, x: Float, y: Float, scale: Float = 1f, shape: String = "crosshair") {
         showPointer = visible
         curX = x
         curY = y
         curScale = scale.coerceIn(0.55f, 1.85f)
         curShape = if (shape == "arrow") "arrow" else "crosshair"
+        postInvalidate()
+    }
+
+    fun setDpadFocusRect(rect: RectF?) {
+        dpadFocusRect = rect
         postInvalidate()
     }
 
@@ -66,6 +84,11 @@ class KvmPointerView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        dpadFocusRect?.let { r ->
+            val radius = 10f * density
+            canvas.drawRoundRect(r, radius, radius, dpadFocusFillPaint)
+            canvas.drawRoundRect(r, radius, radius, dpadFocusStrokePaint)
+        }
         if (!showPointer) return
         val wPx = (if (width > 0) width else dm.widthPixels).toFloat()
         val hPx = (if (height > 0) height else dm.heightPixels).toFloat()

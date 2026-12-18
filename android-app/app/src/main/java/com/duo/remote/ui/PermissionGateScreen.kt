@@ -1,6 +1,7 @@
 package com.duo.remote.ui
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -65,7 +67,8 @@ data class PermissionSnapshot(
     val accessibilityGranted: Boolean,
     val overlayGranted: Boolean,
     val batteryGranted: Boolean,
-    val writeSettingsGranted: Boolean
+    val writeSettingsGranted: Boolean,
+    val accessibilityStuckDead: Boolean = false
 ) {
     val allMandatoryGranted: Boolean
         get() = runtimeGranted && accessibilityGranted && overlayGranted && batteryGranted
@@ -90,7 +93,14 @@ fun inspectMandatoryPermissions(context: Context): PermissionSnapshot {
     val enabledServices = runCatching {
         Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
     }.getOrDefault("")
-    val a11yOk = DuoAccessibilityService.instance != null || enabledServices.contains(context.packageName)
+    val a11yManager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+    val boundByOs = runCatching {
+        a11yManager
+            ?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            ?.any { it.resolveInfo?.serviceInfo?.packageName == context.packageName } == true
+    }.getOrDefault(false)
+    val a11yOk = DuoAccessibilityService.instance != null || boundByOs
+    val a11yStuck = !a11yOk && enabledServices.contains(context.packageName)
 
     val overlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         Settings.canDrawOverlays(context)
@@ -110,7 +120,8 @@ fun inspectMandatoryPermissions(context: Context): PermissionSnapshot {
         accessibilityGranted = a11yOk,
         overlayGranted = overlayOk,
         batteryGranted = batteryOk,
-        writeSettingsGranted = writeOk
+        writeSettingsGranted = writeOk,
+        accessibilityStuckDead = a11yStuck
     )
 }
 
@@ -247,7 +258,11 @@ fun PermissionsPanelContent(
         PermissionRowCard(
             icon = Icons.Rounded.AccessibilityNew,
             title = "2. Điều khiển cảm ứng & KVM (Trợ năng / Accessibility)",
-            subtitle = "Bật dịch vụ 'DUO Remote Touch Control' để di chuột +, vuốt, gõ phím & bấm nút hệ thống.",
+            subtitle = if (snap.accessibilityStuckDead) {
+                "Dịch vụ đang bị hệ thống treo (CR DEAD) — Nhấn để TẮT rồi BẬT lại 'DUO Remote Touch Control' (hoặc khởi động lại máy)."
+            } else {
+                "Bật dịch vụ 'DUO Remote Touch Control' để di chuột +, vuốt, gõ phím & bấm nút hệ thống."
+            },
             granted = snap.accessibilityGranted,
             mandatory = true,
             onClick = {

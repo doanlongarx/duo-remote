@@ -9,6 +9,7 @@ import { FilesView } from './components/FilesView';
 import { HubView } from './components/HubView';
 import { MusicView } from './components/MusicView';
 import { CustomKeyBinding, KvmKeymapGuide } from './components/KvmKeymapGuide';
+import { NetworkSpeedModal } from './components/NetworkSpeedModal';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { ProjectDrawer } from './components/ProjectDrawer';
 import { SettingsModal, SettingsTabId } from './components/SettingsModal';
@@ -38,6 +39,7 @@ import {
   MeshSnapshot,
   MusicTrack,
   NavSection,
+  NetworkSpeedSnapshot,
   OnlineUpdateInfo,
   PeerInfo,
   ProjectMode,
@@ -45,6 +47,7 @@ import {
   StreamSettings,
   StreamTelemetry,
   VddStatusSnapshot,
+  WindowsBatterySnapshot,
 } from './types';
 
 const HUB_HTTP = 'http://127.0.0.1:19840';
@@ -158,6 +161,27 @@ export const App: React.FC = () => {
   const [guideInitialStep, setGuideInitialStep] = useState<number>(0);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('permissions');
+  const [networkSpeedOpen, setNetworkSpeedOpen] = useState<boolean>(false);
+  const [networkSpeed, setNetworkSpeed] = useState<NetworkSpeedSnapshot>({
+    downloadMbps: 0,
+    uploadMbps: 0,
+    pingMs: 0,
+    jitterMs: 0,
+    packetLossPct: 0,
+    rssiDbm: null,
+    snrDb: null,
+    linkType: 'Đang kiểm tra...',
+    score: 0.5,
+    ratingTier: 2,
+    ratingLabel: 'Đang đo...',
+    testing: true,
+    testedAtMs: 0,
+  });
+  const [hostBattery, setHostBattery] = useState<WindowsBatterySnapshot>({
+    percent: 100,
+    charging: true,
+    hasBattery: false,
+  });
   const [showKeymapAutoToast, setShowKeymapAutoToast] = useState<boolean>(false);
   const [customKeys, setCustomKeys] = useState<Record<string, CustomKeyBinding>>({});
   const [learningSlot, setLearningSlot] = useState<string>('');
@@ -662,6 +686,66 @@ export const App: React.FC = () => {
       setUpdateBannerMsg(`Update download failed: ${res.error || 'Unknown error'}`);
     }
   }, [updateInfo]);
+
+  const handleRunSpeedTest = useCallback(async () => {
+    if (!window.duo?.runNetworkSpeedTest) return;
+    setNetworkSpeed((prev) => ({ ...prev, testing: true }));
+    try {
+      const snap = await window.duo.runNetworkSpeedTest();
+      if (snap) setNetworkSpeed(snap);
+    } catch {
+      setNetworkSpeed((prev) => ({ ...prev, testing: false }));
+    }
+  }, []);
+
+  useEffect(() => {
+    const t0 = window.setTimeout(() => void handleRunSpeedTest(), 1200);
+    const interval = window.setInterval(() => void handleRunSpeedTest(), 90000);
+    return () => {
+      window.clearTimeout(t0);
+      window.clearInterval(interval);
+    };
+  }, [handleRunSpeedTest]);
+
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    const refreshWmi = async () => {
+      const res = await window.duo?.getBatteryStatus?.().catch(() => null);
+      if (res) setHostBattery(res);
+    };
+    const navAny = navigator as Navigator & {
+      getBattery?: () => Promise<{
+        level: number;
+        charging: boolean;
+        addEventListener: (ev: string, cb: () => void) => void;
+        removeEventListener: (ev: string, cb: () => void) => void;
+      }>;
+    };
+    void navAny
+      .getBattery?.()
+      .then((bat) => {
+        const update = () => {
+          setHostBattery({
+            percent: Math.round((bat.level || 0) * 100),
+            charging: Boolean(bat.charging),
+            hasBattery: true,
+          });
+        };
+        update();
+        bat.addEventListener('levelchange', update);
+        bat.addEventListener('chargingchange', update);
+        cleanup = () => {
+          bat.removeEventListener('levelchange', update);
+          bat.removeEventListener('chargingchange', update);
+        };
+      })
+      .catch(() => void refreshWmi());
+    const wmiTimer = window.setInterval(() => void refreshWmi(), 60000);
+    return () => {
+      cleanup?.();
+      window.clearInterval(wmiTimer);
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -1752,6 +1836,18 @@ export const App: React.FC = () => {
           if (Array.isArray(fresh)) setLogs(fresh);
         }}
         onOpenLogFile={() => void window.duo?.openLogFile?.()}
+        langPref={langPref}
+        effectiveLang={effectiveLang}
+        syncLangAll={syncLangAll}
+        onChangeLang={handleChangeLang}
+        onToggleSyncLangAll={setSyncLangAll}
+      />
+
+      <NetworkSpeedModal
+        open={networkSpeedOpen}
+        snapshot={networkSpeed}
+        onRetest={() => void handleRunSpeedTest()}
+        onClose={() => setNetworkSpeedOpen(false)}
       />
 
       <ProjectDrawer
@@ -1802,11 +1898,9 @@ export const App: React.FC = () => {
         rttMs={rttMs}
         updateInfo={updateInfo}
         onOpenSettings={() => setSettingsOpen(true)}
-        langPref={langPref}
-        effectiveLang={effectiveLang}
-        syncLangAll={syncLangAll}
-        onChangeLang={handleChangeLang}
-        onToggleSyncLangAll={setSyncLangAll}
+        networkSpeed={networkSpeed}
+        onOpenNetworkSpeed={() => setNetworkSpeedOpen(true)}
+        battery={hostBattery}
         onOpenGuide={() => {
           setGuideInitialStep(0);
           setShowGuide(true);

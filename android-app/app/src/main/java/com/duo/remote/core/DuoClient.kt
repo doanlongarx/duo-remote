@@ -297,6 +297,28 @@ class DuoClient(private val context: Context) {
     private var kvmCursorHideJob: Job? = null
     private var learnDpadTimeoutJob: Job? = null
     private var keymap3sDismissJob: Job? = null
+    private var lastA11yAlertMs: Long = 0L
+
+    private fun ensureAccessibilityServiceOrNotify(): DuoAccessibilityService? {
+        val svc = DuoAccessibilityService.instance
+        if (svc != null) return svc
+        val now = System.currentTimeMillis()
+        if (now - lastA11yAlertMs > 5000L) {
+            lastA11yAlertMs = now
+            sendControl(JSONObject().put("type", "accessibility_status").put("enabled", false))
+            DuoLogger.warn("control", "Received input while DuoAccessibilityService is unbound")
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    android.widget.Toast.makeText(
+                        context.applicationContext,
+                        "Bật lại Trợ năng 'DUO Remote Touch Control' để nhận chuột & phím!",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+        return null
+    }
 
     fun showIdentifyOverlay(overlay: IdentifyOverlayState) {
         _identifyOverlay.value = overlay
@@ -2099,12 +2121,12 @@ class DuoClient(private val context: Context) {
             }
             "stream_stop" -> stopAllStreams(notifyHost = false)
             "request_keyframe" -> DuoCaptureService.instance?.requestKeyframe()
-            "touch" -> DuoAccessibilityService.instance?.handleTouch(json.optString("action", "up"), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
-            "mouse_scroll" -> DuoAccessibilityService.instance?.handleScroll(json.optDouble("dx", 0.0).toFloat(), json.optDouble("dy", 0.0).toFloat(), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
-            "android_action" -> DuoAccessibilityService.instance?.handleSystemAction(json.optString("action"))
+            "touch" -> ensureAccessibilityServiceOrNotify()?.handleTouch(json.optString("action", "up"), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
+            "mouse_scroll" -> ensureAccessibilityServiceOrNotify()?.handleScroll(json.optDouble("dx", 0.0).toFloat(), json.optDouble("dy", 0.0).toFloat(), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
+            "android_action" -> ensureAccessibilityServiceOrNotify()?.handleSystemAction(json.optString("action"))
             "open_accessibility_settings" -> onOpenAccessibilityRequested?.invoke()
-            "text" -> DuoAccessibilityService.instance?.handleTextInput(json.optString("text"))
-            "key" -> DuoAccessibilityService.instance?.handleSpecialKey(json.optString("key"))
+            "text" -> ensureAccessibilityServiceOrNotify()?.handleTextInput(json.optString("text"))
+            "key" -> ensureAccessibilityServiceOrNotify()?.handleSpecialKey(json.optString("key"))
             "file_offer" -> downloadIncomingFile(json.optString("id"), json.optString("name", "file"), json.optLong("size", 0L), json.optString("downloadPath"))
             "audio_bridge_start" -> {
                 val dir = json.optString("direction")

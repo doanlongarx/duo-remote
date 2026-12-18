@@ -3,11 +3,14 @@ package com.duo.remote
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.projection.MediaProjectionManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -21,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +49,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -52,6 +58,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Monitor
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -61,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -76,7 +84,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -93,6 +104,10 @@ import com.duo.remote.core.DuoPreferencesStore
 import com.duo.remote.core.DuoProtocol
 import com.duo.remote.core.PendingAndroidStreamReq
 import com.duo.remote.media.DuoCaptureService
+import com.duo.remote.network.NetworkSpeedDialog
+import com.duo.remote.network.NetworkSpeedMonitor
+import com.duo.remote.network.NetworkSpeedSnapshot
+import com.duo.remote.network.speedColorForScore
 import com.duo.remote.ui.AuthScreen
 import com.duo.remote.ui.ConnectScreen
 import com.duo.remote.ui.DisplayScreen
@@ -447,8 +462,9 @@ private fun DuoAndroidApp(
     val effectiveLangCode = remember(langPref) { DuoPreferencesStore.resolveEffectiveCode(langPref).uppercase() }
 
     var showLangDialog by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
-    var settingsTab by rememberSaveable { mutableIntStateOf(0) } // 0: Quyền, 1: Cập nhật, 2: Nhật ký
+    var settingsTab by rememberSaveable { mutableIntStateOf(0) } // 0: Quyền, 1: Cập nhật, 2: Nhật ký, 3: Ngôn ngữ
     var showProjectDialog by remember { mutableStateOf(false) }
     var showAndroidSecondOnlyConfirm by remember { mutableStateOf(false) }
     var pendingAndroidWakePrompt by remember { mutableStateOf<Pair<DiscoveredHost, Pair<Boolean, String>>?>(null) }
@@ -459,9 +475,50 @@ private fun DuoAndroidApp(
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateStatusText by remember { mutableStateOf("") }
     var downloadingUpdate by remember { mutableStateOf(false) }
+    var speedSnapshot by remember { mutableStateOf(NetworkSpeedSnapshot(ratingLabel = "Đang đo...", testing = true)) }
+
+    val appCtx = LocalContext.current.applicationContext
+    val isPortrait = LocalConfiguration.current.screenHeightDp > LocalConfiguration.current.screenWidthDp
+    var batteryPct by remember {
+        val bm = appCtx.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val cap = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: 100
+        mutableIntStateOf(cap)
+    }
+    var batteryCharging by remember { mutableStateOf(false) }
+
+    DisposableEffect(appCtx) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent == null) return
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                if (level >= 0) {
+                    batteryPct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+                }
+                val st = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                batteryCharging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+            }
+        }
+        val sticky = runCatching {
+            appCtx.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        sticky?.let {
+            val level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            if (level >= 0) batteryPct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+            val st = it.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            batteryCharging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+        }
+        onDispose { runCatching { appCtx.unregisterReceiver(receiver) } }
+    }
 
     LaunchedEffect(Unit) {
         updateInfo = client.appUpdater.checkForUpdate()
+        speedSnapshot = NetworkSpeedMonitor.runFullTest(appCtx)
+        while (true) {
+            kotlinx.coroutines.delay(90_000L)
+            speedSnapshot = NetworkSpeedMonitor.runFullTest(appCtx)
+        }
     }
 
     LaunchedEffect(tab, state.connected) {
@@ -495,6 +552,7 @@ private fun DuoAndroidApp(
     val modalBlockingMainFocus = !onboardingDone ||
         showProjectDialog ||
         showLangDialog ||
+        showSpeedDialog ||
         showSettingsDialog ||
         showAndroidSecondOnlyConfirm ||
         pendingAndroidWakePrompt != null
@@ -536,7 +594,7 @@ private fun DuoAndroidApp(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        // Windows Win+P Style Project Mode Button
+                        // Windows Win+P Style Project Mode Button (icon-only on portrait)
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -558,38 +616,34 @@ private fun DuoAndroidApp(
                                 Icons.Rounded.Monitor,
                                 contentDescription = strings.projectTitle,
                                 tint = DuoColors.Accent,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(14.dp)
                             )
-                            Text(
-                                text = strings.projectBtn,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (state.projectMode != "source_only") Color.White else DuoColors.InkPrimary
-                            )
+                            if (!isPortrait) {
+                                Text(
+                                    text = strings.projectBtn,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (state.projectMode != "source_only") Color.White else DuoColors.InkPrimary
+                                )
+                            }
                         }
 
-                        // Language Switcher Pill (Auto-Detect + All-Device Fleet Sync)
-                        Row(
+                        // Network Speedometer Button (Replaces Language Pill — icon turns Gray -> Orange with real speed/quality)
+                        val gaugeColor = speedColorForScore(speedSnapshot.score)
+                        Box(
                             modifier = Modifier
+                                .size(28.dp)
                                 .clip(CircleShape)
                                 .background(DuoColors.Surface)
-                                .border(1.dp, DuoColors.Hairline, CircleShape)
-                                .duoInteractive(CircleShape) { showLangDialog = true }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .border(1.2.dp, gaugeColor, CircleShape)
+                                .duoInteractive(CircleShape) { showSpeedDialog = true },
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Rounded.Language,
-                                contentDescription = strings.languageTitle,
-                                tint = DuoColors.Accent,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = if (langPref == "auto") "AUTO·$effectiveLangCode" else effectiveLangCode,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = DuoColors.InkPrimary
+                                Icons.Rounded.Speed,
+                                contentDescription = "Kiểm tra tốc độ mạng",
+                                tint = gaugeColor,
+                                modifier = Modifier.size(15.dp)
                             )
                         }
 
@@ -651,9 +705,9 @@ private fun DuoAndroidApp(
                                 .duoInteractive(CircleShape) {
                                     if (authSession == null) showAuthScreen = !showAuthScreen
                                 }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = if (isPortrait) 7.dp else 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -663,12 +717,39 @@ private fun DuoAndroidApp(
                             )
                             Text(
                                 text = if (state.connected) {
-                                    "#${state.displaySlot} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
+                                    if (isPortrait) "#${state.displaySlot}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
+                                    else "#${state.displaySlot} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
                                 } else if (authSession == null) strings.verifyFirst
                                 else strings.standby,
-                                fontSize = 11.sp,
+                                fontSize = if (isPortrait) 10.sp else 11.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = DuoColors.InkSecondary
+                                color = DuoColors.InkSecondary,
+                                maxLines = 1
+                            )
+                        }
+
+                        // Local Device Battery % right after Connection Status at top-right
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                if (batteryCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
+                                contentDescription = "Pin",
+                                tint = if (batteryCharging || batteryPct <= 20) DuoColors.Accent else DuoColors.InkPrimary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "$batteryPct%",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (batteryPct <= 20 && !batteryCharging) DuoColors.Accent else DuoColors.InkPrimary,
+                                maxLines = 1
                             )
                         }
                     }
@@ -865,50 +946,65 @@ private fun DuoAndroidApp(
             }
 
             if (showChrome) {
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(DuoColors.Surface)
                         .border(1.dp, DuoColors.Hairline)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(
-                        0 to ("01" to strings.navConnect),
-                        1 to ("02" to strings.navDisplay),
-                        2 to ("03" to strings.navFiles),
-                        3 to ("04" to strings.navMusic)
-                    ).forEach { (idx, pair) ->
-                        val active = tab == idx
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (active) DuoColors.InkPrimary else Color.Transparent)
-                                .duoInteractive(CircleShape) {
-                                    isDisplayFullscreen = false
-                                    tab = idx
-                                }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = pair.first,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                                color = if (active) DuoColors.Accent else DuoColors.InkMuted
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = pair.second,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                color = if (active) Color.White else DuoColors.InkSecondary
-                            )
+                    val narrowPortrait = maxWidth < 560.dp
+                    val ultraCompact = maxWidth < 380.dp
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (narrowPortrait) 6.dp else 12.dp,
+                                vertical = if (narrowPortrait) 6.dp else 8.dp
+                            ),
+                        horizontalArrangement = if (narrowPortrait) Arrangement.spacedBy(4.dp) else Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(
+                            0 to ("01" to strings.navConnect),
+                            1 to ("02" to strings.navDisplay),
+                            2 to ("03" to strings.navFiles),
+                            3 to ("04" to strings.navMusic)
+                        ).forEach { (idx, pair) ->
+                            val active = tab == idx
+                            Row(
+                                modifier = (if (narrowPortrait) Modifier.weight(1f) else Modifier)
+                                    .clip(CircleShape)
+                                    .background(if (active) DuoColors.InkPrimary else Color.Transparent)
+                                    .duoInteractive(CircleShape) {
+                                        isDisplayFullscreen = false
+                                        tab = idx
+                                    }
+                                    .padding(
+                                        horizontal = if (ultraCompact) 4.dp else if (narrowPortrait) 6.dp else 14.dp,
+                                        vertical = 8.dp
+                                    ),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = pair.first,
+                                    fontSize = if (ultraCompact) 8.5.sp else if (narrowPortrait) 9.sp else 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = if (active) DuoColors.Accent else DuoColors.InkMuted
+                                )
+                                Spacer(Modifier.width(if (narrowPortrait) 3.dp else 5.dp))
+                                Text(
+                                    text = pair.second,
+                                    fontSize = if (ultraCompact) 9.5.sp else if (narrowPortrait) 10.5.sp else 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (active) Color.White else DuoColors.InkSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -976,12 +1072,13 @@ private fun DuoAndroidApp(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(
-                            0 to "Quyền của ứng dụng",
+                            0 to "Quyền",
                             1 to "Cập nhật",
-                            2 to "Nhật ký"
+                            2 to "Nhật ký",
+                            3 to "Ngôn ngữ"
                         ).forEach { (idx, label) ->
                             val selected = settingsTab == idx
                             Box(
@@ -995,15 +1092,16 @@ private fun DuoAndroidApp(
                                         CircleShape
                                     )
                                     .duoInteractive(CircleShape) { settingsTab = idx }
-                                    .padding(vertical = 9.dp),
+                                    .padding(horizontal = 4.dp, vertical = 9.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = label,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (selected) Color.White else DuoColors.InkPrimary,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -1121,7 +1219,7 @@ private fun DuoAndroidApp(
                                     }
                                 }
                             }
-                            else -> {
+                            2 -> {
                                 LogsScreen(
                                     strings = strings,
                                     entries = logEntries,
@@ -1130,10 +1228,104 @@ private fun DuoAndroidApp(
                                     windowsPort = resolvedWinHost?.second ?: DuoProtocol.HUB_PORT
                                 )
                             }
+                            else -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${strings.languageTitle} ($effectiveLangCode)",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DuoColors.InkPrimary
+                                    )
+                                    DUO_LANG_OPTIONS.forEach { opt ->
+                                        val selected = langPref == opt.code
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (selected) DuoColors.InkPrimary else DuoColors.Surface)
+                                                .border(
+                                                    1.dp,
+                                                    if (selected) DuoColors.Accent else DuoColors.Hairline,
+                                                    RoundedCornerShape(12.dp)
+                                                )
+                                                .duoInteractive(RoundedCornerShape(12.dp)) {
+                                                    client.setLanguage(opt.code, syncAllDevices = syncAllDevicesLang)
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = opt.nativeLabel,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) Color.White else DuoColors.InkPrimary
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = opt.shortLabel,
+                                                    fontSize = 11.sp,
+                                                    color = if (selected) Color(0xFFBDBAB4) else DuoColors.InkMuted
+                                                )
+                                                if (selected) {
+                                                    Icon(
+                                                        Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = DuoColors.Accent,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .duoInteractive(RoundedCornerShape(12.dp)) { syncAllDevicesLang = !syncAllDevicesLang }
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = syncAllDevicesLang,
+                                            onCheckedChange = { syncAllDevicesLang = it },
+                                            colors = CheckboxDefaults.colors(checkedColor = DuoColors.Accent)
+                                        )
+                                        Text(
+                                            text = strings.syncAllDevices,
+                                            fontSize = 12.sp,
+                                            color = DuoColors.InkSecondary
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+
+        if (showSpeedDialog) {
+            NetworkSpeedDialog(
+                snapshot = speedSnapshot,
+                onRetest = {
+                    if (!speedSnapshot.testing) {
+                        scope.launch {
+                            speedSnapshot = speedSnapshot.copy(testing = true)
+                            speedSnapshot = NetworkSpeedMonitor.runFullTest(appCtx)
+                        }
+                    }
+                },
+                onDismiss = { showSpeedDialog = false }
+            )
         }
 
         // Consent-Based Incoming Installer Push Dialog (only downloads & installs when user explicitly accepts!)
