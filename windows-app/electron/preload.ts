@@ -27,6 +27,11 @@ contextBridge.exposeInMainWorld('duo', {
 
   // Auto-Discovery, Remote Device Wake-Up & Consent-Based Installer Push
   getDiscoveredDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getDiscoveredDevices'),
+  probeDeviceStatus: (
+    targetIdOrIp: string,
+    hintOs?: 'android' | 'windows'
+  ): Promise<{ duoInstalled: boolean; version: string; os: 'android' | 'windows'; name: string; ip: string }> =>
+    ipcRenderer.invoke('duo:probeDeviceStatus', targetIdOrIp, hintOs),
   wakeDevice: (
     targetIdOrIp: string,
     opts?: { pushInstaller?: boolean; targetOs?: 'android' | 'windows' }

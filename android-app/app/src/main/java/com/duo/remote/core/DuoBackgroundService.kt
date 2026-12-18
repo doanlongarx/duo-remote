@@ -8,15 +8,27 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.PixelFormat
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import androidx.core.content.ContextCompat
+import com.duo.remote.control.DuoAccessibilityService
+import com.duo.remote.control.KvmPointerView
 
 /**
  * Persistent Foreground Service keeping KVM Mouse/Keyboard/D-Pad, Background File Transfers,
  * and Synchronized Music Streaming alive across ALL Android apps when DUO is minimized to background.
+ * Also hosts a TYPE_APPLICATION_OVERLAY KVM cursor fallback so devices whose AccessibilityService
+ * is temporarily unbound (e.g. MIUI background suspension) STILL display the KVM pointer!
  */
 class DuoBackgroundService : Service() {
 
@@ -30,6 +42,10 @@ class DuoBackgroundService : Service() {
         var isRunning: Boolean = false
             private set
 
+        @Volatile
+        var instance: DuoBackgroundService? = null
+            private set
+
         fun syncState(context: Context, active: Boolean, summary: String) {
             val appCtx = context.applicationContext
             if (active) {
@@ -37,24 +53,37 @@ class DuoBackgroundService : Service() {
                     putExtra(EXTRA_SUMMARY, summary)
                 }
                 runCatching { ContextCompat.startForegroundService(appCtx, intent) }
-            } else if (isRunning) {
-                runCatching { appCtx.stopService(Intent(appCtx, DuoBackgroundService::class.java)) }
+            } else {
+                instance?.updateFallbackCursor(false, 0.5f, 0.5f, 1f, "crosshair")
+                if (isRunning) {
+                    runCatching { appCtx.stopService(Intent(appCtx, DuoBackgroundService::class.java)) }
+                }
             }
+        }
+
+        fun updateFallbackCursor(visible: Boolean, nx: Float, ny: Float, scale: Float, shape: String) {
+            instance?.updateFallbackCursor(visible, nx, ny, scale, shape)
         }
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var lastSummary = "Đang chạy nền (Đã khóa chống tắt nhầm · KVM, Tệp & Nhạc)"
+    private var fallbackCursorView: KvmPointerView? = null
+    private val hideFallbackRunnable = Runnable { removeFallbackCursor() }
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        instance = this
         createNotificationChannel()
         acquireLocks()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) {
+            removeFallbackCursor()
             runCatching { DuoClientHolder.get(applicationContext).disconnect() }
             stopSelf()
             return START_NOT_STICKY
@@ -62,7 +91,8 @@ class DuoBackgroundService : Service() {
 
         val summary = intent?.getStringExtra(EXTRA_SUMMARY)
             ?.takeIf { it.isNotBlank() }
-            ?: "Đang chạy nền · KVM, Truyền file & Nhạc"
+            ?: lastSummary
+        lastSummary = summary
 
         val notif = buildNotification(summary)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -78,13 +108,108 @@ class DuoBackgroundService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep persistent connection, KVM, File Transfers & Music alive if user clears Recents card!
+        runCatching {
+            val client = DuoClientHolder.get(applicationContext)
+            val st = client.state.value
+            if (st.connected || st.projectMode == "kvm" || st.musicPlaying) {
+                val restart = Intent(applicationContext, DuoBackgroundService::class.java).apply {
+                    putExtra(EXTRA_SUMMARY, lastSummary)
+                }
+                ContextCompat.startForegroundService(applicationContext, restart)
+            }
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         isRunning = false
+        if (instance === this) instance = null
+        mainHandler.removeCallbacksAndMessages(null)
+        removeFallbackCursor()
         releaseLocks()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    fun updateFallbackCursor(visible: Boolean, nx: Float, ny: Float, scale: Float, shape: String) {
+        mainHandler.post {
+            mainHandler.removeCallbacks(hideFallbackRunnable)
+            val a11yHandlesIt = DuoAccessibilityService.instance != null && DuoAccessibilityService.isOverlayAttached
+            val appInForeground = DuoAccessibilityService.suppressOverlayWhileAppForeground
+            if (!visible || appInForeground || a11yHandlesIt) {
+                removeFallbackCursor()
+                return@post
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                return@post
+            }
+            val wm = applicationContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val (w, h) = screenSize(wm)
+            val px = nx.coerceIn(0f, 1f) * (w - 1f)
+            val py = ny.coerceIn(0f, 1f) * (h - 1f)
+            if (fallbackCursorView == null) {
+                runCatching {
+                    val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WindowManager.LayoutParams.TYPE_PHONE
+                    }
+                    val lp = WindowManager.LayoutParams(
+                        w.toInt().coerceAtLeast(1),
+                        h.toInt().coerceAtLeast(1),
+                        overlayType,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        x = 0
+                        y = 0
+                    }
+                    val v = KvmPointerView(applicationContext)
+                    v.setPointer(true, px, py, scale, shape)
+                    wm.addView(v, lp)
+                    fallbackCursorView = v
+                    v.invalidate()
+                }
+            } else {
+                fallbackCursorView?.let { v ->
+                    if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
+                    v.setPointer(true, px, py, scale, shape)
+                    v.invalidate()
+                }
+            }
+            mainHandler.postDelayed(hideFallbackRunnable, 120_000L)
+        }
+    }
+
+    private fun removeFallbackCursor() {
+        val v = fallbackCursorView ?: return
+        fallbackCursorView = null
+        v.setPointer(false, -1000f, -1000f)
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            wm.removeViewImmediate(v)
+        }
+    }
+
+    private fun screenSize(wm: WindowManager): Pair<Float, Float> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.currentWindowMetrics.bounds
+            b.width().toFloat() to b.height().toFloat()
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            dm.widthPixels.toFloat() to dm.heightPixels.toFloat()
+        }
+    }
 
     private fun acquireLocks() {
         runCatching {
@@ -161,7 +286,7 @@ class DuoBackgroundService : Service() {
         }
 
         builder
-            .setContentTitle("DUO đang chạy ẩn")
+            .setContentTitle("DUO đang chạy ẩn · Đã khóa nền đa nhiệm")
             .setContentText(summary)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)

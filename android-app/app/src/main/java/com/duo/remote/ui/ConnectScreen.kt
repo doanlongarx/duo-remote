@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -357,6 +358,7 @@ fun ConnectScreen(
                         )
                     } else {
                         displayNodes.forEach { node ->
+                            key(node.deviceId) {
                             val isMe = localPeerId.isNotBlank() && node.deviceId == localPeerId
                             val modeBadge = when {
                                 node.isPrimary -> "MÀN CHÍNH #1"
@@ -425,6 +427,7 @@ fun ConnectScreen(
                                     )
                                 }
                             }
+                            }
                         }
                     }
                 }
@@ -465,6 +468,7 @@ fun ConnectScreen(
                     }
                 } else {
                     discoveredHosts.forEach { host ->
+                        key(host.ip) {
                         val isWaking = wakingHostIp == host.ip
                         Row(
                             modifier = Modifier
@@ -565,6 +569,7 @@ fun ConnectScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -793,7 +798,8 @@ fun ConnectScreen(
                                                     screenWidth = if (manualWakeOs == "android") 1080 else 1920,
                                                     screenHeight = if (manualWakeOs == "android") 2400 else 1080,
                                                     lastSeenMs = System.currentTimeMillis(),
-                                                    os = manualWakeOs
+                                                    os = manualWakeOs,
+                                                    duoInstalled = false
                                                 )
                                             )
                                         }

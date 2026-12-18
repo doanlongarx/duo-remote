@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-export const APP_VERSION = '4.4.0';
+export const APP_VERSION = '4.5.0';
 export const GITHUB_REPO = 'doanlongarx/duo-remote';
 
 export interface OnlineUpdateInfo {
@@ -19,7 +19,7 @@ export interface OnlineUpdateInfo {
   error?: string;
 }
 
-function compareSemVer(a: string, b: string): number {
+export function compareSemVer(a: string, b: string): number {
   const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   for (let i = 0; i < 3; i++) {

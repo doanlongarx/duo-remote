@@ -24,6 +24,7 @@ import {
   resolveLocalInstaller,
 } from './installerPush';
 import { DuoLogExporter } from './logExporter';
+import { APP_VERSION } from './updater';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshSnapshot } from './netMesh';
 import {
@@ -72,6 +73,7 @@ export interface PeerInfo {
   netInterfaces: string[];
   estimatedMbps: number;
   accessibilityEnabled: boolean;
+  version?: string;
   connectedAt: number;
 }
 
@@ -107,6 +109,9 @@ export interface DiscoveredDevice {
   screenOn: boolean;
   online: boolean;
   connected: boolean;
+  version?: string;
+  duoInstalled?: boolean;
+  firstSeenMs?: number;
   lastSeenMs: number;
 }
 export type DiscoveredAndroidDevice = DiscoveredDevice;
@@ -647,13 +652,32 @@ export class DuoHubServer {
     for (const dev of this.discoveredDevices.values()) {
       const isConn = connectedIds.has(dev.id) || (dev.ip !== '127.0.0.1' && connectedIps.has(dev.ip));
       const isOnline = isConn || now - dev.lastSeenMs < 14_000;
+      const fixedName = this.displayManager?.getAlias(dev.id, dev.name) || dev.name;
       list.push({
         ...dev,
+        name: fixedName,
         connected: isConn,
         online: isOnline,
       });
     }
-    return list.sort((a, b) => Number(b.connected) - Number(a.connected) || Number(b.online) - Number(a.online) || b.lastSeenMs - a.lastSeenMs);
+    return list.sort(
+      (a, b) =>
+        (a.firstSeenMs || Number.MAX_SAFE_INTEGER) - (b.firstSeenMs || Number.MAX_SAFE_INTEGER) ||
+        a.ip.localeCompare(b.ip) ||
+        a.id.localeCompare(b.id)
+    );
+  }
+
+  private isGenericDeviceName(name: string, ip: string): boolean {
+    const n = (name || '').trim();
+    return (
+      !n ||
+      n === ip ||
+      n === 'Android' ||
+      n === 'Windows PC' ||
+      n.startsWith('Android (') ||
+      n.startsWith('Windows PC (')
+    );
   }
 
   private loadKnownDevices(): void {
@@ -661,7 +685,9 @@ export class DuoHubServer {
       if (!fs.existsSync(this.knownDevicesPath)) return;
       const parsed = JSON.parse(fs.readFileSync(this.knownDevicesPath, 'utf8'));
       if (Array.isArray(parsed)) {
+        let idx = 0;
         for (const item of parsed) {
+          idx++;
           if (item && item.id && item.ip) {
             const devOs: 'android' | 'windows' = item.os === 'windows' ? 'windows' : 'android';
             this.discoveredDevices.set(String(item.id), {
@@ -676,6 +702,9 @@ export class DuoHubServer {
               screenOn: false,
               online: false,
               connected: false,
+              version: item.version ? String(item.version) : undefined,
+              duoInstalled: typeof item.duoInstalled === 'boolean' ? item.duoInstalled : undefined,
+              firstSeenMs: Number(item.firstSeenMs || item.lastSeenMs || idx),
               lastSeenMs: Number(item.lastSeenMs || 0),
             });
           }
@@ -705,21 +734,33 @@ export class DuoHubServer {
     screenWidth?: number;
     screenHeight?: number;
     screenOn?: boolean;
+    version?: string;
+    duoInstalled?: boolean;
   }): void {
     if (!dev.ip || dev.ip === 'global-relay') return;
     const key = dev.id || `ip-${dev.ip}`;
     const prev = this.discoveredDevices.get(key);
     const resolvedOs: 'android' | 'windows' = dev.os || prev?.os || 'android';
+    const candidateName = (dev.name || '').trim();
+    const resolvedRawName =
+      prev && !this.isGenericDeviceName(prev.name, dev.ip) && this.isGenericDeviceName(candidateName, dev.ip)
+        ? prev.name
+        : candidateName || prev?.name || (resolvedOs === 'windows' ? 'Windows PC' : 'Android');
+    const resolvedName = this.displayManager?.getAlias(key, resolvedRawName) || resolvedRawName;
+    const resolvedVersion = dev.version || prev?.version;
+    const resolvedInstalled = dev.duoInstalled ?? prev?.duoInstalled ?? (resolvedVersion ? true : undefined);
     const changed =
       !prev ||
-      prev.name !== dev.name ||
+      prev.name !== resolvedName ||
       prev.ip !== dev.ip ||
       prev.os !== resolvedOs ||
       prev.screenOn !== (dev.screenOn ?? true) ||
+      prev.version !== resolvedVersion ||
+      prev.duoInstalled !== resolvedInstalled ||
       !prev.online;
     this.discoveredDevices.set(key, {
       id: key,
-      name: dev.name || prev?.name || (resolvedOs === 'windows' ? 'Windows PC' : 'Android'),
+      name: resolvedName,
       ip: dev.ip,
       port: dev.port || prev?.port || HUB_PORT,
       os: resolvedOs,
@@ -729,12 +770,87 @@ export class DuoHubServer {
       screenOn: dev.screenOn ?? true,
       online: true,
       connected: this.peers.has(key),
+      version: resolvedVersion,
+      duoInstalled: resolvedInstalled,
+      firstSeenMs: prev?.firstSeenMs || Date.now(),
       lastSeenMs: Date.now(),
     });
     if (changed) {
       this.saveKnownDevices();
       this.sendToLocal({ type: 'discovered_devices', devices: this.getDiscoveredDevices() });
     }
+  }
+
+  public async probeDeviceStatus(
+    targetIdOrIp: string,
+    hintOs?: 'android' | 'windows'
+  ): Promise<{ duoInstalled: boolean; version: string; os: 'android' | 'windows'; name: string; ip: string }> {
+    const peer =
+      this.peers.get(targetIdOrIp) ||
+      Array.from(this.peers.values()).find((p) => p.info.remoteIp === targetIdOrIp);
+    const known =
+      this.discoveredDevices.get(targetIdOrIp) ||
+      Array.from(this.discoveredDevices.values()).find((d) => d.ip === targetIdOrIp);
+    const targetIp = peer?.info.remoteIp || known?.ip || targetIdOrIp;
+    const baseOs: 'android' | 'windows' = hintOs || peer?.info.os || known?.os || 'android';
+    const baseName = peer?.info.deviceName || known?.name || targetIp;
+
+    if (peer?.info.version) {
+      return {
+        duoInstalled: true,
+        version: peer.info.version,
+        os: peer.info.os,
+        name: peer.info.deviceName,
+        ip: targetIp,
+      };
+    }
+    if (known?.duoInstalled && known.version) {
+      return {
+        duoInstalled: true,
+        version: known.version,
+        os: known.os,
+        name: this.displayManager?.getAlias(known.id, known.name) || known.name,
+        ip: targetIp,
+      };
+    }
+
+    if (targetIp && targetIp !== '127.0.0.1' && targetIp !== 'global-relay') {
+      const ports = baseOs === 'windows' ? [HUB_PORT, ANDROID_MESH_PROXY_PORT] : [ANDROID_MESH_PROXY_PORT, HUB_PORT];
+      for (const port of ports) {
+        try {
+          const res = await fetch(`http://${targetIp}:${port}/api/info`, {
+            signal: AbortSignal.timeout(1100),
+          });
+          if (!res.ok) continue;
+          const json = (await res.json()) as Record<string, unknown>;
+          if (json && typeof json.version === 'string' && json.version.trim()) {
+            const detOs: 'android' | 'windows' = json.os === 'windows' ? 'windows' : 'android';
+            const detName = String(json.deviceName || baseName);
+            const detVer = json.version.trim();
+            this.upsertDiscoveredDevice({
+              id: known?.id || peer?.info.peerId || `${detOs === 'windows' ? 'win' : 'and'}-${targetIp}`,
+              name: detName,
+              ip: targetIp,
+              os: detOs,
+              port,
+              version: detVer,
+              duoInstalled: true,
+            });
+            return { duoInstalled: true, version: detVer, os: detOs, name: detName, ip: targetIp };
+          }
+        } catch {
+          // probe next port
+        }
+      }
+    }
+
+    return {
+      duoInstalled: Boolean(known?.duoInstalled || peer),
+      version: peer?.info.version || known?.version || '',
+      os: baseOs,
+      name: baseName,
+      ip: targetIp,
+    };
   }
 
   /**
@@ -883,7 +999,7 @@ export class DuoHubServer {
       deviceId: this.authStore?.getDeviceId() || '000-000-000',
       relayUrl: this.authStore?.getRelayUrl() || '',
       os: 'windows' as const,
-      version: '4.4.0',
+      version: APP_VERSION,
       port: HUB_PORT,
       androidMediaPort: ANDROID_MEDIA_PORT,
       ips: ifaces.map((i) => i.ip),
@@ -1232,7 +1348,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '4.4.0',
+      version: APP_VERSION,
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1588,7 +1704,19 @@ export class DuoHubServer {
       }
 
       case 'hello':
-        peer.info.deviceName = String(msg.deviceName || peer.info.deviceName);
+        {
+          const incomingName = String(msg.deviceName || '').trim();
+          const chosenRaw =
+            !this.isGenericDeviceName(incomingName, peer.info.remoteIp)
+              ? incomingName
+              : !this.isGenericDeviceName(peer.info.deviceName, peer.info.remoteIp)
+                ? peer.info.deviceName
+                : incomingName || peer.info.deviceName;
+          peer.info.deviceName = this.displayManager?.getAlias(peer.info.peerId, chosenRaw) || chosenRaw;
+        }
+        if (typeof msg.version === 'string' && msg.version.trim()) {
+          peer.info.version = msg.version.trim();
+        }
         if (msg.os === 'windows' || msg.os === 'android') {
           peer.info.os = msg.os;
         }
@@ -1618,6 +1746,8 @@ export class DuoHubServer {
             screenWidth: peer.info.screenWidth,
             screenHeight: peer.info.screenHeight,
             screenOn: true,
+            version: peer.info.version,
+            duoInstalled: true,
           });
         }
         // Automatically enable DUO Accessibility Service via ADB if Android connected locally/USB and currently OFF!
@@ -2132,7 +2262,7 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '4.4.0',
+          version: APP_VERSION,
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })
@@ -2288,6 +2418,7 @@ export class DuoHubServer {
             return;
           }
           const aliasRes = this.displayManager.setCustomAlias(deviceId, customName);
+          this.sendToLocal({ type: 'discovered_devices', devices: this.getDiscoveredDevices() });
           const nodes = await this.broadcastDisplayLayout();
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ...aliasRes, nodes, displays: nodes }));
@@ -2312,6 +2443,16 @@ export class DuoHubServer {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, count: nodes.length, nodes, displays: nodes }));
         });
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/discovery/probe') {
+      const target = parsed.searchParams.get('target') || '';
+      const hintOs = parsed.searchParams.get('os') === 'windows' ? 'windows' : parsed.searchParams.get('os') === 'android' ? 'android' : undefined;
+      void this.probeDeviceStatus(target, hintOs).then((probe) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, ...probe }));
       });
       return;
     }
@@ -2769,6 +2910,8 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
               screenWidth: Number(parsed.screenWidth || 1080),
               screenHeight: Number(parsed.screenHeight || 2400),
               screenOn: parsed.screenOn !== false,
+              version: parsed.version ? String(parsed.version) : undefined,
+              duoInstalled: true,
             });
             sock.send(this.buildBeaconPayload(), rinfo.port, rinfo.address);
           } else if (parsed.magic === 'DUO_DISCOVER_V1') {
@@ -2791,6 +2934,8 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
                 screenWidth: Number(parsed.screenWidth || 1920),
                 screenHeight: Number(parsed.screenHeight || 1080),
                 screenOn: true,
+                version: parsed.version ? String(parsed.version) : undefined,
+                duoInstalled: true,
               });
             }
           } else if (parsed.magic === 'DUO_WAKE_V1') {
@@ -2833,6 +2978,7 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
         mac: info.mac,
         screenWidth: info.screenWidth,
         screenHeight: info.screenHeight,
+        version: APP_VERSION,
       })
     );
   }

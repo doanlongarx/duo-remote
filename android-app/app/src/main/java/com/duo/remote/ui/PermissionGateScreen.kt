@@ -1,0 +1,329 @@
+package com.duo.remote.ui
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.duo.remote.control.DuoAccessibilityService
+import kotlinx.coroutines.delay
+
+data class PermissionSnapshot(
+    val runtimeGranted: Boolean,
+    val accessibilityGranted: Boolean,
+    val overlayGranted: Boolean,
+    val batteryGranted: Boolean,
+    val writeSettingsGranted: Boolean
+) {
+    val allMandatoryGranted: Boolean
+        get() = runtimeGranted && accessibilityGranted && overlayGranted && batteryGranted
+}
+
+fun inspectMandatoryPermissions(context: Context): PermissionSnapshot {
+    val requiredRuntime = mutableListOf(
+        Manifest.permission.RECORD_AUDIO,
+        Manifest.permission.ACCESS_FINE_LOCATION
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        requiredRuntime.add(Manifest.permission.POST_NOTIFICATIONS)
+        requiredRuntime.add(Manifest.permission.READ_MEDIA_AUDIO)
+        requiredRuntime.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+    } else {
+        requiredRuntime.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    val runtimeOk = requiredRuntime.all {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    val enabledServices = runCatching {
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+    }.getOrDefault("")
+    val a11yOk = DuoAccessibilityService.instance != null || enabledServices.contains(context.packageName)
+
+    val overlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        Settings.canDrawOverlays(context)
+    } else true
+
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    val batteryOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    } else true
+
+    val writeOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        Settings.System.canWrite(context)
+    } else true
+
+    return PermissionSnapshot(
+        runtimeGranted = runtimeOk,
+        accessibilityGranted = a11yOk,
+        overlayGranted = overlayOk,
+        batteryGranted = batteryOk,
+        writeSettingsGranted = writeOk
+    )
+}
+
+@Composable
+fun PermissionGateScreen(
+    onRequestRuntimePermissions: () -> Unit,
+    onCompleted: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var snap by remember { mutableStateOf(inspectMandatoryPermissions(context)) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val next = inspectMandatoryPermissions(context)
+            snap = next
+            if (next.allMandatoryGranted) {
+                onCompleted()
+                break
+            }
+            delay(650L)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, ev ->
+            if (ev == Lifecycle.Event.ON_RESUME) {
+                val next = inspectMandatoryPermissions(context)
+                snap = next
+                if (next.allMandatoryGranted) onCompleted()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(DuoColors.Canvas)
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DuoLogoMark()
+            Text("DUO · THIẾT LẬP QUYỀN LẦN ĐẦU", fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp, color = DuoColors.Accent)
+        }
+
+        Text(
+            text = "Cấp đầy đủ quyền trước khi sử dụng",
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            color = DuoColors.InkPrimary
+        )
+        Text(
+            text = "Cấp xong các quyền bắt buộc bên dưới để chuột KVM chạy mượt trên mọi app, điều khiển cảm ứng từ xa, truyền file & stream nhạc chạy nền không bị tắt.",
+            fontSize = 13.sp,
+            color = DuoColors.InkSecondary
+        )
+
+        PermissionRowCard(
+            icon = Icons.Rounded.Security,
+            title = "1. Quyền hệ thống (Micro, Thông báo, Tệp & Wi-Fi)",
+            subtitle = "Cho phép gửi nhận tệp, phát nhạc Hi-Res & tìm thiết bị LAN/P2P.",
+            granted = snap.runtimeGranted,
+            mandatory = true,
+            onClick = onRequestRuntimePermissions
+        )
+
+        PermissionRowCard(
+            icon = Icons.Rounded.AccessibilityNew,
+            title = "2. Điều khiển cảm ứng & KVM (Trợ năng / Accessibility)",
+            subtitle = "Bật dịch vụ 'DUO Remote Touch Control' để di chuột +, vuốt, gõ phím & bấm nút hệ thống.",
+            granted = snap.accessibilityGranted,
+            mandatory = true,
+            onClick = {
+                runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            }
+        )
+
+        PermissionRowCard(
+            icon = Icons.Rounded.Layers,
+            title = "3. Hiển thị trên ứng dụng khác (Overlay)",
+            subtitle = "Hiển thị con trỏ chuột KVM khi chạy nền trên tất cả các app.",
+            granted = snap.overlayGranted,
+            mandatory = true,
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                    )
+                }
+            }
+        )
+
+        PermissionRowCard(
+            icon = Icons.Rounded.BatteryChargingFull,
+            title = "4. Chạy nền không giới hạn pin",
+            subtitle = "Ngăn hệ điều hành tự đóng kết nối KVM, Nhạc & Tệp khi chạy ẩn.",
+            granted = snap.batteryGranted,
+            mandatory = true,
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                    )
+                }
+            }
+        )
+
+        PermissionRowCard(
+            icon = Icons.Rounded.ScreenRotation,
+            title = "5. Xoay màn hình hệ thống (Tùy chọn)",
+            subtitle = "Cho phép máy điều khiển xoay ngang/dọc màn hình máy này từ xa.",
+            granted = snap.writeSettingsGranted,
+            mandatory = false,
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                    )
+                }
+            }
+        )
+
+        Spacer(Modifier.height(4.dp))
+
+        Button(
+            onClick = {
+                val cur = inspectMandatoryPermissions(context)
+                snap = cur
+                if (cur.allMandatoryGranted) onCompleted()
+            },
+            enabled = snap.allMandatoryGranted,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .duoFocusRing(CircleShape),
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (snap.allMandatoryGranted) DuoColors.Accent else DuoColors.Subtle,
+                contentColor = Color.White
+            )
+        ) {
+            Text(
+                text = if (snap.allMandatoryGranted) "✓ Hoàn tất & Bắt đầu dùng DUO" else "Vui lòng cấp đủ 4 quyền bắt buộc ở trên",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionRowCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    mandatory: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(DuoColors.Surface)
+            .border(1.dp, if (granted) Color(0xFF2FA85B) else DuoColors.Hairline, RoundedCornerShape(18.dp))
+            .duoInteractive(RoundedCornerShape(18.dp)) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(if (granted) Color(0xFFE7F7ED) else DuoColors.AccentSoft),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (granted) Icons.Rounded.Check else icon,
+                contentDescription = null,
+                tint = if (granted) Color(0xFF1F8A47) else DuoColors.Accent,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+            Text(subtitle, fontSize = 11.5.sp, color = DuoColors.InkSecondary)
+        }
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (granted) Color(0xFF1F8A47) else if (mandatory) DuoColors.InkPrimary else DuoColors.Canvas)
+                .padding(horizontal = 11.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = if (granted) "Đã cấp" else "Cấp quyền",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (granted || mandatory) Color.White else DuoColors.InkPrimary
+            )
+        }
+    }
+}

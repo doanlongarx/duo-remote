@@ -96,6 +96,26 @@ export const HubView: React.FC<HubViewProps> = ({
   const [busyWakeId, setBusyWakeId] = useState<string>('');
   const [busyConnectId, setBusyConnectId] = useState<string>('');
   const [usbStatus, setUsbStatus] = useState('');
+  const [pendingInstallPrompt, setPendingInstallPrompt] = useState<{
+    targetIdOrIp: string;
+    targetOs: 'android' | 'windows';
+    displayName: string;
+    reason: 'uninstalled' | 'outdated' | 'monitor2';
+    currentVersion?: string;
+    ip: string;
+  } | null>(null);
+  const [wakeInfoBanner, setWakeInfoBanner] = useState('');
+
+  const compareSemVer = (a?: string, b?: string): number => {
+    const pa = (a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = (b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      const d = (pa[i] || 0) - (pb[i] || 0);
+      if (d !== 0) return d;
+    }
+    return 0;
+  };
+  const localVersion = host?.version || '4.5.0';
 
   const addressText = host ? `${host.primaryIp}:${host.port}` : '127.0.0.1:19840';
   const deviceId = authState?.deviceId || host?.deviceId || '000-000-000';
@@ -113,8 +133,89 @@ export const HubView: React.FC<HubViewProps> = ({
 
   const handleWake = async (idOrIp: string, targetOs?: 'android' | 'windows') => {
     setBusyWakeId(idOrIp);
-    await onWakeDevice(idOrIp, { pushInstaller: true, targetOs });
-    setTimeout(() => setBusyWakeId(''), 1400);
+    try {
+      const matchedPeer = peers.find((p) => p.peerId === idOrIp || p.remoteIp === idOrIp);
+      const matchedDisc = discoveredDevices.find((d) => d.id === idOrIp || d.ip === idOrIp);
+      const resolvedOs: 'android' | 'windows' = targetOs || matchedPeer?.os || matchedDisc?.os || 'android';
+      let duoInstalled = Boolean(matchedPeer || matchedDisc?.duoInstalled || matchedDisc?.version);
+      let remoteVer = matchedPeer?.version || matchedDisc?.version || '';
+      let displayName = matchedPeer?.deviceName || matchedDisc?.name || idOrIp;
+      let targetIp = matchedPeer?.remoteIp || matchedDisc?.ip || idOrIp;
+
+      if (!duoInstalled || !remoteVer) {
+        try {
+          const probed = await window.duo.probeDeviceStatus(idOrIp, resolvedOs);
+          if (probed) {
+            duoInstalled = probed.duoInstalled;
+            remoteVer = probed.version || remoteVer;
+            if (probed.name && probed.name !== targetIp) displayName = probed.name;
+            if (probed.ip) targetIp = probed.ip;
+          }
+        } catch {
+          // ignore probe network errors
+        }
+      }
+
+      // Always send wake packet cleanly without blindly pushing installer first
+      await onWakeDevice(idOrIp, { pushInstaller: false, targetOs: resolvedOs });
+
+      if (!duoInstalled) {
+        setPendingInstallPrompt({
+          targetIdOrIp: idOrIp,
+          targetOs: resolvedOs,
+          displayName,
+          reason: 'uninstalled',
+          ip: targetIp,
+        });
+      } else if (!remoteVer || compareSemVer(remoteVer, localVersion) < 0) {
+        setPendingInstallPrompt({
+          targetIdOrIp: idOrIp,
+          targetOs: resolvedOs,
+          displayName,
+          reason: 'outdated',
+          currentVersion: remoteVer,
+          ip: targetIp,
+        });
+      } else {
+        const note = `Đã đánh thức ${displayName} (đã cài bản mới nhất v${remoteVer}).`;
+        setWakeInfoBanner(note);
+        setTimeout(() => setWakeInfoBanner((c) => (c === note ? '' : c)), 4500);
+      }
+    } finally {
+      setTimeout(() => setBusyWakeId(''), 1000);
+    }
+  };
+
+  const handleActAsMonitor2 = async (dev: DiscoveredAndroidDevice) => {
+    setBusyConnectId(dev.id);
+    try {
+      let duoInstalled = Boolean(dev.duoInstalled || dev.version);
+      if (!duoInstalled) {
+        try {
+          const probed = await window.duo.probeDeviceStatus(dev.ip, dev.os);
+          duoInstalled = Boolean(probed?.duoInstalled);
+        } catch {
+          duoInstalled = false;
+        }
+      }
+      if (!duoInstalled) {
+        setPendingInstallPrompt({
+          targetIdOrIp: dev.ip,
+          targetOs: dev.os,
+          displayName: dev.name || dev.ip,
+          reason: 'monitor2',
+          ip: dev.ip,
+        });
+        return;
+      }
+      if (dev.os === 'windows') {
+        onConnectRemotePc(dev.ip, dev.port || 19840, dev.name, true);
+      } else {
+        await onInviteDevice(dev.ip, dev.id);
+      }
+    } finally {
+      setTimeout(() => setBusyConnectId(''), 1200);
+    }
   };
 
   const handleConnectNearby = async (dev: DiscoveredAndroidDevice) => {
@@ -476,7 +577,8 @@ export const HubView: React.FC<HubViewProps> = ({
                       <button
                         className="btn-pill btn-accent"
                         style={{ height: 40, fontSize: 12 }}
-                        onClick={() => onConnectRemotePc(dev.ip, dev.port || 19840, dev.name, true)}
+                        disabled={connecting}
+                        onClick={() => void handleActAsMonitor2(dev)}
                       >
                         <span>{t.actAsMonitor2}</span>
                       </button>
@@ -484,30 +586,38 @@ export const HubView: React.FC<HubViewProps> = ({
                         className="btn-pill btn-light"
                         style={{ height: 40, padding: '0 12px', fontSize: 12 }}
                         disabled={waking}
-                        onClick={() => void handleWake(dev.id)}
+                        onClick={() => void handleWake(dev.id, 'windows')}
                         title={t.wakeBtn}
                       >
                         <Zap size={13} color="#D95D24" />
                       </button>
                     </div>
                   ) : (
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8 }}>
                       <button
                         className="btn-pill btn-dark"
-                        style={{ height: 40, fontSize: 12.5 }}
+                        style={{ height: 40, fontSize: 12 }}
                         disabled={connecting}
                         onClick={() => void handleConnectNearby(dev)}
                       >
                         <span>{connecting ? t.connectingBtn : t.connectNowBtn}</span>
                       </button>
                       <button
+                        className="btn-pill btn-accent"
+                        style={{ height: 40, fontSize: 12 }}
+                        disabled={connecting}
+                        onClick={() => void handleActAsMonitor2(dev)}
+                      >
+                        <span>{t.actAsMonitor2}</span>
+                      </button>
+                      <button
                         className="btn-pill btn-light"
-                        style={{ height: 40, fontSize: 12.5 }}
+                        style={{ height: 40, padding: '0 12px', fontSize: 12 }}
                         disabled={waking}
-                        onClick={() => void handleWake(dev.id)}
+                        onClick={() => void handleWake(dev.id, 'android')}
+                        title={t.wakeBtn}
                       >
                         <Zap size={13} color="#D95D24" />
-                        <span>{waking ? t.wakingBtn : t.wakeBtn}</span>
                       </button>
                     </div>
                   )}
@@ -720,6 +830,100 @@ export const HubView: React.FC<HubViewProps> = ({
           </div>
         )}
       </div>
+
+      {wakeInfoBanner && (
+        <div
+          style={{
+            background: '#0B0B0B',
+            color: '#F6F4F0',
+            borderRadius: 14,
+            padding: '10px 14px',
+            fontSize: 12,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+          }}
+        >
+          <span>{wakeInfoBanner}</span>
+          <button
+            className="btn-pill btn-light"
+            style={{ height: 24, padding: '0 10px', fontSize: 11 }}
+            onClick={() => setWakeInfoBanner('')}
+          >
+            OK
+          </button>
+        </div>
+      )}
+
+      {pendingInstallPrompt && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(11,11,11,0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9999,
+            padding: 20,
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              background: '#FFFFFF',
+              borderRadius: 24,
+              border: '1px solid var(--border-hairline)',
+              padding: 22,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              boxShadow: '0 24px 60px rgba(0,0,0,0.22)',
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: 'var(--accent)', textTransform: 'uppercase' }}>
+              {pendingInstallPrompt.reason === 'outdated'
+                ? 'Cập nhật phiên bản DUO'
+                : pendingInstallPrompt.reason === 'monitor2'
+                  ? 'Thiết bị mới · Làm màn hình #2'
+                  : 'Thiết bị chưa cài DUO'}
+            </div>
+            <div style={{ fontSize: 17, fontWeight: 700, color: '#0B0B0B' }}>
+              {pendingInstallPrompt.reason === 'outdated'
+                ? `Gửi bản DUO v${localVersion} tới ${pendingInstallPrompt.displayName}?`
+                : `Gửi file cài đặt DUO tới ${pendingInstallPrompt.displayName}?`}
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--ink-secondary)', lineHeight: 1.5 }}>
+              {pendingInstallPrompt.reason === 'outdated'
+                ? `Thiết bị đang chạy phiên bản ${pendingInstallPrompt.currentVersion ? `v${pendingInstallPrompt.currentVersion}` : 'cũ'} (thấp hơn bản mới v${localVersion}). Bạn có muốn gửi file cập nhật mới nhất không?`
+                : pendingInstallPrompt.reason === 'monitor2'
+                  ? `Thiết bị ${pendingInstallPrompt.displayName} (${pendingInstallPrompt.ip}) chưa cài DUO. Gửi file cài đặt ngay để biến máy này thành Màn hình #2?`
+                  : `Thiết bị ${pendingInstallPrompt.displayName} (${pendingInstallPrompt.ip}) chưa cài ứng dụng DUO. Bạn có muốn gửi file cài đặt (.apk / .exe) sang máy đó không?`}
+            </div>
+            <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
+              <button
+                className="btn-pill btn-light"
+                style={{ flex: 1, height: 40, fontSize: 12.5 }}
+                onClick={() => setPendingInstallPrompt(null)}
+              >
+                Không gửi
+              </button>
+              <button
+                className="btn-pill btn-accent"
+                style={{ flex: 1, height: 40, fontSize: 12.5, fontWeight: 700 }}
+                onClick={() => {
+                  const p = pendingInstallPrompt;
+                  setPendingInstallPrompt(null);
+                  void onWakeDevice(p.targetIdOrIp, { pushInstaller: true, targetOs: p.targetOs });
+                }}
+              >
+                ✓ Gửi file cài đặt
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

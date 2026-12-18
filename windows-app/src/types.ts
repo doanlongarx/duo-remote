@@ -142,6 +142,7 @@ export interface PeerInfo {
   netInterfaces: string[];
   estimatedMbps: number;
   accessibilityEnabled?: boolean;
+  version?: string;
   connectedAt: number;
 }
 
@@ -157,6 +158,9 @@ export interface DiscoveredAndroidDevice {
   screenOn: boolean;
   online: boolean;
   connected: boolean;
+  version?: string;
+  duoInstalled?: boolean;
+  firstSeenMs?: number;
   lastSeenMs: number;
 }
 
@@ -165,6 +169,7 @@ export interface HostInfo {
   deviceId: string;
   relayUrl: string;
   os: 'windows';
+  version?: string;
   port: number;
   androidMediaPort: number;
   ips: string[];
@@ -368,6 +373,10 @@ export interface DuoBridgeApi {
   setVddMonitorCount: (count: number) => Promise<{ ok: boolean; status?: VddStatusSnapshot }>;
   openWindowsDisplaySettings: () => Promise<boolean>;
   getDiscoveredDevices: () => Promise<DiscoveredAndroidDevice[]>;
+  probeDeviceStatus: (
+    targetIdOrIp: string,
+    hintOs?: 'android' | 'windows'
+  ) => Promise<{ duoInstalled: boolean; version: string; os: 'android' | 'windows'; name: string; ip: string }>;
   wakeDevice: (
     targetIdOrIp: string,
     opts?: { pushInstaller?: boolean; targetOs?: 'android' | 'windows' }

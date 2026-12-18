@@ -51,17 +51,22 @@ class LanDiscovery(
                 val o = arr.optJSONObject(i) ?: continue
                 val ip = o.optString("ip")
                 if (ip.isBlank()) continue
+                val savedLast = o.optLong("lastSeenMs", 0L)
+                val savedFirst = o.optLong("firstSeenMs", if (savedLast > 0L) savedLast else System.currentTimeMillis() + i)
                 knownMap[ip] = DiscoveredHost(
                     name = o.optString("name", "Windows PC"),
                     ip = ip,
                     port = o.optInt("port", DuoProtocol.HUB_PORT),
                     screenWidth = o.optInt("screenWidth", 1920),
                     screenHeight = o.optInt("screenHeight", 1080),
-                    lastSeenMs = o.optLong("lastSeenMs", 0L),
+                    lastSeenMs = savedLast,
                     mac = o.optString("mac", ""),
                     online = false,
                     os = o.optString("os", "windows"),
-                    peerId = o.optString("peerId", "")
+                    peerId = o.optString("peerId", ""),
+                    version = o.optString("version", ""),
+                    duoInstalled = o.optBoolean("duoInstalled", true),
+                    firstSeenMs = savedFirst
                 )
             }
             emitHosts()
@@ -83,6 +88,9 @@ class LanDiscovery(
                         put("mac", h.mac)
                         put("os", h.os)
                         put("peerId", h.peerId)
+                        put("version", h.version)
+                        put("duoInstalled", h.duoInstalled)
+                        put("firstSeenMs", h.firstSeenMs)
                     })
                 }
             }
@@ -90,12 +98,21 @@ class LanDiscovery(
         }
     }
 
+    private fun isGenericName(name: String, ip: String): Boolean {
+        val n = name.trim()
+        return n.isBlank() || n == ip || n == "Android" || n == "Windows PC" ||
+            n.startsWith("Android (") || n.startsWith("Windows PC (")
+    }
+
     private fun emitHosts() {
         val now = System.currentTimeMillis()
         val list = synchronized(knownMap) {
             knownMap.values.map { h ->
                 h.copy(online = now - h.lastSeenMs < 10_000L)
-            }.sortedWith(compareByDescending<DiscoveredHost> { it.online }.thenByDescending { it.lastSeenMs })
+            }.sortedWith(
+                compareBy<DiscoveredHost> { it.firstSeenMs.takeIf { ts -> ts > 0L } ?: Long.MAX_VALUE }
+                    .thenBy { it.ip }
+            )
         }
         _hosts.value = list
     }
@@ -135,19 +152,31 @@ class LanDiscovery(
                                     var changed = false
                                     synchronized(knownMap) {
                                         val prev = knownMap[ip]
+                                        val incName = json.optString("name", "").trim()
+                                        val fixedName = if (prev != null && !isGenericName(prev.name, ip) && isGenericName(incName, ip)) {
+                                            prev.name
+                                        } else {
+                                            incName.ifBlank { prev?.name ?: "Windows PC" }
+                                        }
+                                        val incVer = json.optString("version", "").ifBlank { prev?.version ?: "" }
+                                        val nowTs = System.currentTimeMillis()
                                         val next = DiscoveredHost(
-                                            name = json.optString("name", prev?.name ?: "Windows PC"),
+                                            name = fixedName,
                                             ip = ip,
                                             port = json.optInt("port", DuoProtocol.HUB_PORT),
                                             screenWidth = json.optInt("screenWidth", 1920),
                                             screenHeight = json.optInt("screenHeight", 1080),
-                                            lastSeenMs = System.currentTimeMillis(),
+                                            lastSeenMs = nowTs,
                                             mac = json.optString("mac", prev?.mac ?: ""),
                                             online = true,
                                             os = "windows",
-                                            peerId = json.optString("deviceId", prev?.peerId ?: "")
+                                            peerId = json.optString("deviceId", prev?.peerId ?: ""),
+                                            version = incVer,
+                                            duoInstalled = true,
+                                            firstSeenMs = prev?.firstSeenMs?.takeIf { it > 0L } ?: nowTs
                                         )
-                                        changed = prev == null || prev.name != next.name || prev.mac != next.mac || prev.os != next.os || !prev.online
+                                        changed = prev == null || prev.name != next.name || prev.mac != next.mac ||
+                                            prev.os != next.os || prev.version != next.version || !prev.online
                                         knownMap[ip] = next
                                     }
                                     if (changed) saveHosts()
@@ -163,19 +192,31 @@ class LanDiscovery(
                                     var changed = false
                                     synchronized(knownMap) {
                                         val prev = knownMap[ip]
+                                        val incName = json.optString("name", "").trim()
+                                        val fixedName = if (prev != null && !isGenericName(prev.name, ip) && isGenericName(incName, ip)) {
+                                            prev.name
+                                        } else {
+                                            incName.ifBlank { prev?.name ?: "Android" }
+                                        }
+                                        val incVer = json.optString("version", "").ifBlank { prev?.version ?: "" }
+                                        val nowTs = System.currentTimeMillis()
                                         val next = DiscoveredHost(
-                                            name = json.optString("name", prev?.name ?: "Android"),
+                                            name = fixedName,
                                             ip = ip,
                                             port = json.optInt("port", DuoProtocol.ANDROID_HUB_PORT),
                                             screenWidth = json.optInt("screenWidth", 1080),
                                             screenHeight = json.optInt("screenHeight", 1920),
-                                            lastSeenMs = System.currentTimeMillis(),
+                                            lastSeenMs = nowTs,
                                             mac = prev?.mac ?: "",
                                             online = true,
                                             os = "android",
-                                            peerId = remotePid
+                                            peerId = remotePid,
+                                            version = incVer,
+                                            duoInstalled = true,
+                                            firstSeenMs = prev?.firstSeenMs?.takeIf { it > 0L } ?: nowTs
                                         )
-                                        changed = prev == null || prev.name != next.name || prev.os != "android" || !prev.online
+                                        changed = prev == null || prev.name != next.name || prev.os != "android" ||
+                                            prev.version != next.version || !prev.online
                                         knownMap[ip] = next
                                     }
                                     if (changed) saveHosts()
@@ -238,6 +279,7 @@ class LanDiscovery(
                     put("screenOn", isScreenOn)
                     put("port", DuoProtocol.ANDROID_HUB_PORT)
                     put("httpPort", DuoProtocol.ANDROID_MEDIA_PORT)
+                    put("version", AppUpdater.CURRENT_VERSION)
                 }.toString().toByteArray(Charsets.UTF_8)
 
                 DatagramSocket().use { ds ->

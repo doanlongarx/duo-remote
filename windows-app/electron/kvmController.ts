@@ -169,17 +169,17 @@ public static class DuoKvmHook {
                 int candY = py;
                 for (int i = 0; i < kvmRects.Count; i++) {
                   var k = kvmRects[i];
-                  if (px >= h.X + h.W - 2 && Math.Abs(k.X - (h.X + h.W)) <= 4 && py >= k.Y && py < k.Y + k.H && px >= lastHostX) {
-                    edgeCandId = k.Id; candX = k.X + 36; candY = py; break;
+                  if (px >= h.X + h.W - 2 && Math.Abs(k.X - (h.X + h.W)) <= 24 && py >= k.Y - 16 && py < k.Y + k.H + 16 && px >= lastHostX) {
+                    edgeCandId = k.Id; candX = k.X + 36; candY = Math.Max(k.Y, Math.Min(k.Y + k.H - 1, py)); break;
                   }
-                  if (px <= h.X + 1 && Math.Abs((k.X + k.W) - h.X) <= 4 && py >= k.Y && py < k.Y + k.H && px <= lastHostX) {
-                    edgeCandId = k.Id; candX = k.X + k.W - 36; candY = py; break;
+                  if (px <= h.X + 1 && Math.Abs((k.X + k.W) - h.X) <= 24 && py >= k.Y - 16 && py < k.Y + k.H + 16 && px <= lastHostX) {
+                    edgeCandId = k.Id; candX = k.X + k.W - 36; candY = Math.Max(k.Y, Math.Min(k.Y + k.H - 1, py)); break;
                   }
-                  if (py <= h.Y + 1 && Math.Abs((k.Y + k.H) - h.Y) <= 4 && px >= k.X && px < k.X + k.W && py <= lastHostY) {
-                    edgeCandId = k.Id; candX = px; candY = k.Y + k.H - 36; break;
+                  if (py <= h.Y + 1 && Math.Abs((k.Y + k.H) - h.Y) <= 24 && px >= k.X - 16 && px < k.X + k.W + 16 && py <= lastHostY) {
+                    edgeCandId = k.Id; candX = Math.Max(k.X, Math.Min(k.X + k.W - 1, px)); candY = k.Y + k.H - 36; break;
                   }
-                  if (py >= h.Y + h.H - 2 && Math.Abs(k.Y - (h.Y + h.H)) <= 4 && px >= k.X && px < k.X + k.W && py >= lastHostY) {
-                    edgeCandId = k.Id; candX = px; candY = k.Y + 36; break;
+                  if (py >= h.Y + h.H - 2 && Math.Abs(k.Y - (h.Y + h.H)) <= 24 && px >= k.X - 16 && px < k.X + k.W + 16 && py >= lastHostY) {
+                    edgeCandId = k.Id; candX = Math.Max(k.X, Math.Min(k.X + k.W - 1, px)); candY = k.Y + 36; break;
                   }
                 }
                 long nowMs = Environment.TickCount & 0x7FFFFFFF;
@@ -436,6 +436,7 @@ export class KvmController extends EventEmitter {
   private leftButtonDown = false;
   private lastCursorPushMs = 0;
   private pendingCursorFlush: NodeJS.Timeout | null = null;
+  private keepaliveTimer: NodeJS.Timeout | null = null;
   private lastWheelMs = 0;
 
   constructor(handlers: KvmForwardHandlers) {
@@ -550,6 +551,13 @@ export class KvmController extends EventEmitter {
 
   private ensureHook(): void {
     if (process.platform !== 'win32') return;
+    if (!this.keepaliveTimer) {
+      this.keepaliveTimer = setInterval(() => {
+        if (this.focusedDeviceId !== 'windows-host') {
+          this.pushCursorToFocused(true);
+        }
+      }, 3000);
+    }
     if (this.proc && !this.proc.killed) return;
     try {
       this.ready = false;
@@ -605,6 +613,10 @@ export class KvmController extends EventEmitter {
     if (this.pendingCursorFlush) {
       clearTimeout(this.pendingCursorFlush);
       this.pendingCursorFlush = null;
+    }
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
     }
     if (this.proc) {
       try {
@@ -762,7 +774,7 @@ export class KvmController extends EventEmitter {
       this.leftButtonDown = false;
       const os = this.handlers.getPeerOs(peerId);
       if (os === 'android') {
-        this.handlers.sendToPeer(peerId, { type: 'touch', action: 'up', x: 0.5, y: 0.5 });
+        this.handlers.sendToPeer(peerId, { type: 'touch', action: 'up', pointerId: 0, x: 0.5, y: 0.5 });
       } else if (os === 'windows') {
         this.handlers.sendToPeer(peerId, { type: 'kvm_input', kind: 'mouse_button', button: 'left', action: 'up' });
       }
@@ -786,6 +798,7 @@ export class KvmController extends EventEmitter {
       this.lastCursorPushMs = Date.now();
       const { nx, ny } = this.normalizedFor(node);
       const os = this.handlers.getPeerOs(node.deviceId);
+      const cursorShape = os === 'windows' ? 'arrow' : 'crosshair';
       const primary = this.hostRects()[0];
       const hostW = primary?.width || 1920;
       const hostH = primary?.height || 1080;
@@ -798,6 +811,7 @@ export class KvmController extends EventEmitter {
         nx,
         ny,
         scale,
+        shape: cursorShape,
         targetWidth: node.width,
         targetHeight: node.height,
         hostWidth: hostW,
@@ -805,7 +819,7 @@ export class KvmController extends EventEmitter {
       });
       if (this.leftButtonDown) {
         if (os === 'android') {
-          this.handlers.sendToPeer(node.deviceId, { type: 'touch', action: 'move', x: nx, y: ny });
+          this.handlers.sendToPeer(node.deviceId, { type: 'touch', action: 'move', pointerId: 0, x: nx, y: ny });
         } else if (os === 'windows') {
           this.handlers.sendToPeer(node.deviceId, { type: 'kvm_input', kind: 'mouse_move', x: nx, y: ny });
         }
@@ -814,7 +828,7 @@ export class KvmController extends EventEmitter {
       }
     };
 
-    if (force || now - this.lastCursorPushMs >= 11) {
+    if (force || now - this.lastCursorPushMs >= 14) {
       if (this.pendingCursorFlush) {
         clearTimeout(this.pendingCursorFlush);
         this.pendingCursorFlush = null;
@@ -824,7 +838,7 @@ export class KvmController extends EventEmitter {
       this.pendingCursorFlush = setTimeout(() => {
         this.pendingCursorFlush = null;
         if (this.focusedDeviceId === node.deviceId) sendNow();
-      }, 11);
+      }, 14);
     }
   }
 
@@ -851,8 +865,8 @@ export class KvmController extends EventEmitter {
       return;
     }
 
-    // Cursor exited curNode — find which neighboring Host/Extend or KVM node owns (nextX, nextY)
-    const neighbor = this.rects.find(
+    // Cursor exited curNode — find exact or near-touching neighboring Host/Extend or KVM node
+    let neighbor = this.rects.find(
       (r) =>
         r.deviceId !== curNode.deviceId &&
         nextX >= r.x &&
@@ -860,19 +874,34 @@ export class KvmController extends EventEmitter {
         nextY >= r.y &&
         nextY < r.y + r.height
     );
+    if (!neighbor) {
+      // Allow up to 24px seam / vertical overhang tolerance when moving across offset screens (e.g. 2560x1600 <-> 2560x1440)
+      neighbor = this.rects.find((r) => {
+        if (r.deviceId === curNode.deviceId) return false;
+        const crossedHoriz =
+          (nextX >= curNode.x + curNode.width && Math.abs(r.x - (curNode.x + curNode.width)) <= 24) ||
+          (nextX < curNode.x && Math.abs(r.x + r.width - curNode.x) <= 24);
+        const nearY = nextY >= r.y - 24 && nextY < r.y + r.height + 24;
+        const crossedVert =
+          (nextY >= curNode.y + curNode.height && Math.abs(r.y - (curNode.y + curNode.height)) <= 24) ||
+          (nextY < curNode.y && Math.abs(r.y + r.height - curNode.y) <= 24);
+        const nearX = nextX >= r.x - 24 && nextX < r.x + r.width + 24;
+        return (crossedHoriz && nearY) || (crossedVert && nearX);
+      });
+    }
 
     if (neighbor) {
+      const clampedEntryX = Math.max(neighbor.x, Math.min(neighbor.x + neighbor.width - 1, nextX));
+      const clampedEntryY = Math.max(neighbor.y, Math.min(neighbor.y + neighbor.height - 1, nextY));
       if (neighbor.isHost) {
-        const clampedX = Math.max(neighbor.x, Math.min(neighbor.x + neighbor.width - 1, nextX));
-        const clampedY = Math.max(neighbor.y, Math.min(neighbor.y + neighbor.height - 1, nextY));
-        this.returnToHostCenter(clampedX, clampedY);
-        duoLogger.info('control', `KVM focus returned -> Host (${Math.round(clampedX)}, ${Math.round(clampedY)})`);
+        this.returnToHostCenter(clampedEntryX, clampedEntryY);
+        duoLogger.info('control', `KVM focus returned -> Host (${Math.round(clampedEntryX)}, ${Math.round(clampedEntryY)})`);
         return;
       }
 
       this.clearAllRemoteCursorsExcept(neighbor.deviceId);
       this.focusedDeviceId = neighbor.deviceId;
-      const nudged = this.nudgeEntryInside(neighbor, nextX, nextY);
+      const nudged = this.nudgeEntryInside(neighbor, clampedEntryX, clampedEntryY);
       this.cursorX = nudged.x;
       this.cursorY = nudged.y;
       this.pushCursorToFocused(true);
@@ -903,7 +932,7 @@ export class KvmController extends EventEmitter {
     if (os === 'android') {
       if (btn === 'left') {
         this.leftButtonDown = action === 'down';
-        this.handlers.sendToPeer(node.deviceId, { type: 'touch', action, x: nx, y: ny });
+        this.handlers.sendToPeer(node.deviceId, { type: 'touch', action, pointerId: 0, x: nx, y: ny });
       } else if (btn === 'right' && action === 'down') {
         this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'back' });
       } else if (btn === 'middle' && action === 'down') {
@@ -973,10 +1002,12 @@ export class KvmController extends EventEmitter {
       }
       const mapped = VK_TO_KEY[vk];
       if (mapped?.androidKey) {
-        if (mapped.androidKey === 'Space' && unicodeText === ' ') {
+        if (mapped.androidKey === 'Escape') {
+          this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'back' });
+        } else if (mapped.androidKey === 'Space' && unicodeText === ' ') {
           this.handlers.sendToPeer(node.deviceId, { type: 'text', text: ' ' });
         } else {
-          this.handlers.sendToPeer(node.deviceId, { type: 'key', key: mapped.androidKey });
+          this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: mapped.code, key: mapped.androidKey });
         }
         return;
       }

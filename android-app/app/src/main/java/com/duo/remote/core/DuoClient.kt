@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -71,6 +72,7 @@ data class KvmCursorOverlayState(
     val nx: Float,
     val ny: Float,
     val scale: Float = 1f,
+    val shape: String = "crosshair",
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -660,6 +662,7 @@ class DuoClient(private val context: Context) {
                             put("peerId", stablePeerId)
                             put("deviceName", Build.MODEL ?: "Android")
                             put("os", "android")
+                            put("version", AppUpdater.CURRENT_VERSION)
                             put("screenWidth", sw)
                             put("screenHeight", sh)
                             put("androidHttpPort", DuoProtocol.ANDROID_MEDIA_PORT)
@@ -991,6 +994,7 @@ class DuoClient(private val context: Context) {
         }
 
         // Automatically send consent-based installer push offer to the newly selected / awakened device!
+        val label = host.name.ifBlank { host.ip }
         if (pushInstaller && host.ip.isNotBlank()) {
             scope.launch {
                 val cachedWinIp = discovery.hosts.value.firstOrNull { it.os == "windows" && it.online && it.ip != host.ip }?.ip
@@ -1000,20 +1004,51 @@ class DuoClient(private val context: Context) {
                 if (!delivered) {
                     discovery.sendInstallerOfferUdp(host.ip, DuoInstallerPush.offerToJson(offer))
                 }
-                val label = host.name.ifBlank { host.ip }
                 postInstallerStatusBanner(
                     if (delivered) "Đã đánh thức $label & gửi thông báo cài ${offer.fileName} — chờ đồng ý."
                     else "Đã gửi tín hiệu đánh thức & lời mời cài ${offer.fileName} tới $label."
                 )
             }
+        } else {
+            postInstallerStatusBanner("Đã đánh thức $label.")
         }
+    }
+
+    suspend fun probeHostVersion(host: DiscoveredHost): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (host.duoInstalled && host.version.isNotBlank()) {
+            return@withContext true to host.version
+        }
+        val probePorts = if (host.os == "windows") {
+            listOf(DuoProtocol.HUB_PORT, DuoProtocol.ANDROID_HUB_PORT)
+        } else {
+            listOf(DuoProtocol.ANDROID_HUB_PORT, DuoProtocol.HUB_PORT)
+        }
+        for (p in probePorts) {
+            val found = runCatching {
+                val req = Request.Builder().url("http://${host.ip}:$p/api/info").get().build()
+                val quickClient = okHttp.newBuilder().connectTimeout(1, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(1, java.util.concurrent.TimeUnit.SECONDS).build()
+                quickClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null
+                    else {
+                        val ver = JSONObject(resp.body?.string() ?: "{}").optString("version", "").trim()
+                        if (ver.isNotBlank()) true to ver else null
+                    }
+                }
+            }.getOrNull()
+            if (found != null) return@withContext found
+        }
+        host.duoInstalled to host.version
     }
 
     fun setForegroundState(inForeground: Boolean) {
         DuoAccessibilityService.setAppForeground(inForeground)
         val cur = _kvmCursor.value
         if (!inForeground && cur != null && cur.visible) {
-            DuoAccessibilityService.instance?.updateKvmCursor(true, cur.nx, cur.ny, cur.scale)
+            DuoAccessibilityService.instance?.updateKvmCursor(true, cur.nx, cur.ny, cur.scale, cur.shape)
+            DuoBackgroundService.updateFallbackCursor(true, cur.nx, cur.ny, cur.scale, cur.shape)
+        } else if (inForeground) {
+            DuoBackgroundService.updateFallbackCursor(false, 0.5f, 0.5f, 1f, "crosshair")
         }
     }
 
@@ -1766,11 +1801,13 @@ class DuoClient(private val context: Context) {
                         kvmCursorHideJob?.cancel()
                         _kvmCursor.value = null
                         DuoAccessibilityService.instance?.updateKvmCursor(false, 0.5f, 0.5f)
+                        DuoBackgroundService.updateFallbackCursor(false, 0.5f, 0.5f, 1f, "crosshair")
                     }
                 } else if (m != "kvm") {
                     kvmCursorHideJob?.cancel()
                     _kvmCursor.value = null
                     DuoAccessibilityService.instance?.updateKvmCursor(false, 0.5f, 0.5f)
+                    DuoBackgroundService.updateFallbackCursor(false, 0.5f, 0.5f, 1f, "crosshair")
                 }
             }
             "kvm_cursor" -> {
@@ -1778,18 +1815,20 @@ class DuoClient(private val context: Context) {
                 val nx = json.optDouble("nx", 0.5).toFloat().coerceIn(0f, 1f)
                 val ny = json.optDouble("ny", 0.5).toFloat().coerceIn(0f, 1f)
                 val scale = json.optDouble("scale", 1.0).toFloat().coerceIn(0.55f, 1.85f)
+                val shape = json.optString("shape", "crosshair")
                 kvmCursorHideJob?.cancel()
                 if (visible) {
                     wakeAndroidScreen()
-                    _kvmCursor.value = KvmCursorOverlayState(true, nx, ny, scale, System.currentTimeMillis())
+                    _kvmCursor.value = KvmCursorOverlayState(true, nx, ny, scale, shape, System.currentTimeMillis())
                     kvmCursorHideJob = scope.launch {
-                        delay(12_000L)
+                        delay(120_000L)
                         _kvmCursor.value = null
                     }
                 } else {
                     _kvmCursor.value = null
                 }
-                DuoAccessibilityService.instance?.updateKvmCursor(visible, nx, ny, scale)
+                DuoAccessibilityService.instance?.updateKvmCursor(visible, nx, ny, scale, shape)
+                DuoBackgroundService.updateFallbackCursor(visible, nx, ny, scale, shape)
             }
             "stream_status" -> {
                 val act = json.optBoolean("active", false)

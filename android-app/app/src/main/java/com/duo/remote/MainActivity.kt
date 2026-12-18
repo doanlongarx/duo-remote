@@ -2,6 +2,7 @@ package com.duo.remote
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -70,6 +71,7 @@ import com.duo.remote.control.DuoAccessibilityService
 import com.duo.remote.core.AppUpdateInfo
 import com.duo.remote.core.AppUpdater
 import com.duo.remote.core.DUO_LANG_OPTIONS
+import com.duo.remote.core.DiscoveredHost
 import com.duo.remote.core.DuoClient
 import com.duo.remote.core.DuoClientHolder
 import com.duo.remote.core.DuoLogExporter
@@ -88,8 +90,11 @@ import com.duo.remote.ui.FilesScreen
 import com.duo.remote.ui.LogsScreen
 import com.duo.remote.ui.MusicScreen
 import com.duo.remote.ui.OnboardingOverlay
+import com.duo.remote.ui.PermissionGateScreen
 import com.duo.remote.ui.ProjectDialog
+import com.duo.remote.ui.duoFocusRing
 import com.duo.remote.ui.duoInteractive
+import com.duo.remote.ui.inspectMandatoryPermissions
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -158,8 +163,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        requestAppPermissions()
-
         val intentRelay = intent?.getStringExtra("relay")
         val intentDeviceId = intent?.getStringExtra("deviceId")
         val intentHost = intent?.getStringExtra("host")
@@ -172,18 +175,41 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             DuoTheme {
-                DuoAndroidApp(
-                    client = client,
-                    onOpenAccessibility = {
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    },
-                    onPickFiles = {
-                        filePickerLauncher.launch(arrayOf("*/*"))
-                    },
-                    onRunInBackground = {
-                        moveTaskToBack(true)
-                    }
-                )
+                var permissionsGranted by remember {
+                    mutableStateOf(inspectMandatoryPermissions(this@MainActivity).allMandatoryGranted)
+                }
+                if (!permissionsGranted) {
+                    PermissionGateScreen(
+                        onRequestRuntimePermissions = { requestAppPermissions() },
+                        onCompleted = { permissionsGranted = true }
+                    )
+                } else {
+                    DuoAndroidApp(
+                        client = client,
+                        onOpenAccessibility = {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        onPickFiles = {
+                            filePickerLauncher.launch(arrayOf("*/*"))
+                        },
+                        onRunInBackground = {
+                            setTaskLockedInRecents(true)
+                            moveTaskToBack(true)
+                        },
+                        onSetRecentsLock = { locked ->
+                            setTaskLockedInRecents(locked)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun setTaskLockedInRecents(locked: Boolean) {
+        runCatching {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+            am.appTasks.forEach { task ->
+                task.setExcludeFromRecents(locked)
             }
         }
     }
@@ -340,7 +366,8 @@ private fun DuoAndroidApp(
     client: DuoClient,
     onOpenAccessibility: () -> Unit,
     onPickFiles: () -> Unit,
-    onRunInBackground: () -> Unit
+    onRunInBackground: () -> Unit,
+    onSetRecentsLock: (Boolean) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -371,6 +398,8 @@ private fun DuoAndroidApp(
     var showLangDialog by remember { mutableStateOf(false) }
     var showProjectDialog by remember { mutableStateOf(false) }
     var showAndroidSecondOnlyConfirm by remember { mutableStateOf(false) }
+    var pendingAndroidWakePrompt by remember { mutableStateOf<Pair<DiscoveredHost, Pair<Boolean, String>>?>(null) }
+    var prevProjectMode by remember { mutableStateOf("source_only") }
     var showAuthScreen by rememberSaveable { mutableStateOf(false) }
     var projectDirectionDraft by rememberSaveable { mutableStateOf("win_to_android") }
     var syncAllDevicesLang by rememberSaveable { mutableStateOf(true) }
@@ -388,7 +417,8 @@ private fun DuoAndroidApp(
         }
     }
 
-    // Automatically transform HTC 5G Hub into Monitor #2 fullscreen whenever Project Mode activates!
+    // Automatically transform HTC 5G Hub into Monitor #2 fullscreen whenever Project Mode activates,
+    // AND automatically move secondary KVM devices to background with Recents task protection!
     LaunchedEffect(state.projectMode, state.projectDirection, state.streamActive, state.streamDirection) {
         if (state.projectDirection == "win_to_android" &&
             state.projectMode in listOf("duplicate", "extend", "second_only")
@@ -398,6 +428,14 @@ private fun DuoAndroidApp(
         } else if (state.projectMode == "source_only" && !state.streamActive) {
             isDisplayFullscreen = false
         }
+
+        if (state.projectMode == "kvm" && prevProjectMode != "kvm") {
+            onSetRecentsLock(true)
+            onRunInBackground()
+        } else if (state.projectMode != "kvm" && prevProjectMode == "kvm") {
+            onSetRecentsLock(false)
+        }
+        prevProjectMode = state.projectMode
     }
 
     val showChrome = !(isDisplayFullscreen && tab == 1)
@@ -740,7 +778,18 @@ private fun DuoAndroidApp(
                             showProjectDialog = true
                         },
                         onWakeHost = { host ->
-                            client.wakeWindowsHost(host)
+                            scope.launch {
+                                val probed = client.probeHostVersion(host)
+                                val installed = probed.first
+                                val remoteVer = probed.second
+                                val cmp = if (remoteVer.isNotBlank()) AppUpdater.compareSemVer(remoteVer, AppUpdater.CURRENT_VERSION) else -1
+                                if (!installed || cmp < 0) {
+                                    client.wakeWindowsHost(host, pushInstaller = false)
+                                    pendingAndroidWakePrompt = host to probed
+                                } else {
+                                    client.wakeWindowsHost(host, pushInstaller = false)
+                                }
+                            }
                         },
                         onRunInBackground = onRunInBackground
                     )
@@ -1062,6 +1111,75 @@ private fun DuoAndroidApp(
             }
         }
 
+        // Smart Wake Installer Confirmation Dialog on Android (only asks if target is uninstalled or older!)
+        pendingAndroidWakePrompt?.let { (hostTarget, probed) ->
+            val installed = probed.first
+            val remoteVer = probed.second
+            val label = hostTarget.name.ifBlank { hostTarget.ip }
+            Dialog(onDismissRequest = { pendingAndroidWakePrompt = null }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = if (!installed) "THIẾT BỊ CHƯA CÀI DUO" else "CẬP NHẬT PHIÊN BẢN MỚI",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.4.sp,
+                        color = DuoColors.Accent
+                    )
+                    Text(
+                        text = if (!installed) "Gửi file cài đặt DUO tới $label?" else "Gửi bản v${AppUpdater.CURRENT_VERSION} tới $label?",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.InkPrimary
+                    )
+                    Text(
+                        text = if (!installed) {
+                            "Thiết bị $label (${hostTarget.ip}) chưa cài DUO. Bạn có muốn gửi file cài đặt (.apk / .exe) sang máy đó không?"
+                        } else {
+                            "Thiết bị $label đang dùng bản ${if (remoteVer.isNotBlank()) "v$remoteVer" else "cũ"} (bản mới là v${AppUpdater.CURRENT_VERSION}). Gửi file cập nhật mới hơn?"
+                        },
+                        fontSize = 12.5.sp,
+                        color = DuoColors.InkSecondary
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Canvas)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { pendingAndroidWakePrompt = null }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Không gửi", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Accent)
+                                .duoInteractive(CircleShape) {
+                                    pendingAndroidWakePrompt = null
+                                    client.wakeWindowsHost(hostTarget, pushInstaller = true)
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("✓ Gửi file cài đặt", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+
         // In-app KVM cursor overlay: scaled to actual display dimensions + transparent hollow outline-only!
         val activeKvmCursor = kvmCursor
         if (activeKvmCursor != null && activeKvmCursor.visible) {
@@ -1076,19 +1194,32 @@ private fun DuoAndroidApp(
                 val physRatio = (diagIn / 8.5f).coerceIn(0.65f, 1.45f)
                 val s = (24.dp.toPx() * physRatio * activeKvmCursor.scale.coerceIn(0.55f, 1.85f))
                     .coerceIn(18.dp.toPx(), 52.dp.toPx())
-                val p = Path().apply {
-                    moveTo(px, py)
-                    lineTo(px, py + s)
-                    lineTo(px + s * 0.28f, py + s * 0.74f)
-                    lineTo(px + s * 0.48f, py + s * 1.08f)
-                    lineTo(px + s * 0.62f, py + s * 1.01f)
-                    lineTo(px + s * 0.43f, py + s * 0.68f)
-                    lineTo(px + s * 0.74f, py + s * 0.68f)
-                    close()
+                if (activeKvmCursor.shape == "arrow") {
+                    val p = Path().apply {
+                        moveTo(px, py)
+                        lineTo(px, py + s)
+                        lineTo(px + s * 0.28f, py + s * 0.74f)
+                        lineTo(px + s * 0.48f, py + s * 1.08f)
+                        lineTo(px + s * 0.62f, py + s * 1.01f)
+                        lineTo(px + s * 0.43f, py + s * 0.68f)
+                        lineTo(px + s * 0.74f, py + s * 0.68f)
+                        close()
+                    }
+                    drawPath(p, color = Color(0xD8000000), style = Stroke(width = 3.0.dp.toPx(), join = StrokeJoin.Round))
+                    drawPath(p, color = Color.White, style = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round))
+                } else {
+                    val arm = s * 0.56f
+                    val gap = 3.2.dp.toPx()
+                    listOf(
+                        Color(0xE0000000) to 3.2.dp.toPx(),
+                        Color.White to 1.7.dp.toPx()
+                    ).forEach { (col, sw) ->
+                        drawLine(col, androidx.compose.ui.geometry.Offset(px - arm, py), androidx.compose.ui.geometry.Offset(px - gap, py), strokeWidth = sw)
+                        drawLine(col, androidx.compose.ui.geometry.Offset(px + gap, py), androidx.compose.ui.geometry.Offset(px + arm, py), strokeWidth = sw)
+                        drawLine(col, androidx.compose.ui.geometry.Offset(px, py - arm), androidx.compose.ui.geometry.Offset(px, py - gap), strokeWidth = sw)
+                        drawLine(col, androidx.compose.ui.geometry.Offset(px, py + gap), androidx.compose.ui.geometry.Offset(px, py + arm), strokeWidth = sw)
+                    }
                 }
-                // Transparent inside — only double-contrast outline border drawn!
-                drawPath(p, color = Color(0xD8000000), style = Stroke(width = 3.0.dp.toPx(), join = StrokeJoin.Round))
-                drawPath(p, color = Color.White, style = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round))
                 drawCircle(
                     color = DuoColors.Accent,
                     radius = 2.2.dp.toPx(),

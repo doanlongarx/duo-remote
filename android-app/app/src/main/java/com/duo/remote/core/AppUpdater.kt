@@ -29,8 +29,18 @@ data class AppUpdateInfo(
  */
 class AppUpdater(private val context: Context) {
     companion object {
-        const val CURRENT_VERSION = "4.4.0"
+        const val CURRENT_VERSION = "4.5.0"
         const val GITHUB_REPO = "doanlongarx/duo-remote"
+
+        fun compareSemVer(a: String?, b: String?): Int {
+            val pa = (a ?: "").trim().removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+            val pb = (b ?: "").trim().removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+            for (i in 0..2) {
+                val d = (pa.getOrElse(i) { 0 }) - (pb.getOrElse(i) { 0 })
+                if (d != 0) return d
+            }
+            return 0
+        }
     }
 
     private val http = OkHttpClient.Builder()

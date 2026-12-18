@@ -1987,6 +1987,10 @@ export const App: React.FC = () => {
                       : `Đã đánh thức ${target}. Nếu máy chưa cài DUO, mở ${res.installerPush.installUrl} để tải ${res.installerPush.fileName}.`;
                     setInstallerToast(msg);
                     setTimeout(() => setInstallerToast((c) => (c === msg ? '' : c)), 9500);
+                  } else if (opts?.pushInstaller === false) {
+                    const msg = `Đã gửi tín hiệu đánh thức tới ${target}.`;
+                    setInstallerToast(msg);
+                    setTimeout(() => setInstallerToast((c) => (c === msg ? '' : c)), 4500);
                   }
                 }}
                 onInviteDevice={async (ip, pid) => {

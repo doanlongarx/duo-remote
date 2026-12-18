@@ -5,9 +5,6 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.media.AudioManager
@@ -15,7 +12,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Gravity
@@ -93,84 +89,6 @@ class DuoAccessibilityService : AccessibilityService() {
     private var lastCursorNy = 0.5f
     private val hideKvmCursorRunnable = Runnable { removeKvmCursorView() }
 
-    private class KvmPointerView(context: Context) : View(context) {
-        private val dm = context.resources.displayMetrics
-        private val density = dm.density
-        private var showPointer = false
-        private var curX = -1000f
-        private var curY = -1000f
-        private var curScale = 1f
-        private val arrowPath = Path()
-
-        init {
-            setWillNotDraw(false)
-        }
-
-        private val outerOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(216, 0, 0, 0)
-            style = Paint.Style.STROKE
-            strokeWidth = 3.0f * density
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-        }
-        private val innerOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeWidth = 1.6f * density
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-        }
-        private val tipOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#D95D24")
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f * density
-        }
-
-        fun setPointer(visible: Boolean, x: Float, y: Float, scale: Float = 1f) {
-            showPointer = visible
-            curX = x
-            curY = y
-            curScale = scale.coerceIn(0.55f, 1.85f)
-            postInvalidate()
-        }
-
-        override fun onAttachedToWindow() {
-            super.onAttachedToWindow()
-            postInvalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            if (!showPointer) return
-            val wPx = (if (width > 0) width else dm.widthPixels).toFloat()
-            val hPx = (if (height > 0) height else dm.heightPixels).toFloat()
-            val diagIn = hypot(
-                (wPx / dm.xdpi.coerceAtLeast(72f)).toDouble(),
-                (hPx / dm.ydpi.coerceAtLeast(72f)).toDouble()
-            ).toFloat().coerceIn(3.5f, 16f)
-            val physRatio = (diagIn / 8.5f).coerceIn(0.65f, 1.45f)
-            val s = (24f * density * physRatio * curScale).coerceIn(18f * density, 52f * density)
-
-            arrowPath.reset()
-            arrowPath.moveTo(0f, 0f)
-            arrowPath.lineTo(0f, s)
-            arrowPath.lineTo(s * 0.28f, s * 0.74f)
-            arrowPath.lineTo(s * 0.48f, s * 1.08f)
-            arrowPath.lineTo(s * 0.62f, s * 1.01f)
-            arrowPath.lineTo(s * 0.43f, s * 0.68f)
-            arrowPath.lineTo(s * 0.74f, s * 0.68f)
-            arrowPath.close()
-
-            canvas.save()
-            canvas.translate(curX, curY)
-            // Hollow transparent interior — ONLY crisp contrast border outlines are drawn!
-            canvas.drawPath(arrowPath, outerOutlinePaint)
-            canvas.drawPath(arrowPath, innerOutlinePaint)
-            canvas.drawCircle(0f, 0f, 2.2f * density, tipOutlinePaint)
-            canvas.restore()
-        }
-    }
-
     private val longPressStartRunnable = Runnable {
         if (pointerDown && activeStroke == null && !strokeInFlight) {
             beginContinuousStroke(downX, downY, latestX, latestY, 60L)
@@ -203,7 +121,7 @@ class DuoAccessibilityService : AccessibilityService() {
         mainHandler.post { removeKvmCursorView() }
     }
 
-    fun updateKvmCursor(visible: Boolean, nx: Float, ny: Float, scale: Float = 1f) {
+    fun updateKvmCursor(visible: Boolean, nx: Float, ny: Float, scale: Float = 1f, shape: String = "crosshair") {
         mainHandler.post {
             mainHandler.removeCallbacks(hideKvmCursorRunnable)
             if (!visible || suppressOverlayWhileAppForeground) {
@@ -237,7 +155,7 @@ class DuoAccessibilityService : AccessibilityService() {
                         y = 0
                     }
                     val v = KvmPointerView(this)
-                    v.setPointer(true, px, py, scale)
+                    v.setPointer(true, px, py, scale, shape)
                     wm.addView(v, lp)
                     cursorView = v
                     isOverlayAttached = true
@@ -249,11 +167,11 @@ class DuoAccessibilityService : AccessibilityService() {
             } else {
                 cursorView?.let { v ->
                     if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
-                    v.setPointer(true, px, py, scale)
+                    v.setPointer(true, px, py, scale, shape)
                     v.invalidate()
                 }
             }
-            mainHandler.postDelayed(hideKvmCursorRunnable, 12_000L)
+            mainHandler.postDelayed(hideKvmCursorRunnable, 120_000L)
         }
     }
 
