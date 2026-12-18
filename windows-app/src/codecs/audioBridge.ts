@@ -240,10 +240,18 @@ export class WindowsAudioBridge {
     const node = new AudioWorkletNode(ctx, 'duo-pcm-capture', { channelCount: 2 });
     this.captureNode = node;
 
+    let lastSoundMs = performance.now();
     node.port.onmessage = (ev) => {
       const { pcm, peak } = ev.data as { pcm: ArrayBuffer; peak: number };
       onLevel?.(peak);
-      const packet = packAudioFrame(new Int16Array(pcm), actualRate, 2, performance.now() * 1000, true);
+      const now = performance.now();
+      if (peak > 0.00015) {
+        lastSoundMs = now;
+      } else if (now - lastSoundMs > 1200) {
+        // Skip pure digital silence frames after 1.2s hang-time so silent playback never clogs Wi-Fi WS queue
+        return;
+      }
+      const packet = packAudioFrame(new Int16Array(pcm), actualRate, 2, now * 1000, true);
       sendBinary(packet);
     };
 

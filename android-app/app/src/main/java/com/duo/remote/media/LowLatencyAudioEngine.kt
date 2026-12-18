@@ -115,12 +115,12 @@ class LowLatencyAudioEngine {
         val graceWaitMs = ((actualTrackBufBytes * 1000L) / bytesPerSec / 2L).coerceIn(20L, 45L)
 
         activeMaxQueuedBytes = maxOf(
-            (((sr * BYTES_PER_FRAME * 360L) / 1000L).toInt() / 4) * 4,
-            primeBytes + (((sr * BYTES_PER_FRAME * 220L) / 1000L).toInt() / 4) * 4
+            (((sr * BYTES_PER_FRAME * 440L) / 1000L).toInt() / 4) * 4,
+            primeBytes + (((sr * BYTES_PER_FRAME * 280L) / 1000L).toInt() / 4) * 4
         )
         activeTargetAfterTrimBytes = maxOf(
-            (((sr * BYTES_PER_FRAME * 160L) / 1000L).toInt() / 4) * 4,
-            primeBytes + (((sr * BYTES_PER_FRAME * 40L) / 1000L).toInt() / 4) * 4
+            (((sr * BYTES_PER_FRAME * 180L) / 1000L).toInt() / 4) * 4,
+            primeBytes + (((sr * BYTES_PER_FRAME * 60L) / 1000L).toInt() / 4) * 4
         )
 
         // Ensure ring capacity comfortably exceeds prime & overflow trim thresholds, aligned to 4-byte stereo frames
@@ -381,7 +381,7 @@ class LowLatencyAudioEngine {
     @Synchronized
     fun startPlaybackCapture(mediaProjection: MediaProjection, onAudioPacket: (ByteArray) -> Unit): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            DuoLogger.warn("audio", "Android internal audio capture requires Android 10+ (API 29)")
+            DuoLogger.info("audio", "Android internal audio capture requires Android 10+ (API 29)")
             return false
         }
         stopCapture()

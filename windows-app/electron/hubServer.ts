@@ -209,6 +209,7 @@ export class DuoHubServer {
   private logExporter?: DuoLogExporter;
   private onIncomingInstallerOffer?: (offer: InstallerPushOffer) => void;
   private pendingInstallerOffers = new Map<string, InstallerPushOffer>();
+  private lastAudioDropWarnTs = 0;
 
   public setDisplayManager(dm: ExtendedDisplayManager): void {
     this.displayManager = dm;
@@ -848,7 +849,7 @@ export class DuoHubServer {
       deviceId: this.authStore?.getDeviceId() || '000-000-000',
       relayUrl: this.authStore?.getRelayUrl() || '',
       os: 'windows' as const,
-      version: '4.1.0',
+      version: '4.1.1',
       port: HUB_PORT,
       androidMediaPort: ANDROID_MEDIA_PORT,
       ips: ifaces.map((i) => i.ip),
@@ -1184,7 +1185,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '4.1.0',
+      version: '4.1.1',
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1219,6 +1220,7 @@ export class DuoHubServer {
 
     this.syncWindowsMusicToPeer(conn);
     this.emitPeersState();
+    void this.broadcastDisplayLayout();
     this.onStateChanged?.();
     return conn;
   }
@@ -1316,6 +1318,11 @@ export class DuoHubServer {
             androidTracks: this.getAndroidTracks(),
           })
         );
+        void this.getDisplayLayoutNodes().then((nodes) => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'display_layout_state', nodes, displays: nodes }));
+          }
+        });
       }
 
       ws.on('message', (data) => {
@@ -1570,6 +1577,7 @@ export class DuoHubServer {
           rttMs: peer.info.rttMs,
         });
         this.emitPeersState();
+        void this.broadcastDisplayLayout();
         return;
 
       case 'net_telemetry':
@@ -1618,6 +1626,7 @@ export class DuoHubServer {
         peer.info.screenHeight = Number(msg.height || peer.info.screenHeight);
         if (typeof msg.rotation === 'number') peer.info.rotation = msg.rotation;
         this.emitPeersState();
+        void this.broadcastDisplayLayout();
         return;
 
       case 'source_volume': {
@@ -1874,10 +1883,14 @@ export class DuoHubServer {
   private forwardPeerAudioToLocal(data: unknown): void {
     const target = this.localAudio;
     if (!target || target.readyState !== WebSocket.OPEN) return;
-    if (target.bufferedAmount > 192_000) {
-      duoLogger.warn('audio', 'Dropped incoming peer audio packet (localAudio queue > 192KB)', {
-        buffered: target.bufferedAmount,
-      });
+    if (target.bufferedAmount > 384_000) {
+      const now = Date.now();
+      if (now - this.lastAudioDropWarnTs > 10_000) {
+        this.lastAudioDropWarnTs = now;
+        duoLogger.warn('audio', 'Dropped incoming peer audio packet (localAudio queue > 384KB)', {
+          buffered: target.bufferedAmount,
+        });
+      }
       return;
     }
     target.send(data as Buffer, { binary: true });
@@ -1963,10 +1976,14 @@ export class DuoHubServer {
           if (!peer.info.audioSyncEnabled) continue;
           const target = peer.audioWs;
           if (!target || target.readyState !== WebSocket.OPEN) continue;
-          if (target.bufferedAmount > 192_000) {
-            duoLogger.warn('audio', `Audio packet dropped for ${peer.info.deviceName} (WS backlog > 192KB)`, {
-              buffered: target.bufferedAmount,
-            });
+          if (target.bufferedAmount > 384_000) {
+            const now = Date.now();
+            if (now - this.lastAudioDropWarnTs > 10_000) {
+              this.lastAudioDropWarnTs = now;
+              duoLogger.warn('audio', `Audio packet dropped for ${peer.info.deviceName} (WS backlog > 384KB)`, {
+                buffered: target.bufferedAmount,
+              });
+            }
             continue;
           }
           target.send(data, { binary: true });
@@ -2025,7 +2042,7 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '4.1.0',
+          version: '4.1.1',
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })

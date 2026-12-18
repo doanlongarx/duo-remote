@@ -225,10 +225,12 @@ export const App: React.FC = () => {
   const autoPromptedVddRef = useRef(false);
   const lastWinStartTsRef = useRef(0);
   const lastAndStartTsRef = useRef(0);
+  const winStreamGenRef = useRef(0);
 
   const hostRef = useRef(host);
   const peerRef = useRef(peer);
   const peersRef = useRef(peers);
+  const directionRef = useRef(direction);
   const settingsRef = useRef(settings);
   const telemetryRef = useRef(telemetry);
   const outputTargetRef = useRef(outputTarget);
@@ -242,6 +244,7 @@ export const App: React.FC = () => {
   hostRef.current = host;
   peerRef.current = peer;
   peersRef.current = peers;
+  directionRef.current = direction;
   settingsRef.current = settings;
   telemetryRef.current = telemetry;
   outputTargetRef.current = outputTarget;
@@ -278,6 +281,7 @@ export const App: React.FC = () => {
         return;
       }
       lastWinStartTsRef.current = now;
+      const gen = ++winStreamGenRef.current;
       const cfg = overrideSettings || settingsRef.current;
       const dim = computeTargetResolution(cfg, 'win_to_android', hostRef.current, peerRef.current);
 
@@ -296,6 +300,7 @@ export const App: React.FC = () => {
           },
           sendVideoBinary,
           (stats) => {
+            if (winStreamGenRef.current !== gen || directionRef.current !== 'win_to_android') return;
             setTelemetry((prev) => ({
               ...prev,
               active: true,
@@ -308,6 +313,7 @@ export const App: React.FC = () => {
             }));
           },
           (audioTrack) => {
+            if (winStreamGenRef.current !== gen || directionRef.current !== 'win_to_android') return;
             if (cfg.includeAudio && audioTrack && audioBridgeRef.current) {
               void audioBridgeRef.current.startCapture(sendAudioBinary, setAudioLevel, audioTrack);
               sendControl({
@@ -321,6 +327,12 @@ export const App: React.FC = () => {
           }
         );
 
+        if (winStreamGenRef.current !== gen || directionRef.current !== 'win_to_android') {
+          screenSenderRef.current?.stop();
+          return;
+        }
+
+        directionRef.current = 'win_to_android';
         setDirection('win_to_android');
         setTelemetry((prev) => ({
           ...prev,
@@ -358,11 +370,16 @@ export const App: React.FC = () => {
         return;
       }
       lastAndStartTsRef.current = now;
+      winStreamGenRef.current++;
       const cfg = overrideSettings || settingsRef.current;
       screenSenderRef.current?.stop();
+      if (peerRef.current) {
+        stopExtendedSender(peerRef.current.peerId);
+      }
       videoReceiverRef.current?.reset();
 
       const dim = computeTargetResolution(cfg, 'android_to_win', hostRef.current, peerRef.current);
+      directionRef.current = 'android_to_win';
       setDirection('android_to_win');
       setTelemetry((prev) => ({
         ...prev,
@@ -409,6 +426,7 @@ export const App: React.FC = () => {
 
   const stopStream = useCallback(
     (notifyPeer = true) => {
+      winStreamGenRef.current++;
       screenSenderRef.current?.stop();
       stopAllExtendedSenders();
       videoReceiverRef.current?.reset();
@@ -652,7 +670,7 @@ export const App: React.FC = () => {
 
     const loadInitial = async () => {
       if (!window.duo) return;
-      const [hInfo, aState, qr, disp, tList, mus, adb, upd, osLoc, vdd, initLogs, sysVol] = await Promise.all([
+      const [hInfo, aState, qr, disp, tList, mus, adb, upd, osLoc, vdd, initLogs, sysVol, dispLayout] = await Promise.all([
         window.duo.getHostInfo(),
         window.duo.getAuthState(),
         window.duo.getPairingQr(),
@@ -665,8 +683,10 @@ export const App: React.FC = () => {
         window.duo.getVddStatus ? window.duo.getVddStatus() : Promise.resolve(null),
         window.duo.getLogs ? window.duo.getLogs({ limit: 400 }) : Promise.resolve([]),
         window.duo.getSystemVolume ? window.duo.getSystemVolume() : Promise.resolve({ level: 80, muted: false, ok: false }),
+        window.duo.getDisplayLayout ? window.duo.getDisplayLayout().catch(() => []) : Promise.resolve([]),
       ]);
       if (!alive) return;
+      if (Array.isArray(dispLayout) && dispLayout.length > 0) setDisplayNodes(dispLayout);
       if (osLoc) setSystemLocale(osLoc);
       if (vdd) setVddStatus(vdd);
       if (Array.isArray(initLogs)) setLogs(initLogs);
@@ -1012,6 +1032,8 @@ export const App: React.FC = () => {
       videoReceiverRef.current.attach(
         canvasRef.current,
         (stats) => {
+          if (directionRef.current !== 'android_to_win' && !remotePcClientRef.current?.getSession()?.connected) return;
+          if (!telemetryRef.current.active && stats.fps <= 0) return;
           setTelemetry((prev) => ({
             ...prev,
             active: true,
@@ -1242,7 +1264,7 @@ export const App: React.FC = () => {
             if (extWs.readyState === WebSocket.OPEN) extWs.send(buf);
           },
           (stats) => {
-            if (peerRef.current?.peerId === targetPeer.peerId) {
+            if (peerRef.current?.peerId === targetPeer.peerId && directionRef.current === 'win_to_android') {
               setTelemetry((prev) => ({
                 ...prev,
                 active: true,
@@ -1332,6 +1354,7 @@ export const App: React.FC = () => {
     const targetPeer = targetPeerOverride ?? peerRef.current;
     const pos = posOverride || projectPositionRef.current;
 
+    directionRef.current = targetDir;
     setProjectDirection(targetDir);
     setProjectMode(mode);
     setDirection(targetDir);
@@ -1510,6 +1533,7 @@ export const App: React.FC = () => {
     if (peerId && peerId !== peerRef.current?.peerId) {
       void window.duo.setActivePeer(peerId);
     }
+    directionRef.current = dir;
     setDirection(dir);
     setSection('display');
     setTimeout(() => handleStartStream(dir), 60);
@@ -1867,7 +1891,11 @@ export const App: React.FC = () => {
                 }}
                 direction={direction}
                 onChangeDirection={(d) => {
-                  if (telemetry.active && telemetry.direction !== d) stopStream(true);
+                  winStreamGenRef.current++;
+                  if (telemetryRef.current.active && telemetryRef.current.direction !== d) {
+                    stopStream(true);
+                  }
+                  directionRef.current = d;
                   setDirection(d);
                 }}
                 settings={settings}

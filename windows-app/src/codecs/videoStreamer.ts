@@ -355,7 +355,12 @@ export class AndroidVideoReceiver {
 
     if (this.statsTimer !== null) clearInterval(this.statsTimer);
     this.statsTimer = window.setInterval(() => {
-      if (this.activeWidth > 0 && this.onStats) {
+      const activeDecode =
+        this.activeWidth > 0 &&
+        this.decoder &&
+        this.decoder.state === 'configured' &&
+        (this.frameCount > 0 || !this.waitingForKeyframe);
+      if (activeDecode && this.onStats) {
         this.onStats({
           width: this.activeWidth,
           height: this.activeHeight,
@@ -533,6 +538,11 @@ export class AndroidVideoReceiver {
     this.waitingForKeyframe = true;
     this.cachedConfig = null;
     this.activeCodec = null;
+    this.activeWidth = 0;
+    this.activeHeight = 0;
+    this.frameCount = 0;
+    this.byteCount = 0;
+    this.rafScheduled = false;
     if (this.pendingFrame) {
       this.pendingFrame.close();
       this.pendingFrame = null;
