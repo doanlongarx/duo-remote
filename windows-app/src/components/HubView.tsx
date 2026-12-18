@@ -175,7 +175,7 @@ export const HubView: React.FC<HubViewProps> = ({
     }
     return 0;
   };
-  const localVersion = host?.version || '5.3.1';
+  const localVersion = host?.version || '5.3.2';
 
   const addressText = host ? `${host.primaryIp}:${host.port}` : '127.0.0.1:19840';
   const deviceId = authState?.deviceId || host?.deviceId || '000-000-000';

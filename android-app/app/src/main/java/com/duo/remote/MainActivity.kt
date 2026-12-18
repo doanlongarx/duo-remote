@@ -495,6 +495,13 @@ private fun DuoAndroidApp(
     val installerStatusBanner by client.installerStatusBanner.collectAsState()
     val installerSendState by client.installerSendState.collectAsState()
     val bluetoothTargets by client.bluetoothTargets.collectAsState()
+
+    LaunchedEffect(installerSendState.active, installerSendState.percent, installerSendState.completed) {
+        if (!installerSendState.active && (installerSendState.completed || installerSendState.percent >= 100)) {
+            kotlinx.coroutines.delay(1300L)
+            client.resetInstallerSendProgress()
+        }
+    }
     val identifyOverlay by client.identifyOverlay.collectAsState()
     val displayLayout by client.displayLayout.collectAsState()
     val kvmCursor by client.kvmCursor.collectAsState()

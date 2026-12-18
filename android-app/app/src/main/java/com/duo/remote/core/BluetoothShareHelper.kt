@@ -52,10 +52,12 @@ object BluetoothShareHelper {
         if (major == BluetoothClass.Device.Major.COMPUTER) return "windows"
         if (major == BluetoothClass.Device.Major.PHONE) return "android"
         val lower = name.lowercase()
-        if (lower.contains("desktop") || lower.contains("laptop") || lower.contains("pc") || lower.contains("win") || lower.contains("book")) {
+        val nonTargetRegex = Regex("(microphone|headset|earbud|freebuds|haylou|speaker|hifi|soundbar|airpods|fosi|bravia)")
+        if (nonTargetRegex.containsMatchIn(lower)) return "other"
+        if (lower.contains("desktop") || lower.contains("laptop") || lower.contains("pc") || lower.contains("win") || lower.contains("book") || lower.contains("thinkpad") || lower.contains("surface")) {
             return "windows"
         }
-        if (lower.contains("htc") || lower.contains("galaxy") || lower.contains("xiaomi") || lower.contains("redmi") || lower.contains("pixel") || lower.contains("oppo") || lower.contains("pad")) {
+        if (lower.contains("htc") || lower.contains("galaxy") || lower.contains("xiaomi") || lower.contains("redmi") || lower.contains("pixel") || lower.contains("oppo") || lower.contains("vivo") || lower.contains("realme") || lower.contains("pad") || lower.contains("phone")) {
             return "android"
         }
         return "other"
@@ -115,7 +117,15 @@ object BluetoothShareHelper {
             runCatching { adapter.cancelDiscovery() }
             runCatching { context.unregisterReceiver(receiver) }
 
-            foundMap.values.toList()
+            foundMap.values.sortedWith(
+                compareBy<BluetoothScanTarget> {
+                    when (it.deviceType) {
+                        "android" -> 0
+                        "windows" -> 1
+                        else -> 2
+                    }
+                }.thenByDescending { it.paired }.thenBy { it.name.lowercase() }
+            )
         }
 
     fun createInstallBaitHtml(

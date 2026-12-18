@@ -109,10 +109,13 @@ function classifyBtDevice(name: string, cod: number): 'windows' | 'android' | 'o
   if (major === 0x01) return 'windows'; // Computer (Laptop / Desktop)
   if (major === 0x02) return 'android'; // Phone (Smartphone)
   const lower = (name || '').toLowerCase();
+  if (/(microphone|headset|earbud|freebuds|haylou|speaker|hifi|soundbar|airpods|fosi|bravia|xmfhz)/.test(lower)) {
+    return 'other';
+  }
   if (/(desktop|laptop|pc|win|book|thinkpad|surface|asus|dell|hp|lenovo|msi|acer)/.test(lower)) {
     return 'windows';
   }
-  if (/(phone|galaxy|redmi|xiaomi|poco|htc|pixel|oppo|vivo|realme|oneplus|pad|android|mi )/.test(lower)) {
+  if (/(phone|galaxy|redmi|xiaomi|poco|htc|pixel|oppo|vivo|realme|oneplus|pad|android)/.test(lower)) {
     return 'android';
   }
   return 'other';
@@ -159,7 +162,11 @@ export function scanBluetoothDevices(): Promise<BluetoothTarget[]> {
           }
           cachedBtDevices = result.sort((a, b) => {
             const rank = (t: BluetoothTarget['deviceType']) => (t === 'android' ? 0 : t === 'windows' ? 1 : 2);
-            return rank(a.deviceType) - rank(b.deviceType) || (a.remembered === b.remembered ? 0 : a.remembered ? -1 : 1);
+            return (
+              rank(a.deviceType) - rank(b.deviceType) ||
+              (a.remembered === b.remembered ? 0 : a.remembered ? -1 : 1) ||
+              a.name.localeCompare(b.name)
+            );
           });
           resolve(cachedBtDevices);
         } catch {

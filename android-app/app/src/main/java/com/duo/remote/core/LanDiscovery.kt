@@ -151,7 +151,8 @@ class LanDiscovery(
             knownMap.values.map { h ->
                 h.copy(online = now - h.lastSeenMs < 10_000L)
             }.sortedWith(
-                compareBy<DiscoveredHost> { it.firstSeenMs.takeIf { ts -> ts > 0L } ?: Long.MAX_VALUE }
+                compareByDescending<DiscoveredHost> { it.online }
+                    .thenBy { it.firstSeenMs.takeIf { ts -> ts > 0L } ?: Long.MAX_VALUE }
                     .thenBy { it.ip }
             )
         }

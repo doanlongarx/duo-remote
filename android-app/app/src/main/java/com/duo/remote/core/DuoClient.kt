@@ -2479,6 +2479,11 @@ class DuoClient(private val context: Context) {
         _installerSendState.value = InstallerSendState()
     }
 
+    fun resetInstallerSendProgress() {
+        val cur = _installerSendState.value
+        _installerSendState.value = cur.copy(active = false, completed = false, percent = 0)
+    }
+
     fun scanBluetoothTargets() {
         scope.launch(Dispatchers.IO) {
             val found = BluetoothShareHelper.scanTargets(context, 3200L)

@@ -223,6 +223,18 @@ export const App: React.FC = () => {
   const [installerToast, setInstallerToast] = useState<string>('');
   const [showSendInstallerModal, setShowSendInstallerModal] = useState<boolean>(false);
   const [installerSendProgress, setInstallerSendProgress] = useState<InstallerSendProgress | null>(null);
+
+  useEffect(() => {
+    if (!installerSendProgress) return;
+    if (!installerSendProgress.active && (installerSendProgress.completed || installerSendProgress.percent >= 100)) {
+      const timer = window.setTimeout(() => {
+        setInstallerSendProgress((cur) =>
+          cur && !cur.active && (cur.completed || cur.percent >= 100) ? null : cur
+        );
+      }, 1300);
+      return () => window.clearTimeout(timer);
+    }
+  }, [installerSendProgress]);
   const [remotePcSession, setRemotePcSession] = useState<RemotePcSession | null>(null);
   const [settings, setSettings] = useState<StreamSettings>({
     mode: 'auto',

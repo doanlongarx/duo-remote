@@ -679,6 +679,8 @@ export class DuoHubServer {
     }
     return list.sort(
       (a, b) =>
+        Number(b.connected || b.online) - Number(a.connected || a.online) ||
+        Number(b.connected) - Number(a.connected) ||
         (a.firstSeenMs || Number.MAX_SAFE_INTEGER) - (b.firstSeenMs || Number.MAX_SAFE_INTEGER) ||
         a.ip.localeCompare(b.ip) ||
         a.id.localeCompare(b.id)
