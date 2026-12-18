@@ -1,5 +1,8 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import { EventEmitter } from 'events';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { duoLogger } from './duoLogger';
 import { DisplayNode } from './extendedDisplay';
 
@@ -116,6 +119,11 @@ public static class DuoKvmHook {
   private static volatile bool remoteMode = false;
   private static int parkX = 640;
   private static int parkY = 360;
+  private static int lastHostX = -999999;
+  private static int lastHostY = -999999;
+  private static long lastEdgeTickMs = 0;
+  private static int edgeBumpCount = 0;
+  private static string lastEdgeTargetId = null;
   private static List<RectNode> hostRects = new List<RectNode>();
   private static List<RectNode> kvmRects = new List<RectNode>();
 
@@ -136,26 +144,72 @@ public static class DuoKvmHook {
           string enterId = null;
           int px = info.pt.x;
           int py = info.pt.y;
+          int enterX = px;
+          int enterY = py;
           lock (stateLock) {
             if (kvmRects.Count > 0) {
-              bool insideHost = false;
+              RectNode? curHost = null;
               for (int i = 0; i < hostRects.Count; i++) {
-                if (hostRects[i].Contains(px, py)) { insideHost = true; break; }
+                if (hostRects[i].Contains(px, py)) { curHost = hostRects[i]; break; }
               }
-              if (!insideHost) {
+              if (!curHost.HasValue) {
                 for (int i = 0; i < kvmRects.Count; i++) {
                   if (kvmRects[i].Contains(px, py)) {
                     enterId = kvmRects[i].Id;
                     break;
                   }
                 }
+                edgeBumpCount = 0;
+                lastEdgeTargetId = null;
+              } else {
+                // Physical mouse edge-push detection when Windows OS clamps cursor at monitor border
+                var h = curHost.Value;
+                string edgeCandId = null;
+                int candX = px;
+                int candY = py;
+                for (int i = 0; i < kvmRects.Count; i++) {
+                  var k = kvmRects[i];
+                  if (px >= h.X + h.W - 2 && Math.Abs(k.X - (h.X + h.W)) <= 4 && py >= k.Y && py < k.Y + k.H && px >= lastHostX) {
+                    edgeCandId = k.Id; candX = k.X + 36; candY = py; break;
+                  }
+                  if (px <= h.X + 1 && Math.Abs((k.X + k.W) - h.X) <= 4 && py >= k.Y && py < k.Y + k.H && px <= lastHostX) {
+                    edgeCandId = k.Id; candX = k.X + k.W - 36; candY = py; break;
+                  }
+                  if (py <= h.Y + 1 && Math.Abs((k.Y + k.H) - h.Y) <= 4 && px >= k.X && px < k.X + k.W && py <= lastHostY) {
+                    edgeCandId = k.Id; candX = px; candY = k.Y + k.H - 36; break;
+                  }
+                  if (py >= h.Y + h.H - 2 && Math.Abs(k.Y - (h.Y + h.H)) <= 4 && px >= k.X && px < k.X + k.W && py >= lastHostY) {
+                    edgeCandId = k.Id; candX = px; candY = k.Y + 36; break;
+                  }
+                }
+                long nowMs = Environment.TickCount & 0x7FFFFFFF;
+                if (edgeCandId != null && edgeCandId == lastEdgeTargetId && (nowMs - lastEdgeTickMs) < 420) {
+                  edgeBumpCount++;
+                  lastEdgeTickMs = nowMs;
+                  if (edgeBumpCount >= 2) {
+                    enterId = edgeCandId;
+                    enterX = candX;
+                    enterY = candY;
+                    edgeBumpCount = 0;
+                    lastEdgeTargetId = null;
+                  }
+                } else if (edgeCandId != null) {
+                  lastEdgeTargetId = edgeCandId;
+                  lastEdgeTickMs = nowMs;
+                  edgeBumpCount = 1;
+                } else {
+                  edgeBumpCount = 0;
+                  lastEdgeTargetId = null;
+                }
               }
+              lastHostX = px;
+              lastHostY = py;
             }
           }
           if (enterId != null) {
             remoteMode = true;
             SetCursorPos(parkX, parkY);
-            Emit("ENTER " + enterId + " " + px + " " + py);
+            Emit("ENTER " + enterId + " " + enterX + " " + enterY);
             return (IntPtr)1;
           }
         }
@@ -459,9 +513,7 @@ export class KvmController extends EventEmitter {
     if (!target) return false;
     this.ensureHook();
     this.syncHookLayout();
-    if (this.focusedDeviceId !== 'windows-host' && this.focusedDeviceId !== peerId) {
-      this.hideRemoteCursor(this.focusedDeviceId);
-    }
+    this.clearAllRemoteCursorsExcept(peerId);
     this.focusedDeviceId = peerId;
     this.cursorX = target.x + target.width / 2;
     this.cursorY = target.y + target.height / 2;
@@ -484,11 +536,16 @@ export class KvmController extends EventEmitter {
     try {
       this.ready = false;
       this.stdoutBuf = '';
-      const encoded = Buffer.from("$ProgressPreference = 'SilentlyContinue';\n" + KVM_HOOK_PS_SCRIPT, 'utf16le').toString('base64');
-      const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
+      const scriptPath = path.join(os.tmpdir(), 'duo-kvm-hook.ps1');
+      fs.writeFileSync(scriptPath, "$ProgressPreference = 'SilentlyContinue'\r\n" + KVM_HOOK_PS_SCRIPT, 'utf8');
+      const proc = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
+        {
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        }
+      );
       this.proc = proc;
 
       proc.stdout.on('data', (chunk: Buffer) => {
@@ -602,9 +659,11 @@ export class KvmController extends EventEmitter {
         this.returnToHostCenter();
         return;
       }
+      this.clearAllRemoteCursorsExcept(targetId);
       this.focusedDeviceId = targetId;
-      this.cursorX = Math.max(target.x, Math.min(target.x + target.width - 1, rx));
-      this.cursorY = Math.max(target.y, Math.min(target.y + target.height - 1, ry));
+      const nudged = this.nudgeEntryInside(target, rx, ry);
+      this.cursorX = nudged.x;
+      this.cursorY = nudged.y;
       this.leftButtonDown = false;
       this.pushCursorToFocused(true);
       this.emitStatus();
@@ -648,10 +707,7 @@ export class KvmController extends EventEmitter {
   }
 
   private returnToHostCenter(targetX?: number, targetY?: number): void {
-    const oldId = this.focusedDeviceId;
-    if (oldId !== 'windows-host') {
-      this.hideRemoteCursor(oldId);
-    }
+    this.clearAllRemoteCursorsExcept('windows-host');
     this.focusedDeviceId = 'windows-host';
     this.leftButtonDown = false;
     const primary = this.hostRects()[0] || { x: 0, y: 0, width: 1920, height: 1080 };
@@ -661,6 +717,26 @@ export class KvmController extends EventEmitter {
     this.cursorY = hy;
     this.writeHook(`HOST ${hx} ${hy}`);
     this.emitStatus();
+  }
+
+  private clearAllRemoteCursorsExcept(activePeerId: string): void {
+    for (const r of this.kvmRects()) {
+      if (r.deviceId !== activePeerId) {
+        this.hideRemoteCursor(r.deviceId);
+      }
+    }
+  }
+
+  private nudgeEntryInside(target: KvmRect, rx: number, ry: number): { x: number; y: number } {
+    const padX = Math.min(36, Math.floor(target.width / 8));
+    const padY = Math.min(36, Math.floor(target.height / 8));
+    let cx = Math.max(target.x, Math.min(target.x + target.width - 1, rx));
+    let cy = Math.max(target.y, Math.min(target.y + target.height - 1, ry));
+    if (cx - target.x < padX && target.x + target.width - 1 - cx > padX) cx = target.x + padX;
+    else if (target.x + target.width - 1 - cx < padX && cx - target.x > padX) cx = target.x + target.width - 1 - padX;
+    if (cy - target.y < padY && target.y + target.height - 1 - cy > padY) cy = target.y + padY;
+    else if (target.y + target.height - 1 - cy < padY && cy - target.y > padY) cy = target.y + target.height - 1 - padY;
+    return { x: cx, y: cy };
   }
 
   private hideRemoteCursor(peerId: string): void {
@@ -760,10 +836,11 @@ export class KvmController extends EventEmitter {
         return;
       }
 
-      this.hideRemoteCursor(curNode.deviceId);
+      this.clearAllRemoteCursorsExcept(neighbor.deviceId);
       this.focusedDeviceId = neighbor.deviceId;
-      this.cursorX = Math.max(neighbor.x, Math.min(neighbor.x + neighbor.width - 1, nextX));
-      this.cursorY = Math.max(neighbor.y, Math.min(neighbor.y + neighbor.height - 1, nextY));
+      const nudged = this.nudgeEntryInside(neighbor, nextX, nextY);
+      this.cursorX = nudged.x;
+      this.cursorY = nudged.y;
       this.pushCursorToFocused(true);
       this.emitStatus();
       duoLogger.info('control', `KVM focus hopped -> ${neighbor.deviceId}`);

@@ -883,7 +883,7 @@ export class DuoHubServer {
       deviceId: this.authStore?.getDeviceId() || '000-000-000',
       relayUrl: this.authStore?.getRelayUrl() || '',
       os: 'windows' as const,
-      version: '4.2.0',
+      version: '4.3.0',
       port: HUB_PORT,
       androidMediaPort: ANDROID_MEDIA_PORT,
       ips: ifaces.map((i) => i.ip),
@@ -1232,7 +1232,7 @@ export class DuoHubServer {
       displaySlot: slot,
       meshProxyPort: 19845,
       serverNow: Date.now(),
-      version: '4.2.0',
+      version: '4.3.0',
     });
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
@@ -1726,9 +1726,9 @@ export class DuoHubServer {
         return;
       }
 
-      // Android requests changing Windows-style Project Mode (PC/Android only, Duplicate, Extend, Second screen only)
+      // Android requests changing Windows-style Project Mode (PC/Android only, Duplicate, Extend, KVM, Second screen only)
       case 'project_mode_request': {
-        const mode = String(msg.mode || 'duplicate') as 'source_only' | 'duplicate' | 'extend' | 'second_only';
+        const mode = String(msg.mode || 'duplicate') as 'source_only' | 'duplicate' | 'extend' | 'second_only' | 'kvm';
         peer.info.projectMode = mode;
         peer.info.displayMode = mode === 'extend' ? 'extend' : 'mirror';
         this.emitPeersState();
@@ -1739,6 +1739,17 @@ export class DuoHubServer {
           position: String(msg.position || 'right'),
           fromPeerId: peer.info.peerId,
           fromDeviceName: peer.info.deviceName,
+        });
+        return;
+      }
+
+      case 'second_screen_frame_ready': {
+        this.sendToLocal({
+          type: 'second_screen_frame_ready',
+          peerId: peer.info.peerId,
+          deviceName: peer.info.deviceName,
+          ready: Boolean(msg.ready ?? true),
+          mode: String(msg.mode || 'second_only'),
         });
         return;
       }
@@ -2121,7 +2132,7 @@ export class DuoHubServer {
         JSON.stringify({
           device: os.hostname(),
           os: 'windows',
-          version: '4.2.0',
+          version: '4.3.0',
           logFile: duoLogger.getLogFilePath(),
           logs: duoLogger.getLogs({ category, level, sinceId, limit }),
         })

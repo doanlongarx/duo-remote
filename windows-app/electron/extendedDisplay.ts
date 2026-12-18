@@ -1348,6 +1348,7 @@ export class ExtendedDisplayManager {
     excludedFromCapture: boolean;
     needsVddDriver: boolean;
     needsMoreOsMonitors?: boolean;
+    awaitingConfirm?: boolean;
     nativeTopologyApplied: boolean;
     osDisplayCount: number;
   }> {
@@ -1376,6 +1377,7 @@ export class ExtendedDisplayManager {
     excludedFromCapture: boolean;
     needsVddDriver: boolean;
     needsMoreOsMonitors?: boolean;
+    awaitingConfirm?: boolean;
     nativeTopologyApplied: boolean;
     osDisplayCount: number;
   }> {
@@ -1708,61 +1710,7 @@ export class ExtendedDisplayManager {
       };
     }
 
-    // === SECOND SCREEN ONLY ===
-    const status = await this.getVddStatus();
-    if (status.driverInstalled || status.osDisplayCount >= 2) {
-      const topoRes = await applyWindowsDisplayTopology('external');
-      if (topoRes.ok) {
-        this.lastNativeTopology = 'external';
-        await new Promise((res) => setTimeout(res, 450));
-        const displays = await this.getOsDisplays();
-        const activeExt = displays[0];
-        const slot: VirtualDisplaySlot = {
-          slotIndex,
-          peerId: opts.peerId,
-          peerName: opts.peerName,
-          customName,
-          label: `Second Screen Only · ${customName}`,
-          mode: 'mirror',
-          projectMode: 'second_only',
-          width: activeExt?.width || opts.width,
-          height: activeExt?.height || opts.height,
-          refreshRate: activeExt?.refreshRate || 60,
-          x: 0,
-          y: 0,
-          position: opts.position || 'right',
-          sourceId: activeExt?.sourceId || '',
-          osDisplayId: activeExt?.electronId,
-          osDeviceName: activeExt?.osDeviceName,
-          backingType: 'os_monitor',
-          isRealOsMonitor: true,
-        };
-        this.slots.set(opts.peerId, slot);
-
-        try {
-          this.escapeShortcutRegistered = globalShortcut.register('Escape', () => {
-            this.unregisterEscapeRestore();
-            void applyWindowsDisplayTopology('extend').then(() => {
-              this.lastNativeTopology = 'extend';
-              opts.onRestoreRequested();
-            });
-          });
-        } catch {
-          // ignore
-        }
-
-        return {
-          mode: 'second_only',
-          slot,
-          curtainActive: false,
-          excludedFromCapture: false,
-          needsVddDriver: false,
-          nativeTopologyApplied: true,
-          osDisplayCount: displays.length,
-        };
-      }
-    }
-
+    // === SECOND SCREEN ONLY (starts streaming safely FIRST, blanks Primary ONLY after user confirms!) ===
     const displays = await this.getOsDisplays();
     const primary = displays[0];
     const slot: VirtualDisplaySlot = {
@@ -1786,15 +1734,51 @@ export class ExtendedDisplayManager {
       isRealOsMonitor: true,
     };
     this.slots.set(opts.peerId, slot);
-    const curtain = await this.enablePrimaryBlankCurtain(customName, opts.onRestoreRequested);
     return {
       mode: 'second_only',
       slot,
-      curtainActive: curtain.active,
-      excludedFromCapture: curtain.excludedFromCapture,
+      curtainActive: false,
+      excludedFromCapture: false,
+      awaitingConfirm: true,
       needsVddDriver: false,
       nativeTopologyApplied: false,
       osDisplayCount: displays.length,
+    };
+  }
+
+  public async confirmSecondOnlyBlank(opts: {
+    peerId: string;
+    peerName: string;
+    onRestoreRequested: () => void;
+  }): Promise<{ ok: boolean; curtainActive: boolean; nativeTopologyApplied: boolean; excludedFromCapture: boolean }> {
+    const customName = this.getAlias(opts.peerId, opts.peerName);
+    const status = await this.getVddStatus();
+    if (status.driverInstalled || status.osDisplayCount >= 2) {
+      const topoRes = await applyWindowsDisplayTopology('external');
+      if (topoRes.ok) {
+        this.lastNativeTopology = 'external';
+        await new Promise((res) => setTimeout(res, 450));
+        try {
+          this.escapeShortcutRegistered = globalShortcut.register('Escape', () => {
+            this.unregisterEscapeRestore();
+            void applyWindowsDisplayTopology('extend').then(() => {
+              this.lastNativeTopology = 'extend';
+              opts.onRestoreRequested();
+            });
+          });
+        } catch {
+          // ignore
+        }
+        return { ok: true, curtainActive: false, nativeTopologyApplied: true, excludedFromCapture: false };
+      }
+    }
+
+    const curtain = await this.enablePrimaryBlankCurtain(customName, opts.onRestoreRequested);
+    return {
+      ok: true,
+      curtainActive: curtain.active,
+      nativeTopologyApplied: false,
+      excludedFromCapture: curtain.excludedFromCapture,
     };
   }
 

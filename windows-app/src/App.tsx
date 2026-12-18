@@ -167,6 +167,12 @@ export const App: React.FC = () => {
   const [vddStatus, setVddStatus] = useState<VddStatusSnapshot | null>(null);
   const [displayNodes, setDisplayNodes] = useState<DisplayNode[]>([]);
   const [kvmFocusedDeviceId, setKvmFocusedDeviceId] = useState<string>('');
+  const [pendingSecondOnlyConfirm, setPendingSecondOnlyConfirm] = useState<{
+    peerId: string;
+    peerName: string;
+    direction: StreamDirection;
+    peerFrameReady: boolean;
+  } | null>(null);
   const [installingVdd, setInstallingVdd] = useState<boolean>(false);
   const [vddAlert, setVddAlert] = useState<string>('');
   const [incomingInstallerOffer, setIncomingInstallerOffer] = useState<InstallerPushOffer | null>(null);
@@ -741,6 +747,9 @@ export const App: React.FC = () => {
               const list = Array.isArray(msg.peers) ? (msg.peers as PeerInfo[]) : p ? [p] : [];
               setPeer(p);
               setPeers(list);
+              if (p?.projectMode) {
+                setProjectMode(p.projectMode);
+              }
               if (Array.isArray(msg.discoveredDevices)) setDiscoveredDevices(msg.discoveredDevices as DiscoveredAndroidDevice[]);
               if (msg.mesh) setMesh(msg.mesh as MeshSnapshot);
               if (p && pendingProjectRef.current) {
@@ -844,11 +853,22 @@ export const App: React.FC = () => {
               break;
             }
 
+            case 'second_screen_frame_ready': {
+              const readyPid = String(msg.peerId || '');
+              setPendingSecondOnlyConfirm((prev) =>
+                prev && (!readyPid || prev.peerId === readyPid) ? { ...prev, peerFrameReady: true } : prev
+              );
+              break;
+            }
+
             case 'peer_video_ready': {
               const readyPeerId = String(msg.peerId || '');
               screenSenderRef.current?.requestKeyframe();
               if (readyPeerId) {
                 extendedSendersRef.current.get(readyPeerId)?.sender.requestKeyframe();
+                setPendingSecondOnlyConfirm((prev) =>
+                  prev && prev.peerId === readyPeerId ? { ...prev, peerFrameReady: true } : prev
+                );
               }
               break;
             }
@@ -1418,6 +1438,10 @@ export const App: React.FC = () => {
     if (targetDir === 'win_to_android') {
       sendControl({ type: 'set_android_screen_blank', blank: false, targetPeerId: targetPeer.peerId });
 
+      if (mode !== 'second_only') {
+        setPendingSecondOnlyConfirm(null);
+      }
+
       if (mode === 'source_only' || mode === 'kvm') {
         stopExtendedSender(targetPeer.peerId);
         const hasOtherMirrorPeers = peersRef.current.some(
@@ -1444,6 +1468,14 @@ export const App: React.FC = () => {
         }
         setSection('display');
         await startWindowsToAndroid();
+        if (mode === 'second_only') {
+          setPendingSecondOnlyConfirm({
+            peerId: targetPeer.peerId,
+            peerName: targetPeer.deviceName,
+            direction: 'win_to_android',
+            peerFrameReady: false,
+          });
+        }
         return;
       }
 
@@ -1485,6 +1517,10 @@ export const App: React.FC = () => {
     } else {
       // Source is Android -> Projecting to Windows PC as Second Screen!
       await window.duo.disablePrimaryBlank();
+      if (mode !== 'second_only') {
+        setPendingSecondOnlyConfirm(null);
+      }
+
       if (mode === 'source_only' || mode === 'kvm') {
         sendControl({ type: 'set_android_screen_blank', blank: false, targetPeerId: targetPeer.peerId });
         stopStream(true);
@@ -1492,12 +1528,16 @@ export const App: React.FC = () => {
       }
 
       setSection('display');
-      if (mode === 'second_only') {
-        sendControl({ type: 'set_android_screen_blank', blank: true, targetPeerId: targetPeer.peerId });
-      } else {
-        sendControl({ type: 'set_android_screen_blank', blank: false, targetPeerId: targetPeer.peerId });
-      }
+      sendControl({ type: 'set_android_screen_blank', blank: false, targetPeerId: targetPeer.peerId });
       startAndroidToWindows();
+      if (mode === 'second_only') {
+        setPendingSecondOnlyConfirm({
+          peerId: targetPeer.peerId,
+          peerName: targetPeer.deviceName,
+          direction: 'android_to_win',
+          peerFrameReady: false,
+        });
+      }
     }
   };
   applyProjectModeRef.current = handleApplyProjectMode;
@@ -1650,6 +1690,100 @@ export const App: React.FC = () => {
           >
             {t.dismiss}
           </button>
+        </div>
+      )}
+
+      {pendingSecondOnlyConfirm && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(11,11,11,0.52)',
+            backdropFilter: 'blur(6px)',
+            zIndex: 125,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+        >
+          <div
+            style={{
+              width: 470,
+              maxWidth: '92vw',
+              background: '#FFFFFF',
+              border: '1px solid var(--border-hairline)',
+              borderRadius: 24,
+              padding: 24,
+              boxShadow: '0 24px 60px rgba(0,0,0,0.32)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}
+          >
+            <div className="editorial-kicker" style={{ marginBottom: 0 }}>
+              <span className="tri-left" />
+              <span>XÁC NHẬN CHỈ MÀN HÌNH PHỤ</span>
+              <span className="tri-right" />
+            </div>
+            <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: '#0B0B0B' }}>
+              Màn hình phụ {pendingSecondOnlyConfirm.peerName} đã hiển thị chưa?
+            </h2>
+            <div style={{ fontSize: 13, color: '#4A4742', lineHeight: 1.55 }}>
+              Hình ảnh đang được truyền sang <strong>{pendingSecondOnlyConfirm.peerName}</strong>. Để tránh mất hình trên cả hai máy, màn hình chính <strong>không tự tắt</strong> cho đến khi bạn xác nhận màn phụ đã lên hình.
+            </div>
+            <div
+              style={{
+                padding: '9px 12px',
+                borderRadius: 12,
+                background: pendingSecondOnlyConfirm.peerFrameReady ? '#EDF8F0' : '#FFF7F3',
+                border: pendingSecondOnlyConfirm.peerFrameReady ? '1px solid #8AD19E' : '1px solid #F2B59A',
+                fontSize: 12,
+                fontWeight: 600,
+                color: pendingSecondOnlyConfirm.peerFrameReady ? '#1E6F36' : '#B84515',
+              }}
+            >
+              {pendingSecondOnlyConfirm.peerFrameReady
+                ? `✓ ${pendingSecondOnlyConfirm.peerName} đã nhận và hiển thị khung hình.`
+                : `⏳ Đang chờ xác nhận khung hình từ ${pendingSecondOnlyConfirm.peerName}...`}
+            </div>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <button
+                className="btn-pill btn-light"
+                style={{ height: 40, padding: '0 16px' }}
+                onClick={() => {
+                  const targetP = peersRef.current.find((p) => p.peerId === pendingSecondOnlyConfirm.peerId) || peerRef.current;
+                  const dir = pendingSecondOnlyConfirm.direction;
+                  setPendingSecondOnlyConfirm(null);
+                  void handleApplyProjectMode('duplicate', dir, targetP);
+                }}
+              >
+                <span>Chưa hiện — Giữ màn chính</span>
+              </button>
+              <button
+                className="btn-pill btn-accent"
+                style={{ height: 40, padding: '0 18px', fontWeight: 700 }}
+                onClick={async () => {
+                  const confirmInfo = pendingSecondOnlyConfirm;
+                  setPendingSecondOnlyConfirm(null);
+                  if (confirmInfo.direction === 'win_to_android') {
+                    await window.duo?.confirmSecondOnlyBlank?.({
+                      peerId: confirmInfo.peerId,
+                      peerName: confirmInfo.peerName,
+                    });
+                  } else {
+                    sendControl({
+                      type: 'set_android_screen_blank',
+                      blank: true,
+                      targetPeerId: confirmInfo.peerId,
+                    });
+                  }
+                }}
+              >
+                <span>Đã hiển thị — Tắt màn chính</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1825,7 +1959,14 @@ export const App: React.FC = () => {
                 adbDevices={adbDevices}
                 onRefreshAdb={() => void refreshAdb()}
                 onEnableUsb={(serial) => window.duo.enableUsbBridge(serial)}
-                onSelectPeer={(pid) => void window.duo.setActivePeer(pid)}
+                onSelectPeer={(pid) => {
+                  void window.duo.setActivePeer(pid);
+                  const mp = peersRef.current.find((x) => x.peerId === pid);
+                  const mn = displayNodes.find((n) => n.deviceId === pid);
+                  if (mn?.mode || mp?.projectMode) {
+                    setProjectMode(mn?.mode || mp!.projectMode!);
+                  }
+                }}
                 onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
                 onToggleMesh={(en) => void window.duo.setMeshEnabled(en).then((m) => m && setMesh(m))}
                 onSetPrimaryMeshNode={(nid) => void window.duo.setPrimaryMeshNode(nid).then((m) => m && setMesh(m))}
@@ -1873,7 +2014,7 @@ export const App: React.FC = () => {
                   void refreshVddStatus();
                   setProjectDrawerOpen(true);
                 }}
-                onQuickProjectMode={(m) => void handleApplyProjectMode(m, 'win_to_android', peer)}
+                onQuickProjectMode={(m, targetP) => void handleApplyProjectMode(m, 'win_to_android', targetP || peer)}
                 onApplyDisplayLayout={async (nodes) => {
                   const res = await window.duo?.applyDisplayLayout?.(
                     nodes.map((n) => ({ deviceId: n.deviceId, x: n.x, y: n.y, isPrimary: n.isPrimary }))
@@ -1915,7 +2056,14 @@ export const App: React.FC = () => {
                 onInstallVdd={(cnt) => void handleInstallVdd(cnt)}
                 onOpenWinDisplaySettings={() => void window.duo?.openWindowsDisplaySettings?.()}
                 onWakePeer={(pid) => void window.duo.wakeDevice(pid)}
-                onSelectPeer={(pid) => void window.duo.setActivePeer(pid)}
+                onSelectPeer={(pid) => {
+                  void window.duo.setActivePeer(pid);
+                  const mp = peersRef.current.find((x) => x.peerId === pid);
+                  const mn = displayNodes.find((n) => n.deviceId === pid);
+                  if (mn?.mode || mp?.projectMode) {
+                    setProjectMode(mn?.mode || mp!.projectMode!);
+                  }
+                }}
                 onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
                 onRotateControlled={handleRotateControlled}
                 displays={displays}

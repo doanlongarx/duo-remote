@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duo.remote.core.AndroidAuthSession
 import com.duo.remote.core.DiscoveredHost
+import com.duo.remote.core.DisplayNode
 import com.duo.remote.core.DuoAndroidStrings
 import com.duo.remote.core.DuoProtocol
 import com.duo.remote.core.DuoUiState
@@ -71,6 +72,8 @@ fun ConnectScreen(
     savedRelayUrl: String,
     savedRemoteId: String,
     discoveredHosts: List<DiscoveredHost>,
+    displayNodes: List<DisplayNode> = emptyList(),
+    localPeerId: String = "",
     accessibilityEnabled: Boolean,
     onConnect: (ip: String, port: Int) -> Unit,
     onConnectGlobalRelay: (relayUrl: String, remoteDeviceId: String) -> Unit,
@@ -291,6 +294,117 @@ fun ConnectScreen(
                             shape = CircleShape
                         ) {
                             Text(strings.shareAndroidToPc, fontSize = 12.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // 1.5 ALL CONNECTED DEVICES STATUS LIST (Shows every #1..#N device & mode on MNA-AL00 / Pad 5 Pro / HTC!)
+            if (state.connected || displayNodes.size > 1) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Thiết bị trong mạng DUO (${displayNodes.size})",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DuoColors.InkPrimary
+                        )
+                        Text(
+                            text = if (state.connected) "Đang đồng bộ" else "Chờ kết nối",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DuoColors.Accent
+                        )
+                    }
+
+                    if (displayNodes.isEmpty()) {
+                        Text(
+                            text = "Đã kết nối với ${state.hostName} · Đang tải danh sách thiết bị khác...",
+                            fontSize = 12.sp,
+                            color = DuoColors.InkSecondary
+                        )
+                    } else {
+                        displayNodes.forEach { node ->
+                            val isMe = localPeerId.isNotBlank() && node.deviceId == localPeerId
+                            val modeBadge = when {
+                                node.isPrimary -> "MÀN CHÍNH #1"
+                                node.mode == "extend" -> "EXTEND #${node.displayIndex}"
+                                node.mode == "kvm" -> "KVM (CHUỘT)"
+                                node.mode == "duplicate" -> "DUPLICATE"
+                                node.mode == "second_only" -> "CHỈ MÀN PHỤ"
+                                else -> "ĐANG CHỜ"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(DuoColors.Canvas)
+                                    .border(
+                                        1.dp,
+                                        if (isMe) DuoColors.Accent else DuoColors.Hairline,
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (node.connected) Color(0xFF2FA85B) else Color(0xFFB5B0A6))
+                                    )
+                                    Icon(
+                                        if (node.platform == "windows") Icons.Default.Computer else Icons.Default.Smartphone,
+                                        contentDescription = null,
+                                        tint = if (node.connected) DuoColors.InkPrimary else DuoColors.InkMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "#${node.displayIndex} · ${node.customName}" + if (isMe) " (Máy này)" else "",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DuoColors.InkPrimary
+                                        )
+                                        Text(
+                                            text = "${if (node.connected) "Trực tuyến" else "Ngoại tuyến"} · ${node.width}×${node.height} · ${node.refreshRate}Hz",
+                                            fontSize = 10.5.sp,
+                                            color = if (node.connected) DuoColors.InkSecondary else DuoColors.InkMuted
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (node.mode == "source_only" && !node.isPrimary) DuoColors.Surface else DuoColors.InkPrimary)
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = modeBadge,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (node.mode == "source_only" && !node.isPrimary) DuoColors.InkSecondary else Color.White
+                                    )
+                                }
+                            }
                         }
                     }
                 }

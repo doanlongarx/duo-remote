@@ -48,6 +48,21 @@ class DuoAccessibilityService : AccessibilityService() {
         var instance: DuoAccessibilityService? = null
             private set
 
+        @Volatile
+        var isOverlayAttached: Boolean = false
+            private set
+
+        @Volatile
+        var suppressOverlayWhileAppForeground: Boolean = false
+            private set
+
+        fun setAppForeground(inForeground: Boolean) {
+            suppressOverlayWhileAppForeground = inForeground
+            if (inForeground) {
+                instance?.hideOverlayNow()
+            }
+        }
+
         private val _enabled = MutableStateFlow(false)
         val isServiceEnabled: StateFlow<Boolean> = _enabled.asStateFlow()
     }
@@ -71,17 +86,24 @@ class DuoAccessibilityService : AccessibilityService() {
     private var continuousWasCancelled = false
     private val activePoints = mutableListOf<Pair<Float, Float>>()
 
-    // Floating KVM Hardware/Software Pointer Overlay (renders above ANY Android app via TYPE_ACCESSIBILITY_OVERLAY!)
+    // Floating KVM Hardware/Software Pointer Overlay (full-screen MATCH_PARENT TYPE_ACCESSIBILITY_OVERLAY -> zero WindowManager relayout stutter!)
     private var cursorView: KvmPointerView? = null
-    private var cursorLp: WindowManager.LayoutParams? = null
     private var lastCursorNx = 0.5f
     private var lastCursorNy = 0.5f
-    private val hideKvmCursorRunnable = Runnable { hideKvmCursorLocked() }
+    private val hideKvmCursorRunnable = Runnable { removeKvmCursorView() }
 
     private class KvmPointerView(context: Context) : View(context) {
         private val density = context.resources.displayMetrics.density
+        private var showPointer = false
+        private var curX = -1000f
+        private var curY = -1000f
+
+        init {
+            setWillNotDraw(false)
+        }
+
         private val arrowPath = Path().apply {
-            val s = 24f * density
+            val s = 26f * density
             moveTo(0f, 0f)
             lineTo(0f, s)
             lineTo(s * 0.28f, s * 0.74f)
@@ -98,7 +120,7 @@ class DuoAccessibilityService : AccessibilityService() {
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.STROKE
-            strokeWidth = 2.2f * density
+            strokeWidth = 2.4f * density
             strokeJoin = Paint.Join.ROUND
         }
         private val tipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -106,14 +128,26 @@ class DuoAccessibilityService : AccessibilityService() {
             style = Paint.Style.FILL
         }
 
+        fun setPointer(visible: Boolean, x: Float, y: Float) {
+            showPointer = visible
+            curX = x
+            curY = y
+            postInvalidate()
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            postInvalidate()
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val pad = 3f * density
+            if (!showPointer) return
             canvas.save()
-            canvas.translate(pad, pad)
+            canvas.translate(curX, curY)
             canvas.drawPath(arrowPath, strokePaint)
             canvas.drawPath(arrowPath, fillPaint)
-            canvas.drawCircle(1.5f * density, 1.5f * density, 2.2f * density, tipPaint)
+            canvas.drawCircle(1.6f * density, 1.6f * density, 2.5f * density, tipPaint)
             canvas.restore()
         }
     }
@@ -146,27 +180,29 @@ class DuoAccessibilityService : AccessibilityService() {
         Log.i(TAG, "DuoAccessibilityService destroyed")
     }
 
+    fun hideOverlayNow() {
+        mainHandler.post { removeKvmCursorView() }
+    }
+
     fun updateKvmCursor(visible: Boolean, nx: Float, ny: Float) {
         mainHandler.post {
             mainHandler.removeCallbacks(hideKvmCursorRunnable)
-            if (!visible) {
-                hideKvmCursorLocked()
+            if (!visible || suppressOverlayWhileAppForeground) {
+                removeKvmCursorView()
                 return@post
             }
             lastCursorNx = nx.coerceIn(0f, 1f)
             lastCursorNy = ny.coerceIn(0f, 1f)
             val (w, h) = screenSize()
-            val px = (lastCursorNx * (w - 1f)).toInt()
-            val py = (lastCursorNy * (h - 1f)).toInt()
+            val px = lastCursorNx * (w - 1f)
+            val py = lastCursorNy * (h - 1f)
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
             if (cursorView == null) {
                 runCatching {
-                    val density = resources.displayMetrics.density
-                    val sizePx = (36f * density).toInt().coerceAtLeast(48)
                     val lp = WindowManager.LayoutParams(
-                        sizePx,
-                        sizePx,
+                        w.toInt().coerceAtLeast(1),
+                        h.toInt().coerceAtLeast(1),
                         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -175,38 +211,35 @@ class DuoAccessibilityService : AccessibilityService() {
                         PixelFormat.TRANSLUCENT
                     ).apply {
                         gravity = Gravity.TOP or Gravity.START
-                        x = px
-                        y = py
+                        x = 0
+                        y = 0
                     }
                     val v = KvmPointerView(this)
+                    v.setPointer(true, px, py)
                     wm.addView(v, lp)
                     cursorView = v
-                    cursorLp = lp
+                    isOverlayAttached = true
+                    v.invalidate()
                 }.onFailure {
+                    isOverlayAttached = false
                     Log.w(TAG, "Failed to attach KVM cursor overlay: ${it.message}")
                 }
             } else {
-                val v = cursorView
-                val lp = cursorLp
-                if (v != null && lp != null) {
-                    lp.x = px
-                    lp.y = py
+                cursorView?.let { v ->
                     if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
-                    runCatching { wm.updateViewLayout(v, lp) }
+                    v.setPointer(true, px, py)
+                    v.invalidate()
                 }
             }
             mainHandler.postDelayed(hideKvmCursorRunnable, 12_000L)
         }
     }
 
-    private fun hideKvmCursorLocked() {
-        cursorView?.visibility = View.GONE
-    }
-
     private fun removeKvmCursorView() {
+        isOverlayAttached = false
         val v = cursorView ?: return
         cursorView = null
-        cursorLp = null
+        v.setPointer(false, -1000f, -1000f)
         runCatching {
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
             wm.removeViewImmediate(v)

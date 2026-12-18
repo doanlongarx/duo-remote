@@ -7,6 +7,8 @@ import {
   Download,
   ExternalLink,
   LayoutGrid,
+  Lock,
+  LockOpen,
   Maximize2,
   Minimize2,
   Monitor,
@@ -49,7 +51,7 @@ interface DisplayViewProps {
   vddAlert: string;
   remotePcSession: RemotePcSession | null;
   onOpenProjectDrawer: () => void;
-  onQuickProjectMode: (mode: ProjectMode) => void;
+  onQuickProjectMode: (mode: ProjectMode, targetPeer?: PeerInfo | null) => void;
   onApplyDisplayLayout: (nodes: DisplayNode[]) => Promise<void>;
   onRenameDisplayAlias: (deviceId: string, customName: string) => Promise<void>;
   onIdentifyDisplays: () => Promise<void>;
@@ -132,6 +134,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const [showArrangement, setShowArrangement] = useState(true);
   const [selectedArrangeId, setSelectedArrangeId] = useState('windows-host');
   const [touchRipple, setTouchRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
+  const [viewOnlyLocked, setViewOnlyLocked] = useState(false);
 
   const sendToPeer = (msg: Record<string, unknown>) => {
     onSendControl(peer?.peerId ? { ...msg, targetPeerId: peer.peerId } : msg);
@@ -182,6 +185,8 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     setTouchRipple({ left: ev.clientX - sr.left, top: ev.clientY - sr.top, dragging });
   };
 
+  const selectedPeerNode = peer ? displayNodes.find((n) => n.deviceId === peer.peerId) : undefined;
+  const effectivePeerMode: ProjectMode = selectedPeerNode?.mode || peer?.projectMode || projectMode;
   const isControllingRemotePc = Boolean(remotePcSession?.connected);
   const isControllingAndroid =
     !isControllingRemotePc &&
@@ -191,15 +196,35 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const isCastingWindows =
     !isControllingRemotePc &&
     direction === 'win_to_android' &&
-    (telemetry.active || projectMode === 'extend' || projectMode === 'duplicate' || projectMode === 'second_only' || projectMode === 'kvm');
+    (telemetry.active ||
+      Boolean(peer) ||
+      effectivePeerMode === 'extend' ||
+      effectivePeerMode === 'duplicate' ||
+      effectivePeerMode === 'second_only' ||
+      effectivePeerMode === 'kvm');
   const showLiveCanvas = isControllingRemotePc || isControllingAndroid;
   const hasRealMultiDisplay = Boolean(vddStatus && (vddStatus.driverInstalled || vddStatus.osDisplayCount >= 2));
+
+  const formatPeerModeBadge = (m: ProjectMode, slot: number) => {
+    switch (m) {
+      case 'extend':
+        return `Extend #${slot}`;
+      case 'duplicate':
+        return 'Duplicate';
+      case 'kvm':
+        return 'KVM (Chuột)';
+      case 'second_only':
+        return 'Chỉ màn phụ';
+      default:
+        return 'Chỉ PC (Tắt)';
+    }
+  };
 
   const mapButton = (btn: number): 'left' | 'right' | 'middle' =>
     btn === 2 ? 'right' : btn === 1 ? 'middle' : 'left';
 
   const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!showLiveCanvas) return;
+    if (!showLiveCanvas || viewOnlyLocked) return;
     ev.currentTarget.focus();
     const { x, y } = getNormalizedCoords(ev);
 
@@ -225,7 +250,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   };
 
   const handlePointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!showLiveCanvas) return;
+    if (!showLiveCanvas || viewOnlyLocked) return;
     const now = performance.now();
     if (now - lastMoveTsRef.current < 14) return;
     lastMoveTsRef.current = now;
@@ -245,6 +270,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     if (!pointerDownRef.current) return;
     pointerDownRef.current = false;
     try { ev.currentTarget.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+    if (viewOnlyLocked) return;
     const { x, y } = getNormalizedCoords(ev);
 
     if (isControllingRemotePc) {
@@ -258,7 +284,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   };
 
   const handleWheel = (ev: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!showLiveCanvas) return;
+    if (!showLiveCanvas || viewOnlyLocked) return;
     ev.preventDefault();
     const { x, y } = getNormalizedCoords(ev);
     const dx = Math.abs(ev.deltaX) > 2 ? (ev.deltaX > 0 ? -1 : 1) : 0;
@@ -271,7 +297,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   };
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (!showLiveCanvas) return;
+    if (!showLiveCanvas || viewOnlyLocked) return;
     if (isControllingRemotePc) {
       ev.preventDefault();
       if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
@@ -433,6 +459,18 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                 <RotateCw size={13} />
                 <span>{t.rotateBtn}</span>
               </button>
+
+              {showLiveCanvas && (
+                <button
+                  className={`btn-pill ${viewOnlyLocked ? 'btn-accent' : 'btn-light'}`}
+                  style={{ height: 34, padding: '0 12px', fontSize: 11.5 }}
+                  onClick={() => setViewOnlyLocked((v) => !v)}
+                  title="Khóa chạm/chuột/phím để chỉ theo dõi màn hình đang xem"
+                >
+                  {viewOnlyLocked ? <Lock size={13} /> : <LockOpen size={13} />}
+                  <span>{viewOnlyLocked ? 'Đã khóa (Chỉ xem)' : 'Khóa điều khiển'}</span>
+                </button>
+              )}
 
               <button
                 className={`btn-pill ${settings.includeAudio ? 'btn-dark' : 'btn-light'}`}
@@ -676,42 +714,86 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               <div className="editorial-kicker" style={{ marginBottom: 8 }}>
                 <span className="tri-left" />
                 <span>
-                  {projectMode === 'kvm'
+                  {effectivePeerMode === 'kvm'
                     ? `KVM CHUỘT & PHÍM CHUNG · MONITOR #${peer.displaySlot}`
-                    : projectMode === 'extend'
+                    : effectivePeerMode === 'extend'
                       ? `${t.projectExtendTitle} · Monitor #${peer.displaySlot}`
-                      : projectMode === 'second_only'
-                        ? t.projectSecondOnlyTitle
-                        : t.projectDuplicateTitle}
+                      : effectivePeerMode === 'duplicate'
+                        ? `${t.projectDuplicateTitle} · Monitor #${peer.displaySlot}`
+                        : effectivePeerMode === 'second_only'
+                          ? `${t.projectSecondOnlyTitle} · Monitor #${peer.displaySlot}`
+                          : `${t.projectPcOnlyTitle} · Monitor #${peer.displaySlot}`}
                 </span>
                 <span className="tri-right" />
               </div>
               <h2 style={{ margin: 0, fontSize: 24, fontWeight: 700, letterSpacing: '-0.02em' }}>
-                {projectMode === 'kvm'
+                {effectivePeerMode === 'kvm'
                   ? `${host?.deviceName || 'Windows'} ↔ ${peer.deviceName} (Màn riêng giữ nguyên)`
-                  : `${host?.deviceName || 'Windows'} → ${peer.deviceName}`}
+                  : effectivePeerMode === 'source_only'
+                    ? `${peer.deviceName} (Màn phụ #${peer.displaySlot} đang tắt)`
+                    : `${host?.deviceName || 'Windows'} → ${peer.deviceName}`}
               </h2>
               <p style={{ margin: '8px 0 0', fontSize: 13.5, color: 'var(--ink-secondary)', lineHeight: 1.55 }}>
-                {projectMode === 'kvm'
+                {effectivePeerMode === 'kvm'
                   ? 'Màn hình gốc của các thiết bị giữ nguyên hoàn toàn. Di chuột xuyên qua mép màn hình trong bảng Sắp xếp để chuyển toàn quyền chuột, bàn phím, D-Pad & phím tắt sang máy đó (Ctrl+Alt+Home để kéo về #1).'
-                  : projectMode === 'extend'
+                  : effectivePeerMode === 'extend'
                     ? hasRealMultiDisplay
                       ? t.castingExtendDesc
                       : vddAlert || t.vddNeededHint
-                    : projectMode === 'second_only'
+                    : effectivePeerMode === 'second_only'
                       ? t.castingSecondOnlyDesc
-                      : t.liveDesktopDesc}
+                      : effectivePeerMode === 'duplicate'
+                        ? t.liveDesktopDesc
+                        : `Màn phụ #${peer.displaySlot} (${peer.deviceName}) hiện chưa bật trình chiếu. Chọn chế độ bên dưới để áp dụng riêng cho màn hình này.`}
               </p>
             </div>
 
-            {projectMode === 'kvm' && onFocusKvmPeer && (
+            {peers.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 6 }}>
+                {peers.map((p) => {
+                  const pNode = displayNodes.find((n) => n.deviceId === p.peerId);
+                  const pMode: ProjectMode = pNode?.mode || p.projectMode || 'source_only';
+                  const isCur = p.peerId === peer.peerId;
+                  return (
+                    <button
+                      key={p.peerId}
+                      className={`btn-pill ${isCur ? 'btn-dark' : 'btn-light'}`}
+                      style={{
+                        height: 30,
+                        padding: '0 11px',
+                        fontSize: 11,
+                        borderColor: isCur ? '#D95D24' : undefined,
+                      }}
+                      onClick={() => onSelectPeer(p.peerId)}
+                    >
+                      <span>#{pNode?.displayIndex || p.displaySlot} {pNode?.customName || p.deviceName}</span>
+                      <span
+                        style={{
+                          marginLeft: 4,
+                          padding: '1px 6px',
+                          borderRadius: 99,
+                          fontSize: 9.5,
+                          fontWeight: 700,
+                          background: pMode === 'source_only' ? 'rgba(0,0,0,0.08)' : '#D95D24',
+                          color: pMode === 'source_only' ? (isCur ? '#CBC6BE' : '#706D67') : '#FFFFFF',
+                        }}
+                      >
+                        {formatPeerModeBadge(pMode, pNode?.displayIndex || p.displaySlot)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {effectivePeerMode === 'kvm' && onFocusKvmPeer && (
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 6 }}>
                 <button
                   className={`btn-pill ${!kvmFocusedDeviceId || kvmFocusedDeviceId === 'windows-host' ? 'btn-dark' : 'btn-light'}`}
                   style={{ height: 30, padding: '0 12px', fontSize: 11 }}
                   onClick={() => void onFocusKvmPeer('windows-host')}
                 >
-                  <span>#1 · {host?.deviceName || 'Primary'}</span>
+                  <span>Focus #1 · {host?.deviceName || 'Primary'}</span>
                 </button>
                 {peers.map((p) => (
                   <button
@@ -720,13 +802,13 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                     style={{ height: 30, padding: '0 12px', fontSize: 11 }}
                     onClick={() => void onFocusKvmPeer(p.peerId)}
                   >
-                    <span>#{p.displaySlot} · {p.deviceName}</span>
+                    <span>Focus #{p.displaySlot} · {p.deviceName}</span>
                   </button>
                 ))}
               </div>
             )}
 
-            {/* Direct 1-Click 5-Mode Project Switcher Pills */}
+            {/* Direct 1-Click 5-Mode Project Switcher Pills (per-selected secondary screen!) */}
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 4 }}>
               {(
                 [
@@ -739,9 +821,9 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               ).map(([m, label]) => (
                 <button
                   key={m}
-                  className={`btn-pill ${projectMode === m ? 'btn-accent' : 'btn-light'}`}
+                  className={`btn-pill ${effectivePeerMode === m ? 'btn-accent' : 'btn-light'}`}
                   style={{ height: 38, padding: '0 16px', fontSize: 12.5 }}
-                  onClick={() => onQuickProjectMode(m)}
+                  onClick={() => onQuickProjectMode(m, peer)}
                 >
                   {label}
                 </button>
@@ -749,7 +831,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
             </div>
 
             {/* Real OS Virtual Display Driver Action Button (NO fake window!) */}
-            {projectMode === 'extend' && !hasRealMultiDisplay ? (
+            {effectivePeerMode === 'extend' && !hasRealMultiDisplay ? (
               <button
                 className="btn-pill btn-accent"
                 style={{ height: 42, padding: '0 20px' }}
@@ -850,15 +932,31 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               )}
             </div>
 
-            <button className="hud-pill" style={{ cursor: 'pointer' }} onClick={toggleFullscreen}>
-              {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-              <span>{isFullscreen ? t.exitBtn : t.fullscreenBtn}</span>
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                className="hud-pill"
+                style={{
+                  cursor: 'pointer',
+                  background: viewOnlyLocked ? 'rgba(217, 93, 36, 0.96)' : undefined,
+                  color: viewOnlyLocked ? '#FFFFFF' : undefined,
+                  fontWeight: viewOnlyLocked ? 700 : undefined,
+                }}
+                onClick={() => setViewOnlyLocked((v) => !v)}
+                title="Khóa chạm/chuột/phím để chỉ theo dõi màn hình đang xem"
+              >
+                {viewOnlyLocked ? <Lock size={13} /> : <LockOpen size={13} />}
+                <span>{viewOnlyLocked ? 'Đã khóa (Mở khóa)' : 'Chỉ xem'}</span>
+              </button>
+              <button className="hud-pill" style={{ cursor: 'pointer' }} onClick={toggleFullscreen}>
+                {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                <span>{isFullscreen ? t.exitBtn : t.fullscreenBtn}</span>
+              </button>
+            </div>
           </div>
         )}
 
-        {/* Bottom Android System Navigation Bar (STRICTLY ONLY when controlling Android!) */}
-        {isControllingAndroid && (
+        {/* Bottom Android System Navigation Bar (STRICTLY ONLY when controlling Android and unlocked!) */}
+        {isControllingAndroid && !viewOnlyLocked && (
           <div className="stage-hud-bottom">
             <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'back' })}>
               <ArrowLeft size={13} />
@@ -889,8 +987,8 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           </div>
         )}
 
-        {/* Bottom Windows Shortcut Bar (STRICTLY ONLY when controlling a Remote Windows PC!) */}
-        {isControllingRemotePc && (
+        {/* Bottom Windows Shortcut Bar (STRICTLY ONLY when controlling a Remote Windows PC and unlocked!) */}
+        {isControllingRemotePc && !viewOnlyLocked && (
           <div className="stage-hud-bottom">
             <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'win' })}>
               <span>Win</span>

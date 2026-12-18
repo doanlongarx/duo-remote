@@ -403,10 +403,17 @@ export interface DuoBridgeApi {
     slot: { slotIndex: number; sourceId: string; width?: number; height?: number; label?: string; isRealOsMonitor?: boolean } | null;
     curtainActive: boolean;
     excludedFromCapture: boolean;
+    awaitingConfirm?: boolean;
     needsVddDriver?: boolean;
     nativeTopologyApplied?: boolean;
     osDisplayCount?: number;
   } | null>;
+  confirmSecondOnlyBlank?: (opts: { peerId: string; peerName: string }) => Promise<{
+    ok: boolean;
+    curtainActive: boolean;
+    nativeTopologyApplied?: boolean;
+    excludedFromCapture?: boolean;
+  }>;
   disablePrimaryBlank: () => Promise<boolean>;
   onToggleProjectDrawer: (cb: () => void) => () => void;
   onProjectCurtainRestored: (cb: (payload: { peerId?: string }) => void) => () => void;

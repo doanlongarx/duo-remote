@@ -14,6 +14,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -27,8 +28,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -120,6 +126,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        hideSystemStatusBars()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { window.decorView.isForceDarkAllowed = false }
         }
@@ -283,6 +290,39 @@ class MainActivity : ComponentActivity() {
         permissionLauncher.launch(perms.toTypedArray())
     }
 
+    override fun onResume() {
+        super.onResume()
+        hideSystemStatusBars()
+        client.setForegroundState(true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        client.setForegroundState(false)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemStatusBars()
+    }
+
+    private fun hideSystemStatusBars() {
+        runCatching {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                hide(WindowInsetsCompat.Type.statusBars())
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         client.release()
@@ -313,6 +353,8 @@ private fun DuoAndroidApp(
     val installerProgress by client.installerProgress.collectAsState()
     val installerStatusBanner by client.installerStatusBanner.collectAsState()
     val identifyOverlay by client.identifyOverlay.collectAsState()
+    val displayLayout by client.displayLayout.collectAsState()
+    val kvmCursor by client.kvmCursor.collectAsState()
     val accessibilityEnabled by DuoAccessibilityService.isServiceEnabled.collectAsState()
     val langPref by client.prefsStore.langPref.collectAsState()
     val onboardingDone by client.prefsStore.onboardingDone.collectAsState()
@@ -321,6 +363,7 @@ private fun DuoAndroidApp(
 
     var showLangDialog by remember { mutableStateOf(false) }
     var showProjectDialog by remember { mutableStateOf(false) }
+    var showAndroidSecondOnlyConfirm by remember { mutableStateOf(false) }
     var showAuthScreen by rememberSaveable { mutableStateOf(false) }
     var projectDirectionDraft by rememberSaveable { mutableStateOf("win_to_android") }
     var syncAllDevicesLang by rememberSaveable { mutableStateOf(true) }
@@ -330,6 +373,12 @@ private fun DuoAndroidApp(
 
     LaunchedEffect(Unit) {
         updateInfo = client.appUpdater.checkForUpdate()
+    }
+
+    LaunchedEffect(tab, state.connected) {
+        if (tab == 0 && state.connected) {
+            client.refreshDisplayLayout()
+        }
     }
 
     // Automatically transform HTC 5G Hub into Monitor #2 fullscreen whenever Project Mode activates!
@@ -352,7 +401,7 @@ private fun DuoAndroidApp(
                 .fillMaxSize()
                 .background(if (showChrome) DuoColors.Canvas else DuoColors.DarkStage)
                 .then(
-                    if (showChrome) Modifier.statusBarsPadding().navigationBarsPadding()
+                    if (showChrome) Modifier.navigationBarsPadding()
                     else Modifier
                 )
         ) {
@@ -638,6 +687,8 @@ private fun DuoAndroidApp(
                         savedRelayUrl = savedRelayUrl,
                         savedRemoteId = savedRemoteId,
                         discoveredHosts = discovered,
+                        displayNodes = displayLayout,
+                        localPeerId = client.stablePeerId,
                         accessibilityEnabled = accessibilityEnabled,
                         onConnect = { ip, port -> client.connect(ip, port) },
                         onConnectGlobalRelay = { url, devId -> client.connectViaRelay(url, devId) },
@@ -924,12 +975,106 @@ private fun DuoAndroidApp(
                 onChangeDirection = { projectDirectionDraft = it },
                 onSelectMode = { mode ->
                     client.requestProjectMode(mode, projectDirectionDraft)
-                    if (mode != "source_only" && projectDirectionDraft == "win_to_android") {
+                    if (projectDirectionDraft == "android_to_win" && mode == "second_only") {
+                        showAndroidSecondOnlyConfirm = true
+                    } else if (mode !in listOf("source_only", "kvm") && projectDirectionDraft == "win_to_android") {
                         tab = 1
                     }
                 },
                 onDismiss = { showProjectDialog = false }
             )
+        }
+
+        // Confirmation dialog before dimming Android primary screen in Second Screen Only mode
+        if (showAndroidSecondOnlyConfirm) {
+            Dialog(onDismissRequest = {
+                showAndroidSecondOnlyConfirm = false
+                client.requestProjectMode("duplicate", "android_to_win")
+            }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "XÁC NHẬN CHỈ MÀN HÌNH PHỤ",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.4.sp,
+                        color = DuoColors.Accent
+                    )
+                    Text(
+                        text = "Màn hình phụ đã hiển thị chưa?",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.InkPrimary
+                    )
+                    Text(
+                        text = "Để tránh tắt màn hình chính khi bên kia chưa lên hình, hãy kiểm tra xem màn hình phụ đã hiện nội dung hay chưa.",
+                        fontSize = 12.5.sp,
+                        color = DuoColors.InkSecondary
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Canvas)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) {
+                                    showAndroidSecondOnlyConfirm = false
+                                    client.confirmSecondOnlyBlankAndroid(false)
+                                    client.requestProjectMode("duplicate", "android_to_win")
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Chưa hiện", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Accent)
+                                .duoInteractive(CircleShape) {
+                                    showAndroidSecondOnlyConfirm = false
+                                    client.confirmSecondOnlyBlankAndroid(true)
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Đã hiện · Tắt chính", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+
+        // In-app KVM cursor overlay (renders cleanly whenever DUO is in foreground, even if Accessibility overlay is off/restricted!)
+        val activeKvmCursor = kvmCursor
+        if (activeKvmCursor != null && activeKvmCursor.visible) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val px = activeKvmCursor.nx * size.width
+                val py = activeKvmCursor.ny * size.height
+                val s = 26.dp.toPx()
+                val p = Path().apply {
+                    moveTo(px, py)
+                    lineTo(px, py + s)
+                    lineTo(px + s * 0.28f, py + s * 0.74f)
+                    lineTo(px + s * 0.48f, py + s * 1.08f)
+                    lineTo(px + s * 0.62f, py + s * 1.01f)
+                    lineTo(px + s * 0.43f, py + s * 0.68f)
+                    lineTo(px + s * 0.74f, py + s * 0.68f)
+                    close()
+                }
+                drawPath(p, color = Color.White, style = Stroke(width = 2.6.dp.toPx(), join = StrokeJoin.Round))
+                drawPath(p, color = Color(0xFF111111))
+                drawCircle(color = DuoColors.Accent, radius = 2.6.dp.toPx(), center = androidx.compose.ui.geometry.Offset(px + 1.5.dp.toPx(), py + 1.5.dp.toPx()))
+            }
         }
 
         // First-launch visual quick guide (with Skip button & reopenable via ?)

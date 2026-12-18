@@ -66,6 +66,13 @@ data class PendingAndroidStreamReq(
     val includeAudio: Boolean
 )
 
+data class KvmCursorOverlayState(
+    val visible: Boolean,
+    val nx: Float,
+    val ny: Float,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
 data class DuoUiState(
     val connected: Boolean = false,
     val connecting: Boolean = false,
@@ -274,7 +281,11 @@ class DuoClient(private val context: Context) {
     private val _identifyOverlay = MutableStateFlow<IdentifyOverlayState?>(null)
     val identifyOverlay: StateFlow<IdentifyOverlayState?> = _identifyOverlay.asStateFlow()
 
+    private val _kvmCursor = MutableStateFlow<KvmCursorOverlayState?>(null)
+    val kvmCursor: StateFlow<KvmCursorOverlayState?> = _kvmCursor.asStateFlow()
+
     private var identifyDismissJob: Job? = null
+    private var kvmCursorHideJob: Job? = null
 
     fun showIdentifyOverlay(overlay: IdentifyOverlayState) {
         _identifyOverlay.value = overlay
@@ -428,6 +439,14 @@ class DuoClient(private val context: Context) {
                 streamFps = fps,
                 streamBitrateMbps = mbps
             )
+            if (_state.value.projectMode == "second_only" && w > 0) {
+                sendControl(
+                    JSONObject()
+                        .put("type", "second_screen_frame_ready")
+                        .put("ready", true)
+                        .put("mode", "second_only")
+                )
+            }
         },
         onRequestKeyframe = {
             sendControl(JSONObject().put("type", "request_keyframe"))
@@ -860,7 +879,8 @@ class DuoClient(private val context: Context) {
     fun requestProjectMode(mode: String, direction: String = _state.value.projectDirection, position: String = "right") {
         val cleanMode = if (mode in listOf("source_only", "duplicate", "extend", "second_only", "kvm")) mode else "duplicate"
         val cleanDir = if (direction == "android_to_win") "android_to_win" else "win_to_android"
-        val shouldBlank = cleanDir == "android_to_win" && cleanMode == "second_only"
+        // Never turn off primary Android screen until user confirms secondary display is visible!
+        val shouldBlank = false
         val receivingHostScreen = cleanDir == "win_to_android" && cleanMode !in listOf("source_only", "kvm")
         DuoLogger.info("project", "Project -> $cleanMode ($cleanDir)")
 
@@ -962,10 +982,26 @@ class DuoClient(private val context: Context) {
         }
     }
 
+    fun setForegroundState(inForeground: Boolean) {
+        DuoAccessibilityService.setAppForeground(inForeground)
+        val cur = _kvmCursor.value
+        if (!inForeground && cur != null && cur.visible) {
+            DuoAccessibilityService.instance?.updateKvmCursor(true, cur.nx, cur.ny)
+        }
+    }
+
+    fun confirmSecondOnlyBlankAndroid(blank: Boolean) {
+        _state.value = _state.value.copy(screenBlanked = blank)
+        onScreenBlankChanged?.invoke(blank)
+    }
+
     fun disconnect() {
         sessionGeneration++
         pingJob?.cancel()
         scheduledSyncPlayJob?.cancel()
+        kvmCursorHideJob?.cancel()
+        _kvmCursor.value = null
+        DuoAccessibilityService.instance?.updateKvmCursor(false, 0.5f, 0.5f)
         DuoCaptureService.instance?.stopStreaming()
         decoder.reset()
         audioEngine.stopPlayback()
@@ -1700,15 +1736,31 @@ class DuoClient(private val context: Context) {
                     if (m == "kvm") {
                         wakeAndroidScreen()
                     } else {
+                        kvmCursorHideJob?.cancel()
+                        _kvmCursor.value = null
                         DuoAccessibilityService.instance?.updateKvmCursor(false, 0.5f, 0.5f)
                     }
+                } else if (m != "kvm") {
+                    kvmCursorHideJob?.cancel()
+                    _kvmCursor.value = null
+                    DuoAccessibilityService.instance?.updateKvmCursor(false, 0.5f, 0.5f)
                 }
             }
             "kvm_cursor" -> {
                 val visible = json.optBoolean("visible", false)
-                val nx = json.optDouble("nx", 0.5).toFloat()
-                val ny = json.optDouble("ny", 0.5).toFloat()
-                if (visible) wakeAndroidScreen()
+                val nx = json.optDouble("nx", 0.5).toFloat().coerceIn(0f, 1f)
+                val ny = json.optDouble("ny", 0.5).toFloat().coerceIn(0f, 1f)
+                kvmCursorHideJob?.cancel()
+                if (visible) {
+                    wakeAndroidScreen()
+                    _kvmCursor.value = KvmCursorOverlayState(true, nx, ny, System.currentTimeMillis())
+                    kvmCursorHideJob = scope.launch {
+                        delay(12_000L)
+                        _kvmCursor.value = null
+                    }
+                } else {
+                    _kvmCursor.value = null
+                }
                 DuoAccessibilityService.instance?.updateKvmCursor(visible, nx, ny)
             }
             "stream_status" -> {

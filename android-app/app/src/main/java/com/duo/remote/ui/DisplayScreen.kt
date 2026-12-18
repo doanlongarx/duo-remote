@@ -32,6 +32,8 @@ import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -95,6 +97,7 @@ fun DisplayScreen(
     var showKeyboardBar by remember { mutableStateOf(false) }
     var keyboardText by remember { mutableStateOf("") }
     var stageFocused by remember { mutableStateOf(false) }
+    var viewOnlyLocked by remember { mutableStateOf(false) }
     val stageFocusRequester = remember { FocusRequester() }
 
     // Supports ALL Portrait & Landscape resolutions
@@ -105,6 +108,7 @@ fun DisplayScreen(
     var targetBitrate by remember { mutableIntStateOf(10) }
 
     val latestInputMode by rememberUpdatedState(inputMode)
+    val latestViewOnlyLocked by rememberUpdatedState(viewOnlyLocked)
     val latestStreamActive by rememberUpdatedState(state.streamActive)
     val latestStreamDirection by rememberUpdatedState(state.streamDirection)
     val latestRemoteOs by rememberUpdatedState(state.remoteOs)
@@ -117,7 +121,7 @@ fun DisplayScreen(
     val currentInputLabel = INPUT_MODES.firstOrNull { it.first == inputMode }?.second ?: "Trackpad"
 
     fun handleDpadKey(native: AndroidKeyEvent): Boolean {
-        if (!latestStreamActive || latestStreamDirection != "win_to_android") return false
+        if (latestViewOnlyLocked || !latestStreamActive || latestStreamDirection != "win_to_android") return false
         val code = native.keyCode
         val isDown = native.action == AndroidKeyEvent.ACTION_DOWN
         val repeat = native.repeatCount
@@ -272,6 +276,23 @@ fun DisplayScreen(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
+                            .background(if (viewOnlyLocked) DuoColors.Accent else DuoColors.Canvas)
+                            .border(1.dp, if (viewOnlyLocked) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { viewOnlyLocked = !viewOnlyLocked },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                            contentDescription = if (viewOnlyLocked) "Unlock Control" else "Lock View Only",
+                            tint = if (viewOnlyLocked) Color.White else DuoColors.InkPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
                             .background(DuoColors.Canvas)
                             .border(1.dp, DuoColors.Hairline, CircleShape)
                             .duoInteractive(CircleShape) { showSettingsDialog = true },
@@ -417,7 +438,7 @@ fun DisplayScreen(
 
                                 // ===== PHYSICAL USB/BLUETOOTH MOUSE HOVER & SCROLL WHEEL =====
                                 setOnGenericMotionListener { v, ev ->
-                                    if (!latestStreamActive || latestStreamDirection != "win_to_android") return@setOnGenericMotionListener false
+                                    if (latestViewOnlyLocked || !latestStreamActive || latestStreamDirection != "win_to_android") return@setOnGenericMotionListener false
                                     val w = v.width.coerceAtLeast(1).toFloat()
                                     val h = v.height.coerceAtLeast(1).toFloat()
                                     val nx = (ev.x / w).coerceIn(0f, 1f)
@@ -474,7 +495,7 @@ fun DisplayScreen(
                                 var directRightClicked = false
 
                                 setOnTouchListener { v, ev ->
-                                    if (!latestStreamActive || latestStreamDirection != "win_to_android") return@setOnTouchListener false
+                                    if (latestViewOnlyLocked || !latestStreamActive || latestStreamDirection != "win_to_android") return@setOnTouchListener false
                                     val w = v.width.coerceAtLeast(1).toFloat()
                                     val h = v.height.coerceAtLeast(1).toFloat()
                                     val nx = (ev.x / w).coerceIn(0f, 1f)
@@ -684,6 +705,29 @@ fun DisplayScreen(
                 }
             }
 
+            if (viewOnlyLocked && state.streamActive && state.streamDirection == "win_to_android") {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xD80B0B0B))
+                        .border(1.dp, DuoColors.Accent, CircleShape)
+                        .duoInteractive(CircleShape) { viewOnlyLocked = false }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "Đã khóa cảm ứng (Chỉ xem) · Chạm để mở khóa",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            }
+
             // Minimal floating corner HUD when in immersive fullscreen
             if (isFullscreen) {
                 Row(
@@ -702,6 +746,28 @@ fun DisplayScreen(
                         fontSize = 11.sp,
                         color = Color(0xFFEAE7E0)
                     )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (viewOnlyLocked) DuoColors.Accent else Color.Transparent)
+                            .duoInteractive(CircleShape) { viewOnlyLocked = !viewOnlyLocked }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(
+                                if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                contentDescription = "Toggle View Lock",
+                                tint = if (viewOnlyLocked) Color.White else DuoColors.Accent,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (viewOnlyLocked) "Khóa" else "Chỉ xem",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -768,7 +834,7 @@ fun DisplayScreen(
         }
 
         // Quick Control Bar — D-Pad, Mouse & Touch navigable!
-        if (!isFullscreen) {
+        if (!isFullscreen && !viewOnlyLocked) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

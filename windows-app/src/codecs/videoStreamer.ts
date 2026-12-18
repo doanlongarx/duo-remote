@@ -157,6 +157,10 @@ export class WindowsScreenSender {
       this.byteCounter = 0;
     }, 1000);
 
+    if (!this.running || videoTrack.readyState === 'ended') {
+      this.stop();
+      return;
+    }
     // Zero-copy MediaStreamTrackProcessor frame loop
     const TrackProcessorCtor = (window as unknown as { MediaStreamTrackProcessor?: new (opts: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> } }).MediaStreamTrackProcessor;
     if (TrackProcessorCtor) {

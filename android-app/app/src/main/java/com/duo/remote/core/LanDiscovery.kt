@@ -1,6 +1,7 @@
 package com.duo.remote.core
 
 import android.content.Context
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,7 @@ class LanDiscovery(
     private var listenJob: Job? = null
     private var probeJob: Job? = null
     private var socket: DatagramSocket? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     init {
         loadSavedHosts()
@@ -100,6 +102,13 @@ class LanDiscovery(
 
     fun start() {
         stop()
+        runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            multicastLock = wm?.createMulticastLock("duo_lan_discovery")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
         listenJob = scope.launch(Dispatchers.IO) {
             try {
                 val sock = DatagramSocket(null).apply {
@@ -320,5 +329,9 @@ class LanDiscovery(
         probeJob?.cancel()
         runCatching { socket?.close() }
         socket = null
+        runCatching {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        }
+        multicastLock = null
     }
 }

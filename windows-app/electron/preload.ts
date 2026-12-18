@@ -78,6 +78,12 @@ contextBridge.exposeInMainWorld('duo', {
     height: number;
     position?: 'right' | 'left' | 'top' | 'bottom';
   }): Promise<unknown> => ipcRenderer.invoke('duo:setProjectMode', opts),
+  confirmSecondOnlyBlank: (opts: { peerId: string; peerName: string }): Promise<{
+    ok: boolean;
+    curtainActive: boolean;
+    nativeTopologyApplied?: boolean;
+    excludedFromCapture?: boolean;
+  }> => ipcRenderer.invoke('duo:confirmSecondOnlyBlank', opts),
   disablePrimaryBlank: (): Promise<boolean> => ipcRenderer.invoke('duo:disablePrimaryBlank'),
   onToggleProjectDrawer: (cb: () => void): (() => void) => {
     const listener = () => cb();
