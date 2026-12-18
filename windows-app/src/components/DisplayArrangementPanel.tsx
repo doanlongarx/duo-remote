@@ -54,7 +54,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
 
   // Dragging state
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
-  const [canvasSize, setCanvasSize] = useState({ w: 860, h: 320 });
+  const [canvasWidth, setCanvasWidth] = useState(960);
   const dragRef = useRef<{
     deviceId: string;
     startClientX: number;
@@ -81,41 +81,106 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
       const r = entries[0]?.contentRect;
-      if (r && r.width > 100 && r.height > 100) {
-        setCanvasSize({ w: r.width, h: r.height });
+      if (r && r.width > 120) {
+        setCanvasWidth(r.width);
       }
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  // Compute bounding box & uniform scale so all monitors stay proportional & centered with generous drag room
-  const viewTransform = useMemo(() => {
-    if (lockedTransform) return lockedTransform;
+  const getNodeStatusText = (n: DisplayNode): string => {
+    if (kvmFocusedDeviceId === n.deviceId) return '● ACTIVE FOCUS';
+    if (n.isPrimary) return 'PRIMARY';
+    if (n.mode === 'extend') return n.backingType === 'os_monitor' ? 'OS EXTEND' : 'WORKSPACE';
+    if (n.mode === 'kvm') return 'KVM MOUSE';
+    if (n.mode === 'duplicate') return 'DUPLICATE';
+    return 'STANDBY';
+  };
+
+  // Compute benchmark scale from the frame requiring the most space for its text so ALL frames
+  // expand proportionally to fit all text inside the main background frame cleanly.
+  const layoutMetrics = useMemo(() => {
     const list = draft.length > 0 ? draft : nodes;
-    if (list.length === 0) return { scale: 0.08, offsetX: 0, offsetY: 0 };
+    if (list.length === 0) {
+      return {
+        scale: 0.12,
+        offsetX: 0,
+        offsetY: 0,
+        canvasHeight: 280,
+        isVerticalArrangement: false,
+        textScale: 1,
+      };
+    }
+
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
+    let benchmarkScale = 0.08;
+
     for (const n of list) {
       minX = Math.min(minX, n.x);
       minY = Math.min(minY, n.y);
       maxX = Math.max(maxX, n.x + n.width);
       maxY = Math.max(maxY, n.y + n.height);
+
+      const statusTxt = getNodeStatusText(n);
+      const nameTxt = (n.customName || n.deviceName || `Display ${n.displayIndex}`).trim();
+      const specsTxt = `${n.width}×${n.height} · ${n.refreshRate}Hz`;
+
+      const topRowReqW = 78 + statusTxt.length * 6.8;
+      const nameReqW = 28 + nameTxt.length * 7.6;
+      const specsReqW = 26 + specsTxt.length * 6.4;
+      const reqW = Math.max(146, Math.ceil(Math.max(topRowReqW, nameReqW, specsReqW)));
+      const reqH = 122;
+
+      const sNeedW = reqW / Math.max(320, n.width);
+      const sNeedH = reqH / Math.max(240, n.height);
+      benchmarkScale = Math.max(benchmarkScale, sNeedW, sNeedH);
     }
-    const padVirt = 1800;
-    const spanW = Math.max(1920, maxX - minX + padVirt * 2);
-    const spanH = Math.max(1200, maxY - minY + padVirt * 2);
-    const scale = Math.min(canvasSize.w / spanW, canvasSize.h / spanH, 0.14);
+
+    const rawW = Math.max(320, maxX - minX);
+    const rawH = Math.max(240, maxY - minY);
+    const isVerticalArrangement = list.length >= 2 && rawH > rawW * 0.92;
+    const edgePadPx = 32;
+    const availW = Math.max(280, canvasWidth - edgePadPx * 2);
+    const fitWScale = availW / rawW;
+    const comfortScale =
+      isVerticalArrangement || list.length >= 4
+        ? benchmarkScale * 1.06
+        : Math.max(benchmarkScale * 1.06, Math.min(0.19, fitWScale * 0.72));
+
+    const targetScale = Math.min(fitWScale, comfortScale);
+    const scale = lockedTransform ? lockedTransform.scale : Math.max(0.035, Math.min(0.22, targetScale));
+
+    const contentH = rawH * scale;
+    const baseCanvasH = Math.max(isVerticalArrangement ? 380 : 260, Math.ceil(contentH + edgePadPx * 2));
+
     const midVirtX = (minX + maxX) / 2;
     const midVirtY = (minY + maxY) / 2;
+    const offsetX = lockedTransform ? lockedTransform.offsetX : canvasWidth / 2 - midVirtX * scale;
+    const offsetY = lockedTransform ? lockedTransform.offsetY : baseCanvasH / 2 - midVirtY * scale;
+
+    let liveMaxBottomPx = baseCanvasH;
+    for (const n of list) {
+      const bottom = n.y * scale + offsetY + n.height * scale + edgePadPx;
+      if (bottom > liveMaxBottomPx) liveMaxBottomPx = Math.ceil(bottom);
+    }
+
+    const textScale = Math.max(0.76, Math.min(1, scale / Math.max(0.01, benchmarkScale)));
+
     return {
       scale,
-      offsetX: canvasSize.w / 2 - midVirtX * scale,
-      offsetY: canvasSize.h / 2 - midVirtY * scale,
+      offsetX,
+      offsetY,
+      canvasHeight: Math.max(baseCanvasH, liveMaxBottomPx),
+      isVerticalArrangement,
+      textScale,
     };
-  }, [draft, nodes, canvasSize, lockedTransform]);
+  }, [draft, nodes, canvasWidth, lockedTransform, kvmFocusedDeviceId]);
+
+  const viewTransform = layoutMetrics;
 
   const activeNode =
     draft.find((n) => n.deviceId === selectedDeviceId) || draft[0] || null;
@@ -236,6 +301,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
   return (
     <div
       style={{
+        flexShrink: 0,
         background: '#FFFFFF',
         border: '1px solid var(--border-hairline)',
         borderRadius: 22,
@@ -321,12 +387,12 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
         </div>
       </div>
 
-      {/* Interactive Drag & Drop Canvas */}
+      {/* Interactive Drag & Drop Canvas (Auto-expands vertically & preserves exact benchmark proportions) */}
       <div
         ref={canvasBoxRef}
         style={{
           position: 'relative',
-          height: 290,
+          height: layoutMetrics.canvasHeight,
           borderRadius: 18,
           background: '#F6F4F0',
           backgroundImage: 'radial-gradient(rgba(11,11,11,0.10) 1px, transparent 1px)',
@@ -335,6 +401,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
           overflow: 'hidden',
           userSelect: 'none',
           touchAction: 'none',
+          transition: draggingId ? 'none' : 'height 160ms ease',
         }}
       >
         {draft.map((node) => {
@@ -346,6 +413,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
           const isDragging = draggingId === node.deviceId;
           const isSnappedAnchor = snappedTargetId === node.deviceId;
           const isEditing = editingAliasId === node.deviceId;
+          const ts = layoutMetrics.textScale;
 
           return (
             <div
@@ -382,11 +450,11 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                     : '0 4px 12px rgba(0,0,0,0.06)',
                 cursor: draft.length > 1 ? (isDragging ? 'grabbing' : 'grab') : 'default',
                 zIndex: isDragging ? 40 : isSelected ? 20 : 10,
-                padding: '8px 10px',
+                padding: '9px 11px',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
-                transition: isDragging ? 'none' : 'left 120ms ease, top 120ms ease, box-shadow 140ms ease',
+                transition: isDragging ? 'none' : 'left 120ms ease, top 120ms ease, width 140ms ease, height 140ms ease, box-shadow 140ms ease',
                 overflow: 'hidden',
               }}
             >
@@ -394,9 +462,9 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                   {node.platform === 'windows' ? (
-                    <Laptop size={12} color={node.isPrimary || isSelected ? '#D95D24' : '#0B0B0B'} />
+                    <Laptop size={12} color={node.isPrimary || isSelected ? '#D95D24' : '#0B0B0B'} style={{ flexShrink: 0 }} />
                   ) : (
-                    <Smartphone size={12} color="#D95D24" />
+                    <Smartphone size={12} color="#D95D24" style={{ flexShrink: 0 }} />
                   )}
                   <span
                     style={{
@@ -409,9 +477,9 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                   />
                   <span
                     style={{
-                      fontSize: 9.5,
+                      fontSize: Math.max(8, 9.5 * ts),
                       fontWeight: 700,
-                      letterSpacing: '0.04em',
+                      letterSpacing: '0.03em',
                       color:
                         kvmFocusedDeviceId === node.deviceId
                           ? '#34C759'
@@ -419,24 +487,10 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                             ? '#B8B4AC'
                             : '#706D67',
                       textTransform: 'uppercase',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {kvmFocusedDeviceId === node.deviceId
-                      ? '● ACTIVE FOCUS'
-                      : node.isPrimary
-                        ? 'PRIMARY'
-                        : node.mode === 'extend'
-                          ? node.backingType === 'os_monitor'
-                            ? 'OS EXTEND'
-                            : 'WORKSPACE'
-                          : node.mode === 'kvm'
-                            ? 'KVM MOUSE'
-                            : node.mode === 'duplicate'
-                              ? 'DUPLICATE'
-                              : 'STANDBY'}
+                    {getNodeStatusText(node)}
                   </span>
                 </div>
                 <button
@@ -467,7 +521,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, textAlign: 'center' }}>
                 <div
                   style={{
-                    fontSize: hPx > 120 ? 34 : 24,
+                    fontSize: hPx > 140 ? 34 : Math.max(20, Math.round(28 * ts)),
                     fontWeight: 800,
                     lineHeight: 1,
                     color: node.isPrimary || isSelected ? '#D95D24' : '#0B0B0B',
@@ -501,12 +555,11 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                 ) : (
                   <div
                     style={{
-                      fontSize: 11.5,
+                      fontSize: Math.max(9.5, 11.5 * ts),
                       fontWeight: 700,
                       maxWidth: '100%',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
+                      lineHeight: 1.2,
+                      wordBreak: 'break-word',
                     }}
                     title={`${node.customName} (${node.deviceName})`}
                   >
@@ -518,13 +571,11 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
               {/* Bottom specs: Resolution + Refresh Rate */}
               <div
                 style={{
-                  fontSize: 9.5,
+                  fontSize: Math.max(8, 9.5 * ts),
                   fontFamily: 'var(--font-mono)',
                   color: node.isPrimary || isSelected ? '#B8B4AC' : '#6A6760',
                   textAlign: 'center',
                   whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
                 }}
               >
                 {node.width}×{node.height} · {node.refreshRate}Hz
@@ -534,16 +585,17 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
         })}
       </div>
 
-      {/* Selected Display Inspector & Independent Mode Switcher */}
+      {/* Selected Display Inspector & Independent Mode Switcher (switches to vertical layout when monitors stack vertically) */}
       {activeNode && (
         <div
           style={{
             display: 'flex',
-            alignItems: 'center',
+            flexDirection: layoutMetrics.isVerticalArrangement ? 'column' : 'row',
+            alignItems: layoutMetrics.isVerticalArrangement ? 'stretch' : 'center',
             justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-            padding: '10px 14px',
+            flexWrap: layoutMetrics.isVerticalArrangement ? 'nowrap' : 'wrap',
+            gap: layoutMetrics.isVerticalArrangement ? 12 : 10,
+            padding: '12px 14px',
             borderRadius: 14,
             background: '#F6F4F0',
             border: '1px solid #E4E0D8',
@@ -562,12 +614,13 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                 justifyContent: 'center',
                 fontWeight: 800,
                 fontSize: 13,
+                flexShrink: 0,
               }}
             >
               {activeNode.displayIndex}
             </div>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 700, color: '#0B0B0B', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: '#0B0B0B', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span>{activeNode.customName}</span>
                 {activeNode.customName !== activeNode.deviceName && (
                   <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--ink-muted)' }}>
@@ -583,16 +636,16 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                   <span>Đổi tên</span>
                 </button>
               </div>
-              <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--ink-secondary)' }}>
+              <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--ink-secondary)', marginTop: 2, wordBreak: 'break-word' }}>
                 {activeNode.width}×{activeNode.height} · {activeNode.refreshRate}Hz · Pos ({activeNode.x}, {activeNode.y}) · ID: {activeNode.deviceId}
               </div>
             </div>
           </div>
 
           {!activeNode.isPrimary && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <Monitor size={13} color="var(--accent)" />
-              <div className="segmented">
+              <div className="segmented" style={{ flexWrap: 'wrap' }}>
                 {(
                   [
                     ['extend', `Extend #${activeNode.displayIndex}`],

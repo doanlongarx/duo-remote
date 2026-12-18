@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -83,6 +85,9 @@ fun DisplayArrangementCard(
     }
 
     val selectedNode = draft.firstOrNull { it.deviceId == selectedId } ?: draft.firstOrNull()
+    val rawSpanW = if (draft.isEmpty()) 1600f else max(320f, (draft.maxOf { it.x + it.width } - draft.minOf { it.x }).toFloat())
+    val rawSpanH = if (draft.isEmpty()) 1000f else max(240f, (draft.maxOf { it.y + it.height } - draft.minOf { it.y }).toFloat())
+    val isVerticalArrangement = draft.size >= 2 && rawSpanH > rawSpanW * 0.92f
 
     Column(
         modifier = Modifier
@@ -90,7 +95,8 @@ fun DisplayArrangementCard(
             .clip(RoundedCornerShape(20.dp))
             .background(DuoColors.Surface)
             .border(1.dp, DuoColors.Hairline, RoundedCornerShape(20.dp))
-            .padding(14.dp),
+            .padding(14.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Header row
@@ -141,47 +147,66 @@ fun DisplayArrangementCard(
             }
         }
 
-        // Interactive Proportional Drag-and-Drop Canvas
+        // Interactive Proportional Drag-and-Drop Canvas (Expands from most text-dense monitor benchmark)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(210.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(DuoColors.Canvas)
                 .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
         ) {
             val density = LocalDensity.current
             val canvasWpx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-            val canvasHpx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+            val padPx = with(density) { 14.dp.toPx() }
 
             if (draft.isEmpty()) {
-                Text(
-                    text = "Đang tải danh sách màn hình...",
-                    fontSize = 12.sp,
-                    color = DuoColors.InkMuted,
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                Box(modifier = Modifier.fillMaxWidth().height(180.dp)) {
+                    Text(
+                        text = "Đang tải danh sách màn hình...",
+                        fontSize = 12.sp,
+                        color = DuoColors.InkMuted,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
             } else {
                 val minX = draft.minOf { it.x }.toFloat()
                 val minY = draft.minOf { it.y }.toFloat()
                 val maxX = draft.maxOf { it.x + it.width }.toFloat()
                 val maxY = draft.maxOf { it.y + it.height }.toFloat()
-                val spanW = max(1600f, maxX - minX)
-                val spanH = max(1000f, maxY - minY)
-                val padPx = with(density) { 18.dp.toPx() }
-                val scale = min(
-                    (canvasWpx - padPx * 2f) / spanW,
-                    (canvasHpx - padPx * 2f) / spanH
-                ).coerceIn(0.015f, 0.14f)
+                val spanW = max(320f, maxX - minX)
+                val spanH = max(240f, maxY - minY)
+
+                var benchmarkScale = 0.05f
+                draft.forEach { n ->
+                    val nameLen = n.customName.ifBlank { n.deviceName }.length
+                    val specLen = "${n.width}x${n.height}".length
+                    val reqWdp = max(96f, max(26f + nameLen * 6.4f, 24f + specLen * 5.6f))
+                    val reqHdp = 82f
+                    val reqWpx = with(density) { reqWdp.dp.toPx() }
+                    val reqHpx = with(density) { reqHdp.dp.toPx() }
+                    benchmarkScale = max(
+                        benchmarkScale,
+                        max(reqWpx / max(320f, n.width.toFloat()), reqHpx / max(240f, n.height.toFloat()))
+                    )
+                }
+
+                val fitWScale = ((canvasWpx - padPx * 2f) / spanW).coerceAtLeast(0.02f)
+                val isVert = draft.size >= 2 && spanH > spanW * 0.92f
+                val comfortScale = if (isVert || draft.size >= 4) benchmarkScale * 1.05f else max(benchmarkScale * 1.05f, min(0.18f, fitWScale * 0.72f))
+                val scale = min(fitWScale, comfortScale).coerceIn(0.02f, 0.20f)
+                val textRatio = (scale / benchmarkScale.coerceAtLeast(0.01f)).coerceIn(0.75f, 1f)
 
                 val contentW = (maxX - minX) * scale
                 val contentH = (maxY - minY) * scale
+                val canvasHpx = max(with(density) { (if (isVerticalArrangement) 280.dp else 190.dp).toPx() }, contentH + padPx * 2f)
+                val canvasHdp = with(density) { canvasHpx.toDp() }
                 val originX = (canvasWpx - contentW) / 2f - minX * scale
                 val originY = (canvasHpx - contentH) / 2f - minY * scale
 
+                Box(modifier = Modifier.fillMaxWidth().height(canvasHdp)) {
                 draft.forEach { node ->
-                    val boxWdp = with(density) { (node.width * scale).coerceAtLeast(66f).toDp() }
-                    val boxHdp = with(density) { (node.height * scale).coerceAtLeast(52f).toDp() }
+                    val boxWdp = with(density) { (node.width * scale).coerceAtLeast(44f).toDp() }
+                    val boxHdp = with(density) { (node.height * scale).coerceAtLeast(40f).toDp() }
                     val leftPx = (originX + node.x * scale).roundToInt()
                     val topPx = (originY + node.y * scale).roundToInt()
                     val isSel = node.deviceId == selectedId
@@ -271,73 +296,115 @@ fun DisplayArrangementCard(
                         ) {
                             Text(
                                 text = "${node.displayIndex}",
-                                fontSize = 18.sp,
+                                fontSize = (18f * textRatio).coerceAtLeast(13f).sp,
                                 fontWeight = FontWeight.Black,
                                 color = if (isSel) DuoColors.Accent else fg
                             )
                             Text(
                                 text = node.customName,
-                                fontSize = 8.5.sp,
+                                fontSize = (9.5f * textRatio).coerceAtLeast(7.5f).sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fg,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "${node.width}×${node.height}",
-                                fontSize = 7.5.sp,
+                                fontSize = (8.2f * textRatio).coerceAtLeast(6.5f).sp,
                                 color = sub,
                                 maxLines = 1
                             )
                         }
                     }
                 }
+                }
             }
         }
 
-        // Selected Display Details + Custom Alias Rename
+        // Selected Display Details + Custom Alias Rename (auto-switches to vertical layout when monitors stack vertically)
         if (selectedNode != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(DuoColors.Canvas)
-                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            if (isVerticalArrangement) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "#${selectedNode.displayIndex} · ${selectedNode.customName}" +
                             if (selectedNode.isPrimary) " (Chính)" else "",
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = DuoColors.InkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = DuoColors.InkPrimary
                     )
                     Text(
                         text = "${selectedNode.width}×${selectedNode.height} · ${selectedNode.refreshRate}Hz · pos(${selectedNode.x}, ${selectedNode.y}) · ${selectedNode.mode.uppercase()}",
-                        fontSize = 10.sp,
+                        fontSize = 10.5.sp,
                         color = DuoColors.InkSecondary
                     )
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) {
+                                renamingNode = selectedNode
+                                renameText = selectedNode.customName
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = DuoColors.Accent, modifier = Modifier.size(13.dp))
+                        Text("Đổi tên", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                    }
                 }
+            } else {
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(DuoColors.Surface)
-                        .border(1.dp, DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) {
-                            renamingNode = selectedNode
-                            renameText = selectedNode.customName
-                        }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = DuoColors.Accent, modifier = Modifier.size(13.dp))
-                    Text("Đổi tên", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "#${selectedNode.displayIndex} · ${selectedNode.customName}" +
+                                if (selectedNode.isPrimary) " (Chính)" else "",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DuoColors.InkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${selectedNode.width}×${selectedNode.height} · ${selectedNode.refreshRate}Hz · pos(${selectedNode.x}, ${selectedNode.y}) · ${selectedNode.mode.uppercase()}",
+                            fontSize = 10.sp,
+                            color = DuoColors.InkSecondary
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) {
+                                renamingNode = selectedNode
+                                renameText = selectedNode.customName
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = DuoColors.Accent, modifier = Modifier.size(13.dp))
+                        Text("Đổi tên", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                    }
                 }
             }
         }

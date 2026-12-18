@@ -846,6 +846,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
         style={{
           background: showLiveCanvas ? '#0D0D0D' : '#FFFFFF',
           border: '1px solid var(--border-hairline)',
+          minHeight: showArrangement && !isFullscreen && !isControllingRemotePc ? 340 : undefined,
         }}
       >
         {/* Subtle top-left battery watermark when this device displays another PC's secondary screen */}
