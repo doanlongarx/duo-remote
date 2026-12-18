@@ -618,6 +618,7 @@ export class DuoHubServer {
       conn.info.displayMode = mode;
       conn.info.projectMode = mode === 'extend' ? 'extend' : 'duplicate';
       this.emitPeersState();
+      void this.broadcastDisplayLayout();
     }
     return this.getPeers();
   }
@@ -638,6 +639,7 @@ export class DuoHubServer {
         }
       }
       this.emitPeersState();
+      void this.broadcastDisplayLayout();
     }
     return this.getPeers();
   }
@@ -934,7 +936,18 @@ export class DuoHubServer {
     const known = this.discoveredDevices.get(targetIdOrIp) || Array.from(this.discoveredDevices.values()).find((d) => d.ip === targetIdOrIp);
     const targetIp = peer?.info.remoteIp || known?.ip || targetIdOrIp;
     const targetOs: 'android' | 'windows' = opts?.targetOs || peer?.info.os || known?.os || 'android';
-    const shouldPush = opts?.pushInstaller !== false;
+    const installedVersion = peer?.info.version || known?.version || '';
+    const isUpToDate =
+      Boolean(installedVersion) &&
+      (() => {
+        const parse = (v: string) => v.replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+        const [a0, a1, a2] = parse(installedVersion);
+        const [b0, b1, b2] = parse(APP_VERSION);
+        return a0 > b0 || (a0 === b0 && (a1 > b1 || (a1 === b1 && a2 >= b2)));
+      })();
+    const shouldPush =
+      opts?.pushInstaller === true ||
+      (opts?.pushInstaller !== false && !isUpToDate);
     const installUrl = `http://${hostIp}:${HUB_PORT}/install`;
 
     if (targetOs === 'windows') {

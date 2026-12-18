@@ -198,6 +198,9 @@ export const App: React.FC = () => {
   const [rttMs, setRttMs] = useState(0);
 
   const [direction, setDirection] = useState<StreamDirection>('android_to_win');
+  const [controlledPeerIds, setControlledPeerIds] = useState<string[]>([]);
+  const controlledPeerIdsRef = useRef<string[]>([]);
+  controlledPeerIdsRef.current = controlledPeerIds;
   const [projectMode, setProjectMode] = useState<ProjectMode>('source_only');
   const [projectDirection, setProjectDirection] = useState<StreamDirection>('win_to_android');
   const [projectPosition, setProjectPosition] = useState<ExtendedPosition>('right');
@@ -429,50 +432,85 @@ export const App: React.FC = () => {
     [sendAudioBinary, sendControl, sendVideoBinary]
   );
 
+  const startMultiAndroidToWindows = useCallback(
+    (peerIds: string[], overrideSettings?: StreamSettings) => {
+      const available = peersRef.current.filter((p) => p.os === 'android');
+      const uniqueIds = Array.from(
+        new Set(peerIds.filter((id) => available.some((p) => p.peerId === id)))
+      );
+      const targets =
+        uniqueIds.length > 0
+          ? uniqueIds
+          : peerRef.current
+            ? [peerRef.current.peerId]
+            : [];
+      if (targets.length === 0) return;
+
+      lastAndStartTsRef.current = performance.now();
+      winStreamGenRef.current++;
+      const cfg = overrideSettings || settingsRef.current;
+      screenSenderRef.current?.stop();
+      for (const id of targets) {
+        stopExtendedSender(id);
+      }
+      videoReceiverRef.current?.reset();
+
+      directionRef.current = 'android_to_win';
+      setDirection('android_to_win');
+      setControlledPeerIds(targets);
+
+      if (targets.length === 1 && window.duo?.setActivePeer) {
+        void window.duo.setActivePeer(targets[0]);
+      }
+
+      const firstPeer = peersRef.current.find((p) => p.peerId === targets[0]) || peerRef.current;
+      const firstDim = computeTargetResolution(cfg, 'android_to_win', hostRef.current, firstPeer);
+      setTelemetry((prev) => ({
+        ...prev,
+        active: true,
+        direction: 'android_to_win',
+        width: firstDim.width,
+        height: firstDim.height,
+        fps: cfg.fps,
+        bitrateMbps: cfg.bitrateMbps,
+        encoderLabel: 'HW H.264 Decode',
+      }));
+
+      for (const id of targets) {
+        const targetPeer = peersRef.current.find((p) => p.peerId === id) || firstPeer;
+        const dim = computeTargetResolution(cfg, 'android_to_win', hostRef.current, targetPeer);
+        sendControl({
+          type: 'stream_start',
+          direction: 'android_to_win',
+          targetPeerId: id,
+          mode: cfg.mode,
+          width: dim.width,
+          height: dim.height,
+          fps: cfg.fps,
+          bitrateMbps: cfg.bitrateMbps,
+          includeAudio: cfg.includeAudio,
+          viewerWidth: window.innerWidth,
+          viewerHeight: window.innerHeight,
+        });
+      }
+    },
+    [sendControl]
+  );
+
   const startAndroidToWindows = useCallback(
     (overrideSettings?: StreamSettings) => {
       const now = performance.now();
       if (!overrideSettings && telemetryRef.current.active && telemetryRef.current.direction === 'android_to_win' && now - lastAndStartTsRef.current < 800) {
         return;
       }
-      lastAndStartTsRef.current = now;
-      winStreamGenRef.current++;
-      const cfg = overrideSettings || settingsRef.current;
-      screenSenderRef.current?.stop();
-      if (peerRef.current) {
-        stopExtendedSender(peerRef.current.peerId);
+      const existing = controlledPeerIdsRef.current;
+      if (existing.length > 0) {
+        startMultiAndroidToWindows(existing, overrideSettings);
+      } else if (peerRef.current) {
+        startMultiAndroidToWindows([peerRef.current.peerId], overrideSettings);
       }
-      videoReceiverRef.current?.reset();
-
-      const dim = computeTargetResolution(cfg, 'android_to_win', hostRef.current, peerRef.current);
-      directionRef.current = 'android_to_win';
-      setDirection('android_to_win');
-      setTelemetry((prev) => ({
-        ...prev,
-        active: true,
-        direction: 'android_to_win',
-        width: dim.width,
-        height: dim.height,
-        fps: cfg.fps,
-        bitrateMbps: cfg.bitrateMbps,
-        encoderLabel: 'HW H.264 Decode',
-      }));
-
-      sendControl({
-        type: 'stream_start',
-        direction: 'android_to_win',
-        targetPeerId: peerRef.current?.peerId,
-        mode: cfg.mode,
-        width: dim.width,
-        height: dim.height,
-        fps: cfg.fps,
-        bitrateMbps: cfg.bitrateMbps,
-        includeAudio: cfg.includeAudio,
-        viewerWidth: window.innerWidth,
-        viewerHeight: window.innerHeight,
-      });
     },
-    [sendControl]
+    [startMultiAndroidToWindows]
   );
 
   const stopExtendedSender = useCallback((peerId: string) => {
@@ -501,14 +539,35 @@ export const App: React.FC = () => {
         audioBridgeRef.current?.stopCapture();
         audioBridgeRef.current?.stopPlayback();
       }
+      setControlledPeerIds([]);
       setProjectMode('source_only');
       setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => undefined);
+      }
       if (notifyPeer) {
         sendControl({ type: 'set_android_screen_blank', blank: false, broadcast: true });
         sendControl({ type: 'stream_stop', broadcast: true });
       }
     },
     [liveBridgeDirection, sendControl, stopAllExtendedSenders]
+  );
+
+  const closeSingleAndroidScreen = useCallback(
+    (peerId: string) => {
+      sendControl({ type: 'stream_stop', targetPeerId: peerId });
+      setControlledPeerIds((prev) => {
+        const next = prev.filter((id) => id !== peerId);
+        if (next.length === 0) {
+          setTelemetry((tPrev) => ({ ...tPrev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+          if (document.fullscreenElement) {
+            void document.exitFullscreen().catch(() => undefined);
+          }
+        }
+        return next;
+      });
+    },
+    [sendControl]
   );
 
   const handleStartStream = useCallback(
@@ -529,16 +588,25 @@ export const App: React.FC = () => {
       if (telemetryRef.current.direction === 'win_to_android') {
         void startWindowsToAndroid(next);
       } else if (telemetryRef.current.direction === 'android_to_win') {
-        const dim = computeTargetResolution(next, 'android_to_win', hostRef.current, peerRef.current);
-        sendControl({
-          type: 'stream_config',
-          targetPeerId: peerRef.current?.peerId,
-          mode: next.mode,
-          width: dim.width,
-          height: dim.height,
-          fps: next.fps,
-          bitrateMbps: next.bitrateMbps,
-        });
+        const targets =
+          controlledPeerIdsRef.current.length > 0
+            ? controlledPeerIdsRef.current
+            : peerRef.current
+              ? [peerRef.current.peerId]
+              : [];
+        for (const id of targets) {
+          const targetPeer = peersRef.current.find((p) => p.peerId === id) || peerRef.current;
+          const dim = computeTargetResolution(next, 'android_to_win', hostRef.current, targetPeer);
+          sendControl({
+            type: 'stream_config',
+            targetPeerId: id,
+            mode: next.mode,
+            width: dim.width,
+            height: dim.height,
+            fps: next.fps,
+            bitrateMbps: next.bitrateMbps,
+          });
+        }
       }
     },
     [sendControl, startWindowsToAndroid]
@@ -875,6 +943,16 @@ export const App: React.FC = () => {
                 pendingProjectRef.current = null;
                 void applyProjectModeRef.current(pending.mode, pending.dir, p, pending.pos);
               }
+              if (controlledPeerIdsRef.current.length > 0) {
+                const liveIds = new Set(list.map((x) => x.peerId));
+                const filtered = controlledPeerIdsRef.current.filter((id) => liveIds.has(id));
+                if (filtered.length !== controlledPeerIdsRef.current.length) {
+                  setControlledPeerIds(filtered);
+                  if (filtered.length === 0) {
+                    setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+                  }
+                }
+              }
               if (list.length === 0) {
                 setRttMs(0);
                 setAndroidTracks([]);
@@ -882,6 +960,7 @@ export const App: React.FC = () => {
                 videoReceiverRef.current?.reset();
                 audioBridgeRef.current?.stopCapture();
                 setLiveBridgeDirection('off');
+                setControlledPeerIds([]);
                 setTelemetry((prev) => ({ ...prev, active: false, direction: null, rttMs: 0 }));
               }
               break;
@@ -956,12 +1035,24 @@ export const App: React.FC = () => {
               break;
             }
 
-            case 'stream_stop':
-              screenSenderRef.current?.stop();
-              videoReceiverRef.current?.reset();
-              audioBridgeRef.current?.stopPlayback();
-              setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+            case 'stream_stop': {
+              const fromPid = msg.fromPeerId ? String(msg.fromPeerId) : '';
+              if (fromPid && controlledPeerIdsRef.current.length > 0) {
+                const rem = controlledPeerIdsRef.current.filter((id) => id !== fromPid);
+                setControlledPeerIds(rem);
+                if (rem.length === 0) {
+                  videoReceiverRef.current?.reset();
+                  setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+                }
+              } else {
+                screenSenderRef.current?.stop();
+                videoReceiverRef.current?.reset();
+                audioBridgeRef.current?.stopPlayback();
+                setControlledPeerIds([]);
+                setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+              }
               break;
+            }
 
             case 'request_keyframe': {
               screenSenderRef.current?.requestKeyframe();
@@ -1547,6 +1638,14 @@ export const App: React.FC = () => {
     setProjectMode(mode);
     setDirection(targetDir);
     setVddAlert('');
+    if (targetPeer) {
+      setDisplayNodes((prev) =>
+        prev.map((n) => (n.deviceId === targetPeer.peerId ? { ...n, mode } : n))
+      );
+      setPeers((prev) =>
+        prev.map((p) => (p.peerId === targetPeer.peerId ? { ...p, projectMode: mode } : p))
+      );
+    }
 
     if (!targetPeer) {
       await window.duo?.disablePrimaryBlank();
@@ -2344,6 +2443,9 @@ export const App: React.FC = () => {
                   void window.duo?.selectDisplay(id);
                 }}
                 direction={direction}
+                controlledPeerIds={controlledPeerIds}
+                onStartMultiAndroid={(ids) => startMultiAndroidToWindows(ids)}
+                onCloseAndroidScreen={closeSingleAndroidScreen}
                 onChangeDirection={(d) => {
                   winStreamGenRef.current++;
                   if (telemetryRef.current.active && telemetryRef.current.direction !== d) {

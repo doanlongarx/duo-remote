@@ -1,0 +1,435 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Circle,
+  Lock,
+  LockOpen,
+  RotateCw,
+  Square,
+  Volume1,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { AndroidVideoReceiver } from '../codecs/videoStreamer';
+import { DuoStrings } from '../i18n';
+import { PeerInfo } from '../types';
+import {
+  getNormalizedCanvasCoords,
+  handleAndroidKeyboardDown,
+  handleAndroidKeyboardUp,
+  HoldTimerEntry,
+} from '../utils/androidInput';
+
+const HUB_WS = 'ws://127.0.0.1:19840';
+
+interface AndroidScreenCellProps {
+  peer: PeerInfo;
+  displayIndex: number;
+  customName: string;
+  locked: boolean;
+  showBatteryOverlay: boolean;
+  t: DuoStrings;
+  onToggleLock: (peerId: string) => void;
+  onCloseScreen: (peerId: string) => void;
+  onRotateScreen: (peerId: string) => void;
+  onSendControl: (msg: Record<string, unknown>) => void;
+  onVideoDimensions?: (peerId: string, width: number, height: number) => void;
+}
+
+/**
+ * Independent Android remote screen cell backed by a dedicated per-peer `/ws/video?role=local&peerId=...`
+ * socket and `AndroidVideoReceiver` decoder. Features a permanent top status bar inside the cell with
+ * per-screen Lock/Unlock touch toggle and Close (`✕`) button that cleanly triggers grid reflow.
+ */
+export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
+  peer,
+  displayIndex,
+  customName,
+  locked,
+  showBatteryOverlay,
+  t,
+  onToggleLock,
+  onCloseScreen,
+  onRotateScreen,
+  onSendControl,
+  onVideoDimensions,
+}) => {
+  const cellBoxRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const receiverRef = useRef<AndroidVideoReceiver | null>(null);
+  const pointerDownRef = useRef(false);
+  const lastMoveTsRef = useRef(0);
+  const holdTimersRef = useRef<Map<string, HoldTimerEntry>>(new Map());
+  const onSendControlRef = useRef(onSendControl);
+  const onVideoDimRef = useRef(onVideoDimensions);
+
+  onSendControlRef.current = onSendControl;
+  onVideoDimRef.current = onVideoDimensions;
+
+  const [stats, setStats] = useState<{ w: number; h: number; fps: number }>({ w: 0, h: 0, fps: 0 });
+  const [ripple, setRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
+
+  const sendToThisPeer = (msg: Record<string, unknown>) => {
+    onSendControlRef.current({ ...msg, targetPeerId: peer.peerId });
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const receiver = new AndroidVideoReceiver();
+    receiverRef.current = receiver;
+    let lastReportedW = 0;
+    let lastReportedH = 0;
+
+    receiver.attach(
+      canvas,
+      (st) => {
+        setStats({ w: st.width, h: st.height, fps: st.fps });
+        if (st.width > 0 && st.height > 0 && (st.width !== lastReportedW || st.height !== lastReportedH)) {
+          lastReportedW = st.width;
+          lastReportedH = st.height;
+          onVideoDimRef.current?.(peer.peerId, st.width, st.height);
+        }
+      },
+      () => {
+        onSendControlRef.current({ type: 'request_keyframe', targetPeerId: peer.peerId });
+      }
+    );
+
+    let alive = true;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+
+    const connectVideo = () => {
+      if (!alive) return;
+      ws = new WebSocket(`${HUB_WS}/ws/video?role=local&peerId=${encodeURIComponent(peer.peerId)}`);
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => {
+        onSendControlRef.current({ type: 'request_keyframe', targetPeerId: peer.peerId });
+      };
+      ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          receiver.handleBinaryMessage(ev.data);
+        }
+      };
+      ws.onclose = () => {
+        if (alive) {
+          reconnectTimer = window.setTimeout(connectVideo, 900);
+        }
+      };
+    };
+
+    connectVideo();
+
+    const timers = holdTimersRef.current;
+    return () => {
+      alive = false;
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+      try { ws?.close(); } catch { /* ignore */ }
+      receiver.destroy();
+      receiverRef.current = null;
+      for (const entry of timers.values()) {
+        clearTimeout(entry.timer);
+        if (entry.repeater) clearInterval(entry.repeater);
+      }
+      timers.clear();
+    };
+  }, [peer.peerId]);
+
+  const updateRipple = (ev: React.PointerEvent<HTMLCanvasElement>, dragging: boolean) => {
+    const box = cellBoxRef.current;
+    if (!box) return;
+    const sr = box.getBoundingClientRect();
+    setRipple({ left: ev.clientX - sr.left, top: ev.clientY - sr.top, dragging });
+  };
+
+  const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    if (locked) return;
+    ev.currentTarget.focus();
+    const { x, y } = getNormalizedCanvasCoords(canvasRef.current, ev.clientX, ev.clientY);
+    if (ev.button === 2) {
+      ev.preventDefault();
+      sendToThisPeer({ type: 'android_action', action: 'back' });
+      return;
+    }
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+    pointerDownRef.current = true;
+    updateRipple(ev, true);
+    sendToThisPeer({ type: 'touch', action: 'down', pointerId: 0, x, y });
+  };
+
+  const handlePointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    if (locked || !pointerDownRef.current) return;
+    const now = performance.now();
+    if (now - lastMoveTsRef.current < 14) return;
+    lastMoveTsRef.current = now;
+    const { x, y } = getNormalizedCanvasCoords(canvasRef.current, ev.clientX, ev.clientY);
+    updateRipple(ev, true);
+    sendToThisPeer({ type: 'touch', action: 'move', pointerId: 0, x, y });
+  };
+
+  const handlePointerUp = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!pointerDownRef.current) return;
+    pointerDownRef.current = false;
+    try { ev.currentTarget.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+    if (locked) return;
+    const { x, y } = getNormalizedCanvasCoords(canvasRef.current, ev.clientX, ev.clientY);
+    updateRipple(ev, false);
+    setTimeout(() => setRipple((prev) => (prev && !prev.dragging ? null : prev)), 220);
+    sendToThisPeer({ type: 'touch', action: 'up', pointerId: 0, x, y });
+  };
+
+  const handleWheel = (ev: React.WheelEvent<HTMLCanvasElement>) => {
+    if (locked) return;
+    ev.preventDefault();
+    const { x, y } = getNormalizedCanvasCoords(canvasRef.current, ev.clientX, ev.clientY);
+    const dx = Math.abs(ev.deltaX) > 2 ? (ev.deltaX > 0 ? -1 : 1) : 0;
+    const dy = Math.abs(ev.deltaY) > 2 ? (ev.deltaY > 0 ? -1 : 1) : 0;
+    sendToThisPeer({ type: 'mouse_scroll', dx, dy, x, y });
+  };
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        width: '100%',
+        height: '100%',
+        minWidth: 0,
+        minHeight: 0,
+        background: '#0D0D0D',
+        borderRadius: 12,
+        border: locked ? '1.5px solid #D95D24' : '1px solid #2A2A2A',
+        overflow: 'hidden',
+      }}
+    >
+      {/* Top Status Bar inside every controlled screen (Lock touch + Close screen) */}
+      <div
+        style={{
+          height: 34,
+          flexShrink: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 6,
+          padding: '0 8px',
+          background: '#161616',
+          borderBottom: '1px solid #292929',
+          color: '#FFFFFF',
+          fontSize: 11,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+          <span className="status-dot online" style={{ width: 6, height: 6, flexShrink: 0 }} />
+          <span
+            style={{
+              fontWeight: 700,
+              color: '#FFFFFF',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            #{displayIndex} {customName}
+          </span>
+          {stats.w > 0 && (
+            <span style={{ color: '#9E9A92', fontFamily: 'var(--font-mono)', fontSize: 10, whiteSpace: 'nowrap' }}>
+              {stats.w}×{stats.h} · {stats.fps}fps
+            </span>
+          )}
+          {peer.rttMs > 0 && (
+            <span style={{ color: '#D95D24', fontFamily: 'var(--font-mono)', fontSize: 10, fontWeight: 700, whiteSpace: 'nowrap' }}>
+              {peer.rttMs}ms
+            </span>
+          )}
+          {peer.accessibilityEnabled === false && (
+            <button
+              type="button"
+              onClick={() => sendToThisPeer({ type: 'enable_accessibility' })}
+              style={{
+                border: 'none',
+                borderRadius: 99,
+                padding: '2px 7px',
+                background: '#D95D24',
+                color: '#FFFFFF',
+                fontSize: 10,
+                fontWeight: 700,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Bật chạm
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+          <button
+            type="button"
+            onClick={() => onRotateScreen(peer.peerId)}
+            title={t.rotateBtn}
+            style={{
+              height: 24,
+              borderRadius: 99,
+              border: '1px solid #353535',
+              background: '#222222',
+              color: '#EAE7E1',
+              padding: '0 7px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            <RotateCw size={11} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleLock(peer.peerId)}
+            title={locked ? 'Mở khóa điều khiển chạm' : 'Khóa chạm màn hình này (Chỉ xem)'}
+            style={{
+              height: 24,
+              borderRadius: 99,
+              border: locked ? '1px solid #D95D24' : '1px solid #353535',
+              background: locked ? '#D95D24' : '#222222',
+              color: '#FFFFFF',
+              padding: '0 8px',
+              fontSize: 10.5,
+              fontWeight: 700,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {locked ? <Lock size={11} /> : <LockOpen size={11} />}
+            <span>{locked ? 'Đã khóa' : 'Khóa chạm'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onCloseScreen(peer.peerId)}
+            title="Đóng màn hình này"
+            style={{
+              height: 24,
+              borderRadius: 99,
+              border: '1px solid #3A2525',
+              background: '#2A1818',
+              color: '#FF7B72',
+              padding: '0 8px',
+              fontSize: 10.5,
+              fontWeight: 700,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <X size={11} />
+            <span>Đóng</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Live Video Canvas + Quick Floating Bottom Bar */}
+      <div
+        ref={cellBoxRef}
+        style={{
+          flex: 1,
+          minHeight: 0,
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: '#090909',
+        }}
+      >
+        <canvas
+          ref={canvasRef}
+          tabIndex={0}
+          onContextMenu={(e) => e.preventDefault()}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'contain',
+            cursor: locked ? 'not-allowed' : 'crosshair',
+            outline: 'none',
+            touchAction: 'none',
+          }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onWheel={handleWheel}
+          onKeyDown={(ev) => {
+            if (locked) return;
+            handleAndroidKeyboardDown(ev, sendToThisPeer, holdTimersRef.current);
+          }}
+          onKeyUp={(ev) => {
+            if (locked) return;
+            handleAndroidKeyboardUp(ev, sendToThisPeer, holdTimersRef.current);
+          }}
+        />
+
+        {stats.w === 0 && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              pointerEvents: 'none',
+              color: '#A5A096',
+              fontSize: 12,
+            }}
+          >
+            <span style={{ fontWeight: 700, color: '#FFFFFF' }}>{customName}</span>
+            <span>Đang khởi tạo luồng video ({peer.screenWidth}×{peer.screenHeight})...</span>
+          </div>
+        )}
+
+        {ripple && !locked && (
+          <div
+            style={{
+              position: 'absolute',
+              left: ripple.left - 12,
+              top: ripple.top - 12,
+              width: 24,
+              height: 24,
+              borderRadius: '50%',
+              border: '2px solid #D95D24',
+              background: ripple.dragging ? 'rgba(217, 93, 36, 0.28)' : 'rgba(217, 93, 36, 0.12)',
+              pointerEvents: 'none',
+            }}
+          />
+        )}
+
+        {!locked && (
+          <div className="stage-hud-bottom" style={{ bottom: 8, padding: '3px 6px', gap: 4 }}>
+            <button className="nav-key-btn" onClick={() => sendToThisPeer({ type: 'android_action', action: 'back' })}>
+              <ArrowLeft size={12} />
+            </button>
+            <button className="nav-key-btn" onClick={() => sendToThisPeer({ type: 'android_action', action: 'home' })}>
+              <Circle size={11} />
+            </button>
+            <button className="nav-key-btn" onClick={() => sendToThisPeer({ type: 'android_action', action: 'recents' })}>
+              <Square size={10} />
+            </button>
+            <button className="nav-key-btn" onClick={() => sendToThisPeer({ type: 'android_action', action: 'volume_down' })}>
+              <Volume1 size={12} />
+            </button>
+            <button className="nav-key-btn" onClick={() => sendToThisPeer({ type: 'android_action', action: 'volume_up' })}>
+              <Volume2 size={12} />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -180,8 +180,16 @@ fun DisplayArrangementCard(
                 draft.forEach { n ->
                     val nameLen = n.customName.ifBlank { n.deviceName }.length
                     val specLen = "${n.width}x${n.height}".length
-                    val reqWdp = max(96f, max(26f + nameLen * 6.4f, 24f + specLen * 5.6f))
-                    val reqHdp = 82f
+                    val modeTxt = when {
+                        n.isPrimary -> "PRIMARY"
+                        n.mode == "extend" -> "EXTEND #${n.displayIndex}"
+                        n.mode == "kvm" -> "KVM"
+                        n.mode == "duplicate" -> "DUPLICATE"
+                        n.mode == "second_only" -> "MÀN PHỤ"
+                        else -> "TẮT"
+                    }
+                    val reqWdp = max(106f, max(max(26f + nameLen * 6.4f, 24f + specLen * 5.6f), 28f + modeTxt.length * 6.2f))
+                    val reqHdp = 96f
                     val reqWpx = with(density) { reqWdp.dp.toPx() }
                     val reqHpx = with(density) { reqHdp.dp.toPx() }
                     benchmarkScale = max(
@@ -269,7 +277,17 @@ fun DisplayArrangementCard(
                         val fg = if (darkCard) Color.White else DuoColors.InkPrimary
                         val sub = if (darkCard) Color(0xFFCBC6BE) else DuoColors.InkSecondary
 
-                        // Top-left platform icon + status dot
+                        val modeLabel = when {
+                            node.isPrimary -> "PRIMARY"
+                            node.mode == "extend" -> "EXTEND #${node.displayIndex}"
+                            node.mode == "kvm" -> "KVM"
+                            node.mode == "duplicate" -> "DUPLICATE"
+                            node.mode == "second_only" -> "MÀN PHỤ"
+                            else -> "TẮT"
+                        }
+                        val modeActive = !node.isPrimary && node.mode != "source_only"
+
+                        // Top-left platform icon + status dot + mode badge directly in frame
                         Row(
                             modifier = Modifier.align(Alignment.TopStart),
                             verticalAlignment = Alignment.CenterVertically,
@@ -286,6 +304,14 @@ fun DisplayArrangementCard(
                                     .size(5.dp)
                                     .clip(CircleShape)
                                     .background(if (node.connected) Color(0xFF2FA85B) else Color(0xFFB5B0A6))
+                            )
+                            Text(
+                                text = modeLabel,
+                                fontSize = (7.2f * textRatio).coerceAtLeast(6.0f).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (modeActive) DuoColors.Accent else sub,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 

@@ -90,12 +90,13 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
   }, []);
 
   const getNodeStatusText = (n: DisplayNode): string => {
-    if (kvmFocusedDeviceId === n.deviceId) return '● ACTIVE FOCUS';
+    if (kvmFocusedDeviceId === n.deviceId) return '● KVM FOCUS';
     if (n.isPrimary) return 'PRIMARY';
-    if (n.mode === 'extend') return n.backingType === 'os_monitor' ? 'OS EXTEND' : 'WORKSPACE';
-    if (n.mode === 'kvm') return 'KVM MOUSE';
+    if (n.mode === 'extend') return n.backingType === 'os_monitor' ? `EXTEND #${n.displayIndex}` : `WORKSPACE #${n.displayIndex}`;
+    if (n.mode === 'kvm') return 'KVM';
     if (n.mode === 'duplicate') return 'DUPLICATE';
-    return 'STANDBY';
+    if (n.mode === 'second_only') return 'MÀN PHỤ';
+    return 'TẮT / CHỜ';
   };
 
   // Compute benchmark scale from the frame requiring the most space for its text so ALL frames
@@ -129,11 +130,12 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
       const nameTxt = (n.customName || n.deviceName || `Display ${n.displayIndex}`).trim();
       const specsTxt = `${n.width}×${n.height} · ${n.refreshRate}Hz`;
 
-      const topRowReqW = 78 + statusTxt.length * 6.8;
-      const nameReqW = 28 + nameTxt.length * 7.6;
-      const specsReqW = 26 + specsTxt.length * 6.4;
-      const reqW = Math.max(146, Math.ceil(Math.max(topRowReqW, nameReqW, specsReqW)));
-      const reqH = 122;
+      const topRowReqW = 72 + statusTxt.length * 6.4;
+      const nameReqW = 28 + nameTxt.length * 7.2;
+      const specsReqW = 24 + specsTxt.length * 6.0;
+      const modeReqW = n.isPrimary ? 0 : 198;
+      const reqW = Math.max(n.isPrimary ? 148 : 198, Math.ceil(Math.max(topRowReqW, nameReqW, specsReqW, modeReqW)));
+      const reqH = n.isPrimary ? 122 : 162;
 
       const sNeedW = reqW / Math.max(320, n.width);
       const sNeedH = reqH / Math.max(240, n.height);
@@ -450,10 +452,11 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                     : '0 4px 12px rgba(0,0,0,0.06)',
                 cursor: draft.length > 1 ? (isDragging ? 'grabbing' : 'grab') : 'default',
                 zIndex: isDragging ? 40 : isSelected ? 20 : 10,
-                padding: '9px 11px',
+                padding: hPx < 135 ? '6px 8px' : '9px 11px',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
+                gap: hPx < 135 ? 2 : 4,
                 transition: isDragging ? 'none' : 'left 120ms ease, top 120ms ease, width 140ms ease, height 140ms ease, box-shadow 140ms ease',
                 overflow: 'hidden',
               }}
@@ -518,10 +521,10 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
               </div>
 
               {/* Center: Huge Display Number + Device Name / Custom Alias */}
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, textAlign: 'center' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: hPx < 135 ? 1 : 2, textAlign: 'center' }}>
                 <div
                   style={{
-                    fontSize: hPx > 140 ? 34 : Math.max(20, Math.round(28 * ts)),
+                    fontSize: hPx > 140 ? 32 : hPx < 135 ? 18 : Math.max(19, Math.round(25 * ts)),
                     fontWeight: 800,
                     lineHeight: 1,
                     color: node.isPrimary || isSelected ? '#D95D24' : '#0B0B0B',
@@ -568,24 +571,91 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                 )}
               </div>
 
-              {/* Bottom specs: Resolution + Refresh Rate */}
-              <div
-                style={{
-                  fontSize: Math.max(8, 9.5 * ts),
-                  fontFamily: 'var(--font-mono)',
-                  color: node.isPrimary || isSelected ? '#B8B4AC' : '#6A6760',
-                  textAlign: 'center',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {node.width}×{node.height} · {node.refreshRate}Hz
+              {/* Bottom specs + inline mode controls directly inside each frame */}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: hPx < 135 ? 2 : Math.max(3, Math.round(5 * ts)), width: '100%' }}>
+                <div
+                  style={{
+                    fontSize: hPx < 135 ? 8 : Math.max(7.5, 9 * ts),
+                    fontFamily: 'var(--font-mono)',
+                    color: node.isPrimary || isSelected ? '#B8B4AC' : '#6A6760',
+                    textAlign: 'center',
+                    whiteSpace: 'nowrap',
+                    maxWidth: '100%',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {node.width}×{node.height} · {node.refreshRate}Hz
+                </div>
+
+                {!node.isPrimary && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'center',
+                      gap: 2,
+                      width: '100%',
+                    }}
+                  >
+                    {(
+                      [
+                        ['extend', 'Extend'],
+                        ['kvm', 'KVM'],
+                        ['duplicate', 'Duplicate'],
+                        ['second_only', 'Màn phụ'],
+                        ['source_only', 'Tắt'],
+                      ] as Array<[ProjectMode, string]>
+                    ).map(([m, label]) => {
+                      const activeMode = node.mode === m;
+                      const darkCard = isSelected;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onSetDeviceMode(node.deviceId, m);
+                          }}
+                          style={{
+                            border: activeMode
+                              ? '1px solid #D95D24'
+                              : darkCard
+                                ? '1px solid rgba(255,255,255,0.16)'
+                                : '1px solid #DDD7CC',
+                            background: activeMode
+                              ? '#D95D24'
+                              : darkCard
+                                ? 'rgba(255,255,255,0.08)'
+                                : '#F4F1EA',
+                            color: activeMode
+                              ? '#FFFFFF'
+                              : darkCard
+                                ? '#E5E1D8'
+                                : '#2B2A27',
+                            borderRadius: 99,
+                            padding: hPx < 135 ? '1px 4.5px' : '2px 7px',
+                            fontSize: hPx < 135 ? 8.2 : Math.max(8, Math.min(10, Math.round(9.5 * ts))),
+                            fontWeight: activeMode ? 700 : 600,
+                            lineHeight: 1.2,
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           );
         })}
       </div>
 
-      {/* Selected Display Inspector & Independent Mode Switcher (switches to vertical layout when monitors stack vertically) */}
+      {/* Selected Display Coordinate & Alias Summary (Mode controls live inside each monitor frame above) */}
       {activeNode && (
         <div
           style={{
@@ -594,14 +664,14 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
             alignItems: layoutMetrics.isVerticalArrangement ? 'stretch' : 'center',
             justifyContent: 'space-between',
             flexWrap: layoutMetrics.isVerticalArrangement ? 'nowrap' : 'wrap',
-            gap: layoutMetrics.isVerticalArrangement ? 12 : 10,
-            padding: '12px 14px',
+            gap: layoutMetrics.isVerticalArrangement ? 10 : 10,
+            padding: '10px 14px',
             borderRadius: 14,
             background: '#F6F4F0',
             border: '1px solid #E4E0D8',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flex: 1 }}>
             <div
               style={{
                 width: 28,
@@ -627,6 +697,18 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                     ({activeNode.deviceName})
                   </span>
                 )}
+                <span
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 700,
+                    padding: '2px 8px',
+                    borderRadius: 99,
+                    background: activeNode.mode !== 'source_only' && !activeNode.isPrimary ? '#D95D24' : '#E7E3DB',
+                    color: activeNode.mode !== 'source_only' && !activeNode.isPrimary ? '#FFFFFF' : '#4E4B45',
+                  }}
+                >
+                  {getNodeStatusText(activeNode)}
+                </span>
                 <button
                   className="btn-pill btn-light"
                   style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
@@ -641,31 +723,6 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
               </div>
             </div>
           </div>
-
-          {!activeNode.isPrimary && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <Monitor size={13} color="var(--accent)" />
-              <div className="segmented" style={{ flexWrap: 'wrap' }}>
-                {(
-                  [
-                    ['extend', `Extend #${activeNode.displayIndex}`],
-                    ['kvm', 'KVM (Chuột)'],
-                    ['duplicate', 'Duplicate'],
-                    ['source_only', 'Tắt'],
-                  ] as Array<[ProjectMode, string]>
-                ).map(([m, label]) => (
-                  <button
-                    key={m}
-                    className={activeNode.mode === m ? 'active' : ''}
-                    style={{ padding: '4px 10px', fontSize: 11 }}
-                    onClick={() => void onSetDeviceMode(activeNode.deviceId, m)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       )}
 

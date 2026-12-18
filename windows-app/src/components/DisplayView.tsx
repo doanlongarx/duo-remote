@@ -1,13 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   ArrowLeftRight,
   Battery,
   BatteryCharging,
-  Bell,
-  Circle,
   Download,
-  ExternalLink,
   LayoutGrid,
   Lock,
   LockOpen,
@@ -19,7 +15,6 @@ import {
   SlidersHorizontal,
   Square,
   Unplug,
-  Volume1,
   Volume2,
   VolumeX,
   Zap,
@@ -38,7 +33,9 @@ import {
   StreamTelemetry,
   VddStatusSnapshot,
 } from '../types';
-
+import { computeOptimalMultiGrid } from '../utils/androidInput';
+import { AndroidScreenCell } from './AndroidScreenCell';
+import { AndroidScreenPickerModal } from './AndroidScreenPickerModal';
 import { DisplayArrangementPanel } from './DisplayArrangementPanel';
 
 interface DisplayViewProps {
@@ -74,6 +71,9 @@ interface DisplayViewProps {
   selectedDisplayId: string;
   onSelectDisplay: (id: string) => void;
   direction: StreamDirection;
+  controlledPeerIds: string[];
+  onStartMultiAndroid: (peerIds: string[]) => void;
+  onCloseAndroidScreen: (peerId: string) => void;
   onChangeDirection: (d: StreamDirection) => void;
   settings: StreamSettings;
   onUpdateSettings: (next: StreamSettings, applyLive?: boolean) => void;
@@ -119,6 +119,9 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   selectedDisplayId,
   onSelectDisplay,
   direction,
+  controlledPeerIds,
+  onStartMultiAndroid,
+  onCloseAndroidScreen,
   onChangeDirection,
   settings,
   onUpdateSettings,
@@ -135,12 +138,14 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const pointerDownRef = useRef(false);
   const activeMouseBtnRef = useRef<'left' | 'right' | 'middle'>('left');
   const lastMoveTsRef = useRef(0);
-  const androidHoldTimersRef = useRef<Map<string, { timer: number; repeater?: number; held: boolean }>>(new Map());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showArrangement, setShowArrangement] = useState(true);
+  const [showScreenPicker, setShowScreenPicker] = useState(false);
+  const [lockedScreens, setLockedScreens] = useState<Record<string, boolean>>({});
+  const [liveDims, setLiveDims] = useState<Record<string, { w: number; h: number }>>({});
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
   const [selectedArrangeId, setSelectedArrangeId] = useState('windows-host');
-  const [touchRipple, setTouchRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
   const [viewOnlyLocked, setViewOnlyLocked] = useState(false);
   const [localBatteryPct, setLocalBatteryPct] = useState<number | null>(null);
   const [localBatteryCharging, setLocalBatteryCharging] = useState(false);
@@ -184,6 +189,19 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect;
+      if (r && r.width > 80 && r.height > 80) {
+        setStageSize({ w: r.width, h: r.height });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const toggleFullscreen = () => {
     if (!stageRef.current) return;
     if (document.fullscreenElement) void document.exitFullscreen();
@@ -216,23 +234,24 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     return { x, y };
   };
 
-  const updateRipple = (ev: React.PointerEvent<HTMLCanvasElement>, dragging: boolean) => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const sr = stage.getBoundingClientRect();
-    setTouchRipple({ left: ev.clientX - sr.left, top: ev.clientY - sr.top, dragging });
-  };
+  const controlledPeers = useMemo(
+    () =>
+      controlledPeerIds
+        .map((id) => peers.find((p) => p.peerId === id))
+        .filter((p): p is PeerInfo => Boolean(p)),
+    [controlledPeerIds, peers]
+  );
 
   const selectedPeerNode = peer ? displayNodes.find((n) => n.deviceId === peer.peerId) : undefined;
   const effectivePeerMode: ProjectMode = selectedPeerNode?.mode || peer?.projectMode || projectMode;
   const isControllingRemotePc = Boolean(remotePcSession?.connected);
   const isControllingAndroid =
     !isControllingRemotePc &&
-    telemetry.active &&
-    direction === 'android_to_win' &&
-    telemetry.direction === 'android_to_win';
+    ((telemetry.active && direction === 'android_to_win' && telemetry.direction === 'android_to_win') ||
+      controlledPeers.length > 0);
   const isCastingWindows =
     !isControllingRemotePc &&
+    !isControllingAndroid &&
     direction === 'win_to_android' &&
     (telemetry.active ||
       Boolean(peer) ||
@@ -240,272 +259,93 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
       effectivePeerMode === 'duplicate' ||
       effectivePeerMode === 'second_only' ||
       effectivePeerMode === 'kvm');
-  const showLiveCanvas = isControllingRemotePc || isControllingAndroid;
   const hasRealMultiDisplay = Boolean(vddStatus && (vddStatus.driverInstalled || vddStatus.osDisplayCount >= 2));
 
-  const formatPeerModeBadge = (m: ProjectMode, slot: number) => {
-    switch (m) {
-      case 'extend':
-        return `Extend #${slot}`;
-      case 'duplicate':
-        return 'Duplicate';
-      case 'kvm':
-        return 'KVM (Chuột)';
-      case 'second_only':
-        return 'Chỉ màn phụ';
-      default:
-        return 'Chỉ PC (Tắt)';
-    }
-  };
+  const gridLayout = useMemo(() => {
+    const aspects = controlledPeers.map((p) => {
+      const ld = liveDims[p.peerId];
+      const w = ld?.w || p.screenWidth || 1080;
+      const h = ld?.h || p.screenHeight || 1920;
+      return w / Math.max(1, h);
+    });
+    return computeOptimalMultiGrid(stageSize.w - 16, stageSize.h - 16, aspects);
+  }, [controlledPeers, liveDims, stageSize]);
 
   const mapButton = (btn: number): 'left' | 'right' | 'middle' =>
     btn === 2 ? 'right' : btn === 1 ? 'middle' : 'left';
 
   const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!showLiveCanvas || viewOnlyLocked) return;
+    if (!isControllingRemotePc || viewOnlyLocked) return;
     ev.currentTarget.focus();
     const { x, y } = getNormalizedCoords(ev);
-
-    if (isControllingRemotePc) {
-      ev.preventDefault();
-      ev.currentTarget.setPointerCapture(ev.pointerId);
-      const b = mapButton(ev.button);
-      activeMouseBtnRef.current = b;
-      pointerDownRef.current = true;
-      onSendRemotePcControl({ type: 'mouse_button', button: b, action: 'down', x, y });
-      return;
-    }
-
-    if (ev.button === 2) {
-      ev.preventDefault();
-      sendToPeer({ type: 'android_action', action: 'back' });
-      return;
-    }
+    ev.preventDefault();
     ev.currentTarget.setPointerCapture(ev.pointerId);
+    const b = mapButton(ev.button);
+    activeMouseBtnRef.current = b;
     pointerDownRef.current = true;
-    updateRipple(ev, true);
-    sendToPeer({ type: 'touch', action: 'down', pointerId: 0, x, y });
+    onSendRemotePcControl({ type: 'mouse_button', button: b, action: 'down', x, y });
   };
 
   const handlePointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!showLiveCanvas || viewOnlyLocked) return;
+    if (!isControllingRemotePc || viewOnlyLocked) return;
     const now = performance.now();
     if (now - lastMoveTsRef.current < 14) return;
     lastMoveTsRef.current = now;
     const { x, y } = getNormalizedCoords(ev);
-
-    if (isControllingRemotePc) {
-      onSendRemotePcControl({ type: 'mouse_move', x, y });
-      return;
-    }
-
-    if (!pointerDownRef.current) return;
-    updateRipple(ev, true);
-    sendToPeer({ type: 'touch', action: 'move', pointerId: 0, x, y });
+    onSendRemotePcControl({ type: 'mouse_move', x, y });
   };
 
   const handlePointerUp = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     if (!pointerDownRef.current) return;
     pointerDownRef.current = false;
     try { ev.currentTarget.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
-    if (viewOnlyLocked) return;
+    if (!isControllingRemotePc || viewOnlyLocked) return;
     const { x, y } = getNormalizedCoords(ev);
-
-    if (isControllingRemotePc) {
-      onSendRemotePcControl({ type: 'mouse_button', button: activeMouseBtnRef.current, action: 'up', x, y });
-      return;
-    }
-
-    updateRipple(ev, false);
-    setTimeout(() => setTouchRipple((prev) => (prev && !prev.dragging ? null : prev)), 220);
-    sendToPeer({ type: 'touch', action: 'up', pointerId: 0, x, y });
+    onSendRemotePcControl({ type: 'mouse_button', button: activeMouseBtnRef.current, action: 'up', x, y });
   };
 
   const handleWheel = (ev: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!showLiveCanvas || viewOnlyLocked) return;
+    if (!isControllingRemotePc || viewOnlyLocked) return;
     ev.preventDefault();
     const { x, y } = getNormalizedCoords(ev);
     const dx = Math.abs(ev.deltaX) > 2 ? (ev.deltaX > 0 ? -1 : 1) : 0;
     const dy = Math.abs(ev.deltaY) > 2 ? (ev.deltaY > 0 ? -1 : 1) : 0;
-    if (isControllingRemotePc) {
-      onSendRemotePcControl({ type: 'mouse_scroll', dx: dx * 2, dy: dy * 2, x, y });
-    } else {
-      sendToPeer({ type: 'mouse_scroll', dx, dy, x, y });
-    }
+    onSendRemotePcControl({ type: 'mouse_scroll', dx: dx * 2, dy: dy * 2, x, y });
   };
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (!showLiveCanvas || viewOnlyLocked) return;
-    if (isControllingRemotePc) {
-      ev.preventDefault();
-      if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
-        onSendRemotePcControl({ type: 'text', text: ev.key });
-      } else {
-        onSendRemotePcControl({
-          type: 'key',
-          action: 'press',
-          code: ev.code,
-          key: ev.key,
-          ctrl: ev.ctrlKey,
-          alt: ev.altKey,
-          shift: ev.shiftKey,
-          meta: ev.metaKey,
-        });
-      }
-      return;
-    }
-
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      if (!ev.repeat) sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'EscapeHomeOrRecentsClose' });
-      return;
-    }
-    if (ev.key === 'Backspace') {
-      ev.preventDefault();
-      sendToPeer({ type: 'key', action: 'press', code: 'Backspace', key: 'Backspace' });
-      return;
-    }
-    if (ev.key === 'Insert') {
-      ev.preventDefault();
-      sendToPeer({ type: 'android_action', action: 'back' });
-      return;
-    }
-    if (ev.key === 'PrintScreen') {
-      ev.preventDefault();
-      sendToPeer({ type: 'key', action: 'press', code: 'PrintScreen', key: 'TakeScreenshot' });
-      return;
-    }
-    if (ev.ctrlKey && !ev.altKey && !ev.metaKey) {
-      const k = ev.key.toLowerCase();
-      const ctrlMap: Record<string, string> = {
-        c: 'Copy',
-        x: 'Cut',
-        v: 'Paste',
-        a: 'SelectAll',
-        z: 'Undo',
-        s: 'Save',
-        n: 'New',
-        o: 'OpenFile',
-        p: 'Print',
-      };
-      if (ctrlMap[k]) {
-        ev.preventDefault();
-        sendToPeer({ type: 'key', action: 'press', code: ev.code, key: ctrlMap[k] });
-        return;
-      }
-    }
-    if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
-      const k = ev.key.toLowerCase();
-      if (k === 'e') {
-        ev.preventDefault();
-        sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'OpenFilesManager' });
-        return;
-      }
-      if (k === 'i') {
-        ev.preventDefault();
-        sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'OpenSettings' });
-        return;
-      }
-      if (ev.key === 'Tab') {
-        ev.preventDefault();
-        sendToPeer({ type: 'key', action: 'press', code: 'Tab', key: 'RecentsOpen' });
-        return;
-      }
-    }
-    if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {
-      if (ev.key === 'Tab') {
-        ev.preventDefault();
-        sendToPeer({ type: 'key', action: 'press', code: 'Tab', key: 'RecentsOpen' });
-        return;
-      }
-      if (ev.key === 'F4') {
-        ev.preventDefault();
-        sendToPeer({ type: 'key', action: 'press', code: 'F4', key: 'CloseCurrentApp' });
-        return;
-      }
-    }
-    if (ev.key === 'Meta') {
-      ev.preventDefault();
-      if (!ev.repeat) sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'VoiceAssist' });
-      return;
-    }
-    if (ev.key === 'PageUp' || ev.key === 'PageDown') {
-      ev.preventDefault();
-      const mapKey = ev.key;
-      if (androidHoldTimersRef.current.has(mapKey)) return;
-      const isPgUp = mapKey === 'PageUp';
-      const entry: { timer: number; repeater?: number; held: boolean } = {
-        held: false,
-        timer: window.setTimeout(() => {
-          entry.held = true;
-          const seekKey = isPgUp ? 'MediaRewind' : 'MediaFastForward';
-          sendToPeer({ type: 'key', action: 'repeat', code: mapKey, key: seekKey });
-          entry.repeater = window.setInterval(() => {
-            sendToPeer({ type: 'key', action: 'repeat', code: mapKey, key: seekKey });
-          }, 220);
-        }, 300),
-      };
-      androidHoldTimersRef.current.set(mapKey, entry);
-      return;
-    }
-    const androidSpecialMap: Record<string, string> = {
-      Enter: 'DPadCenter',
-      ArrowUp: 'DPadUp',
-      ArrowDown: 'DPadDown',
-      ArrowLeft: 'DPadLeft',
-      ArrowRight: 'DPadRight',
-      Home: 'MediaPlayPause',
-      End: 'MediaStop',
-      F1: 'VolumeMute',
-      F2: 'VolumeDown',
-      F3: 'VolumeUp',
-      F4: 'MicMuteToggle',
-      F5: 'BrightnessDown',
-      F6: 'BrightnessUp',
-      F7: 'ToggleAutoRotate',
-      F8: 'F8',
-      F9: 'F9',
-      F10: 'F10',
-      F11: 'F11',
-      F12: 'F12',
-      Tab: 'RecentsOpen',
-      Delete: 'Delete',
-    };
-    const mappedAndroidKey = androidSpecialMap[ev.key];
-    if (mappedAndroidKey) {
-      ev.preventDefault();
-      if (ev.repeat && ev.key.startsWith('F')) return;
-      sendToPeer({ type: 'key', action: 'press', code: ev.code, key: mappedAndroidKey });
-      return;
-    }
+    if (!isControllingRemotePc || viewOnlyLocked) return;
+    ev.preventDefault();
     if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
-      ev.preventDefault();
-      sendToPeer({ type: 'text', text: ev.key });
-      return;
+      onSendRemotePcControl({ type: 'text', text: ev.key });
+    } else {
+      onSendRemotePcControl({
+        type: 'key',
+        action: 'press',
+        code: ev.code,
+        key: ev.key,
+        ctrl: ev.ctrlKey,
+        alt: ev.altKey,
+        shift: ev.shiftKey,
+        meta: ev.metaKey,
+      });
     }
   };
 
-  const handleKeyUp = (ev: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (!showLiveCanvas || viewOnlyLocked || isControllingRemotePc) return;
-    if (ev.key === 'PageUp' || ev.key === 'PageDown') {
-      const entry = androidHoldTimersRef.current.get(ev.key);
-      if (entry) {
-        window.clearTimeout(entry.timer);
-        if (entry.repeater) window.clearInterval(entry.repeater);
-        androidHoldTimersRef.current.delete(ev.key);
-        if (!entry.held) {
-          sendToPeer({
-            type: 'key',
-            action: 'press',
-            code: ev.key,
-            key: ev.key === 'PageUp' ? 'MediaPrevious' : 'MediaNext',
-          });
-        }
-      }
+  const openAndroidControlPicker = () => {
+    const androidPeers = peers.filter((p) => p.os === 'android');
+    if (androidPeers.length > 0) {
+      setShowScreenPicker(true);
+    } else {
+      onChangeDirection('android_to_win');
     }
   };
 
   const handleSwitchDirectionInstant = (nextDir: StreamDirection) => {
+    if (nextDir === 'android_to_win') {
+      openAndroidControlPicker();
+      return;
+    }
     onChangeDirection(nextDir);
     if (peer) {
       setTimeout(() => onStartStream(nextDir), 30);
@@ -632,7 +472,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                 <span>{t.rotateBtn}</span>
               </button>
 
-              {showLiveCanvas && (
+              {isControllingRemotePc && (
                 <button
                   className={`btn-pill ${viewOnlyLocked ? 'btn-accent' : 'btn-light'}`}
                   style={{ height: 34, padding: '0 12px', fontSize: 11.5 }}
@@ -641,6 +481,18 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                 >
                   {viewOnlyLocked ? <Lock size={13} /> : <LockOpen size={13} />}
                   <span>{viewOnlyLocked ? 'Đã khóa (Chỉ xem)' : 'Khóa điều khiển'}</span>
+                </button>
+              )}
+
+              {!hasRealMultiDisplay && displayNodes.some((n) => n.mode === 'extend') && (
+                <button
+                  className="btn-pill btn-accent"
+                  style={{ height: 34, padding: '0 12px', fontSize: 11.5 }}
+                  disabled={installingVdd}
+                  onClick={() => onInstallVdd(Math.max(2, peers.length))}
+                >
+                  <Download size={13} />
+                  <span>{installingVdd ? t.installingVddBtn : t.installVddBtn}</span>
                 </button>
               )}
 
@@ -672,7 +524,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                 <SlidersHorizontal size={13} />
               </button>
 
-              {telemetry.active || isCastingWindows ? (
+              {telemetry.active || isControllingAndroid || isCastingWindows ? (
                 <button
                   className="btn-pill btn-dark"
                   style={{ height: 34, padding: '0 15px' }}
@@ -686,7 +538,10 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                   className="btn-pill btn-accent"
                   style={{ height: 34, padding: '0 15px' }}
                   disabled={!peer}
-                  onClick={() => onStartStream(direction)}
+                  onClick={() => {
+                    if (direction === 'android_to_win') openAndroidControlPicker();
+                    else onStartStream(direction);
+                  }}
                 >
                   <Play size={12} fill="currentColor" />
                   <span>{t.startBtn}</span>
@@ -844,15 +699,33 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
         />
       )}
 
-      {/* Main Viewport Stage */}
+      {/* Main Viewport Stage — Kept mounted so Fullscreen enters immediately on user click; hidden cleanly during Display Arrangement */}
       <div
         className="stage-viewport"
         ref={stageRef}
-        style={{
-          background: showLiveCanvas ? '#0D0D0D' : '#FFFFFF',
-          border: '1px solid var(--border-hairline)',
-          minHeight: showArrangement && !isFullscreen && !isControllingRemotePc ? 340 : undefined,
-        }}
+        style={
+          isControllingAndroid || isControllingRemotePc
+            ? {
+                background: '#0D0D0D',
+                border: isFullscreen ? 'none' : '1px solid var(--border-hairline)',
+                borderRadius: isFullscreen ? 0 : undefined,
+              }
+            : showArrangement && peer
+              ? {
+                  flex: '0 0 0px',
+                  height: 0,
+                  minHeight: 0,
+                  opacity: 0,
+                  pointerEvents: 'none',
+                  border: 'none',
+                  overflow: 'hidden',
+                }
+              : {
+                  background: '#FFFFFF',
+                  border: '1px solid var(--border-hairline)',
+                  minHeight: 260,
+                }
+        }
       >
         {/* Subtle top-left battery watermark when this device displays another PC's secondary screen */}
         {showBatteryOverlay &&
@@ -884,13 +757,13 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
             </div>
           )}
 
-        {/* Live Video Canvas (Android Control OR Remote PC-to-PC Control / Monitor #2!) */}
+        {/* Live Video Canvas (Remote PC-to-PC Control / Monitor #2) */}
         <canvas
           ref={canvasRef}
           tabIndex={0}
           className="remote-canvas"
           style={{
-            display: showLiveCanvas ? 'block' : 'none',
+            display: isControllingRemotePc ? 'block' : 'none',
             aspectRatio:
               telemetry.width > 0 && telemetry.height > 0
                 ? `${telemetry.width} / ${telemetry.height}`
@@ -903,173 +776,83 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           onPointerCancel={handlePointerUp}
           onWheel={handleWheel}
           onKeyDown={handleKeyDown}
-          onKeyUp={handleKeyUp}
         />
 
-        {/* Clean Warm Visual Card when Casting Windows -> Peer (True Native OS Multi-Display!) */}
-        {isCastingWindows && peer && (
-          <div style={{ textAlign: 'center', color: '#0B0B0B', padding: 32, maxWidth: 620, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 }}>
-            <div
-              style={{
-                width: 82,
-                height: 82,
-                borderRadius: '50%',
-                background: '#0A0A0A',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                boxShadow: '0 16px 40px rgba(0,0,0,0.12)',
-              }}
-            >
-              <Monitor size={30} color="#D95D24" />
-            </div>
-
-            <div>
-              <div className="editorial-kicker" style={{ marginBottom: 8 }}>
-                <span className="tri-left" />
-                <span>
-                  {effectivePeerMode === 'kvm'
-                    ? `KVM CHUỘT & PHÍM CHUNG · MONITOR #${peer.displaySlot}`
-                    : effectivePeerMode === 'extend'
-                      ? `${t.projectExtendTitle} · Monitor #${peer.displaySlot}`
-                      : effectivePeerMode === 'duplicate'
-                        ? `${t.projectDuplicateTitle} · Monitor #${peer.displaySlot}`
-                        : effectivePeerMode === 'second_only'
-                          ? `${t.projectSecondOnlyTitle} · Monitor #${peer.displaySlot}`
-                          : `${t.projectPcOnlyTitle} · Monitor #${peer.displaySlot}`}
-                </span>
-                <span className="tri-right" />
-              </div>
-              <h2 style={{ margin: 0, fontSize: 24, fontWeight: 700, letterSpacing: '-0.02em' }}>
-                {effectivePeerMode === 'kvm'
-                  ? `${host?.deviceName || 'Windows'} ↔ ${peer.deviceName} (Màn riêng giữ nguyên)`
-                  : effectivePeerMode === 'source_only'
-                    ? `${peer.deviceName} (Màn phụ #${peer.displaySlot} đang tắt)`
-                    : `${host?.deviceName || 'Windows'} → ${peer.deviceName}`}
-              </h2>
-              <p style={{ margin: '8px 0 0', fontSize: 13.5, color: 'var(--ink-secondary)', lineHeight: 1.55 }}>
-                {effectivePeerMode === 'kvm'
-                  ? 'Màn hình gốc của các thiết bị giữ nguyên hoàn toàn. Di chuột xuyên qua mép màn hình trong bảng Sắp xếp để chuyển toàn quyền chuột, bàn phím, D-Pad & phím tắt sang máy đó (Ctrl+Alt+Home để kéo về #1).'
-                  : effectivePeerMode === 'extend'
-                    ? hasRealMultiDisplay
-                      ? t.castingExtendDesc
-                      : vddAlert || t.vddNeededHint
-                    : effectivePeerMode === 'second_only'
-                      ? t.castingSecondOnlyDesc
-                      : effectivePeerMode === 'duplicate'
-                        ? t.liveDesktopDesc
-                        : `Màn phụ #${peer.displaySlot} (${peer.deviceName}) hiện chưa bật trình chiếu. Chọn chế độ bên dưới để áp dụng riêng cho màn hình này.`}
-              </p>
-            </div>
-
-            {peers.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 6 }}>
-                {peers.map((p) => {
-                  const pNode = displayNodes.find((n) => n.deviceId === p.peerId);
-                  const pMode: ProjectMode = pNode?.mode || p.projectMode || 'source_only';
-                  const isCur = p.peerId === peer.peerId;
-                  return (
-                    <button
-                      key={p.peerId}
-                      className={`btn-pill ${isCur ? 'btn-dark' : 'btn-light'}`}
-                      style={{
-                        height: 30,
-                        padding: '0 11px',
-                        fontSize: 11,
-                        borderColor: isCur ? '#D95D24' : undefined,
-                      }}
-                      onClick={() => onSelectPeer(p.peerId)}
-                    >
-                      <span>#{pNode?.displayIndex || p.displaySlot} {pNode?.customName || p.deviceName}</span>
-                      <span
-                        style={{
-                          marginLeft: 4,
-                          padding: '1px 6px',
-                          borderRadius: 99,
-                          fontSize: 9.5,
-                          fontWeight: 700,
-                          background: pMode === 'source_only' ? 'rgba(0,0,0,0.08)' : '#D95D24',
-                          color: pMode === 'source_only' ? (isCur ? '#CBC6BE' : '#706D67') : '#FFFFFF',
-                        }}
-                      >
-                        {formatPeerModeBadge(pMode, pNode?.displayIndex || p.displaySlot)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {effectivePeerMode === 'kvm' && onFocusKvmPeer && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 6 }}>
-                <button
-                  className={`btn-pill ${!kvmFocusedDeviceId || kvmFocusedDeviceId === 'windows-host' ? 'btn-dark' : 'btn-light'}`}
-                  style={{ height: 30, padding: '0 12px', fontSize: 11 }}
-                  onClick={() => void onFocusKvmPeer('windows-host')}
-                >
-                  <span>Focus #1 · {host?.deviceName || 'Primary'}</span>
-                </button>
-                {peers.map((p) => (
-                  <button
-                    key={p.peerId}
-                    className={`btn-pill ${kvmFocusedDeviceId === p.peerId ? 'btn-accent' : 'btn-light'}`}
-                    style={{ height: 30, padding: '0 12px', fontSize: 11 }}
-                    onClick={() => void onFocusKvmPeer(p.peerId)}
-                  >
-                    <span>Focus #{p.displaySlot} · {p.deviceName}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Direct 1-Click 5-Mode Project Switcher Pills (per-selected secondary screen!) */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 4 }}>
-              {(
-                [
-                  ['source_only', t.projectPcOnlyTitle],
-                  ['duplicate', t.projectDuplicateTitle],
-                  ['extend', t.projectExtendTitle],
-                  ['kvm', 'Chuột chung (KVM)'],
-                  ['second_only', t.projectSecondOnlyTitle],
-                ] as [ProjectMode, string][]
-              ).map(([m, label]) => (
-                <button
-                  key={m}
-                  className={`btn-pill ${effectivePeerMode === m ? 'btn-accent' : 'btn-light'}`}
-                  style={{ height: 38, padding: '0 16px', fontSize: 12.5 }}
-                  onClick={() => onQuickProjectMode(m, peer)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {/* Real OS Virtual Display Driver Action Button (NO fake window!) */}
-            {effectivePeerMode === 'extend' && !hasRealMultiDisplay ? (
-              <button
-                className="btn-pill btn-accent"
-                style={{ height: 42, padding: '0 20px' }}
-                disabled={installingVdd}
-                onClick={() => onInstallVdd(2)}
-              >
-                <Download size={14} />
-                <span>{installingVdd ? t.installingVddBtn : t.installVddBtn}</span>
-              </button>
-            ) : (
-              <button
-                className="btn-pill btn-dark"
-                style={{ height: 40, padding: '0 18px' }}
-                onClick={onOpenWinDisplaySettings}
-              >
-                <ExternalLink size={14} />
-                <span>{t.openWinDisplayBtn}</span>
-              </button>
-            )}
+        {/* Multi-Android Screen Auto-Grid (1 or N independent Android displays with top status bar per screen) */}
+        {isControllingAndroid && controlledPeers.length > 0 && (
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              padding: 8,
+              display: 'grid',
+              gap: 8,
+              gridTemplateColumns: `repeat(${gridLayout.cols}, minmax(0, 1fr))`,
+              gridTemplateRows: `repeat(${gridLayout.rows}, minmax(0, 1fr))`,
+              background: '#080808',
+            }}
+          >
+            {controlledPeers.map((cp) => {
+              const node = displayNodes.find((n) => n.deviceId === cp.peerId);
+              return (
+                <AndroidScreenCell
+                  key={cp.peerId}
+                  peer={cp}
+                  displayIndex={node?.displayIndex || cp.displaySlot}
+                  customName={node?.customName || cp.deviceName}
+                  locked={Boolean(lockedScreens[cp.peerId])}
+                  showBatteryOverlay={showBatteryOverlay}
+                  t={t}
+                  onToggleLock={(pid) =>
+                    setLockedScreens((prev) => ({ ...prev, [pid]: !prev[pid] }))
+                  }
+                  onCloseScreen={(pid) => {
+                    setLockedScreens((prev) => {
+                      const next = { ...prev };
+                      delete next[pid];
+                      return next;
+                    });
+                    onCloseAndroidScreen(pid);
+                  }}
+                  onRotateScreen={(pid) =>
+                    onSendControl({ type: 'rotate_screen', targetPeerId: pid, rotation: 'next' })
+                  }
+                  onSendControl={onSendControl}
+                  onVideoDimensions={(pid, w, h) =>
+                    setLiveDims((prev) =>
+                      prev[pid]?.w === w && prev[pid]?.h === h ? prev : { ...prev, [pid]: { w, h } }
+                    )
+                  }
+                />
+              );
+            })}
           </div>
         )}
 
-        {/* Simple Standby Stage */}
-        {!showLiveCanvas && !isCastingWindows && (
+        {/* Fullscreen toggle shortcut for Remote PC or quick exit when Multi-Android active */}
+        {isControllingAndroid && (
+          <button
+            type="button"
+            className="hud-pill"
+            onClick={toggleFullscreen}
+            style={{
+              position: 'absolute',
+              bottom: 10,
+              right: 12,
+              zIndex: 30,
+              cursor: 'pointer',
+              background: 'rgba(20, 20, 20, 0.85)',
+              color: '#FFFFFF',
+              border: '1px solid rgba(255,255,255,0.16)',
+            }}
+          >
+            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            <span>{isFullscreen ? t.exitBtn : t.fullscreenBtn}</span>
+          </button>
+        )}
+
+        {/* Simple Standby Stage when waiting for devices or when Arrangement is hidden */}
+        {!isControllingAndroid && !isControllingRemotePc && (!showArrangement || !peer) && (
           <div style={{ textAlign: 'center', color: '#0B0B0B', padding: 32, maxWidth: 480 }}>
             <div className="editorial-kicker" style={{ marginBottom: 12 }}>
               <span className="tri-left" />
@@ -1084,7 +867,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
             </p>
             {peer && (
               <div style={{ display: 'inline-flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
-                <button className="btn-pill btn-dark" style={{ height: 44, padding: '0 22px' }} onClick={() => onStartStream('android_to_win')}>
+                <button className="btn-pill btn-dark" style={{ height: 44, padding: '0 22px' }} onClick={openAndroidControlPicker}>
                   <Play size={14} fill="currentColor" />
                   <span>{t.controlAndroid}</span>
                 </button>
@@ -1097,53 +880,17 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           </div>
         )}
 
-        {/* Click ripple while controlling Android */}
-        {touchRipple && isControllingAndroid && (
-          <div
-            style={{
-              position: 'absolute',
-              left: touchRipple.left - 13,
-              top: touchRipple.top - 13,
-              width: 26,
-              height: 26,
-              borderRadius: '50%',
-              border: '2px solid var(--accent)',
-              background: touchRipple.dragging ? 'rgba(217, 93, 36, 0.28)' : 'rgba(217, 93, 36, 0.12)',
-              pointerEvents: 'none',
-              zIndex: 11,
-            }}
-          />
-        )}
-
-        {/* Minimal Top HUD (during Live Control of Android OR Remote PC) */}
-        {showLiveCanvas && (
+        {/* Minimal Top HUD (during Live Remote PC Control) */}
+        {isControllingRemotePc && (
           <div className="stage-hud-top">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'none' }}>
               <div className="hud-pill">
                 <span className="status-dot online" style={{ width: 6, height: 6 }} />
-                <span>{isControllingRemotePc ? remotePcSession?.hostName : peer?.deviceName || 'Android'}</span>
-                {(isControllingRemotePc ? remotePcSession?.rttMs || 0 : telemetry.rttMs) > 0 && (
-                  <span style={{ color: 'var(--accent)' }}>
-                    {isControllingRemotePc ? remotePcSession?.rttMs : telemetry.rttMs} ms
-                  </span>
+                <span>{remotePcSession?.hostName}</span>
+                {(remotePcSession?.rttMs || 0) > 0 && (
+                  <span style={{ color: 'var(--accent)' }}>{remotePcSession?.rttMs} ms</span>
                 )}
               </div>
-
-              {isControllingAndroid && peer && peer.accessibilityEnabled === false && (
-                <button
-                  className="hud-pill"
-                  style={{
-                    cursor: 'pointer',
-                    background: 'rgba(217, 93, 36, 0.94)',
-                    color: '#FFFFFF',
-                    fontWeight: 600,
-                    pointerEvents: 'auto',
-                  }}
-                  onClick={() => sendToPeer({ type: 'enable_accessibility' })}
-                >
-                  <span>{t.touchControlOff}</span>
-                </button>
-              )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1166,38 +913,6 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                 <span>{isFullscreen ? t.exitBtn : t.fullscreenBtn}</span>
               </button>
             </div>
-          </div>
-        )}
-
-        {/* Bottom Android System Navigation Bar (STRICTLY ONLY when controlling Android and unlocked!) */}
-        {isControllingAndroid && !viewOnlyLocked && (
-          <div className="stage-hud-bottom">
-            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'back' })}>
-              <ArrowLeft size={13} />
-              <span>{t.backKey}</span>
-            </button>
-            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'home' })}>
-              <Circle size={12} />
-              <span>{t.homeKey}</span>
-            </button>
-            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'recents' })}>
-              <Square size={11} />
-              <span>{t.recentsKey}</span>
-            </button>
-            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'notifications' })}>
-              <Bell size={13} />
-              <span>{t.shadeKey}</span>
-            </button>
-            <button className="nav-key-btn" onClick={onRotateControlled}>
-              <RotateCw size={13} />
-              <span>{t.rotateBtn}</span>
-            </button>
-            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'volume_down' })}>
-              <Volume1 size={13} />
-            </button>
-            <button className="nav-key-btn" onClick={() => sendToPeer({ type: 'android_action', action: 'volume_up' })}>
-              <Volume2 size={13} />
-            </button>
           </div>
         )}
 
@@ -1226,6 +941,23 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Android Single / Multi-Screen Selection Modal */}
+      <AndroidScreenPickerModal
+        open={showScreenPicker}
+        peers={peers}
+        displayNodes={displayNodes}
+        activePeerId={peer?.peerId}
+        onCancel={() => setShowScreenPicker(false)}
+        onConfirm={(selectedIds) => {
+          setShowScreenPicker(false);
+          setLockedScreens({});
+          onStartMultiAndroid(selectedIds);
+          if (stageRef.current && !document.fullscreenElement) {
+            void stageRef.current.requestFullscreen().catch(() => undefined);
+          }
+        }}
+      />
     </div>
   );
 };
