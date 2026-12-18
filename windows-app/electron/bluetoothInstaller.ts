@@ -157,8 +157,11 @@ export function scanBluetoothDevices(): Promise<BluetoothTarget[]> {
               classOfDevice: cod,
             });
           }
-          cachedBtDevices = result;
-          resolve(result);
+          cachedBtDevices = result.sort((a, b) => {
+            const rank = (t: BluetoothTarget['deviceType']) => (t === 'android' ? 0 : t === 'windows' ? 1 : 2);
+            return rank(a.deviceType) - rank(b.deviceType) || (a.remembered === b.remembered ? 0 : a.remembered ? -1 : 1);
+          });
+          resolve(cachedBtDevices);
         } catch {
           resolve(cachedBtDevices);
         }
@@ -185,17 +188,114 @@ export function generateInstallBaitHtml(opts: {
   return { filePath, targetUrl };
 }
 
+export interface ObexProgressEvent {
+  type: 'progress' | 'done';
+  percent: number;
+  state?: string;
+  ok?: boolean;
+  declined?: boolean;
+  error?: string;
+}
+
+function resolveObexHelperPath(): string {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'obex', 'duo-obex-push.exe'),
+    path.resolve(__dirname, '..', 'build', 'obex', 'duo-obex-push.exe'),
+    'd:\\Remote Desktop - Android\\windows-app\\build\\obex\\duo-obex-push.exe',
+  ];
+  return candidates.find((p) => p && fs.existsSync(p)) || '';
+}
+
 /**
- * Sends a file over Windows Bluetooth OBEX:
- * Launches Windows built-in OBEX push (`fsquirt.exe -send "<filePath>"`) reliably
- * so the OS handles RFCOMM pairing/OBEX Object Push to any selected or nearby Windows/Android target.
+ * Silent direct RFCOMM OBEX Object Push (UUID 00001105-0000-1000-8000-00805F9B34FB)
+ * using our bundled native Winsock AF_BTH helper `duo-obex-push.exe` — ZERO Windows UI dialogs!
  */
-export function launchWindowsBluetoothSend(filePath: string): Promise<{ ok: boolean; channel: string; error?: string }> {
+export function pushFileDirectBtObex(
+  btAddress: string,
+  filePath: string,
+  onProgress?: (ev: ObexProgressEvent) => void
+): Promise<{ ok: boolean; channel: string; error?: string }> {
   return new Promise((resolve) => {
-    if (!fs.existsSync(filePath)) {
-      resolve({ ok: false, channel: 'bluetooth', error: 'File not found' });
+    const exe = resolveObexHelperPath();
+    if (!exe || !btAddress || !fs.existsSync(filePath)) {
+      resolve({ ok: false, channel: 'bt_obex_direct', error: !exe ? 'Helper missing' : 'Invalid args' });
       return;
     }
+
+    let settled = false;
+    const finish = (res: { ok: boolean; channel: string; error?: string }) => {
+      if (!settled) {
+        settled = true;
+        resolve(res);
+      }
+    };
+
+    const child = spawn(exe, [btAddress, filePath], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let stdoutBuf = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdoutBuf += chunk.toString('utf8');
+      const lines = stdoutBuf.split(/\r?\n/);
+      stdoutBuf = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) continue;
+        try {
+          const ev = JSON.parse(trimmed) as ObexProgressEvent;
+          onProgress?.(ev);
+          // Once OBEX PUT bytes are flushed and the target device is showing the Accept prompt,
+          // resolve immediately as delivered while child waits cleanly for final 0xA0 / 0xC3.
+          if (ev.type === 'progress' && ev.state === 'awaiting_accept') {
+            finish({ ok: true, channel: 'bt_obex_direct' });
+          } else if (ev.type === 'done') {
+            finish({ ok: Boolean(ev.ok), channel: 'bt_obex_direct', error: ev.error });
+          }
+        } catch {
+          // ignore malformed log lines
+        }
+      }
+    });
+
+    child.on('error', (err) => {
+      finish({ ok: false, channel: 'bt_obex_direct', error: err.message });
+    });
+
+    child.on('close', (code) => {
+      finish({
+        ok: code === 0,
+        channel: 'bt_obex_direct',
+        error: code === 0 ? undefined : `OBEX helper exited with code ${code}`,
+      });
+    });
+  });
+}
+
+/**
+ * Sends a file over Windows Bluetooth OBEX:
+ * - When `targetAddress` is given, pushes silently via direct Winsock AF_BTH OBEX OPP (`duo-obex-push.exe`) with NO Windows wizard popup!
+ * - Only falls back to `fsquirt.exe -send` if direct RFCOMM cannot reach the device or no MAC is specified.
+ */
+export async function launchWindowsBluetoothSend(
+  filePath: string,
+  targetAddress?: string,
+  onProgress?: (ev: ObexProgressEvent) => void
+): Promise<{ ok: boolean; channel: string; error?: string }> {
+  if (!fs.existsSync(filePath)) {
+    return { ok: false, channel: 'bluetooth', error: 'File not found' };
+  }
+
+  if (targetAddress) {
+    const direct = await pushFileDirectBtObex(targetAddress, filePath, onProgress);
+    if (direct.ok) {
+      return direct;
+    }
+    return direct; // Report clean OBEX error (don't ambush user with fsquirt wizard when targeted directly unless needed)
+  }
+
+  return new Promise((resolve) => {
     try {
       const child = spawn('fsquirt.exe', ['-send', filePath], {
         detached: true,

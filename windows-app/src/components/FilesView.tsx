@@ -35,9 +35,10 @@ interface FilesViewProps {
   onOpenFile?: (filePath: string) => void;
   onRevealFile: (filePath: string) => void;
   onShareFileNearby?: (filePath: string) => void;
-  onSendFileViaBluetooth?: (filePath: string) => void;
-  onPickAndSendBluetooth?: () => void;
+  onSendFileViaBluetooth?: (filePath: string, btAddress?: string) => void;
+  onPickAndSendBluetooth?: (btAddress?: string, btName?: string) => void;
   onOpenSendInstaller?: () => void;
+  onPushInstallerToBtTarget?: (bt: BluetoothTarget) => void;
   onCopyFilesClipboard?: (filePaths: string[], mode: 'copy' | 'cut') => Promise<{ ok: boolean; count: number; error?: string }>;
   onDeleteTransfers?: (ids: string[]) => void;
   onClearTransfers?: () => void;
@@ -69,6 +70,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
   onSendFileViaBluetooth,
   onPickAndSendBluetooth,
   onOpenSendInstaller,
+  onPushInstallerToBtTarget,
   onCopyFilesClipboard,
   onDeleteTransfers,
   onClearTransfers,
@@ -466,7 +468,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                     type="button"
                     className="btn-pill btn-light"
                     style={{ height: 28, padding: '0 10px', fontSize: 11 }}
-                    onClick={onPickAndSendBluetooth}
+                    onClick={() => onPickAndSendBluetooth()}
                   >
                     <Bluetooth size={12} color="#D95D24" />
                     <span>Gửi tệp qua Bluetooth</span>
@@ -503,20 +505,23 @@ export const FilesView: React.FC<FilesViewProps> = ({
                         type="button"
                         className="btn-pill btn-light"
                         style={{ height: 24, padding: '0 8px', fontSize: 10 }}
-                        onClick={onPickAndSendBluetooth}
-                        title="Gửi tệp tới thiết bị Bluetooth này"
+                        onClick={() => onPickAndSendBluetooth(bt.address, bt.name)}
+                        title={`Đẩy thẳng tệp qua Bluetooth OBEX tới ${bt.name}`}
                       >
                         <Bluetooth size={10} />
                         <span>Tệp BT</span>
                       </button>
                     )}
-                    {onOpenSendInstaller && (
+                    {(onPushInstallerToBtTarget || onOpenSendInstaller) && (
                       <button
                         type="button"
                         className="btn-pill btn-accent"
                         style={{ height: 24, padding: '0 8px', fontSize: 10 }}
-                        onClick={onOpenSendInstaller}
-                        title="Đẩy bộ cài DUO cho thiết bị này"
+                        onClick={() => {
+                          if (onPushInstallerToBtTarget) onPushInstallerToBtTarget(bt);
+                          else onOpenSendInstaller?.();
+                        }}
+                        title={`Đẩy thẳng bộ cài DUO qua Bluetooth OBEX tới ${bt.name}`}
                       >
                         <span>Cài DUO</span>
                       </button>

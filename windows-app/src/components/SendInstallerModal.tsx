@@ -224,10 +224,18 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
             type="button"
             className="btn-pill btn-accent"
             style={{ height: 34, padding: '0 14px', fontSize: 12 }}
-            onClick={() => void handleSend({ targetOs: 'auto', method: 'bluetooth_bait', targetName: 'Thiết bị Bluetooth' })}
+            onClick={() => {
+              const firstPhone = btDevices.find((b) => b.deviceType === 'android') || btDevices[0];
+              void handleSend({
+                targetOs: firstPhone?.deviceType === 'windows' ? 'windows' : 'auto',
+                method: 'bluetooth_bait',
+                targetName: firstPhone?.name || 'Bluetooth thủ công',
+                btAddress: firstPhone?.address,
+              });
+            }}
           >
             <Bluetooth size={13} />
-            <span>Gửi Bluetooth mồi (install.html)</span>
+            <span>{btDevices.length > 0 ? `Đẩy thẳng BT (${(btDevices.find((b) => b.deviceType === 'android') || btDevices[0]).name})` : 'Bluetooth thủ công'}</span>
           </button>
           <button
             type="button"

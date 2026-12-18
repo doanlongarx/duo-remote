@@ -2597,15 +2597,23 @@ export const App: React.FC = () => {
                     void window.duo?.sendFilePaths(paths);
                   }
                 }}
-                onPickAndSendBluetooth={() => {
-                  void window.duo?.pickAndSendFileViaBluetooth?.();
+                onPickAndSendBluetooth={(btAddr) => {
+                  void window.duo?.pickAndSendFileViaBluetooth?.(btAddr);
                 }}
                 onOpenSendInstaller={() => setShowSendInstallerModal(true)}
+                onPushInstallerToBtTarget={(bt) => {
+                  void window.duo?.sendInstallerSmart?.({
+                    targetOs: bt.deviceType === 'windows' ? 'windows' : 'auto',
+                    method: 'bluetooth_bait',
+                    targetName: bt.name,
+                    btAddress: bt.address,
+                  });
+                }}
                 onShareFileNearby={(fp) => {
                   void window.duo?.shareFileNearby?.(fp);
                 }}
-                onSendFileViaBluetooth={(fp) => {
-                  void window.duo?.sendFileViaBluetooth?.(fp);
+                onSendFileViaBluetooth={(fp, btAddr) => {
+                  void window.duo?.sendFileViaBluetooth?.(fp, btAddr);
                 }}
                 onCopyFilesClipboard={(fps, mode) =>
                   window.duo?.copyFilesClipboard?.(fps, mode) || Promise.resolve({ ok: false, count: 0 })

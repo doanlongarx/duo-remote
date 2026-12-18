@@ -215,10 +215,10 @@ contextBridge.exposeInMainWorld('duo', {
     btAddress?: string;
   }): Promise<{ ok: boolean; methodUsed: string; fileName: string; message: string; installUrl: string }> =>
     ipcRenderer.invoke('duo:sendInstallerSmart', opts),
-  pickAndSendFileViaBluetooth: (): Promise<{ ok: boolean; channel: string; cancelled?: boolean; error?: string }> =>
-    ipcRenderer.invoke('duo:pickAndSendFileViaBluetooth'),
-  sendFileViaBluetooth: (filePath: string): Promise<{ ok: boolean; channel: string; error?: string }> =>
-    ipcRenderer.invoke('duo:sendFileViaBluetooth', filePath),
+  pickAndSendFileViaBluetooth: (btAddress?: string): Promise<{ ok: boolean; channel: string; cancelled?: boolean; error?: string }> =>
+    ipcRenderer.invoke('duo:pickAndSendFileViaBluetooth', btAddress),
+  sendFileViaBluetooth: (filePath: string, btAddress?: string): Promise<{ ok: boolean; channel: string; error?: string }> =>
+    ipcRenderer.invoke('duo:sendFileViaBluetooth', filePath, btAddress),
   shareFileNearby: (filePath?: string): Promise<{ ok: boolean; method: string; error?: string }> =>
     ipcRenderer.invoke('duo:shareFileNearby', filePath),
   copyFilesClipboard: (filePaths: string[], mode: 'copy' | 'cut'): Promise<{ ok: boolean; count: number; error?: string }> =>

@@ -601,8 +601,8 @@ export interface DuoBridgeApi {
     targetName?: string;
     btAddress?: string;
   }) => Promise<{ ok: boolean; methodUsed: string; fileName: string; message: string; installUrl: string }>;
-  pickAndSendFileViaBluetooth: () => Promise<{ ok: boolean; channel: string; cancelled?: boolean; error?: string }>;
-  sendFileViaBluetooth: (filePath: string) => Promise<{ ok: boolean; channel: string; error?: string }>;
+  pickAndSendFileViaBluetooth: (btAddress?: string) => Promise<{ ok: boolean; channel: string; cancelled?: boolean; error?: string }>;
+  sendFileViaBluetooth: (filePath: string, btAddress?: string) => Promise<{ ok: boolean; channel: string; error?: string }>;
   shareFileNearby: (filePath?: string) => Promise<{ ok: boolean; method: string; error?: string }>;
   copyFilesClipboard: (filePaths: string[], mode: 'copy' | 'cut') => Promise<{ ok: boolean; count: number; error?: string }>;
   pickAndSendFilesToRemoteHost: (hostIp: string, port?: number) => Promise<{ ok: boolean; name: string; bytes?: number; error?: string }[]>;

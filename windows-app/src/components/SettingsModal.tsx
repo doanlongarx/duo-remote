@@ -422,7 +422,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }}
               >
                 <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.1em', color: '#D95D24', fontFamily: 'var(--font-mono)' }}>
-                  ONLINE AUTO-UPDATER · PHIÊN BẢN HIỆN TẠI v{updateInfo?.currentVersion || host?.version || '5.3.0'}
+                  ONLINE AUTO-UPDATER · PHIÊN BẢN HIỆN TẠI v{updateInfo?.currentVersion || host?.version || '5.3.1'}
                 </div>
                 <div style={{ fontSize: 18, fontWeight: 700, color: '#0B0B0B' }}>
                   {updateInfo?.updateAvailable

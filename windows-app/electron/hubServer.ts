@@ -1235,17 +1235,62 @@ export class DuoHubServer {
       return { ok: nr.ok, methodUsed: 'Windows Nearby Sharing', fileName, message: msg, installUrl };
     }
 
-    // 3. Bluetooth Bait (install.html < 1KB) + LAN HTTP User-Agent auto-serve
+    // 3. Bluetooth Bait (install.html < 1KB) + LAN HTTP User-Agent auto-serve (Direct RFCOMM OBEX when MAC given!)
     const bait = generateInstallBaitHtml({
       hostIp,
       port: HUB_PORT,
       hostName,
       targetOsHint: opts.targetOs,
     });
-    const btRes = await launchWindowsBluetoothSend(bait.filePath);
+    if (opts.btAddress) {
+      this.sendToLocal({
+        type: 'installer_send_progress',
+        active: true,
+        percent: 5,
+        fileName,
+        targetName,
+        method: 'Bluetooth OBEX trực tiếp',
+        message: `Đang kết nối Bluetooth OBEX tới ${targetName} (${opts.btAddress})...`,
+      });
+    }
+    const btRes = await launchWindowsBluetoothSend(bait.filePath, opts.btAddress, (ev) => {
+      if (ev.type === 'progress') {
+        const displayPct = ev.state === 'awaiting_accept' ? 100 : ev.percent;
+        const donePrompt = ev.state === 'awaiting_accept';
+        this.sendToLocal({
+          type: 'installer_send_progress',
+          active: !donePrompt,
+          completed: donePrompt,
+          percent: displayPct,
+          fileName,
+          targetName,
+          method: 'Bluetooth OBEX',
+          message: donePrompt
+            ? `Đã đẩy thẳng install.html (100%) tới ${targetName} — hãy bấm Chấp nhận trên thiết bị nhận!`
+            : `Đang đẩy install.html qua Bluetooth OBEX (${displayPct}%) tới ${targetName}...`,
+        });
+      } else if (ev.type === 'done') {
+        this.sendToLocal({
+          type: 'installer_send_progress',
+          active: false,
+          completed: Boolean(ev.ok),
+          percent: ev.ok ? 100 : 0,
+          fileName,
+          targetName,
+          method: 'Bluetooth OBEX',
+          message: ev.ok
+            ? `${targetName} đã CHẤP NHẬN nhận install.html — mở file để tải ${fileName} qua LAN!`
+            : ev.declined
+              ? `${targetName} đã từ chối nhận tệp Bluetooth.`
+              : `Bluetooth OBEX (${targetName}): ${ev.error || 'Hoàn tất phiên'}`,
+        });
+      }
+    });
     const msg = btRes.ok
-      ? `Đang gửi install.html qua Bluetooth mồi → tải ${fileName} qua LAN HTTP (${bait.targetUrl}) tới ${targetName}`
-      : `Không thể mở Bluetooth OBEX (${btRes.error || 'n/a'}). Hãy quét QR hoặc mở ${bait.targetUrl}`;
+      ? opts.btAddress
+        ? `Đã đẩy thẳng install.html qua Bluetooth OBEX tới ${targetName} — bấm Chấp nhận trên ${targetName} để tải ${fileName} qua LAN!`
+        : `Đang gửi install.html qua Bluetooth mồi → tải ${fileName} qua LAN HTTP (${bait.targetUrl}) tới ${targetName}`
+      : `Bluetooth OBEX (${targetName}): ${btRes.error || 'Không kết nối được'} — hãy ghép đôi Bluetooth hoặc quét mã QR bên cạnh.`;
     this.sendToLocal({
       type: 'installer_push_status',
       status: btRes.ok ? 'sent' : 'error',
@@ -1253,18 +1298,13 @@ export class DuoHubServer {
       deviceName: targetName,
       message: msg,
     });
-    if (btRes.ok) {
-      this.sendToLocal({
-        type: 'installer_send_progress',
-        active: true,
-        percent: 8,
-        fileName,
-        targetName,
-        method: 'Bluetooth mồi + LAN HTTP',
-        message: msg,
-      });
-    }
-    return { ok: btRes.ok, methodUsed: 'Bluetooth mồi (install.html) + LAN HTTP', fileName, message: msg, installUrl: bait.targetUrl };
+    return {
+      ok: btRes.ok,
+      methodUsed: btRes.channel === 'bt_obex_direct' ? 'Bluetooth OBEX trực tiếp + LAN HTTP' : 'Bluetooth mồi + LAN HTTP',
+      fileName,
+      message: msg,
+      installUrl: bait.targetUrl,
+    };
   }
 
   public queueOutgoingFile(filePath: string, targetPeerId?: string): FileTransferRecord | null {
