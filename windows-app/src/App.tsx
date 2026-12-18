@@ -140,6 +140,13 @@ export const App: React.FC = () => {
   const [systemLocale, setSystemLocale] = useState<string>(() => navigator.language || 'en-US');
   const [langPref, setLangPref] = useState<AppLangPref>(() => loadSavedLangPref());
   const [syncLangAll, setSyncLangAll] = useState<boolean>(true);
+  const [showBatteryOverlay, setShowBatteryOverlay] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('duo_show_battery_overlay') !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const [showGuide, setShowGuide] = useState<boolean>(() => {
     try {
       return localStorage.getItem(ONBOARDING_STORAGE_KEY) !== '1';
@@ -921,6 +928,17 @@ export const App: React.FC = () => {
               ) {
                 setLangPref(incoming);
                 saveLangPref(incoming);
+              }
+              break;
+            }
+
+            case 'set_battery_overlay': {
+              const enabled = msg.enabled !== false;
+              setShowBatteryOverlay(enabled);
+              try {
+                localStorage.setItem('duo_show_battery_overlay', enabled ? '1' : 'false');
+              } catch {
+                // ignore
               }
               break;
             }
@@ -2009,6 +2027,16 @@ export const App: React.FC = () => {
                 peer={peer}
                 peers={peers}
                 projectMode={projectMode}
+                showBatteryOverlay={showBatteryOverlay}
+                onToggleBatteryOverlay={(enabled) => {
+                  setShowBatteryOverlay(enabled);
+                  try {
+                    localStorage.setItem('duo_show_battery_overlay', enabled ? '1' : 'false');
+                  } catch {
+                    // ignore
+                  }
+                  sendControl({ type: 'set_battery_overlay', enabled, broadcast: true });
+                }}
                 vddStatus={vddStatus}
                 displayNodes={displayNodes}
                 installingVdd={installingVdd}

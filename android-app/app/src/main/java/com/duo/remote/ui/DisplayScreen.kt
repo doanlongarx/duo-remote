@@ -1,6 +1,11 @@
 package com.duo.remote.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.SurfaceTexture
+import android.os.BatteryManager
 import android.view.InputDevice
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.MotionEvent
@@ -29,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridView
@@ -47,6 +54,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,7 +64,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -94,6 +104,32 @@ fun DisplayScreen(
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showArrangement by remember { mutableStateOf(false) }
     val displayLayout by client.displayLayout.collectAsState()
+    val showBatteryOverlay by client.prefsStore.showBatteryOverlay.collectAsState()
+    val context = LocalContext.current
+    var batteryPct by remember {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val initial = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: -1
+        mutableIntStateOf(initial)
+    }
+    var batteryCharging by remember { mutableStateOf(false) }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent == null) return
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                if (level >= 0) {
+                    batteryPct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+                }
+                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                batteryCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+            }
+        }
+        val sticky = context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (sticky != null) receiver.onReceive(context, sticky)
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
     var showKeyboardBar by remember { mutableStateOf(false) }
     var keyboardText by remember { mutableStateOf("") }
     var stageFocused by remember { mutableStateOf(false) }
@@ -285,6 +321,23 @@ fun DisplayScreen(
                             if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                             contentDescription = if (viewOnlyLocked) "Unlock Control" else "Lock View Only",
                             tint = if (viewOnlyLocked) Color.White else DuoColors.InkPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (showBatteryOverlay) DuoColors.InkPrimary else DuoColors.Canvas)
+                            .border(1.dp, if (showBatteryOverlay) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { client.setShowBatteryOverlay(!showBatteryOverlay) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (batteryCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
+                            contentDescription = "Toggle Battery % Overlay",
+                            tint = if (showBatteryOverlay) Color.White else DuoColors.InkMuted,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -728,6 +781,37 @@ fun DisplayScreen(
                 }
             }
 
+            // Subtle top-left battery watermark when acting as secondary display (Extend / Duplicate / Second-only)
+            val isSecondaryDisplayActive = state.projectMode in listOf("extend", "duplicate", "second_only") &&
+                (state.projectDirection == "win_to_android" || (state.streamActive && state.streamDirection == "win_to_android"))
+            if (showBatteryOverlay && isSecondaryDisplayActive && batteryPct >= 0) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .alpha(0.46f)
+                        .clip(CircleShape)
+                        .background(Color(0x66000000))
+                        .border(0.75.dp, Color(0x33FFFFFF), CircleShape)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        if (batteryCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Text(
+                        text = "$batteryPct%",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White
+                    )
+                }
+            }
+
             // Minimal floating corner HUD when in immersive fullscreen
             if (isFullscreen) {
                 Row(
@@ -959,6 +1043,12 @@ fun DisplayScreen(
                         listOf(4, 10, 18, 30).forEach { mb ->
                             QuickChip("${mb}M", targetBitrate == mb) { targetBitrate = mb }
                         }
+                    }
+
+                    Text("Màn hình phụ (Extend / Duplicate)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        QuickChip("Hiện % pin", showBatteryOverlay) { client.setShowBatteryOverlay(true) }
+                        QuickChip("Ẩn % pin", !showBatteryOverlay) { client.setShowBatteryOverlay(false) }
                     }
                 }
             },

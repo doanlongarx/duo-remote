@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, FolderOpen, Upload } from 'lucide-react';
 import { DuoStrings } from '../i18n';
 import { FileTransferItem, PeerInfo } from '../types';
@@ -32,6 +32,22 @@ export const FilesView: React.FC<FilesViewProps> = ({
   onRevealFile,
 }) => {
   const [dragging, setDragging] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const focusTransferAt = (idx: number) => {
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-transfer-idx="${idx}"]`);
+    el?.focus();
+  };
+
+  const handleRowActivate = (item: FileTransferItem) => {
+    setSelectedId(item.id);
+    if (item.localPath) {
+      onRevealFile(item.localPath);
+    } else if (item.direction === 'incoming') {
+      onOpenDownloads();
+    }
+  };
 
   const handleDrop = (ev: React.DragEvent<HTMLDivElement>) => {
     ev.preventDefault();
@@ -117,7 +133,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
           </div>
         </div>
 
-        <div className="transfer-list">
+        <div className="transfer-list" ref={listRef}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
             <span style={{ fontSize: 13.5, fontWeight: 600 }}>{t.transferActivity}</span>
             <span style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontVariantNumeric: 'tabular-nums' }}>
@@ -139,10 +155,31 @@ export const FilesView: React.FC<FilesViewProps> = ({
               {t.noTransfersYet}
             </div>
           ) : (
-            transfers.map((item) => {
+            transfers.map((item, idx) => {
               const pct = item.size > 0 ? Math.min(100, Math.round((item.transferred / item.size) * 100)) : 0;
+              const isSelected = selectedId === item.id;
               return (
-                <div key={item.id} className="transfer-row">
+                <div
+                  key={item.id}
+                  data-transfer-idx={idx}
+                  tabIndex={0}
+                  role="button"
+                  aria-selected={isSelected}
+                  className={`transfer-row ${isSelected ? 'selected' : ''}`}
+                  onClick={() => handleRowActivate(item)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      focusTransferAt(Math.min(transfers.length - 1, idx + 1));
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      focusTransferAt(Math.max(0, idx - 1));
+                    } else if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleRowActivate(item);
+                    }
+                  }}
+                >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                       <span
@@ -195,7 +232,10 @@ export const FilesView: React.FC<FilesViewProps> = ({
                         <button
                           className="btn-pill btn-light"
                           style={{ height: 28, padding: '0 10px', fontSize: 11 }}
-                          onClick={() => onRevealFile(item.localPath)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRowActivate(item);
+                          }}
                         >
                           {t.revealBtn}
                         </button>

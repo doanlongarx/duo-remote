@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Globe, X } from 'lucide-react';
 import { AppLangPref, DuoStrings, LANG_OPTIONS } from '../i18n';
 
@@ -181,27 +181,52 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
 
   const current = slides[step];
   const isLast = step === slides.length - 1;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const nextBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    nextBtnRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>('button, select, [href], [tabindex]:not([tabindex="-1"])')
+        ).filter((el) => !el.hasAttribute('disabled'));
+        if (focusables.length > 0) {
+          const activeIdx = focusables.indexOf(document.activeElement as HTMLElement);
+          const nextIdx = e.shiftKey
+            ? (activeIdx <= 0 ? focusables.length - 1 : activeIdx - 1)
+            : (activeIdx < 0 || activeIdx >= focusables.length - 1 ? 0 : activeIdx + 1);
+          e.preventDefault();
+          e.stopPropagation();
+          focusables[nextIdx]?.focus();
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
-      } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
+      } else if (e.key === 'ArrowRight') {
         e.preventDefault();
+        e.stopPropagation();
         if (step < slides.length - 1) setStep((s) => s + 1);
         else onClose();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
+        e.stopPropagation();
         setStep((s) => Math.max(0, s - 1));
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [step, slides.length, onClose]);
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t.guideKicker}
@@ -422,6 +447,7 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
               </button>
             )}
             <button
+              ref={nextBtnRef}
               className={`btn-pill ${isLast ? 'btn-accent' : 'btn-dark'}`}
               onClick={() => (isLast ? onClose() : setStep((s) => s + 1))}
               style={{ height: 38, padding: '0 22px' }}

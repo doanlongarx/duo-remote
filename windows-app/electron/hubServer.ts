@@ -1547,6 +1547,17 @@ export class DuoHubServer {
             return;
           }
 
+          if (type === 'set_battery_overlay') {
+            const enabled = msg.enabled !== false;
+            this.broadcastToPeers({ type: 'set_battery_overlay', enabled, broadcast: true, source: 'windows' }, false);
+            for (const localWs of this.localControls) {
+              if (localWs !== ws && localWs.readyState === WebSocket.OPEN) {
+                localWs.send(JSON.stringify({ type: 'set_battery_overlay', enabled, broadcast: true, source: 'windows' }));
+              }
+            }
+            return;
+          }
+
           // Sync Windows-style Project Mode state (PC/Android only, Duplicate, Extend, Second screen only)
           if (type === 'project_mode_state') {
             const targetId = msg.targetPeerId ? String(msg.targetPeerId) : this.activePeerId;
@@ -1946,6 +1957,26 @@ export class DuoHubServer {
               fromDeviceName: peer.info.deviceName,
             });
           }
+        }
+        return;
+      }
+
+      case 'set_battery_overlay': {
+        const enabled = msg.enabled !== false;
+        this.sendToLocal({
+          type: 'set_battery_overlay',
+          enabled,
+          broadcast: true,
+          fromPeerId: peer.info.peerId,
+        });
+        for (const other of this.peers.values()) {
+          if (other.info.peerId === peer.info.peerId) continue;
+          this.sendToSpecificPeer(other, {
+            type: 'set_battery_overlay',
+            enabled,
+            broadcast: true,
+            fromPeerId: peer.info.peerId,
+          });
         }
         return;
       }

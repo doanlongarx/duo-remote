@@ -902,6 +902,19 @@ class DuoClient(private val context: Context) {
         }
     }
 
+    fun setShowBatteryOverlay(enabled: Boolean, syncAllDevices: Boolean = true) {
+        prefsStore.setShowBatteryOverlay(enabled)
+        if (syncAllDevices && _state.value.connected) {
+            sendControl(
+                JSONObject().apply {
+                    put("type", "set_battery_overlay")
+                    put("enabled", enabled)
+                    put("broadcast", true)
+                }
+            )
+        }
+    }
+
     /**
      * Windows Win+P style 4-mode Project switcher:
      * "source_only" (PC/Android screen only) | "duplicate" | "extend" | "second_only"
@@ -1570,7 +1583,8 @@ class DuoClient(private val context: Context) {
             scope.launch(Dispatchers.IO) {
                 val (fileName, fileSize) = queryUriMeta(uri)
                 val transferId = UUID.randomUUID().toString().take(12)
-                upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "transferring"))
+                val uriStr = uri.toString()
+                upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "transferring", localUri = uriStr))
                 val startTs = System.currentTimeMillis()
                 try {
                     val body = object : RequestBody() {
@@ -1610,9 +1624,9 @@ class DuoClient(private val context: Context) {
                     fileHttp.newCall(req).execute().use { resp ->
                         val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
                         if (resp.isSuccessful) {
-                            upsertTransfer(TransferRecord(transferId, fileName, fileSize, fileSize, "outgoing", "done", (fileSize / elapsed).toLong()))
+                            upsertTransfer(TransferRecord(transferId, fileName, fileSize, fileSize, "outgoing", "done", (fileSize / elapsed).toLong(), localUri = uriStr))
                         } else {
-                            upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = "HTTP ${resp.code}"))
+                            upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = "HTTP ${resp.code}", localUri = uriStr))
                         }
                     }
                 } catch (e: Exception) {
@@ -1633,7 +1647,8 @@ class DuoClient(private val context: Context) {
                 fileHttp.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                     val ins = resp.body?.byteStream() ?: throw IllegalStateException("Empty body")
-                    java.io.BufferedOutputStream(openDownloadOutputStream(name), 512 * 1024).use { out ->
+                    val (destStream, destRef) = openDownloadOutputStream(name)
+                    java.io.BufferedOutputStream(destStream, 512 * 1024).use { out ->
                         val buf = ByteArray(512 * 1024)
                         var received = 0L
                         var lastNotify = 0L
@@ -1646,11 +1661,11 @@ class DuoClient(private val context: Context) {
                             if (now - lastNotify > 100L) {
                                 lastNotify = now
                                 val elapsed = ((now - startTs).coerceAtLeast(50L)) / 1000.0
-                                upsertTransfer(TransferRecord(id, name, size.coerceAtLeast(received), received, "incoming", "transferring", (received / elapsed).toLong()))
+                                upsertTransfer(TransferRecord(id, name, size.coerceAtLeast(received), received, "incoming", "transferring", (received / elapsed).toLong(), localUri = destRef))
                             }
                         }
                         val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
-                        upsertTransfer(TransferRecord(id, name, size.coerceAtLeast(received), received, "incoming", "done", (received / elapsed).toLong()))
+                        upsertTransfer(TransferRecord(id, name, size.coerceAtLeast(received), received, "incoming", "done", (received / elapsed).toLong(), localUri = destRef))
                         sendControl(JSONObject().put("type", "file_progress").put("id", id).put("transferred", received).put("total", size.coerceAtLeast(received)).put("status", "done"))
                     }
                 }
@@ -1660,7 +1675,7 @@ class DuoClient(private val context: Context) {
         }
     }
 
-    private fun openDownloadOutputStream(fileName: String) =
+    private fun openDownloadOutputStream(fileName: String): Pair<java.io.OutputStream, String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -1668,14 +1683,93 @@ class DuoClient(private val context: Context) {
             }
             val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Unable to create file in Downloads/DUO")
-            context.contentResolver.openOutputStream(uri)
+            val stream = context.contentResolver.openOutputStream(uri)
                 ?: throw IllegalStateException("Unable to open output stream")
+            stream to uri.toString()
         } else {
             val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DUO")
             val targetDir = if (publicDir.exists() || publicDir.mkdirs()) publicDir
             else File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "DUO").apply { mkdirs() }
-            FileOutputStream(File(targetDir, fileName))
+            val outFile = File(targetDir, fileName)
+            FileOutputStream(outFile) to outFile.absolutePath
         }
+
+    fun openTransferFile(record: TransferRecord): String {
+        val ext = record.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+        val candidates = mutableListOf<Uri>()
+
+        if (record.localUri.isNotBlank()) {
+            if (record.localUri.startsWith("content://")) {
+                candidates.add(Uri.parse(record.localUri))
+            } else {
+                val f = File(record.localUri)
+                if (f.exists()) {
+                    runCatching {
+                        androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                    }.getOrNull()?.let { candidates.add(it) }
+                }
+            }
+        }
+
+        if (candidates.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Downloads._ID),
+                    "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                    arrayOf(record.name),
+                    "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val rowId = c.getLong(0)
+                        candidates.add(android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, rowId))
+                    }
+                }
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            val publicFile = File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DUO"), record.name)
+            val appFile = File(File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "DUO"), record.name)
+            val hit = when {
+                publicFile.exists() -> publicFile
+                appFile.exists() -> appFile
+                else -> null
+            }
+            if (hit != null) {
+                runCatching {
+                    androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", hit)
+                }.getOrNull()?.let { candidates.add(it) }
+            }
+        }
+
+        val targetUri = candidates.firstOrNull()
+        if (targetUri != null) {
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(targetUri, mime)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (runCatching { context.startActivity(viewIntent) }.isSuccess) {
+                return "Đã chọn & mở: ${record.name}"
+            }
+            val anyIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(targetUri, "*/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (runCatching { context.startActivity(Intent.createChooser(anyIntent, record.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) {
+                return "Đã chọn: ${record.name}"
+            }
+        }
+
+        if (record.direction == "incoming") {
+            val dlIntent = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(dlIntent) }.isSuccess) {
+                return "Đã mở thư mục Downloads/DUO (${record.name})"
+            }
+        }
+        return "Đã chọn: ${record.name}"
+    }
 
     private fun handleControlMessage(text: String) {
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return
@@ -1754,6 +1848,9 @@ class DuoClient(private val context: Context) {
             "set_language" -> {
                 val incoming = json.optString("lang", "auto")
                 prefsStore.setLangPref(incoming)
+            }
+            "set_battery_overlay" -> {
+                prefsStore.setShowBatteryOverlay(json.optBoolean("enabled", true))
             }
             "installer_push_offer" -> {
                 val offerObj = json.optJSONObject("offer")
@@ -2108,7 +2205,12 @@ class DuoClient(private val context: Context) {
     private fun upsertTransfer(record: TransferRecord) {
         val list = _transfers.value.toMutableList()
         val idx = list.indexOfFirst { it.id == record.id }
-        if (idx >= 0) list[idx] = record else list.add(0, record)
+        val merged = if (idx >= 0 && record.localUri.isBlank() && list[idx].localUri.isNotBlank()) {
+            record.copy(localUri = list[idx].localUri)
+        } else {
+            record
+        }
+        if (idx >= 0) list[idx] = merged else list.add(0, merged)
         _transfers.value = list
     }
 

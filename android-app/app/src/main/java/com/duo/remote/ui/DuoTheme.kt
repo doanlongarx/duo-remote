@@ -99,7 +99,7 @@ fun Modifier.duoInteractive(
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     this
-        .onFocusChanged { focused = it.isFocused }
+        .onFocusChanged { focused = it.isFocused || it.hasFocus }
         .then(
             if (focused) Modifier.border(2.5.dp, DuoColors.Accent, shape)
             else Modifier
@@ -114,7 +114,6 @@ fun Modifier.duoInteractive(
                 false
             }
         }
-        .focusable(enabled = enabled)
         .clickable(enabled = enabled, onClick = onClick)
 }
 

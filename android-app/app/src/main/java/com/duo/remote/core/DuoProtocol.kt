@@ -155,7 +155,8 @@ data class TransferRecord(
     val direction: String, // "outgoing" | "incoming"
     val status: String,    // "queued" | "transferring" | "done" | "error"
     val speedBps: Long = 0,
-    val error: String? = null
+    val error: String? = null,
+    val localUri: String = ""
 )
 
 data class TrackInfo(

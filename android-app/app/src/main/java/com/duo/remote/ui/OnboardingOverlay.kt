@@ -35,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -53,6 +56,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.duo.remote.core.DUO_LANG_OPTIONS
 import com.duo.remote.core.DuoAndroidStrings
 
@@ -83,14 +88,27 @@ fun OnboardingOverlay(
     val current = slides[step]
     val isLast = step == slides.lastIndex
     val currentLangLabel = DUO_LANG_OPTIONS.firstOrNull { it.code == langPref }?.shortLabel ?: "AUTO"
+    val primaryFocusRequester = remember { FocusRequester() }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0x990A0A0A))
-            .padding(16.dp),
-        contentAlignment = Alignment.Center
+    LaunchedEffect(Unit) {
+        runCatching { primaryFocusRequester.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
+        )
     ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x990A0A0A))
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
         val isWide = maxWidth >= 620.dp && maxWidth > maxHeight
 
         Column(
@@ -263,7 +281,9 @@ fun OnboardingOverlay(
                             containerColor = if (isLast) DuoColors.Accent else DuoColors.InkPrimary,
                             contentColor = Color.White
                         ),
-                        modifier = Modifier.duoFocusRing(CircleShape)
+                        modifier = Modifier
+                            .focusRequester(primaryFocusRequester)
+                            .duoFocusRing(CircleShape)
                     ) {
                         Text(
                             text = if (isLast) strings.guideStart else strings.guideNext,
@@ -279,6 +299,7 @@ fun OnboardingOverlay(
                     }
                 }
             }
+        }
         }
     }
 }

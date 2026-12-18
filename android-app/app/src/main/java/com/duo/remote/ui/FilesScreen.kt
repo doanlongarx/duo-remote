@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,9 +28,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,8 +59,12 @@ fun FilesScreen(
     strings: DuoAndroidStrings,
     state: DuoUiState,
     transfers: List<TransferRecord>,
-    onPickFilesToSend: () -> Unit
+    onPickFilesToSend: () -> Unit,
+    onOpenTransfer: (TransferRecord) -> String = { "" }
 ) {
+    var selectedTransferId by remember { mutableStateOf<String?>(null) }
+    var selectionNote by remember { mutableStateOf("") }
+    val firstTransferFocus = remember { FocusRequester() }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val metrics = computeLayoutMetrics(maxWidth, maxHeight)
 
@@ -117,6 +128,12 @@ fun FilesScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary),
                         modifier = Modifier
                             .height(42.dp)
+                            .focusProperties {
+                                if (transfers.isNotEmpty()) {
+                                    if (metrics.isWide) right = firstTransferFocus
+                                    else down = firstTransferFocus
+                                }
+                            }
                             .duoFocusRing(CircleShape)
                     ) {
                         Text(strings.selectFilesToSend, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -138,7 +155,18 @@ fun FilesScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(strings.transferActivity, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.transferActivity, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            if (selectionNote.isNotBlank()) {
+                                Text(
+                                    text = selectionNote,
+                                    fontSize = 11.sp,
+                                    color = DuoColors.Accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                         Text("${transfers.size}", fontSize = 11.5.sp, color = DuoColors.InkMuted)
                     }
 
@@ -148,14 +176,25 @@ fun FilesScreen(
                         }
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(transfers, key = { it.id }) { item ->
+                            itemsIndexed(transfers, key = { _, item -> item.id }) { idx, item ->
                                 val frac = if (item.size > 0L) (item.transferred.toFloat() / item.size.toFloat()).coerceIn(0f, 1f) else 0f
+                                val isSelected = selectedTransferId == item.id
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .then(if (idx == 0) Modifier.focusRequester(firstTransferFocus) else Modifier)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(DuoColors.Canvas)
-                                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(14.dp))
+                                        .background(if (isSelected) Color(0xFFFFF7F3) else DuoColors.Canvas)
+                                        .border(
+                                            if (isSelected) 1.5.dp else 1.dp,
+                                            if (isSelected) DuoColors.Accent else DuoColors.Hairline,
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                        .duoInteractive(RoundedCornerShape(14.dp)) {
+                                            selectedTransferId = item.id
+                                            val msg = onOpenTransfer(item)
+                                            selectionNote = msg.ifBlank { "Đã chọn: ${item.name}" }
+                                        }
                                         .padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {

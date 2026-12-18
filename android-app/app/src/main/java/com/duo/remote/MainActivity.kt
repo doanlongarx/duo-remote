@@ -60,8 +60,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -439,11 +441,17 @@ private fun DuoAndroidApp(
     }
 
     val showChrome = !(isDisplayFullscreen && tab == 1)
+    val modalBlockingMainFocus = !onboardingDone ||
+        showProjectDialog ||
+        showLangDialog ||
+        showAndroidSecondOnlyConfirm ||
+        pendingAndroidWakePrompt != null
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .focusProperties { canFocus = !modalBlockingMainFocus }
                 .background(if (showChrome) DuoColors.Canvas else DuoColors.DarkStage)
                 .then(
                     if (showChrome) Modifier.navigationBarsPadding()
@@ -799,7 +807,13 @@ private fun DuoAndroidApp(
                         isFullscreen = isDisplayFullscreen,
                         onToggleFullscreen = { isDisplayFullscreen = !isDisplayFullscreen }
                     )
-                    2 -> FilesScreen(strings = strings, state = state, transfers = transfers, onPickFilesToSend = onPickFiles)
+                    2 -> FilesScreen(
+                        strings = strings,
+                        state = state,
+                        transfers = transfers,
+                        onPickFilesToSend = onPickFiles,
+                        onOpenTransfer = { record -> client.openTransferFile(record) }
+                    )
                     3 -> MusicScreen(
                         strings = strings,
                         client = client,

@@ -347,10 +347,18 @@ class DuoPreferencesStore(context: Context) {
     private val _onboardingDone = MutableStateFlow(prefs.getBoolean("onboarding_done", false))
     val onboardingDone: StateFlow<Boolean> = _onboardingDone.asStateFlow()
 
+    private val _showBatteryOverlay = MutableStateFlow(prefs.getBoolean("show_battery_overlay", true))
+    val showBatteryOverlay: StateFlow<Boolean> = _showBatteryOverlay.asStateFlow()
+
     fun setLangPref(pref: String) {
         val clean = if (pref in listOf("auto", "vi", "en", "zh", "ja", "ko")) pref else "auto"
         prefs.edit().putString("lang_pref", clean).apply()
         _langPref.value = clean
+    }
+
+    fun setShowBatteryOverlay(enabled: Boolean) {
+        prefs.edit().putBoolean("show_battery_overlay", enabled).apply()
+        _showBatteryOverlay.value = enabled
     }
 
     fun markOnboardingDone() {

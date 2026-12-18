@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
+  Battery,
+  BatteryCharging,
   Bell,
   Circle,
   Download,
@@ -45,6 +47,8 @@ interface DisplayViewProps {
   peer: PeerInfo | null;
   peers: PeerInfo[];
   projectMode: ProjectMode;
+  showBatteryOverlay: boolean;
+  onToggleBatteryOverlay: (enabled: boolean) => void;
   vddStatus: VddStatusSnapshot | null;
   displayNodes: DisplayNode[];
   installingVdd: boolean;
@@ -89,6 +93,8 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   peer,
   peers,
   projectMode,
+  showBatteryOverlay,
+  onToggleBatteryOverlay,
   vddStatus,
   displayNodes,
   installingVdd,
@@ -135,6 +141,37 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const [selectedArrangeId, setSelectedArrangeId] = useState('windows-host');
   const [touchRipple, setTouchRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
   const [viewOnlyLocked, setViewOnlyLocked] = useState(false);
+  const [localBatteryPct, setLocalBatteryPct] = useState<number | null>(null);
+  const [localBatteryCharging, setLocalBatteryCharging] = useState(false);
+
+  useEffect(() => {
+    const navAny = navigator as Navigator & {
+      getBattery?: () => Promise<{
+        level: number;
+        charging: boolean;
+        addEventListener: (ev: string, cb: () => void) => void;
+        removeEventListener: (ev: string, cb: () => void) => void;
+      }>;
+    };
+    let cleanup: (() => void) | undefined;
+    navAny
+      .getBattery?.()
+      .then((bat) => {
+        const update = () => {
+          setLocalBatteryPct(Math.round((bat.level || 0) * 100));
+          setLocalBatteryCharging(Boolean(bat.charging));
+        };
+        update();
+        bat.addEventListener('levelchange', update);
+        bat.addEventListener('chargingchange', update);
+        cleanup = () => {
+          bat.removeEventListener('levelchange', update);
+          bat.removeEventListener('chargingchange', update);
+        };
+      })
+      .catch(() => undefined);
+    return () => cleanup?.();
+  }, []);
 
   const sendToPeer = (msg: Record<string, unknown>) => {
     onSendControl(peer?.peerId ? { ...msg, targetPeerId: peer.peerId } : msg);
@@ -473,6 +510,16 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               )}
 
               <button
+                className={`btn-pill ${showBatteryOverlay ? 'btn-dark' : 'btn-light'}`}
+                style={{ height: 34, padding: '0 10px', fontSize: 11 }}
+                onClick={() => onToggleBatteryOverlay(!showBatteryOverlay)}
+                title="Bật/tắt hiển thị % pin màn hình phụ (Extend / Duplicate)"
+              >
+                {localBatteryCharging ? <BatteryCharging size={13} /> : <Battery size={13} />}
+                <span>% Pin</span>
+              </button>
+
+              <button
                 className={`btn-pill ${settings.includeAudio ? 'btn-dark' : 'btn-light'}`}
                 style={{ height: 34, padding: '0 11px', fontSize: 11.5 }}
                 onClick={() => onUpdateSettings({ ...settings, includeAudio: !settings.includeAudio }, false)}
@@ -671,6 +718,36 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           border: '1px solid var(--border-hairline)',
         }}
       >
+        {/* Subtle top-left battery watermark when this device displays another PC's secondary screen */}
+        {showBatteryOverlay &&
+          isControllingRemotePc &&
+          (projectMode === 'extend' || projectMode === 'duplicate' || projectMode === 'second_only') &&
+          localBatteryPct !== null && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 10,
+                left: 10,
+                zIndex: 18,
+                pointerEvents: 'none',
+                opacity: 0.45,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '3px 8px',
+                borderRadius: 999,
+                background: 'rgba(0,0,0,0.42)',
+                border: '1px solid rgba(255,255,255,0.2)',
+                color: '#FFFFFF',
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            >
+              {localBatteryCharging ? <BatteryCharging size={11} /> : <Battery size={11} />}
+              <span>{localBatteryPct}%</span>
+            </div>
+          )}
+
         {/* Live Video Canvas (Android Control OR Remote PC-to-PC Control / Monitor #2!) */}
         <canvas
           ref={canvasRef}
