@@ -426,6 +426,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
       {/* Interactive Drag & Drop Canvas (Auto-expands vertically & preserves exact benchmark proportions) */}
       <div
         ref={canvasBoxRef}
+        className="duo-arrangement-canvas"
         style={{
           position: 'relative',
           height: layoutMetrics.canvasHeight,
@@ -768,6 +769,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
       {/* Selected Display Coordinate & Alias Summary (Mode controls live inside each monitor frame above) */}
       {activeNode && (
         <div
+          className="duo-arrangement-footer"
           style={{
             display: 'flex',
             flexDirection: layoutMetrics.isVerticalArrangement ? 'column' : 'row',

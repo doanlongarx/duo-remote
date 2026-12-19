@@ -1103,3 +1103,81 @@ input[type='range'].duo-slider::-webkit-slider-thumb {
 :root[data-theme='dark'] input[type='range'].duo-slider {
   background: #3a3a42;
 }
+
+/* Dark Mode: FilesView DUO target rows (replace cream/white card with dark gray) */
+:root[data-theme='dark'] .duo-file-target-row {
+  background: #232329 !important;
+  border-color: #36363f !important;
+  color: #f4f2ed !important;
+}
+:root[data-theme='dark'] .duo-file-target-row.checked {
+  background: #2c2420 !important;
+  border-color: #d95d24 !important;
+  color: #ffffff !important;
+}
+:root[data-theme='dark'] .duo-file-target-check {
+  background: #1b1b1f !important;
+  border-color: #4a4a55 !important;
+  color: #ffffff !important;
+}
+:root[data-theme='dark'] .duo-file-target-check.checked {
+  background: #d95d24 !important;
+  border-color: #d95d24 !important;
+  color: #ffffff !important;
+}
+
+/* Dark Mode: DisplayArrangement canvas & footer (replace cream dotted box with dark gray) */
+:root[data-theme='dark'] .duo-arrangement-canvas {
+  background-color: #1f1f24 !important;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px) !important;
+  border-color: #32323a !important;
+}
+:root[data-theme='dark'] .duo-arrangement-footer {
+  background: #1f1f24 !important;
+  border-color: #32323a !important;
+  color: #f4f2ed !important;
+}
+
+/* Dark Mode: Catch any other inline cream/ivory rectangles */
+:root[data-theme='dark'] [style*='background: rgb(250, 248, 245)'],
+:root[data-theme='dark'] [style*='background: #FAF8F5'],
+:root[data-theme='dark'] [style*='background: #faf8f5'],
+:root[data-theme='dark'] [style*='background: rgb(255, 244, 238)'],
+:root[data-theme='dark'] [style*='background: #FFF4EE'],
+:root[data-theme='dark'] [style*='background: #fff4ee'] {
+  background: #232329 !important;
+  color: #f4f2ed !important;
+}
+
+/* Dark Mode: Circular decks — gradient from DARK gray to LIGHT gray instead of light gray to white */
+:root[data-theme='dark'] .hero-circle-light,
+:root[data-theme='dark'] .deck-circle-light {
+  background: radial-gradient(
+    circle at 18% 20%,
+    #1c1c20 0%,
+    #2e2e34 32%,
+    #52525b 68%,
+    #868692 100%
+  ) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.45) !important;
+  color: #f4f2ed !important;
+}
+:root[data-theme='dark'] .hero-circle-light .circle-tag,
+:root[data-theme='dark'] .hero-circle-light .circle-desc,
+:root[data-theme='dark'] .deck-circle-light {
+  color: #f4f2ed !important;
+}
+:root[data-theme='dark'] .deck-circle-light .duo-slider {
+  background: rgba(255, 255, 255, 0.22);
+}
+:root[data-theme='dark'] .deck-circle-light span,
+:root[data-theme='dark'] .deck-circle-light svg:not([stroke='#D95D24']):not([stroke='#EA6526']) {
+  color: #f4f2ed;
+}
+:root[data-theme='dark'] .deck-circle-light .btn-dark,
+:root[data-theme='dark'] .deck-circle-light .btn-dark svg,
+:root[data-theme='dark'] .deck-circle-light .segmented button.active,
+:root[data-theme='dark'] .deck-circle-light .segmented button.active span {
+  color: #0b0b0b !important;
+}

@@ -194,7 +194,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                   disabled={!currentTrack}
                   title={isPlaying ? 'Pause' : 'Play'}
                 >
-                  {isPlaying ? <Pause size={18} fill="#FFFFFF" /> : <Play size={18} fill="#FFFFFF" />}
+                  {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
                 </button>
                 <button className="win-btn" onClick={onNext} title="Next">
                   <SkipForward size={17} />

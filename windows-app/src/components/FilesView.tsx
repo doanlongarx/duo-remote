@@ -377,6 +377,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
               return (
                 <div
                   key={d.id}
+                  className={`duo-file-target-row${checked ? ' checked' : ''}`}
                   onClick={() => toggleTargetPeer(d.id)}
                   style={{
                     display: 'flex',
@@ -392,6 +393,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
                     <span
+                      className={`duo-file-target-check${checked ? ' checked' : ''}`}
                       style={{
                         width: 16,
                         height: 16,
