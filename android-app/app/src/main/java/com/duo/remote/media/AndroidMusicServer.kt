@@ -170,7 +170,16 @@ class AndroidMusicServer(private val context: Context) {
                     out.write(header.toByteArray())
 
                     context.contentResolver.openInputStream(uri)?.use { ins ->
-                        if (start > 0) ins.skip(start)
+                        var toSkip = start
+                        while (toSkip > 0L) {
+                            val skipped = ins.skip(toSkip)
+                            if (skipped <= 0L) {
+                                if (ins.read() < 0) break
+                                toSkip -= 1L
+                            } else {
+                                toSkip -= skipped
+                            }
+                        }
                         val buf = ByteArray(64 * 1024)
                         var remaining = contentLen
                         while (remaining > 0) {

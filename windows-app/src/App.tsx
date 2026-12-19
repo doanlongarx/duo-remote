@@ -1672,10 +1672,11 @@ export const App: React.FC = () => {
       setPositionSec(0);
       setIsPlaying(true);
 
-      // Predictive pre-cache current track + next 2 tracks on ALL connected receivers!
-      const idx = windowsTracks.findIndex((t) => t.id === track.id);
+      // Predictive pre-cache current track + next 2 tracks on ALL connected receivers (Windows & Android libraries)!
+      const libPool = track.source === 'android' ? androidTracks : windowsTracks;
+      const idx = libPool.findIndex((t) => t.id === track.id);
       if (idx >= 0) {
-        const upcomingIds = windowsTracks.slice(idx, idx + 3).map((t) => t.id);
+        const upcomingIds = libPool.slice(idx, idx + 3).map((t) => t.id);
         void window.duo?.precacheMusic(upcomingIds);
       }
 
@@ -1697,6 +1698,7 @@ export const App: React.FC = () => {
         const { startAtServerMs } = await window.duo.syncPlayMusic({
           trackId: track.id,
           source: track.source,
+          streamPath: track.streamPath,
           positionMs: 0,
           qualityMode,
           volume,
@@ -1720,7 +1722,7 @@ export const App: React.FC = () => {
         sendControl({ type: 'music_control', action: 'pause', broadcast: true });
       }
     },
-    [qualityMode, sendControl, volume, windowsTracks]
+    [androidTracks, qualityMode, sendControl, volume, windowsTracks]
   );
 
   const togglePlay = () => {
@@ -1741,6 +1743,7 @@ export const App: React.FC = () => {
           .syncPlayMusic({
             trackId: currentTrack.id,
             source: currentTrack.source,
+            streamPath: currentTrack.streamPath,
             positionMs: resumeMs,
             qualityMode,
             volume,

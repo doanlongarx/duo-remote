@@ -1538,8 +1538,10 @@ export class DuoHubServer {
    * so EVERY receiving Android device caches the full Hi-Res/FLAC/DSD file locally before play!
    */
   public broadcastMusicPrecache(trackIds: string[]): void {
+    const winTracks = this.musicLibrary.getTracks();
+    const andTracks = this.getAndroidTracks();
     const tracks = trackIds
-      .map((id) => this.musicLibrary.getTrackById(id))
+      .map((id) => winTracks.find((t) => t.id === id) || andTracks.find((t) => t.id === id))
       .filter((t): t is MusicTrack => Boolean(t));
     if (tracks.length === 0) return;
 
@@ -1550,6 +1552,7 @@ export class DuoHubServer {
         type: 'music_precache',
         tracks: tracks.map((t) => ({
           id: t.id,
+          source: t.source || 'windows',
           title: t.title,
           artist: t.artist,
           ext: t.ext,
@@ -1568,6 +1571,7 @@ export class DuoHubServer {
   public broadcastMusicSyncPlay(opts: {
     trackId: string;
     source: 'windows' | 'android';
+    streamPath?: string;
     positionMs: number;
     qualityMode: string;
     leadTimeMs?: number;
@@ -1579,14 +1583,18 @@ export class DuoHubServer {
     const track =
       opts.source === 'windows'
         ? this.musicLibrary.getTrackById(opts.trackId)
-        : this.getAndroidTracks().find((t) => t.id === opts.trackId);
+        : (opts.streamPath
+            ? this.getAndroidTracks().find((t) => t.streamPath === opts.streamPath)
+            : undefined) || this.getAndroidTracks().find((t) => t.id === opts.trackId);
 
+    const streamBase = opts.streamPath || track?.streamPath || (opts.source === 'android'
+      ? `/api/android-music/stream/${opts.trackId}`
+      : `/api/music/stream/${opts.trackId}`);
+    let sentCount = 0;
     for (const peer of this.peers.values()) {
       if (!peer.info.audioSyncEnabled) continue;
       const prefix = peer.info.transport === 'cloud' && this.relayRoomKey ? `/relay/proxy/${this.relayRoomKey}` : '';
-      const streamPath = track
-        ? `${prefix}${track.streamPath}`
-        : `${prefix}/api/music/stream/${opts.trackId}`;
+      const streamPath = `${prefix}${streamBase}`;
       this.sendToSpecificPeer(peer, {
         type: 'music_sync_play',
         trackId: opts.trackId,
@@ -1605,7 +1613,16 @@ export class DuoHubServer {
         qualityMode: opts.qualityMode,
         volume: opts.volume ?? 0.85,
       });
+      sentCount++;
     }
+    duoLogger.info('audio', `Music sync play broadcast -> ${sentCount}/${this.peers.size} peers`, {
+      trackId: opts.trackId,
+      source: opts.source,
+      title: track?.title || 'unknown',
+      streamBase,
+      posMs: opts.positionMs,
+      leadMs: opts.leadTimeMs ?? 700,
+    });
     return { startAtServerMs };
   }
 
@@ -2067,9 +2084,10 @@ export class DuoHubServer {
             this.broadcastMusicSyncPlay({
               trackId: String(msg.trackId || ''),
               source: (msg.source as 'windows' | 'android') || 'windows',
+              streamPath: msg.streamPath ? String(msg.streamPath) : undefined,
               positionMs: Number(msg.positionMs || 0),
               qualityMode: String(msg.qualityMode || 'bit_perfect'),
-              leadTimeMs: Number(msg.leadTimeMs || 380),
+              leadTimeMs: Number(msg.leadTimeMs || 700),
               volume: typeof msg.volume === 'number' ? msg.volume : 0.85,
             });
             return;

@@ -1961,11 +1961,41 @@ class DuoClient(private val context: Context) {
         }
     }
 
-    fun precacheTrackAsync(trackId: String, streamPath: String, ext: String) {
+    private fun extractAndroidOwnerPeerId(streamPath: String): String {
+        val prefix = "/api/android-music/stream/"
+        val idx = streamPath.indexOf(prefix)
+        if (idx < 0) return ""
+        val rest = streamPath.substring(idx + prefix.length)
+        val slash = rest.indexOf('/')
+        return if (slash > 0) rest.substring(0, slash) else ""
+    }
+
+    fun precacheTrackAsync(
+        trackId: String,
+        streamPath: String,
+        ext: String,
+        cacheKey: String = trackId
+    ) {
         val url = resolveTrackHttpUrl(streamPath)
         if (url.isBlank()) return
+        val ownerPeerId = extractAndroidOwnerPeerId(streamPath)
+        if (ownerPeerId.isNotBlank() && ownerPeerId == stablePeerId) {
+            // Already stored locally on this device!
+            val map = _cachedProgressMap.value.toMutableMap()
+            map[trackId] = 100
+            _cachedProgressMap.value = map
+            sendControl(
+                JSONObject().apply {
+                    put("type", "music_cache_status")
+                    put("trackId", trackId)
+                    put("progress", 100)
+                    put("cached", true)
+                }
+            )
+            return
+        }
         scope.launch(Dispatchers.IO) {
-            streamCache.precacheTrack(trackId, url, ext) { pct ->
+            streamCache.precacheTrack(cacheKey, url, ext) { pct ->
                 val map = _cachedProgressMap.value.toMutableMap()
                 map[trackId] = pct
                 _cachedProgressMap.value = map
@@ -1994,11 +2024,40 @@ class DuoClient(private val context: Context) {
         scheduledSyncPlayJob = scope.launch(Dispatchers.IO) {
             _state.value = _state.value.copy(currentTrack = track)
 
-            // Step 1: Ensure track is pre-cached locally on disk BEFORE playback for 100% smooth zero-stutter audio!
-            val localFile: File? = if (track.source == "windows") {
-                streamCache.getCachedFile(track.id, track.ext) ?: run {
-                    val url = resolveTrackHttpUrl(track.streamPath)
-                    streamCache.precacheTrack(track.id, url, track.ext) { pct ->
+            val ownerPeerId = if (track.source == "android") extractAndroidOwnerPeerId(track.streamPath) else ""
+            val localUri = if (track.source == "android" && (ownerPeerId.isBlank() || ownerPeerId == stablePeerId)) {
+                androidMusicServer.getUriForTrack(track.id)
+            } else {
+                null
+            }
+            val cacheKey = if (track.source == "android" && ownerPeerId.isNotBlank()) {
+                "and_${ownerPeerId}_${track.id}"
+            } else {
+                track.id
+            }
+            val isDsd = track.isDsd || track.ext.equals(".dsf", true) || track.ext.equals(".dff", true)
+            val httpUrl = resolveTrackHttpUrl(track.streamPath)
+
+            // Step 1: Resolve local cached file or pre-cache without blocking non-DSD instant sync start!
+            val localFile: File? = if (localUri != null) {
+                null
+            } else {
+                val cached = streamCache.getCachedFile(cacheKey, track.ext)
+                if (cached != null) {
+                    val map = _cachedProgressMap.value.toMutableMap()
+                    map[track.id] = 100
+                    _cachedProgressMap.value = map
+                    sendControl(
+                        JSONObject().apply {
+                            put("type", "music_cache_status")
+                            put("trackId", track.id)
+                            put("progress", 100)
+                            put("cached", true)
+                        }
+                    )
+                    cached
+                } else if (isDsd || track.source == "windows") {
+                    streamCache.precacheTrack(cacheKey, httpUrl, track.ext) { pct ->
                         val map = _cachedProgressMap.value.toMutableMap()
                         map[track.id] = pct
                         _cachedProgressMap.value = map
@@ -2015,8 +2074,13 @@ class DuoClient(private val context: Context) {
                             }
                         )
                     }
+                } else {
+                    // Remote Android track not cached yet: stream via HTTP Range immediately to hit the 700ms
+                    // sync barrier on ALL devices, while warming local disk cache in the background!
+                    precacheTrackAsync(track.id, track.streamPath, track.ext, cacheKey)
+                    null
                 }
-            } else null
+            }
 
             // Step 2: Route DSD (.dsf/.dff) -> Hires-DAC DsdHiResPlayer; others -> Pre-Prepared MediaPlayer
             // CRITICAL Hires-DAC Sync Improvement: ALWAYS prepare() & seekTo() BEFORE waiting on the
@@ -2026,7 +2090,6 @@ class DuoClient(private val context: Context) {
             filteredDriftMs = 0.0
             consecutiveDriftHits = 0
 
-            val isDsd = track.isDsd || track.ext.equals(".dsf", true) || track.ext.equals(".dff", true)
             if (isDsd && localFile != null) {
                 launch(Dispatchers.Main) {
                     runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
@@ -2063,6 +2126,11 @@ class DuoClient(private val context: Context) {
                     mediaPlayer = null
                     runCatching { oldMp?.stop(); oldMp?.reset(); oldMp?.release() }
 
+                    val playMode = when {
+                        localFile != null && localFile.exists() -> "cached_file"
+                        localUri != null -> "local_uri"
+                        else -> "http_stream"
+                    }
                     val mp = MediaPlayer().apply {
                         setAudioAttributes(
                             AudioAttributes.Builder()
@@ -2070,13 +2138,10 @@ class DuoClient(private val context: Context) {
                                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                                 .build()
                         )
-                        if (localFile != null && localFile.exists()) {
-                            setDataSource(localFile.absolutePath)
-                        } else if (track.source == "android") {
-                            val localUri = androidMusicServer.getUriForTrack(track.id) ?: return@runCatching
-                            setDataSource(context, localUri)
-                        } else {
-                            setDataSource(resolveTrackHttpUrl(track.streamPath))
+                        when {
+                            localFile != null && localFile.exists() -> setDataSource(localFile.absolutePath)
+                            localUri != null -> setDataSource(context, localUri)
+                            else -> setDataSource(httpUrl)
                         }
                         setVolume(_state.value.musicVolume, _state.value.musicVolume)
                         // Synchronously pre-prepare on IO thread BEFORE countdown!
@@ -2118,6 +2183,7 @@ class DuoClient(private val context: Context) {
 
                     mediaPlayer = mp
                     mp.start()
+                    DuoLogger.info("audio", "Sync play started: ${track.title}", "mode=$playMode src=${track.source} pos=${targetPos}ms")
                     _state.value = _state.value.copy(
                         currentTrack = track,
                         musicPlaying = true,
@@ -2125,7 +2191,7 @@ class DuoClient(private val context: Context) {
                         musicDurationMs = mp.duration.coerceAtLeast(0)
                     )
                 }.onFailure { err ->
-                    DuoLogger.warn("audio", "Synced playback prep note: ${err.message}")
+                    DuoLogger.warn("audio", "Synced playback failed: ${track.title}", err.message ?: err.javaClass.simpleName)
                     updateSyncWifiLock(false)
                 }
             }
@@ -2861,10 +2927,15 @@ class DuoClient(private val context: Context) {
                 val arr = json.optJSONArray("tracks") ?: JSONArray()
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
+                    val tid = obj.optString("id")
+                    val sp = obj.optString("streamPath")
+                    val owner = extractAndroidOwnerPeerId(sp)
+                    val ckey = if (owner.isNotBlank()) "and_${owner}_${tid}" else tid
                     precacheTrackAsync(
-                        trackId = obj.optString("id"),
-                        streamPath = obj.optString("streamPath"),
-                        ext = obj.optString("ext", ".flac")
+                        trackId = tid,
+                        streamPath = sp,
+                        ext = obj.optString("ext", ".flac"),
+                        cacheKey = ckey
                     )
                 }
             }

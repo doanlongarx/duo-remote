@@ -537,6 +537,7 @@ export interface DuoBridgeApi {
   syncPlayMusic: (opts: {
     trackId: string;
     source: 'windows' | 'android';
+    streamPath?: string;
     positionMs: number;
     qualityMode: string;
     volume?: number;
