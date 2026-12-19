@@ -39,6 +39,7 @@ import {
 import { computeOptimalMultiGrid } from '../utils/androidInput';
 import { AndroidScreenCell } from './AndroidScreenCell';
 import { AndroidScreenPickerModal } from './AndroidScreenPickerModal';
+import { DeviceVolumePanel, PeerVolumeMap } from './DeviceVolumePanel';
 import { DisplayArrangementPanel } from './DisplayArrangementPanel';
 import { MeshModeBar } from './MeshModeBar';
 
@@ -91,6 +92,17 @@ interface DisplayViewProps {
   onSendRemotePcControl: (msg: Record<string, unknown>) => void;
   onRemotePcProjectMode: (mode: ProjectMode) => void;
   onDisconnectRemotePc: () => void;
+  sourceWinVolume: number;
+  sourceWinMuted: boolean;
+  peerVolumes: PeerVolumeMap;
+  syncAllVolumes: boolean;
+  onToggleSyncAllVolumes: (sync: boolean) => void;
+  onSetSourceWinVolume: (pct: number) => void;
+  onToggleSourceWinMute: () => void;
+  onSetPeerVolume: (peerId: string, pct: number) => void;
+  onTogglePeerMute: (peerId: string) => void;
+  onSetAllVolumes: (pct: number) => void;
+  onToggleAllMute: (muted: boolean) => void;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
 }
 
@@ -142,6 +154,17 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   onSendRemotePcControl,
   onRemotePcProjectMode,
   onDisconnectRemotePc,
+  sourceWinVolume,
+  sourceWinMuted,
+  peerVolumes,
+  syncAllVolumes,
+  onToggleSyncAllVolumes,
+  onSetSourceWinVolume,
+  onToggleSourceWinMute,
+  onSetPeerVolume,
+  onTogglePeerMute,
+  onSetAllVolumes,
+  onToggleAllMute,
   canvasRef,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -739,6 +762,27 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           onKvmAll={onKvmAllPeers}
           kvmFocusedDeviceId={kvmFocusedDeviceId}
           onClose={() => setShowArrangement(false)}
+        />
+      )}
+
+      {/* Per-Device Hardware Volume Mixer directly below Display Arrangement in Share Windows mode */}
+      {!isFullscreen && !isControllingAndroid && !isControllingRemotePc && direction === 'win_to_android' && (
+        <DeviceVolumePanel
+          hostName={host?.deviceName || 'Windows PC'}
+          sourceWinVolume={sourceWinVolume}
+          sourceWinMuted={sourceWinMuted}
+          peers={peers}
+          peerVolumes={peerVolumes}
+          syncAllVolumes={syncAllVolumes}
+          onToggleSyncAll={onToggleSyncAllVolumes}
+          onSetSourceWinVolume={onSetSourceWinVolume}
+          onToggleSourceWinMute={onToggleSourceWinMute}
+          onSetPeerVolume={onSetPeerVolume}
+          onTogglePeerMute={onTogglePeerMute}
+          onSetAllVolumes={onSetAllVolumes}
+          onToggleAllMute={onToggleAllMute}
+          title="Âm lượng từng thiết bị"
+          compact
         />
       )}
 

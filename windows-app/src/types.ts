@@ -141,6 +141,8 @@ export interface PeerInfo {
   displayMode: 'mirror' | 'extend';
   projectMode?: ProjectMode;
   audioSyncEnabled: boolean;
+  volumeLevel?: number;
+  volumeMuted?: boolean;
   cachedTracks: Record<string, number>;
   clockOffsetMs: number;
   rttMs: number;

@@ -539,6 +539,7 @@ private fun DuoAndroidApp(
     val displayLayout by client.displayLayout.collectAsState()
     val hostClients by client.hostClients.collectAsState()
     val pendingHostSecondOnly by client.pendingSecondOnlyConfirm.collectAsState()
+    val fileReceivedToast by client.fileReceivedToast.collectAsState()
     val kvmCursor by client.kvmCursor.collectAsState()
     val showKeymapGuide3s by client.showKeymapGuide3s.collectAsState()
     val usbConnectPrompt by client.usbConnectPrompt.collectAsState()
@@ -1188,18 +1189,20 @@ private fun DuoAndroidApp(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = pair.first,
-                                    fontSize = if (ultraCompact) 8.5.sp else if (narrowPortrait) 9.sp else 10.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    color = if (active) DuoColors.Accent else DuoColors.InkMuted
-                                )
-                                Spacer(Modifier.width(if (narrowPortrait) 3.dp else 5.dp))
+                                if (!narrowPortrait) {
+                                    Text(
+                                        text = pair.first,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = if (active) DuoColors.Accent else DuoColors.InkMuted
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                }
                                 Text(
                                     text = pair.second,
-                                    fontSize = if (ultraCompact) 9.5.sp else if (narrowPortrait) 10.5.sp else 12.sp,
+                                    fontSize = if (ultraCompact) 8.5.sp else if (narrowPortrait) 9.5.sp else 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false,
@@ -1731,6 +1734,29 @@ private fun DuoAndroidApp(
                         }
                     }
                 }
+            }
+        }
+
+        // 2-Second Gray Top-Center File Received Notification Toast (visible even in Fullscreen Secondary Display!)
+        val fileToastMsg = fileReceivedToast
+        if (!fileToastMsg.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 14.dp, start = 16.dp, end = 16.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xEB3C3C44))
+                    .border(1.dp, Color(0xFF5A5A64), CircleShape)
+                    .padding(horizontal = 16.dp, vertical = 9.dp)
+            ) {
+                Text(
+                    text = fileToastMsg,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 

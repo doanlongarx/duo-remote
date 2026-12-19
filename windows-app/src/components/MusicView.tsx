@@ -17,9 +17,11 @@ import {
 } from 'lucide-react';
 import { DuoStrings } from '../i18n';
 import { AudioOutputTarget, AudioQualityMode, MusicTrack, PeerInfo } from '../types';
+import { DeviceVolumePanel, PeerVolumeMap } from './DeviceVolumePanel';
 
 interface MusicViewProps {
   t: DuoStrings;
+  hostName?: string;
   peer: PeerInfo | null;
   peers: PeerInfo[];
   windowsTracks: MusicTrack[];
@@ -31,7 +33,9 @@ interface MusicViewProps {
   volume: number;
   sourceWinVolume: number;
   sourceWinMuted: boolean;
-  remoteAndroidVolume: number;
+  peerVolumes: PeerVolumeMap;
+  syncAllVolumes: boolean;
+  onToggleSyncAllVolumes: (sync: boolean) => void;
   outputTarget: AudioOutputTarget;
   qualityMode: AudioQualityMode;
   liveBridgeDirection: 'off' | 'win_to_android' | 'android_to_win';
@@ -44,7 +48,10 @@ interface MusicViewProps {
   onVolumeChange: (v: number) => void;
   onSetSourceWinVolume: (pct: number) => void;
   onToggleSourceWinMute: () => void;
-  onSetRemoteAndroidVolume: (pct: number) => void;
+  onSetPeerVolume: (peerId: string, pct: number) => void;
+  onTogglePeerMute: (peerId: string) => void;
+  onSetAllVolumes: (pct: number) => void;
+  onToggleAllMute: (muted: boolean) => void;
   onOutputChange: (target: AudioOutputTarget) => void;
   onQualityModeChange: (mode: AudioQualityMode) => void;
   onTogglePeerAudioSync: (peerId: string, enabled: boolean) => void;
@@ -64,6 +71,7 @@ function fmtTime(sec: number): string {
 
 export const MusicView: React.FC<MusicViewProps> = ({
   t,
+  hostName,
   peer,
   peers,
   windowsTracks,
@@ -75,7 +83,9 @@ export const MusicView: React.FC<MusicViewProps> = ({
   volume,
   sourceWinVolume,
   sourceWinMuted,
-  remoteAndroidVolume,
+  peerVolumes,
+  syncAllVolumes,
+  onToggleSyncAllVolumes,
   outputTarget,
   qualityMode,
   liveBridgeDirection,
@@ -88,7 +98,10 @@ export const MusicView: React.FC<MusicViewProps> = ({
   onVolumeChange,
   onSetSourceWinVolume,
   onToggleSourceWinMute,
-  onSetRemoteAndroidVolume,
+  onSetPeerVolume,
+  onTogglePeerMute,
+  onSetAllVolumes,
+  onToggleAllMute,
   onOutputChange,
   onQualityModeChange,
   onTogglePeerAudioSync,
@@ -322,64 +335,23 @@ export const MusicView: React.FC<MusicViewProps> = ({
             )}
           </div>
 
-          {/* Source Hardware Volume Control Card (Windows Master Volume + Android Media Volume) */}
-          <div className="bridge-card" style={{ gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
-                <Volume2 size={14} color="var(--accent)" />
-                <span>{t.sourceVolumeLabel}</span>
-              </div>
-              <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--accent)', fontWeight: 600 }}>
-                {sourceWinMuted ? 'MUTE' : `${sourceWinVolume}%`}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <button
-                className="win-btn"
-                style={{ width: 28, height: 28, border: '1px solid var(--border-hairline)', background: sourceWinMuted ? '#D95D24' : '#FFFFFF', color: sourceWinMuted ? '#FFFFFF' : '#0B0B0B' }}
-                onClick={onToggleSourceWinMute}
-                title="Mute Windows Master"
-              >
-                {sourceWinMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
-              </button>
-              <span style={{ fontSize: 11.5, color: 'var(--ink-secondary)', minWidth: 112 }}>{t.pcMasterVolume}</span>
-              <input
-                type="range"
-                className="duo-slider"
-                style={{ flex: 1 }}
-                min={0}
-                max={100}
-                step={1}
-                value={sourceWinVolume}
-                onChange={(e) => onSetSourceWinVolume(Number(e.target.value))}
-              />
-            </div>
-
-            {peer && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ width: 28, textAlign: 'center', fontSize: 11, fontWeight: 700, color: 'var(--accent)' }}>
-                  #{peer.displaySlot}
-                </span>
-                <span style={{ fontSize: 11.5, color: 'var(--ink-secondary)', minWidth: 112 }}>
-                  {t.androidSourceVolume}
-                </span>
-                <input
-                  type="range"
-                  className="duo-slider"
-                  style={{ flex: 1 }}
-                  min={0}
-                  max={100}
-                  step={1}
-                  value={remoteAndroidVolume}
-                  onChange={(e) => onSetRemoteAndroidVolume(Number(e.target.value))}
-                />
-                <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', minWidth: 32, textAlign: 'right' }}>
-                  {remoteAndroidVolume}%
-                </span>
-              </div>
-            )}
-          </div>
+          {/* Full Multi-Device Hardware Volume Mixer (Windows Host + EVERY connected device!) */}
+          <DeviceVolumePanel
+            hostName={hostName || 'Windows PC'}
+            sourceWinVolume={sourceWinVolume}
+            sourceWinMuted={sourceWinMuted}
+            peers={peers}
+            peerVolumes={peerVolumes}
+            syncAllVolumes={syncAllVolumes}
+            onToggleSyncAll={onToggleSyncAllVolumes}
+            onSetSourceWinVolume={onSetSourceWinVolume}
+            onToggleSourceWinMute={onToggleSourceWinMute}
+            onSetPeerVolume={onSetPeerVolume}
+            onTogglePeerMute={onTogglePeerMute}
+            onSetAllVolumes={onSetAllVolumes}
+            onToggleAllMute={onToggleAllMute}
+            title={t.sourceVolumeLabel}
+          />
 
           {/* Live System Audio Bridge */}
           <div className="bridge-card" style={{ gap: 10 }}>

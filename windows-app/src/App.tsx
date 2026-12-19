@@ -5,6 +5,7 @@ import { RemoteHostClient, RemotePcSession } from './codecs/remotePcClient';
 import { PwaScreenStreamer } from './codecs/pwaStreamer';
 import { AndroidVideoReceiver, WindowsScreenSender } from './codecs/videoStreamer';
 import { AuthView } from './components/AuthView';
+import { PeerVolumeMap } from './components/DeviceVolumePanel';
 import { DisplayView } from './components/DisplayView';
 import { FilesView } from './components/FilesView';
 import { HubView } from './components/HubView';
@@ -312,7 +313,21 @@ export const App: React.FC = () => {
   const [volume, setVolume] = useState(0.85);
   const [sourceWinVolume, setSourceWinVolume] = useState(80);
   const [sourceWinMuted, setSourceWinMuted] = useState(false);
-  const [remoteAndroidVolume, setRemoteAndroidVolume] = useState(80);
+  const [peerVolumes, setPeerVolumes] = useState<PeerVolumeMap>({});
+  const [syncAllVolumes, setSyncAllVolumes] = useState(false);
+  const [fileReceivedToast, setFileReceivedToast] = useState<string | null>(null);
+  const fileToastTimerRef = useRef<number | null>(null);
+  const syncPlaybackOriginRef = useRef<{ trackId: string; startPosMs: number; startServerMs: number } | null>(null);
+
+  const showFileReceivedToast = useCallback((fileName: string) => {
+    const clean = fileName || 'file';
+    setFileReceivedToast(`Đã nhận file "${clean}" thành công`);
+    if (fileToastTimerRef.current !== null) clearTimeout(fileToastTimerRef.current);
+    fileToastTimerRef.current = window.setTimeout(() => {
+      setFileReceivedToast(null);
+      fileToastTimerRef.current = null;
+    }, 2000);
+  }, []);
   const [logs, setLogs] = useState<DuoLogEntry[]>([]);
 
   useEffect(() => {
@@ -906,6 +921,7 @@ export const App: React.FC = () => {
       onFileOffer: (offer) => {
         void window.duo?.downloadRemoteFile?.(offer.downloadUrl, offer.name).then((res) => {
           if (res?.ok) {
+            showFileReceivedToast(res.name || offer.name);
             setTransfers((prev) => [
               {
                 id: offer.id || `rpc-${Date.now()}`,
@@ -1146,8 +1162,12 @@ export const App: React.FC = () => {
             case 'source_volume_state': {
               const lvl = Number(msg.level ?? 80);
               const muted = Boolean(msg.muted);
-              if (msg.source === 'android') {
-                setRemoteAndroidVolume(lvl);
+              const fromPid = typeof msg.fromPeerId === 'string' ? msg.fromPeerId : '';
+              if (msg.source === 'android' || fromPid) {
+                const pid = fromPid || peerRef.current?.peerId || '';
+                if (pid) {
+                  setPeerVolumes((prev) => ({ ...prev, [pid]: { level: lvl, muted } }));
+                }
               } else {
                 setSourceWinVolume(lvl);
                 setSourceWinMuted(muted);
@@ -1272,6 +1292,10 @@ export const App: React.FC = () => {
               const t = msg.transfer as FileTransferItem;
               setTransfers((prev) => {
                 const idx = prev.findIndex((x) => x.id === t.id);
+                const prevStatus = idx >= 0 ? prev[idx].status : '';
+                if (t.direction === 'incoming' && t.status === 'done' && prevStatus !== 'done') {
+                  showFileReceivedToast(t.name);
+                }
                 if (idx >= 0) {
                   const copy = [...prev];
                   copy[idx] = t;
@@ -1546,25 +1570,33 @@ export const App: React.FC = () => {
       }
       const el = audioElRef.current;
       const track = currentTrackRef.current;
-      // Only send drift sync beacons when BOTH PC & Android are actively playing in sync!
+      // High-frequency 750ms sync beacon (Hires-DAC PLL lock) for BOTH 'both' AND multi-peer 'android' mode!
       if (
         track &&
         isPlayingRef.current &&
-        el &&
-        !el.paused &&
-        outputTargetRef.current === 'both'
+        (outputTargetRef.current === 'both' || outputTargetRef.current === 'android')
       ) {
+        let posMs = 0;
+        if (outputTargetRef.current === 'both' && el && !el.paused) {
+          posMs = Math.round(el.currentTime * 1000);
+        } else if (syncPlaybackOriginRef.current && syncPlaybackOriginRef.current.trackId === track.id) {
+          posMs =
+            syncPlaybackOriginRef.current.startPosMs +
+            Math.max(0, Date.now() - syncPlaybackOriginRef.current.startServerMs);
+        } else {
+          posMs = Math.round((el?.currentTime || 0) * 1000);
+        }
         sendControl({
           type: 'music_sync_beacon',
           trackId: track.id,
           source: track.source,
           playing: true,
-          positionMs: Math.round(el.currentTime * 1000),
+          positionMs: posMs,
           serverNow: Date.now(),
           broadcast: true,
         });
       }
-    }, 2000);
+    }, 750);
 
     const adbInterval = window.setInterval(() => {
       void refreshAdb();
@@ -1643,6 +1675,15 @@ export const App: React.FC = () => {
       const localUrl = rawPath.startsWith('http://') || rawPath.startsWith('https://') ? rawPath : `${HUB_HTTP}${rawPath}`;
 
       if (target === 'android' || target === 'both') {
+        // Pre-load local audio element BEFORE requesting the 700ms sync barrier so Chromium decoder is already warm!
+        if (target === 'both' && el) {
+          el.pause();
+          el.preload = 'auto';
+          el.src = localUrl;
+          el.volume = volume;
+          el.currentTime = 0;
+          el.load();
+        }
         const { startAtServerMs } = await window.duo.syncPlayMusic({
           trackId: track.id,
           source: track.source,
@@ -1650,13 +1691,14 @@ export const App: React.FC = () => {
           qualityMode,
           volume,
         });
+        syncPlaybackOriginRef.current = { trackId: track.id, startPosMs: 0, startServerMs: startAtServerMs };
 
         if (target === 'both' && el) {
-          el.src = localUrl;
-          el.volume = volume;
           const waitMs = Math.max(0, startAtServerMs - Date.now());
           setTimeout(() => {
-            void el.play();
+            if (currentTrackRef.current?.id === track.id && isPlayingRef.current) {
+              void el.play();
+            }
           }, waitMs);
         } else if (el) {
           el.pause();
@@ -1684,13 +1726,22 @@ export const App: React.FC = () => {
     }
     if (outputTarget === 'android' || outputTarget === 'both') {
       if (next) {
-        void window.duo.syncPlayMusic({
-          trackId: currentTrack.id,
-          source: currentTrack.source,
-          positionMs: Math.round(positionSec * 1000),
-          qualityMode,
-          volume,
-        });
+        const resumeMs = Math.round(positionSec * 1000);
+        void window.duo
+          .syncPlayMusic({
+            trackId: currentTrack.id,
+            source: currentTrack.source,
+            positionMs: resumeMs,
+            qualityMode,
+            volume,
+          })
+          .then(({ startAtServerMs }) => {
+            syncPlaybackOriginRef.current = {
+              trackId: currentTrack.id,
+              startPosMs: resumeMs,
+              startServerMs: startAtServerMs,
+            };
+          });
       } else {
         sendControl({ type: 'music_control', action: 'pause', broadcast: true });
       }
@@ -1708,6 +1759,13 @@ export const App: React.FC = () => {
 
   const handleSeek = (sec: number) => {
     setPositionSec(sec);
+    if (currentTrack) {
+      syncPlaybackOriginRef.current = {
+        trackId: currentTrack.id,
+        startPosMs: Math.round(sec * 1000),
+        startServerMs: Date.now(),
+      };
+    }
     if (audioElRef.current && (outputTarget === 'windows' || outputTarget === 'both')) {
       audioElRef.current.currentTime = sec;
     }
@@ -1742,16 +1800,59 @@ export const App: React.FC = () => {
     sendControl({ type: 'source_volume', target: 'windows', action: 'mute', muted: nextMute });
   };
 
-  const handleSetRemoteAndroidVolume = (pct: number) => {
+  const handleSetPeerVolume = (peerId: string, pct: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(pct)));
-    setRemoteAndroidVolume(clamped);
+    setPeerVolumes((prev) => ({ ...prev, [peerId]: { level: clamped, muted: clamped === 0 } }));
     sendControl({
       type: 'source_volume',
       target: 'android',
-      targetPeerId: peerRef.current?.peerId,
+      targetPeerId: peerId,
       action: 'set',
       level: clamped,
     });
+  };
+
+  const handleTogglePeerMute = (peerId: string) => {
+    const cur = peerVolumes[peerId];
+    const pObj = peersRef.current.find((x) => x.peerId === peerId);
+    const prevMuted = cur ? cur.muted : Boolean(pObj?.volumeMuted);
+    const prevLevel = cur ? cur.level : (pObj?.volumeLevel ?? 80);
+    const nextMuted = !prevMuted;
+    setPeerVolumes((prev) => ({ ...prev, [peerId]: { level: prevLevel, muted: nextMuted } }));
+    sendControl({
+      type: 'source_volume',
+      target: 'android',
+      targetPeerId: peerId,
+      action: 'mute',
+      muted: nextMuted,
+    });
+  };
+
+  const handleSetAllVolumes = (pct: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    setSourceWinVolume(clamped);
+    setSourceWinMuted(clamped === 0);
+    setPeerVolumes((prev) => {
+      const next: PeerVolumeMap = { ...prev };
+      for (const p of peersRef.current) {
+        next[p.peerId] = { level: clamped, muted: clamped === 0 };
+      }
+      return next;
+    });
+    sendControl({ type: 'source_volume', target: 'all', action: 'set', level: clamped });
+  };
+
+  const handleToggleAllMute = (muted: boolean) => {
+    setSourceWinMuted(muted);
+    setPeerVolumes((prev) => {
+      const next: PeerVolumeMap = { ...prev };
+      for (const p of peersRef.current) {
+        const curLvl = prev[p.peerId]?.level ?? p.volumeLevel ?? 80;
+        next[p.peerId] = { level: curLvl, muted };
+      }
+      return next;
+    });
+    sendControl({ type: 'source_volume', target: 'all', action: 'mute', muted });
   };
 
   const handleOutputChange = (target: AudioOutputTarget) => {
@@ -2829,6 +2930,17 @@ export const App: React.FC = () => {
                 onSendRemotePcControl={(msg) => remotePcClientRef.current?.send(msg)}
                 onRemotePcProjectMode={(m) => remotePcClientRef.current?.requestProjectMode(m, projectPosition)}
                 onDisconnectRemotePc={handleDisconnectRemotePc}
+                sourceWinVolume={sourceWinVolume}
+                sourceWinMuted={sourceWinMuted}
+                peerVolumes={peerVolumes}
+                syncAllVolumes={syncAllVolumes}
+                onToggleSyncAllVolumes={setSyncAllVolumes}
+                onSetSourceWinVolume={handleSetSourceWinVolume}
+                onToggleSourceWinMute={handleToggleSourceWinMute}
+                onSetPeerVolume={handleSetPeerVolume}
+                onTogglePeerMute={handleTogglePeerMute}
+                onSetAllVolumes={handleSetAllVolumes}
+                onToggleAllMute={handleToggleAllMute}
                 canvasRef={canvasRef}
               />
             )}
@@ -2975,6 +3087,7 @@ export const App: React.FC = () => {
             {section === 'music' && (
               <MusicView
                 t={t}
+                hostName={host?.deviceName || 'Windows PC'}
                 peer={peer}
                 peers={peers}
                 windowsTracks={windowsTracks}
@@ -2986,7 +3099,9 @@ export const App: React.FC = () => {
                 volume={volume}
                 sourceWinVolume={sourceWinVolume}
                 sourceWinMuted={sourceWinMuted}
-                remoteAndroidVolume={remoteAndroidVolume}
+                peerVolumes={peerVolumes}
+                syncAllVolumes={syncAllVolumes}
+                onToggleSyncAllVolumes={setSyncAllVolumes}
                 outputTarget={outputTarget}
                 qualityMode={qualityMode}
                 liveBridgeDirection={liveBridgeDirection}
@@ -2999,7 +3114,10 @@ export const App: React.FC = () => {
                 onVolumeChange={handleVolumeChange}
                 onSetSourceWinVolume={handleSetSourceWinVolume}
                 onToggleSourceWinMute={handleToggleSourceWinMute}
-                onSetRemoteAndroidVolume={handleSetRemoteAndroidVolume}
+                onSetPeerVolume={handleSetPeerVolume}
+                onTogglePeerMute={handleTogglePeerMute}
+                onSetAllVolumes={handleSetAllVolumes}
+                onToggleAllMute={handleToggleAllMute}
                 onOutputChange={handleOutputChange}
                 onQualityModeChange={setQualityMode}
                 onTogglePeerAudioSync={(pid, en) => void window.duo.setPeerAudioSync(pid, en)}
@@ -3025,6 +3143,34 @@ export const App: React.FC = () => {
           </>
         )}
       </main>
+
+      {/* 2-Second Gray Top-Center File Received Notification Toast */}
+      {fileReceivedToast && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 14,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 99999,
+            background: 'rgba(60, 60, 68, 0.94)',
+            border: '1px solid #5A5A64',
+            color: '#FFFFFF',
+            borderRadius: 999,
+            padding: '8px 18px',
+            fontSize: 12.5,
+            fontWeight: 600,
+            boxShadow: '0 8px 26px rgba(0,0,0,0.36)',
+            pointerEvents: 'none',
+            whiteSpace: 'nowrap',
+            maxWidth: '86vw',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {fileReceivedToast}
+        </div>
+      )}
     </div>
   );
 };

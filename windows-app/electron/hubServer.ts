@@ -85,6 +85,8 @@ export interface PeerInfo {
   displayMode: 'mirror' | 'extend';
   projectMode: ProjectMode;
   audioSyncEnabled: boolean;
+  volumeLevel?: number;
+  volumeMuted?: boolean;
   cachedTracks: Record<string, number>; // trackId -> 0..100
   clockOffsetMs: number;
   rttMs: number;
@@ -1545,7 +1547,9 @@ export class DuoHubServer {
     leadTimeMs?: number;
     volume?: number;
   }): { startAtServerMs: number } {
-    const startAtServerMs = Date.now() + (opts.leadTimeMs ?? 380);
+    // 700ms synchronized start lead-time (Hires-DAC pre-prepare barrier) so every Android & Windows
+    // device finishes local decoder prepare() + seekTo() BEFORE the exact synchronized start timestamp!
+    const startAtServerMs = Date.now() + (opts.leadTimeMs ?? 700);
     const track =
       opts.source === 'windows'
         ? this.musicLibrary.getTrackById(opts.trackId)
@@ -1979,11 +1983,11 @@ export class DuoHubServer {
             return;
           }
 
-          // Hardware Source Volume Control (Windows Master Volume OR Remote Android Media Volume)
+          // Hardware Source Volume Control (Windows Master Volume OR Specific/All Remote Peers)
           if (type === 'source_volume') {
             const targetOs = String(msg.target || 'windows');
-            if (targetOs === 'windows') {
-              const act = String(msg.action || 'set');
+            const act = String(msg.action || 'set');
+            if (targetOs === 'windows' || targetOs === 'all') {
               const op =
                 act === 'get'
                   ? getWindowsMasterVolume()
@@ -2004,7 +2008,12 @@ export class DuoHubServer {
                 this.sendToLocal(payload);
                 this.broadcastToPeers(payload, false);
               });
-            } else {
+            }
+            if (targetOs === 'all') {
+              for (const peer of this.peers.values()) {
+                this.sendToSpecificPeer(peer, msg);
+              }
+            } else if (targetOs !== 'windows') {
               const targetId = String(msg.targetPeerId || this.activePeerId || '');
               const peer = this.peers.get(targetId);
               if (peer) this.sendToSpecificPeer(peer, msg);
@@ -2264,7 +2273,13 @@ export class DuoHubServer {
       }
 
       case 'source_volume_state': {
-        this.sendToLocal({ ...msg, fromPeerId: peer.info.peerId, deviceName: peer.info.deviceName });
+        peer.info.volumeLevel = Number(msg.level ?? peer.info.volumeLevel ?? 80);
+        peer.info.volumeMuted = Boolean(msg.muted);
+        this.sendToLocal({
+          ...msg,
+          fromPeerId: peer.info.peerId,
+          deviceName: peer.info.deviceName,
+        });
         return;
       }
 

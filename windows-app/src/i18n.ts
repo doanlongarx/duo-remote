@@ -487,7 +487,7 @@ const VI: DuoStrings = {
   navConnect: 'Kết nối',
   navDisplay: 'Màn hình',
   navFiles: 'Tệp tin',
-  navMusic: 'Âm nhạc',
+  navMusic: 'Truyền âm thanh',
   onlineUpdate: 'Cập nhật Online',
   updateAvailable: 'Cập nhật',
   awaitingDevices: 'Chờ thiết bị',
