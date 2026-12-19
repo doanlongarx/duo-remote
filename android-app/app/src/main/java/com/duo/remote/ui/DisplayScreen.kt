@@ -1146,15 +1146,12 @@ fun DisplayScreen(
                     modifier = Modifier
                         .align(if (hudCollapsed) Alignment.TopEnd else Alignment.TopStart)
                         .padding(
-                            top = 12.dp,
-                            start = if (hudCollapsed) 0.dp else 12.dp,
-                            end = if (hudCollapsed) 12.dp else 0.dp
+                            top = 10.dp,
+                            start = if (hudCollapsed) 0.dp else 10.dp,
+                            end = if (hudCollapsed) 10.dp else 0.dp
                         )
                         .offset { IntOffset(hudToggleDragX.roundToInt(), hudToggleDragY.roundToInt()) }
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(DuoColors.Accent)
-                        .border(1.5.dp, Color.White, CircleShape)
+                        .size(22.dp)
                         .pointerInput(Unit) {
                             detectDragGestures { change, dragAmount ->
                                 change.consume()
@@ -1171,12 +1168,26 @@ fun DisplayScreen(
                         },
                     contentAlignment = Alignment.Center
                 ) {
+                    // Exact status-dot style: soft halo + tiny solid core
+                    // Gray when HUD cluster is visible; Orange when HUD cluster is hidden
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(13.dp)
                             .clip(CircleShape)
-                            .background(if (hudCollapsed) Color.White else Color(0xFF0A0A0A))
-                    )
+                            .background(
+                                if (hudCollapsed) Color(0x47D95D24) else Color(0x3D8C8984)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (hudCollapsed) DuoColors.Accent else Color(0xFF8C8984)
+                                )
+                        )
+                    }
                 }
             }
 

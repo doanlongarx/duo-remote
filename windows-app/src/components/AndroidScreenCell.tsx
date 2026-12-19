@@ -368,25 +368,35 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
         }}
         style={{
           position: 'absolute',
-          top: hudCollapsed ? 8 : 6,
-          left: hudCollapsed ? undefined : 8,
-          right: hudCollapsed ? 8 : undefined,
+          top: hudCollapsed ? 6 : 5,
+          left: hudCollapsed ? undefined : 6,
+          right: hudCollapsed ? 6 : undefined,
           transform: `translate(${dotOffset.x}px, ${dotOffset.y}px)`,
-          width: 22,
-          height: 22,
+          width: 20,
+          height: 20,
           borderRadius: '50%',
-          border: '1.5px solid #FFFFFF',
-          background: '#EA6526',
+          border: 'none',
+          background: 'transparent',
           cursor: 'grab',
           zIndex: 30,
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
           padding: 0,
-          boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
         }}
       >
-        <span style={{ width: 6, height: 6, borderRadius: '50%', background: hudCollapsed ? '#FFFFFF' : '#0B0B0B' }} />
+        <span
+          style={{
+            width: 6.5,
+            height: 6.5,
+            borderRadius: '50%',
+            background: hudCollapsed ? '#D95D24' : '#8C8984',
+            boxShadow: hudCollapsed
+              ? '0 0 0 3px rgba(217, 93, 36, 0.28)'
+              : '0 0 0 3px rgba(140, 137, 132, 0.24)',
+            transition: 'background 140ms ease, box-shadow 140ms ease',
+          }}
+        />
       </button>
 
       {/* Live Video Canvas + Quick Floating Bottom Bar */}
