@@ -55,6 +55,7 @@ data class LogExportResult(
 )
 
 class DuoLogExporter(private val context: Context) {
+    val phoneClient = DuoTelegramPhoneClient(context)
     private val prefs = context.getSharedPreferences("duo_log_integrations", Context.MODE_PRIVATE)
     private val http = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -387,16 +388,29 @@ class DuoLogExporter(private val context: Context) {
         windowsPort: Int = DuoProtocol.HUB_PORT
     ): LogExportResult = withContext(Dispatchers.IO) {
         val (logText, errors, warns) = formatLogsToTxt(entries)
+        val fileName = buildFileName()
+        val caption = "📋 DUO v${AppUpdater.CURRENT_VERSION} Logs\n" +
+            "• Thiết bị: ${currentDeviceLabel()} (Android)\n" +
+            "• Thống kê: ${entries.size} dòng | $errors lỗi | $warns cảnh báo"
+
+        // 0. Preferred mode: Native TDLib phone-login session (Saved Messages)
+        if (phoneClient.state.value.stage == DuoTgPhoneStage.READY) {
+            return@withContext try {
+                val outFile = java.io.File(context.cacheDir, fileName).apply { writeText(logText, Charsets.UTF_8) }
+                val (ok, msg) = phoneClient.sendLogFileToSavedMessages(outFile, caption)
+                if (ok) LogExportResult(ok = true, message = msg)
+                else LogExportResult(ok = false, error = msg)
+            } catch (e: Exception) {
+                LogExportResult(ok = false, error = "TDLib gửi lỗi: ${e.message}")
+            }
+        }
+
         val token = prefs.getString("tg_bot_token", "") ?: ""
         val chatId = prefs.getString("tg_chat_id", "") ?: ""
 
-        // 1. Standalone direct upload from Android if logged in locally
+        // 1. Standalone direct upload from Android if logged in locally via Bot Token
         if (token.isNotBlank() && chatId.isNotBlank()) {
             return@withContext try {
-                val fileName = buildFileName()
-                val caption = "📋 DUO v${AppUpdater.CURRENT_VERSION} Logs\n" +
-                    "• Thiết bị: ${currentDeviceLabel()} (Android)\n" +
-                    "• Thống kê: ${entries.size} dòng | $errors lỗi | $warns cảnh báo"
 
                 val body = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)

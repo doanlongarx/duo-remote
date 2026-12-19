@@ -160,6 +160,12 @@ contextBridge.exposeInMainWorld('duo', {
     includeConnectedPeers?: boolean;
     note?: string;
   }): Promise<unknown> => ipcRenderer.invoke('duo:sendLogsToAntigravity', opts),
+  startTelegramPhoneLogin: (phone: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:startTelegramPhoneLogin', phone),
+  submitTelegramPhoneCode: (code: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:submitTelegramPhoneCode', code),
+  submitTelegramPassword: (password: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:submitTelegramPassword', password),
   startTelegramLogLogin: (botToken?: string): Promise<unknown> =>
     ipcRenderer.invoke('duo:startTelegramLogLogin', botToken),
   pollTelegramLogLogin: (nonce: string, offset: number): Promise<unknown> =>

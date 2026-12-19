@@ -57,6 +57,7 @@ import com.duo.remote.core.DuoLogEntry
 import com.duo.remote.core.DuoLogExporter
 import com.duo.remote.core.DuoLogger
 import com.duo.remote.core.DuoProtocol
+import com.duo.remote.core.DuoTgPhoneStage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -84,8 +85,13 @@ fun LogsScreen(
     var sendingTg by remember { mutableStateOf(false) }
     var feedbackBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
-    // Telegram Login Dialog state
+    // Telegram Login Dialog state (Default: Phone + OTP + 2FA via TDLib like Hires-DAC!)
     var showTgDialog by remember { mutableStateOf(false) }
+    val tgPhoneState by logExporter.phoneClient.state.collectAsState()
+    var tgPhoneMode by remember { mutableStateOf(true) }
+    var tgPhoneInput by remember { mutableStateOf("") }
+    var tgOtpInput by remember { mutableStateOf("") }
+    var tgPasswordInput by remember { mutableStateOf("") }
     var tgBotTokenInput by remember { mutableStateOf("") }
     var tgChatIdInput by remember { mutableStateOf(tgState.chatId) }
     var tgLoginBusy by remember { mutableStateOf(false) }
@@ -478,6 +484,178 @@ fun LogsScreen(
                             }
                         }
                     } else {
+                        // Mode switcher: Phone (TDLib, default like Hires-DAC) vs Bot Token
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LogFilterChip("Số điện thoại (Hires-DAC)", tgPhoneMode) {
+                                tgPhoneMode = true
+                                tgLoginStatus = ""
+                            }
+                            LogFilterChip("Bot Token", !tgPhoneMode) {
+                                tgPhoneMode = false
+                                tgLoginStatus = ""
+                            }
+                        }
+
+                        if (tgPhoneMode) {
+                            if (tgPhoneState.stage == DuoTgPhoneStage.READY) {
+                                Text(
+                                    text = "Đã đăng nhập Telegram: ${if (tgPhoneState.username.isNotBlank()) "@${tgPhoneState.username}" else tgPhoneState.displayName} (Saved Messages)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = DuoColors.Accent
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(CircleShape)
+                                        .background(DuoColors.InkPrimary)
+                                        .duoInteractive(CircleShape) {
+                                            showTgDialog = false
+                                            triggerSendTelegram()
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("Gửi .txt vào Saved Messages", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(CircleShape)
+                                        .background(DuoColors.Surface)
+                                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                                        .duoInteractive(CircleShape) {
+                                            scope.launch {
+                                                logExporter.phoneClient.logout()
+                                                tgLoginStatus = "Đã đăng xuất Telegram."
+                                            }
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("Đăng xuất", color = DuoColors.InkPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                Text(
+                                    text = "Đăng nhập qua số điện thoại Telegram (dùng chung API Hires-DAC). File .txt sẽ gửi thẳng vào Saved Messages.",
+                                    fontSize = 11.5.sp,
+                                    color = DuoColors.InkSecondary
+                                )
+                                when (tgPhoneState.stage) {
+                                    DuoTgPhoneStage.WAIT_CODE -> {
+                                        OutlinedTextField(
+                                            value = tgOtpInput,
+                                            onValueChange = { tgOtpInput = it },
+                                            label = { Text("Mã OTP từ Telegram", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(CircleShape)
+                                                .background(DuoColors.Accent)
+                                                .duoInteractive(CircleShape) {
+                                                    if (tgLoginBusy || tgOtpInput.isBlank()) return@duoInteractive
+                                                    tgLoginBusy = true
+                                                    scope.launch {
+                                                        val (ok, msg) = logExporter.phoneClient.submitCode(tgOtpInput)
+                                                        tgLoginBusy = false
+                                                        tgLoginStatus = msg
+                                                        if (ok && pendingSendAfterLogin) {
+                                                            delay(1200L)
+                                                            if (logExporter.phoneClient.state.value.stage == DuoTgPhoneStage.READY) {
+                                                                pendingSendAfterLogin = false
+                                                                showTgDialog = false
+                                                                triggerSendTelegram()
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                .padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(if (tgLoginBusy) "Đang xác thực..." else "Xác nhận OTP", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    DuoTgPhoneStage.WAIT_PASSWORD -> {
+                                        OutlinedTextField(
+                                            value = tgPasswordInput,
+                                            onValueChange = { tgPasswordInput = it },
+                                            label = {
+                                                Text(
+                                                    if (tgPhoneState.passwordHint.isNotBlank()) "Mật khẩu 2FA (${tgPhoneState.passwordHint})"
+                                                    else "Mật khẩu 2FA Telegram",
+                                                    fontSize = 11.sp
+                                                )
+                                            },
+                                            singleLine = true,
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(CircleShape)
+                                                .background(DuoColors.Accent)
+                                                .duoInteractive(CircleShape) {
+                                                    if (tgLoginBusy || tgPasswordInput.isBlank()) return@duoInteractive
+                                                    tgLoginBusy = true
+                                                    scope.launch {
+                                                        val (ok, msg) = logExporter.phoneClient.submitPassword(tgPasswordInput)
+                                                        tgLoginBusy = false
+                                                        tgLoginStatus = msg
+                                                        if (ok && pendingSendAfterLogin) {
+                                                            delay(1200L)
+                                                            if (logExporter.phoneClient.state.value.stage == DuoTgPhoneStage.READY) {
+                                                                pendingSendAfterLogin = false
+                                                                showTgDialog = false
+                                                                triggerSendTelegram()
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                .padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(if (tgLoginBusy) "Đang kiểm tra..." else "Xác nhận 2FA", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    else -> {
+                                        OutlinedTextField(
+                                            value = tgPhoneInput,
+                                            onValueChange = { tgPhoneInput = it },
+                                            label = { Text("+84912345678 hoặc 0912345678", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(CircleShape)
+                                                .background(DuoColors.InkPrimary)
+                                                .duoInteractive(CircleShape) {
+                                                    if (tgLoginBusy || tgPhoneInput.isBlank()) return@duoInteractive
+                                                    tgLoginBusy = true
+                                                    tgLoginStatus = "Đang khởi tạo TDLib & gửi OTP..."
+                                                    scope.launch {
+                                                        val (_, msg) = logExporter.phoneClient.sendPhoneNumber(tgPhoneInput)
+                                                        tgLoginBusy = false
+                                                        tgLoginStatus = msg
+                                                    }
+                                                }
+                                                .padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(if (tgLoginBusy) "Đang gửi OTP..." else "Gửi mã OTP Telegram", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
                         Text(
                             text = "Nhập Telegram Bot Token (tạo tại @BotFather) rồi bấm Mở Telegram để đăng nhập 1 chạm, hoặc nhập thẳng Chat ID.",
                             fontSize = 11.5.sp,
@@ -600,6 +778,7 @@ fun LogsScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text("Lưu Chat ID & Đăng nhập", color = DuoColors.InkPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                         }
                     }
 

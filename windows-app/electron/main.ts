@@ -595,6 +595,18 @@ function registerIpcHandlers(): void {
       return logExporter.sendToAntigravity(opts);
     }
   );
+  ipcMain.handle('duo:startTelegramPhoneLogin', (_ev, phone: string) => {
+    if (!logExporter) return { ok: false, error: 'Log exporter unavailable' };
+    return logExporter.startTelegramPhoneLogin(phone);
+  });
+  ipcMain.handle('duo:submitTelegramPhoneCode', (_ev, code: string) => {
+    if (!logExporter) return { ok: false, error: 'Log exporter unavailable' };
+    return logExporter.submitTelegramPhoneCode(code);
+  });
+  ipcMain.handle('duo:submitTelegramPassword', (_ev, password: string) => {
+    if (!logExporter) return { ok: false, error: 'Log exporter unavailable' };
+    return logExporter.submitTelegramPassword(password);
+  });
   ipcMain.handle('duo:startTelegramLogLogin', async (_ev, botToken?: string) => {
     if (!logExporter) return { ok: false, error: 'Log exporter unavailable' };
     const res = await logExporter.startTelegramLogin(botToken);
@@ -1092,8 +1104,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v6.3.2] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v6.3.2 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v6.4.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v6.4.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -1103,8 +1115,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v6.3.2] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v6.3.2 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v6.4.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v6.4.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

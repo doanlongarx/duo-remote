@@ -59,8 +59,14 @@ export const LogsView: React.FC<LogsViewProps> = ({ t, logs, onRefresh, onClear,
     savedPath?: string;
   } | null>(null);
 
-  // Telegram Login modal state
+  // Telegram Login modal state (Default: Phone + OTP + 2FA like Hires-DAC!)
   const [tgModalOpen, setTgModalOpen] = useState(false);
+  const [tgLoginTab, setTgLoginTab] = useState<'phone' | 'bot'>('phone');
+  const [tgPhone, setTgPhone] = useState('');
+  const [tgOtpCode, setTgOtpCode] = useState('');
+  const [tg2faPassword, setTg2faPassword] = useState('');
+  const [tg2faHint, setTg2faHint] = useState('');
+  const [tgPhoneStage, setTgPhoneStage] = useState<'enter_phone' | 'wait_code' | 'wait_password'>('enter_phone');
   const [tgBotToken, setTgBotToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
   const [tgDeepLink, setTgDeepLink] = useState('');
@@ -247,6 +253,81 @@ export const LogsView: React.FC<LogsViewProps> = ({ t, logs, onRefresh, onClear,
       }, 2200);
     } catch (err) {
       setTgLoginMsg(err instanceof Error ? err.message : String(err));
+      setTgLoginBusy(false);
+    }
+  };
+
+  const handleRequestPhoneOtp = async () => {
+    setTgLoginBusy(true);
+    setTgLoginMsg('Đang gửi mã xác nhận OTP tới ứng dụng Telegram...');
+    try {
+      const res = await window.duo?.startTelegramPhoneLogin?.(tgPhone.trim());
+      if (!res?.ok) {
+        setTgLoginMsg(res?.error || 'Không gửi được mã Telegram.');
+      } else {
+        setTgPhone(res.phone || tgPhone.trim());
+        setTgPhoneStage('wait_code');
+        setTgLoginMsg(`Đã gửi mã OTP tới Telegram của số ${res.phone || tgPhone.trim()}. Hãy kiểm tra ứng dụng Telegram.`);
+      }
+    } catch (err) {
+      setTgLoginMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTgLoginBusy(false);
+    }
+  };
+
+  const handleSubmitPhoneOtp = async () => {
+    setTgLoginBusy(true);
+    setTgLoginMsg('Đang xác thực mã OTP...');
+    try {
+      const res = await window.duo?.submitTelegramPhoneCode?.(tgOtpCode.trim());
+      if (!res?.ok) {
+        setTgLoginMsg(res?.error || 'Mã OTP không đúng.');
+      } else if (res.stage === 'wait_password') {
+        setTg2faHint(res.passwordHint || '');
+        setTgPhoneStage('wait_password');
+        setTgLoginMsg(`Tài khoản bật mật khẩu 2FA${res.passwordHint ? ` (Gợi ý: ${res.passwordHint})` : ''}. Vui lòng nhập mật khẩu.`);
+      } else {
+        if (res.status) setIntegrations(res.status);
+        setTgPhoneStage('enter_phone');
+        setTgOtpCode('');
+        setTg2faPassword('');
+        setTgLoginMsg('✓ Đăng nhập Telegram thành công!');
+        if (tgPendingSendAfterLogin) {
+          setTgPendingSendAfterLogin(false);
+          setTgModalOpen(false);
+          void executeSendTelegramTxt();
+        }
+      }
+    } catch (err) {
+      setTgLoginMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTgLoginBusy(false);
+    }
+  };
+
+  const handleSubmitPhonePassword = async () => {
+    setTgLoginBusy(true);
+    setTgLoginMsg('Đang kiểm tra mật khẩu 2FA...');
+    try {
+      const res = await window.duo?.submitTelegramPassword?.(tg2faPassword);
+      if (!res?.ok) {
+        setTgLoginMsg(res?.error || 'Mật khẩu 2FA không đúng.');
+      } else {
+        if (res.status) setIntegrations(res.status);
+        setTgPhoneStage('enter_phone');
+        setTgOtpCode('');
+        setTg2faPassword('');
+        setTgLoginMsg('✓ Đăng nhập Telegram thành công!');
+        if (tgPendingSendAfterLogin) {
+          setTgPendingSendAfterLogin(false);
+          setTgModalOpen(false);
+          void executeSendTelegramTxt();
+        }
+      }
+    } catch (err) {
+      setTgLoginMsg(err instanceof Error ? err.message : String(err));
+    } finally {
       setTgLoginBusy(false);
     }
   };
@@ -653,6 +734,106 @@ export const LogsView: React.FC<LogsViewProps> = ({ t, logs, onRefresh, onClear,
               </div>
             ) : (
               <>
+                <div className="segmented" style={{ width: '100%' }}>
+                  <button
+                    type="button"
+                    className={tgLoginTab === 'phone' ? 'active' : ''}
+                    style={{ flex: 1, fontSize: 12 }}
+                    onClick={() => { setTgLoginTab('phone'); setTgLoginMsg(''); }}
+                  >
+                    Số điện thoại (như Hires-DAC)
+                  </button>
+                  <button
+                    type="button"
+                    className={tgLoginTab === 'bot' ? 'active' : ''}
+                    style={{ flex: 1, fontSize: 12 }}
+                    onClick={() => { setTgLoginTab('bot'); setTgLoginMsg(''); }}
+                  >
+                    Bot Token
+                  </button>
+                </div>
+
+                {tgLoginTab === 'phone' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 12, color: 'var(--ink-secondary)', lineHeight: 1.5 }}>
+                      Đăng nhập bằng <strong>số điện thoại Telegram</strong> (dùng chung API Hires-DAC). File nhật ký <code>.txt</code> sẽ gửi thẳng vào <strong>Saved Messages (Tin nhắn đã lưu)</strong>.
+                    </div>
+
+                    {tgPhoneStage === 'enter_phone' && (
+                      <>
+                        <input
+                          className="minimal-input"
+                          value={tgPhone}
+                          onChange={(e) => setTgPhone(e.target.value)}
+                          placeholder="+84912345678 hoặc 0912345678"
+                          style={{ height: 38, fontSize: 13, fontFamily: 'var(--font-mono)' }}
+                        />
+                        <button
+                          className="btn-pill btn-dark"
+                          style={{ height: 40, justifyContent: 'center', fontSize: 13, fontWeight: 700 }}
+                          disabled={tgLoginBusy || !tgPhone.trim()}
+                          onClick={() => void handleRequestPhoneOtp()}
+                        >
+                          {tgLoginBusy ? <Loader2 size={14} className="spin" /> : <Send size={14} />}
+                          <span>Gửi mã OTP Telegram</span>
+                        </button>
+                      </>
+                    )}
+
+                    {tgPhoneStage === 'wait_code' && (
+                      <>
+                        <input
+                          className="minimal-input"
+                          value={tgOtpCode}
+                          onChange={(e) => setTgOtpCode(e.target.value)}
+                          placeholder="Nhập mã OTP từ Telegram (VD: 12345)"
+                          style={{ height: 38, fontSize: 13, fontFamily: 'var(--font-mono)' }}
+                        />
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <button
+                            className="btn-pill btn-light"
+                            style={{ height: 38, padding: '0 14px', fontSize: 12 }}
+                            onClick={() => { setTgPhoneStage('enter_phone'); setTgOtpCode(''); }}
+                          >
+                            Đổi số
+                          </button>
+                          <button
+                            className="btn-pill btn-accent"
+                            style={{ flex: 1, height: 38, justifyContent: 'center', fontSize: 13, fontWeight: 700 }}
+                            disabled={tgLoginBusy || !tgOtpCode.trim()}
+                            onClick={() => void handleSubmitPhoneOtp()}
+                          >
+                            {tgLoginBusy ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
+                            <span>Xác nhận OTP</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+
+                    {tgPhoneStage === 'wait_password' && (
+                      <>
+                        <input
+                          className="minimal-input"
+                          type="password"
+                          value={tg2faPassword}
+                          onChange={(e) => setTg2faPassword(e.target.value)}
+                          placeholder={tg2faHint ? `Mật khẩu 2FA (Gợi ý: ${tg2faHint})` : 'Nhập mật khẩu 2FA Telegram'}
+                          style={{ height: 38, fontSize: 13 }}
+                        />
+                        <button
+                          className="btn-pill btn-accent"
+                          style={{ height: 38, justifyContent: 'center', fontSize: 13, fontWeight: 700 }}
+                          disabled={tgLoginBusy || !tg2faPassword}
+                          onClick={() => void handleSubmitPhonePassword()}
+                        >
+                          {tgLoginBusy ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
+                          <span>Xác nhận mật khẩu 2FA</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                <>
                 <div style={{ fontSize: 12, color: 'var(--ink-secondary)', lineHeight: 1.5 }}>
                   Nhập <strong>Telegram Bot Token</strong> (tạo miễn phí trong 10 giây tại{' '}
                   <button
@@ -754,6 +935,8 @@ export const LogsView: React.FC<LogsViewProps> = ({ t, logs, onRefresh, onClear,
                     </button>
                   </div>
                 </div>
+                </>
+                )}
               </>
             )}
 

@@ -20,6 +20,7 @@ interface DeviceVolumePanelProps {
   onTogglePeerMute: (peerId: string) => void;
   onSetAllVolumes: (pct: number) => void;
   onToggleAllMute: (muted: boolean) => void;
+  onRetryPeerSync?: (peerId: string) => void;
   title?: string;
   compact?: boolean;
 }
@@ -44,6 +45,7 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
   onTogglePeerMute,
   onSetAllVolumes,
   onToggleAllMute,
+  onRetryPeerSync,
   title = 'Âm lượng thiết bị (Hệ thống)',
   compact = false,
 }) => {
@@ -214,17 +216,30 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
         const lvl = pv ? pv.level : (p.volumeLevel ?? 80);
         const muted = pv ? pv.muted : Boolean(p.volumeMuted);
         const isWin = p.os === 'windows';
+        const lagSkipped = Boolean(p.audioSyncLagSkipped);
         return (
-          <div key={p.peerId} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div
+            key={p.peerId}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: lagSkipped ? '4px 6px' : undefined,
+              borderRadius: lagSkipped ? 10 : undefined,
+              background: lagSkipped ? 'rgba(239, 68, 68, 0.12)' : undefined,
+              border: lagSkipped ? '1px solid rgba(239, 68, 68, 0.45)' : '1px solid transparent',
+            }}
+            title={lagSkipped ? `Thiết bị quá lag, tạm bỏ qua khỏi đồng bộ (${p.audioSyncLagReason || 'timeout'})` : undefined}
+          >
             <button
               type="button"
               className="win-btn"
               style={{
                 width: 28,
                 height: 28,
-                border: '1px solid var(--border-hairline)',
-                background: muted ? '#D95D24' : undefined,
-                color: muted ? '#FFFFFF' : undefined,
+                border: lagSkipped ? '1px solid rgba(239, 68, 68, 0.55)' : '1px solid var(--border-hairline)',
+                background: lagSkipped ? '#EF4444' : muted ? '#D95D24' : undefined,
+                color: lagSkipped || muted ? '#FFFFFF' : undefined,
                 flexShrink: 0,
               }}
               onClick={() => {
@@ -233,7 +248,7 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
               }}
               title={muted ? `Bật tiếng ${p.deviceName}` : `Tắt tiếng ${p.deviceName}`}
             >
-              {muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+              {muted || lagSkipped ? <VolumeX size={13} /> : <Volume2 size={13} />}
             </button>
             <span
               style={{
@@ -241,22 +256,22 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
                 textAlign: 'center',
                 fontSize: 11,
                 fontWeight: 700,
-                color: 'var(--accent)',
+                color: lagSkipped ? '#EF4444' : 'var(--accent)',
                 flexShrink: 0,
               }}
             >
               #{p.displaySlot}
             </span>
             {isWin ? (
-              <Laptop size={13} color="var(--ink-secondary)" style={{ flexShrink: 0 }} />
+              <Laptop size={13} color={lagSkipped ? '#EF4444' : 'var(--ink-secondary)'} style={{ flexShrink: 0 }} />
             ) : (
-              <Smartphone size={13} color="#D95D24" style={{ flexShrink: 0 }} />
+              <Smartphone size={13} color={lagSkipped ? '#EF4444' : '#D95D24'} style={{ flexShrink: 0 }} />
             )}
             <span
               style={{
                 fontSize: 11.5,
-                color: 'var(--ink-primary)',
-                fontWeight: 500,
+                color: lagSkipped ? '#EF4444' : 'var(--ink-primary)',
+                fontWeight: lagSkipped ? 700 : 500,
                 minWidth: 110,
                 maxWidth: 150,
                 overflow: 'hidden',
@@ -270,7 +285,7 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
             <input
               type="range"
               className="duo-slider"
-              style={{ flex: 1, minWidth: 80 }}
+              style={{ flex: 1, minWidth: 80, accentColor: lagSkipped ? '#EF4444' : undefined }}
               min={0}
               max={100}
               step={1}
@@ -281,13 +296,35 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
                 else onSetPeerVolume(p.peerId, v);
               }}
             />
+            {lagSkipped && (
+              <button
+                type="button"
+                onClick={() => onRetryPeerSync?.(p.peerId)}
+                style={{
+                  height: 20,
+                  padding: '0 7px',
+                  borderRadius: 99,
+                  border: '1px solid rgba(239, 68, 68, 0.55)',
+                  background: '#EF4444',
+                  color: '#FFFFFF',
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                  whiteSpace: 'nowrap',
+                }}
+                title="Bấm để đồng bộ lại thiết bị này"
+              >
+                LAG · Thử lại
+              </button>
+            )}
             <span
               style={{
                 fontSize: 11,
                 fontFamily: 'var(--font-mono)',
                 minWidth: 38,
                 textAlign: 'right',
-                color: muted ? '#D95D24' : 'var(--ink-secondary)',
+                color: lagSkipped ? '#EF4444' : muted ? '#D95D24' : 'var(--ink-secondary)',
                 fontWeight: 600,
               }}
             >

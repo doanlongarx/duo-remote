@@ -85,6 +85,9 @@ export interface PeerInfo {
   displayMode: 'mirror' | 'extend';
   projectMode: ProjectMode;
   audioSyncEnabled: boolean;
+  audioSyncLagSkipped?: boolean;
+  audioSyncLagReason?: string;
+  audioSyncDriftMs?: number;
   volumeLevel?: number;
   volumeMuted?: boolean;
   cachedTracks: Record<string, number>; // trackId -> 0..100
@@ -224,6 +227,9 @@ export class DuoHubServer {
   private pendingPeerAudioSockets = new Map<string, WebSocket>();
   private activePeerId: string | null = null;
   private activeAudioSourcePeerId: string | null = null;
+  private syncPrepareTrackId: string = '';
+  private syncReadyPeers = new Set<string>();
+  private syncReadyResolve: (() => void) | null = null;
   private lastLocalAudioTxMs = 0;
   private lastVolumeLogMs = 0;
   private usbSessionHostRole: 'none' | 'self' | 'peer' = 'none';
@@ -1568,7 +1574,7 @@ export class DuoHubServer {
     }
   }
 
-  public broadcastMusicSyncPlay(opts: {
+  public async broadcastMusicSyncPlay(opts: {
     trackId: string;
     source: 'windows' | 'android';
     streamPath?: string;
@@ -1576,10 +1582,7 @@ export class DuoHubServer {
     qualityMode: string;
     leadTimeMs?: number;
     volume?: number;
-  }): { startAtServerMs: number } {
-    // 700ms synchronized start lead-time (Hires-DAC pre-prepare barrier) so every Android & Windows
-    // device finishes local decoder prepare() + seekTo() BEFORE the exact synchronized start timestamp!
-    const startAtServerMs = Date.now() + (opts.leadTimeMs ?? 700);
+  }): Promise<{ startAtServerMs: number }> {
     const track =
       opts.source === 'windows'
         ? this.musicLibrary.getTrackById(opts.trackId)
@@ -1590,13 +1593,26 @@ export class DuoHubServer {
     const streamBase = opts.streamPath || track?.streamPath || (opts.source === 'android'
       ? `/api/android-music/stream/${opts.trackId}`
       : `/api/music/stream/${opts.trackId}`);
-    let sentCount = 0;
-    for (const peer of this.peers.values()) {
-      if (!peer.info.audioSyncEnabled) continue;
+
+    const eligiblePeers = [...this.peers.values()].filter((p) => p.info.audioSyncEnabled);
+    // Reset prior lag-skip badges when starting a fresh track
+    for (const p of eligiblePeers) {
+      p.info.audioSyncLagSkipped = false;
+      p.info.audioSyncLagReason = '';
+      p.info.audioSyncDriftMs = 0;
+    }
+
+    // Step 1: Broadcast music_prepare barrier so every receiver caches/prepares & seeks to beat 1 FIRST!
+    this.syncPrepareTrackId = opts.trackId;
+    this.syncReadyPeers.clear();
+    const expectedIds = new Set<string>();
+    for (const peer of eligiblePeers) {
+      if (!peer.controlWs || peer.controlWs.readyState !== WebSocket.OPEN) continue;
+      expectedIds.add(peer.info.peerId);
       const prefix = peer.info.transport === 'cloud' && this.relayRoomKey ? `/relay/proxy/${this.relayRoomKey}` : '';
       const streamPath = `${prefix}${streamBase}`;
       this.sendToSpecificPeer(peer, {
-        type: 'music_sync_play',
+        type: 'music_prepare',
         trackId: opts.trackId,
         source: opts.source,
         title: track?.title || 'Hi-Res Stream',
@@ -1608,20 +1624,62 @@ export class DuoHubServer {
         formatBadge: track?.formatBadge || 'Lossless',
         streamPath,
         positionMs: opts.positionMs,
-        startAtServerMs,
-        serverNow: Date.now(),
         qualityMode: opts.qualityMode,
         volume: opts.volume ?? 0.85,
       });
+    }
+
+    if (expectedIds.size > 0) {
+      // Wait until ALL devices report ready (typically 100-400ms), or max 2800ms before skipping slow ones!
+      const barrierTimeoutMs = Math.min(3200, Math.max(2200, opts.leadTimeMs ? opts.leadTimeMs * 4 : 2800));
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          this.syncReadyResolve = null;
+          resolve();
+        }, barrierTimeoutMs);
+        this.syncReadyResolve = () => {
+          if ([...expectedIds].every((id) => this.syncReadyPeers.has(id))) {
+            clearTimeout(timer);
+            this.syncReadyResolve = null;
+            resolve();
+          }
+        };
+      });
+    }
+
+    // Mark any peer that failed to prepare in time as temporarily lag-skipped (RED bar!)
+    const skippedNames: string[] = [];
+    for (const peer of eligiblePeers) {
+      if (!expectedIds.has(peer.info.peerId)) continue;
+      if (!this.syncReadyPeers.has(peer.info.peerId)) {
+        peer.info.audioSyncLagSkipped = true;
+        peer.info.audioSyncLagReason = 'prepare_timeout';
+        skippedNames.push(peer.info.deviceName);
+      }
+    }
+
+    // Step 2: Synchronized GO timestamp (260ms future — everyone is already prepared & paused at beat 1!)
+    const startAtServerMs = Date.now() + 260;
+    let sentCount = 0;
+    for (const peer of eligiblePeers) {
+      if (peer.info.audioSyncLagSkipped) continue;
+      this.sendToSpecificPeer(peer, {
+        type: 'music_sync_go',
+        trackId: opts.trackId,
+        source: opts.source,
+        positionMs: opts.positionMs,
+        startAtServerMs,
+        serverNow: Date.now(),
+      });
       sentCount++;
     }
-    duoLogger.info('audio', `Music sync play broadcast -> ${sentCount}/${this.peers.size} peers`, {
+    this.emitPeersState();
+    duoLogger.info('audio', `Music sync GO -> ${sentCount}/${eligiblePeers.length} ready peers${skippedNames.length ? ` (lag-skipped: ${skippedNames.join(', ')})` : ''}`, {
       trackId: opts.trackId,
       source: opts.source,
       title: track?.title || 'unknown',
       streamBase,
       posMs: opts.positionMs,
-      leadMs: opts.leadTimeMs ?? 700,
     });
     return { startAtServerMs };
   }
@@ -2081,7 +2139,7 @@ export class DuoHubServer {
           }
 
           if (type === 'music_sync_play') {
-            this.broadcastMusicSyncPlay({
+            void this.broadcastMusicSyncPlay({
               trackId: String(msg.trackId || ''),
               source: (msg.source as 'windows' | 'android') || 'windows',
               streamPath: msg.streamPath ? String(msg.streamPath) : undefined,
@@ -2090,6 +2148,42 @@ export class DuoHubServer {
               leadTimeMs: Number(msg.leadTimeMs || 700),
               volume: typeof msg.volume === 'number' ? msg.volume : 0.85,
             });
+            return;
+          }
+
+          if (type === 'music_sync_retry') {
+            const targetId = msg.targetPeerId ? String(msg.targetPeerId) : '';
+            const target = targetId ? this.peers.get(targetId) : undefined;
+            if (target) {
+              target.info.audioSyncLagSkipped = false;
+              target.info.audioSyncLagReason = '';
+              target.info.audioSyncDriftMs = 0;
+              this.emitPeersState();
+              this.sendToSpecificPeer(target, { type: 'music_sync_retry', trackId: msg.trackId || this.syncPrepareTrackId });
+            }
+            return;
+          }
+
+          if (type === 'music_sync_beacon') {
+            const members = [...this.peers.values()]
+              .filter((p) => p.info.audioSyncEnabled && p.info.transport !== 'cloud')
+              .sort((a, b) => (a.info.displaySlot || 99) - (b.info.displaySlot || 99))
+              .map((p) => ({
+                peerId: p.info.peerId,
+                ip: p.info.remoteIp,
+                slot: p.info.displaySlot || 99,
+              }));
+            this.broadcastToPeers(
+              {
+                ...msg,
+                syncHostPeerId: 'windows-host',
+                originHostPeerId: 'windows-host',
+                originHostIp: this.getHostInfo().primaryIp,
+                originHostPort: HUB_PORT,
+                members,
+              },
+              true
+            );
             return;
           }
 
@@ -2277,6 +2371,47 @@ export class DuoHubServer {
         });
         this.emitPeersState();
         return;
+
+      case 'music_sync_ready': {
+        const trackId = String(msg.trackId || '');
+        if (trackId && trackId === this.syncPrepareTrackId) {
+          this.syncReadyPeers.add(peer.info.peerId);
+          peer.info.audioSyncLagSkipped = false;
+          peer.info.audioSyncLagReason = '';
+          this.syncReadyResolve?.();
+        }
+        return;
+      }
+
+      case 'music_sync_lag_skip': {
+        const driftMs = Math.round(Number(msg.driftMs || 0));
+        const reason = String(msg.reason || (driftMs ? `drift_${driftMs}ms` : 'lag'));
+        peer.info.audioSyncLagSkipped = true;
+        peer.info.audioSyncLagReason = reason;
+        peer.info.audioSyncDriftMs = driftMs;
+        duoLogger.warn('audio', `${peer.info.deviceName} too laggy (${reason}) -> marked RED & temporarily skipped from sync`);
+        this.emitPeersState();
+        return;
+      }
+
+      case 'music_sync_retry': {
+        peer.info.audioSyncLagSkipped = false;
+        peer.info.audioSyncLagReason = '';
+        peer.info.audioSyncDriftMs = 0;
+        this.emitPeersState();
+        return;
+      }
+
+      case 'audio_sync_handoff': {
+        duoLogger.info('audio', `Received Audio Sync Host handoff back from ${peer.info.deviceName}`, {
+          trackId: msg.trackId,
+          posMs: msg.positionMs,
+          playing: msg.playing,
+        });
+        this.broadcastToPeers({ type: 'audio_sync_host_reclaim' }, false);
+        this.sendToLocal({ ...msg, fromPeerId: peer.info.peerId, deviceName: peer.info.deviceName });
+        return;
+      }
 
       case 'music_cache_status': {
         const trackId = String(msg.trackId || '');

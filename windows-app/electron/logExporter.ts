@@ -5,8 +5,26 @@ import os from 'os';
 import path from 'path';
 import { WindowsAuthStore } from './authStore';
 import { DuoLogEntry, duoLogger } from './duoLogger';
+import { Api, TelegramClient } from 'telegram';
+import { StringSession } from 'telegram/sessions';
+
+const DEFAULT_TG_API_ID = 32443170;
+const DEFAULT_TG_API_HASH = '29378c8e00cae3e4e3b6b13eed7c97cc';
+
+function normalizePhoneE164(raw: string): string {
+  const digits = (raw || '').replace(/[^\d+]/g, '').trim();
+  if (!digits) return '';
+  if (digits.startsWith('+')) return digits;
+  if (digits.startsWith('00')) return `+${digits.slice(2)}`;
+  if (digits.startsWith('0')) return `+84${digits.slice(1)}`;
+  if (digits.startsWith('84')) return `+${digits}`;
+  return `+${digits}`;
+}
 
 export interface TelegramLogSession {
+  authMode?: 'phone' | 'bot';
+  phone?: string;
+  stringSession?: string;
   botToken: string;
   botUsername: string;
   chatId: string;
@@ -36,6 +54,9 @@ export interface LogIntegrationsStatus {
   };
   telegram: {
     loggedIn: boolean;
+    authMode: 'phone' | 'bot';
+    phone: string;
+    hasPhoneSession: boolean;
     hasBotToken: boolean;
     botUsername: string;
     chatId: string;
@@ -72,6 +93,9 @@ export class DuoLogExporter {
   private peerLogFetcher?: PeerLogFetcher;
   private inboxDir: string;
   private workspaceInboxDir: string | null = null;
+  private pendingTgClient: TelegramClient | null = null;
+  private pendingTgPhone = '';
+  private pendingTgCodeHash = '';
 
   constructor(userDataDir: string, authStore: WindowsAuthStore | null) {
     fs.mkdirSync(userDataDir, { recursive: true });
@@ -109,6 +133,9 @@ export class DuoLogExporter {
   private load(): PersistedIntegrations {
     const empty: PersistedIntegrations = {
       telegram: {
+        authMode: 'phone',
+        phone: '',
+        stringSession: '',
         botToken: '',
         botUsername: '',
         chatId: '',
@@ -190,10 +217,19 @@ export class DuoLogExporter {
     );
   }
 
+  private resolveTelegramApi(): { apiId: number; apiHash: string } {
+    const envId = Number(process.env.TELEGRAM_API_ID || 0);
+    const envHash = (process.env.TELEGRAM_API_HASH || '').trim();
+    if (envId > 0 && envHash) return { apiId: envId, apiHash: envHash };
+    return { apiId: DEFAULT_TG_API_ID, apiHash: DEFAULT_TG_API_HASH };
+  }
+
   public getStatus(): LogIntegrationsStatus {
     const ag = this.resolveAntigravityConfig();
     const token = this.resolveTelegramToken();
     const tg = this.state.telegram;
+    const hasPhoneSession = Boolean((tg.stringSession || '').trim());
+    const authMode: 'phone' | 'bot' = hasPhoneSession ? 'phone' : (tg.authMode || (token && tg.chatId ? 'bot' : 'phone'));
     return {
       antigravity: {
         connected: Boolean(ag.lsAddress && ag.csrfToken),
@@ -203,7 +239,10 @@ export class DuoLogExporter {
         inboxDir: this.workspaceInboxDir || this.inboxDir,
       },
       telegram: {
-        loggedIn: Boolean(token && tg.chatId),
+        loggedIn: hasPhoneSession || Boolean(token && tg.chatId),
+        authMode,
+        phone: tg.phone || '',
+        hasPhoneSession,
         hasBotToken: Boolean(token),
         botUsername: tg.botUsername || this.authStore?.getProviders().telegramBotUsername || '',
         chatId: tg.chatId,
@@ -212,6 +251,135 @@ export class DuoLogExporter {
         loggedInAt: tg.loggedInAt,
       },
     };
+  }
+
+  // ===== TELEGRAM MTProto PHONE LOGIN (ported from Hires-DACV2, sends .txt to Saved Messages) =====
+  public async startTelegramPhoneLogin(rawPhone: string): Promise<{
+    ok: boolean;
+    stage?: 'wait_code' | 'ready';
+    phone?: string;
+    status?: LogIntegrationsStatus;
+    error?: string;
+  }> {
+    const phone = normalizePhoneE164(rawPhone);
+    if (!phone || phone.replace(/\D/g, '').length < 8) {
+      return { ok: false, error: 'Số điện thoại không hợp lệ (ví dụ: 0912345678 hoặc +84912345678).' };
+    }
+    try {
+      const { apiId, apiHash } = this.resolveTelegramApi();
+      if (this.pendingTgClient) {
+        try { await this.pendingTgClient.disconnect(); } catch { /* ignore */ }
+        this.pendingTgClient = null;
+      }
+      const client = new TelegramClient(new StringSession(''), apiId, apiHash, {
+        connectionRetries: 3,
+      });
+      await client.connect();
+      const sendRes = await client.sendCode({ apiId, apiHash }, phone);
+      this.pendingTgClient = client;
+      this.pendingTgPhone = phone;
+      this.pendingTgCodeHash = sendRes.phoneCodeHash;
+      duoLogger.info('network', 'Telegram OTP requested via phone login');
+      return { ok: true, stage: 'wait_code', phone, status: this.getStatus() };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      duoLogger.warn('network', `Telegram phone login sendCode failed: ${msg}`);
+      return { ok: false, error: `Không gửi được mã Telegram: ${msg}` };
+    }
+  }
+
+  public async submitTelegramPhoneCode(rawCode: string): Promise<{
+    ok: boolean;
+    stage?: 'wait_password' | 'ready';
+    passwordHint?: string;
+    status?: LogIntegrationsStatus;
+    error?: string;
+  }> {
+    const code = (rawCode || '').replace(/\s+/g, '').trim();
+    const client = this.pendingTgClient;
+    if (!client || !this.pendingTgPhone || !this.pendingTgCodeHash) {
+      return { ok: false, error: 'Phiên nhập OTP đã hết hạn. Vui lòng gửi lại mã.' };
+    }
+    if (!code) {
+      return { ok: false, error: 'Vui lòng nhập mã xác nhận Telegram.' };
+    }
+    try {
+      await client.invoke(
+        new Api.auth.SignIn({
+          phoneNumber: this.pendingTgPhone,
+          phoneCodeHash: this.pendingTgCodeHash,
+          phoneCode: code,
+        })
+      );
+      return await this.finalizePendingPhoneSession(client);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('SESSION_PASSWORD_NEEDED')) {
+        let hint = '';
+        try {
+          const pw = await client.invoke(new Api.account.GetPassword());
+          hint = pw.hint || '';
+        } catch {
+          // ignore
+        }
+        return { ok: true, stage: 'wait_password', passwordHint: hint, status: this.getStatus() };
+      }
+      return { ok: false, error: `Mã xác nhận không đúng hoặc hết hạn: ${msg}` };
+    }
+  }
+
+  public async submitTelegramPassword(password: string): Promise<{
+    ok: boolean;
+    stage?: 'ready';
+    status?: LogIntegrationsStatus;
+    error?: string;
+  }> {
+    const client = this.pendingTgClient;
+    if (!client) {
+      return { ok: false, error: 'Phiên đăng nhập Telegram đã hết hạn. Vui lòng thử lại.' };
+    }
+    if (!password) {
+      return { ok: false, error: 'Vui lòng nhập mật khẩu 2FA Telegram.' };
+    }
+    try {
+      const { apiId, apiHash } = this.resolveTelegramApi();
+      await client.signInWithPassword(
+        { apiId, apiHash },
+        {
+          password: async () => password,
+          onError: (e: Error) => { throw e; },
+        }
+      );
+      return await this.finalizePendingPhoneSession(client);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: `Mật khẩu 2FA không đúng: ${msg}` };
+    }
+  }
+
+  private async finalizePendingPhoneSession(client: TelegramClient): Promise<{
+    ok: boolean;
+    stage: 'ready';
+    status: LogIntegrationsStatus;
+  }> {
+    const me = (await client.getMe()) as { id?: { toString(): string }; username?: string; firstName?: string };
+    const sessionStr = String((client.session as unknown as { save: () => string | void }).save() ?? '');
+    this.state.telegram = {
+      ...this.state.telegram,
+      authMode: 'phone',
+      phone: this.pendingTgPhone,
+      stringSession: sessionStr,
+      chatId: 'me',
+      userName: me?.username || '',
+      firstName: me?.firstName || 'Saved Messages',
+      loggedInAt: Date.now(),
+    };
+    this.save();
+    this.pendingTgClient = null;
+    this.pendingTgCodeHash = '';
+    try { await client.disconnect(); } catch { /* ignore */ }
+    duoLogger.info('network', `Telegram phone login success (${this.state.telegram.userName ? '@' + this.state.telegram.userName : this.state.telegram.firstName})`);
+    return { ok: true, stage: 'ready', status: this.getStatus() };
   }
 
   public updateAntigravityConfig(cfg: Partial<AntigravityBridgeConfig>): LogIntegrationsStatus {
@@ -274,7 +442,7 @@ export class DuoLogExporter {
   }> {
     const deviceName = opts?.deviceName || os.hostname();
     const osName = opts?.os || 'windows';
-    const version = opts?.version || '6.3.2';
+    const version = opts?.version || '6.4.0';
 
     let mainText = '';
     let errorCount = opts?.errorCount ?? 0;
@@ -689,10 +857,19 @@ export class DuoLogExporter {
   }
 
   public logoutTelegram(clearBotToken = false): LogIntegrationsStatus {
+    this.state.telegram.authMode = 'phone';
+    this.state.telegram.phone = '';
+    this.state.telegram.stringSession = '';
     this.state.telegram.chatId = '';
     this.state.telegram.userName = '';
     this.state.telegram.firstName = '';
     this.state.telegram.loggedInAt = 0;
+    if (this.pendingTgClient) {
+      void this.pendingTgClient.disconnect().catch(() => {});
+      this.pendingTgClient = null;
+    }
+    this.pendingTgPhone = '';
+    this.pendingTgCodeHash = '';
     if (clearBotToken) {
       this.state.telegram.botToken = '';
       this.state.telegram.botUsername = '';
@@ -723,31 +900,57 @@ export class DuoLogExporter {
     messageId?: number;
     error?: string;
   }> {
+    const sessionStr = (this.state.telegram.stringSession || '').trim();
     const token = this.resolveTelegramToken();
     const chatId = this.state.telegram.chatId.trim();
-    if (!token || !chatId) {
+    if (!sessionStr && (!token || !chatId)) {
       return {
         ok: false,
         needsLogin: true,
-        error: 'Chưa đăng nhập Telegram. Vui lòng đăng nhập Telegram trước khi gửi file .txt.',
+        error: 'Chưa đăng nhập Telegram. Vui lòng đăng nhập bằng số điện thoại Telegram trước khi gửi file .txt.',
       };
     }
 
     const bundle = await this.buildReportBundle(opts);
     const savedPath = this.persistReportTxt(bundle.fileName, bundle.fullText);
 
+    const caption = [
+      `📋 DUO v${bundle.version} Diagnostic Logs`,
+      `• Thiết bị: ${bundle.deviceName} (${bundle.osName})`,
+      `• Thống kê: ${bundle.totalLines} dòng | ${bundle.errorCount} lỗi | ${bundle.warnCount} cảnh báo`,
+      opts?.note ? `• Ghi chú: ${opts.note}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
+      .slice(0, 1000);
+
+    // Preferred mode: Phone login MTProto session -> send straight to Saved Messages ("me")!
+    if (sessionStr) {
+      let client: TelegramClient | null = null;
+      try {
+        const { apiId, apiHash } = this.resolveTelegramApi();
+        client = new TelegramClient(new StringSession(sessionStr), apiId, apiHash, { connectionRetries: 3 });
+        await client.connect();
+        await client.sendFile('me', { file: savedPath, caption });
+        const sentTo = this.state.telegram.userName
+          ? `@${this.state.telegram.userName} (Saved Messages)`
+          : 'Saved Messages';
+        duoLogger.info('network', `Sent ${bundle.fileName} to Telegram Saved Messages`);
+        return { ok: true, fileName: bundle.fileName, savedPath, sentTo };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        duoLogger.error('network', `Telegram MTProto sendFile error: ${msg}`);
+        return { ok: false, fileName: bundle.fileName, savedPath, error: msg };
+      } finally {
+        if (client) {
+          try { await client.disconnect(); } catch { /* ignore */ }
+        }
+      }
+    }
+
     try {
       const form = new FormData();
       form.append('chat_id', chatId);
-      const caption = [
-        `📋 DUO v${bundle.version} Diagnostic Logs`,
-        `• Thiết bị: ${bundle.deviceName} (${bundle.osName})`,
-        `• Thống kê: ${bundle.totalLines} dòng | ${bundle.errorCount} lỗi | ${bundle.warnCount} cảnh báo`,
-        opts?.note ? `• Ghi chú: ${opts.note}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n')
-        .slice(0, 1000);
       form.append('caption', caption);
       const blob = new Blob([bundle.fullText], { type: 'text/plain; charset=utf-8' });
       form.append('document', blob, bundle.fileName);

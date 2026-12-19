@@ -128,6 +128,10 @@ data class DuoUiState(
     val musicCacheProgress: Int = 0,
     val musicCachedMb: Float = 0f,
     val musicSyncDriftMs: Long = 0L,
+    val musicSyncLagSkipped: Boolean = false,
+    val musicSyncLagReason: String = "",
+    val actingAsAudioSyncHost: Boolean = false,
+    val audioSyncHostName: String = "",
     val netMeshActive: Boolean = false,
     val netTelemetry: AndroidNetTelemetry? = null,
     val projectMode: String = "source_only",
@@ -572,8 +576,21 @@ class DuoClient(private val context: Context) {
     private var mediaPlayer: MediaPlayer? = null
     private var usingDsdPlayer = false
     private var consecutiveDriftHits = 0
+    private var consecutiveResyncs = 0
     private var filteredDriftMs = 0.0
     private var lastSyncSeekMs = 0L
+    private var seekSettleUntilMs = 0L
+    private var lagSkippedLocal = false
+    private var preparedTrackId: String = ""
+    private var lastAudioSyncBeaconRxMs = 0L
+    private var originAudioHostPeerId: String = ""
+    private var originAudioHostIp: String = ""
+    private var originAudioHostPort: Int = DuoProtocol.HUB_PORT
+    private var currentAudioSyncHostPeerId: String = ""
+    @Volatile
+    private var audioSyncMembers: List<Triple<String, String, Int>> = emptyList() // (peerId, ip, slot)
+    private var standbyBeaconJob: Job? = null
+    private var failoverWatchdogJob: Job? = null
     private var lastStreamStartMs = 0L
     private var preMuteVolumeIdx = -1
     private var syncWifiLock: android.net.wifi.WifiManager.WifiLock? = null
@@ -2221,6 +2238,317 @@ class DuoClient(private val context: Context) {
         }
     }
 
+    fun retryAudioSync() {
+        lagSkippedLocal = false
+        consecutiveResyncs = 0
+        consecutiveDriftHits = 0
+        filteredDriftMs = 0.0
+        _state.value = _state.value.copy(musicSyncLagSkipped = false, musicSyncLagReason = "")
+        val track = _state.value.currentTrack
+        if (track != null) {
+            DuoLogger.info("audio", "Retrying audio sync for ${track.title}")
+            sendControl(JSONObject().put("type", "music_sync_retry").put("trackId", track.id))
+        }
+    }
+
+    private fun startAudioSyncFailoverWatchdog() {
+        if (failoverWatchdogJob?.isActive == true) return
+        failoverWatchdogJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(1500L)
+                val st = _state.value
+                val track = st.currentTrack
+                if (track == null || !st.musicPlaying) {
+                    if (st.actingAsAudioSyncHost) stopStandbyAudioSyncHost("playback stopped")
+                    continue
+                }
+                val now = System.currentTimeMillis()
+                if (st.actingAsAudioSyncHost) {
+                    // Check if Original Host came back online -> Failback seamlessly!
+                    val origIp = originAudioHostIp
+                    val origPort = originAudioHostPort
+                    if (origIp.isNotBlank()) {
+                        val origAlive = runCatching {
+                            val req = Request.Builder().url("http://$origIp:$origPort/api/info").get().build()
+                            val qc = okHttp.newBuilder().connectTimeout(1, TimeUnit.SECONDS).readTimeout(1, TimeUnit.SECONDS).build()
+                            qc.newCall(req).execute().use { it.isSuccessful }
+                        }.getOrDefault(false)
+                        if (origAlive) {
+                            DuoLogger.info("audio", "Original Audio Sync Host $origIp:$origPort is back -> handing back sync host")
+                            val curPos = currentPlaybackPosMs()
+                            stopStandbyAudioSyncHost("original host returned")
+                            if (!st.connected || st.hostIp != origIp) {
+                                connect(origIp, origPort)
+                            }
+                            delay(900L)
+                            sendControl(
+                                JSONObject()
+                                    .put("type", "audio_sync_handoff")
+                                    .put("trackId", track.id)
+                                    .put("source", track.source)
+                                    .put("streamPath", track.streamPath)
+                                    .put("positionMs", curPos)
+                                    .put("playing", true)
+                                    .put("volume", st.musicVolume.toDouble())
+                            )
+                        }
+                    }
+                    continue
+                }
+
+                // If host beacon stopped for >6000ms AND original host is genuinely disconnected/unreachable,
+                // elect deterministic Standby Audio Sync Host! (Prevents false flap when host simply pauses beacons.)
+                if (lastAudioSyncBeaconRxMs > 0L && now - lastAudioSyncBeaconRxMs > 6000L && audioSyncMembers.isNotEmpty()) {
+                    val hostDisconnected = !st.connected || controlWs == null
+                    val origIp = originAudioHostIp
+                    val origPort = originAudioHostPort
+                    val origStillAlive = if (hostDisconnected && origIp.isNotBlank()) {
+                        runCatching {
+                            val req = Request.Builder().url("http://$origIp:$origPort/api/info").get().build()
+                            val qc = okHttp.newBuilder().connectTimeout(1, TimeUnit.SECONDS).readTimeout(1, TimeUnit.SECONDS).build()
+                            qc.newCall(req).execute().use { it.isSuccessful }
+                        }.getOrDefault(false)
+                    } else {
+                        true
+                    }
+                    if (!hostDisconnected || origStillAlive) {
+                        lastAudioSyncBeaconRxMs = now
+                        continue
+                    }
+                    val sorted = audioSyncMembers.sortedWith(compareBy({ it.third }, { it.first }))
+                    val candidate = sorted.firstOrNull()
+                    if (candidate != null && candidate.first == stablePeerId) {
+                        promoteToStandbyAudioSyncHost(track)
+                    } else if (candidate != null && candidate.second.isNotBlank() && !st.connected) {
+                        // Connect to the newly elected Standby Audio Sync Host!
+                        DuoLogger.info("audio", "Audio Sync Host offline -> following Standby Host ${candidate.second}:${DuoProtocol.ANDROID_HUB_PORT}")
+                        lastAudioSyncBeaconRxMs = now
+                        connect(candidate.second, DuoProtocol.ANDROID_HUB_PORT)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun currentPlaybackPosMs(): Int {
+        return if (usingDsdPlayer) dsdPlayer.positionMs()
+        else runCatching { mediaPlayer?.currentPosition ?: _state.value.musicPositionMs }.getOrDefault(_state.value.musicPositionMs)
+    }
+
+    private fun promoteToStandbyAudioSyncHost(track: TrackInfo) {
+        if (_state.value.actingAsAudioSyncHost) return
+        currentAudioSyncHostPeerId = stablePeerId
+        _state.value = _state.value.copy(
+            actingAsAudioSyncHost = true,
+            audioSyncHostName = "${Build.MODEL ?: "Android"} (Standby)"
+        )
+        DuoLogger.info("audio", "Promoted to Standby Audio Sync Host (original host disconnected)", "track=${track.title}")
+        standbyBeaconJob?.cancel()
+        standbyBeaconJob = scope.launch(Dispatchers.IO) {
+            while (isActive && _state.value.actingAsAudioSyncHost && _state.value.musicPlaying) {
+                val curTrack = _state.value.currentTrack ?: break
+                val posMs = currentPlaybackPosMs()
+                val membersArr = JSONArray()
+                for (m in audioSyncMembers) {
+                    membersArr.put(JSONObject().put("peerId", m.first).put("ip", m.second).put("slot", m.third))
+                }
+                peerHubServer.broadcastControl(
+                    JSONObject()
+                        .put("type", "music_sync_beacon")
+                        .put("trackId", curTrack.id)
+                        .put("source", curTrack.source)
+                        .put("playing", true)
+                        .put("positionMs", posMs)
+                        .put("serverNow", System.currentTimeMillis())
+                        .put("syncHostPeerId", stablePeerId)
+                        .put("originHostPeerId", originAudioHostPeerId)
+                        .put("originHostIp", originAudioHostIp)
+                        .put("originHostPort", originAudioHostPort)
+                        .put("members", membersArr)
+                )
+                delay(750L)
+            }
+        }
+    }
+
+    private fun stopStandbyAudioSyncHost(reason: String) {
+        standbyBeaconJob?.cancel()
+        standbyBeaconJob = null
+        if (_state.value.actingAsAudioSyncHost) {
+            _state.value = _state.value.copy(actingAsAudioSyncHost = false, audioSyncHostName = "")
+            DuoLogger.info("audio", "Stepped down from Standby Audio Sync Host ($reason)")
+        }
+    }
+
+    private fun prepareTrackForBarrier(track: TrackInfo, startPositionMs: Int) {
+        scheduledSyncPlayJob?.cancel()
+        lagSkippedLocal = false
+        consecutiveResyncs = 0
+        consecutiveDriftHits = 0
+        filteredDriftMs = 0.0
+        preparedTrackId = ""
+        _state.value = _state.value.copy(
+            currentTrack = track,
+            musicSyncLagSkipped = false,
+            musicSyncLagReason = ""
+        )
+        scheduledSyncPlayJob = scope.launch(Dispatchers.IO) {
+            val tStart = System.currentTimeMillis()
+            val ownerPeerId = if (track.source == "android") extractAndroidOwnerPeerId(track.streamPath) else ""
+            val localUri = if (track.source == "android" && (ownerPeerId.isBlank() || ownerPeerId == stablePeerId)) {
+                androidMusicServer.getUriForTrack(track.id)
+            } else {
+                null
+            }
+            val cacheKey = if (track.source == "android" && ownerPeerId.isNotBlank()) {
+                "and_${ownerPeerId}_${track.id}"
+            } else {
+                track.id
+            }
+            val isDsd = track.isDsd || track.ext.equals(".dsf", true) || track.ext.equals(".dff", true)
+            val httpUrl = resolveTrackHttpUrl(track.streamPath)
+
+            val localFile: File? = if (localUri != null) {
+                null
+            } else {
+                streamCache.getCachedFile(cacheKey, track.ext) ?: run {
+                    // Always warm cache during prepare barrier (non-DSD caps quickly inside host timeout)
+                    if (isDsd || track.source == "windows") {
+                        streamCache.precacheTrack(cacheKey, httpUrl, track.ext) { pct ->
+                            val map = _cachedProgressMap.value.toMutableMap()
+                            map[track.id] = pct
+                            _cachedProgressMap.value = map
+                            sendControl(
+                                JSONObject()
+                                    .put("type", "music_cache_status")
+                                    .put("trackId", track.id)
+                                    .put("progress", pct)
+                                    .put("cached", pct >= 100)
+                            )
+                        }
+                    } else {
+                        precacheTrackAsync(track.id, track.streamPath, track.ext, cacheKey)
+                        null
+                    }
+                }
+            }
+
+            if (isDsd && localFile != null) {
+                preparedTrackId = track.id
+                sendControl(
+                    JSONObject()
+                        .put("type", "music_sync_ready")
+                        .put("trackId", track.id)
+                        .put("cached", true)
+                        .put("prepareMs", System.currentTimeMillis() - tStart)
+                )
+                return@launch
+            }
+
+            usingDsdPlayer = false
+            dsdPlayer.stop()
+            runCatching {
+                val oldMp = mediaPlayer
+                mediaPlayer = null
+                runCatching { oldMp?.stop(); oldMp?.reset(); oldMp?.release() }
+
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    when {
+                        localFile != null && localFile.exists() -> setDataSource(localFile.absolutePath)
+                        localUri != null -> setDataSource(context, localUri)
+                        else -> setDataSource(httpUrl)
+                    }
+                    setVolume(_state.value.musicVolume, _state.value.musicVolume)
+                    prepare()
+                    if (startPositionMs > 0) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            seekTo(startPositionMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+                        } else {
+                            seekTo(startPositionMs)
+                        }
+                    }
+                    setOnCompletionListener {
+                        _state.value = _state.value.copy(musicPlaying = false)
+                        updateSyncWifiLock(false)
+                    }
+                }
+                mediaPlayer = mp
+                preparedTrackId = track.id
+                val prepMs = System.currentTimeMillis() - tStart
+                val isCachedNow = localUri != null || (localFile != null && localFile.exists())
+                DuoLogger.info("audio", "Sync pre-prepare ready: ${track.title}", "cached=$isCachedNow prepMs=$prepMs")
+                sendControl(
+                    JSONObject()
+                        .put("type", "music_sync_ready")
+                        .put("trackId", track.id)
+                        .put("cached", isCachedNow)
+                        .put("prepareMs", prepMs)
+                )
+            }.onFailure { err ->
+                DuoLogger.warn("audio", "Sync pre-prepare failed: ${track.title}", err.message ?: err.javaClass.simpleName)
+                lagSkippedLocal = true
+                _state.value = _state.value.copy(musicSyncLagSkipped = true, musicSyncLagReason = "prepare_error")
+                sendControl(
+                    JSONObject()
+                        .put("type", "music_sync_lag_skip")
+                        .put("trackId", track.id)
+                        .put("reason", err.message ?: "prepare_error")
+                        .put("driftMs", 0)
+                )
+            }
+        }
+    }
+
+    private fun releasePreparedTrackAt(trackId: String, startPositionMs: Int, startAtServerMs: Long) {
+        scope.launch(Dispatchers.IO) {
+            if (lagSkippedLocal) return@launch
+            // If prepare is still finishing, wait up to 2s max
+            val waitPrepStart = System.currentTimeMillis()
+            while (preparedTrackId != trackId && System.currentTimeMillis() - waitPrepStart < 2000L) {
+                delay(25L)
+            }
+            val mp = mediaPlayer ?: return@launch
+            if (preparedTrackId != trackId) return@launch
+            updateSyncWifiLock(true)
+            val localTargetMs = startAtServerMs - _state.value.clockOffsetMs
+            val waitMs = localTargetMs - System.currentTimeMillis()
+            if (waitMs > 14L && waitMs < 4500L) {
+                delay(waitMs - 12L)
+            }
+            while (true) {
+                val rem = localTargetMs - System.currentTimeMillis()
+                if (rem <= 1L) break
+                if (rem > 5L) Thread.sleep(2L) else Thread.yield()
+            }
+            val lateMs = (System.currentTimeMillis() - localTargetMs).coerceAtLeast(0L)
+            if (lateMs > 40L) {
+                runCatching {
+                    val adj = (startPositionMs + lateMs.toInt()).coerceAtLeast(0)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) mp.seekTo(adj.toLong(), MediaPlayer.SEEK_CLOSEST)
+                    else mp.seekTo(adj)
+                }
+            }
+            runCatching {
+                mp.start()
+                lastAudioSyncBeaconRxMs = System.currentTimeMillis()
+                seekSettleUntilMs = System.currentTimeMillis() + 1800L
+                _state.value = _state.value.copy(
+                    musicPlaying = true,
+                    musicPositionMs = startPositionMs,
+                    musicDurationMs = mp.duration.coerceAtLeast(0)
+                )
+                startAudioSyncFailoverWatchdog()
+                DuoLogger.info("audio", "Sync GO released: ${_state.value.currentTrack?.title ?: trackId}", "late=${lateMs}ms pos=${startPositionMs}ms")
+            }
+        }
+    }
+
     fun seekMusic(positionMs: Int) {
         if (usingDsdPlayer) {
             dsdPlayer.seekTo(positionMs)
@@ -2228,7 +2556,13 @@ class DuoClient(private val context: Context) {
             return
         }
         runCatching {
-            mediaPlayer?.seekTo(positionMs)
+            val mp = mediaPlayer ?: return@runCatching
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                mp.seekTo(positionMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+            } else {
+                mp.seekTo(positionMs)
+            }
+            seekSettleUntilMs = System.currentTimeMillis() + 1600L
             _state.value = _state.value.copy(musicPositionMs = positionMs)
         }
     }
@@ -2939,8 +3273,65 @@ class DuoClient(private val context: Context) {
                     )
                 }
             }
-            // Precision Multi-Room Synchronized Playback start!
+            // Pre-Cache & Pre-Prepare Ready Barrier (starts ALL ready devices on beat 1 simultaneously!)
+            "music_prepare" -> {
+                val track = TrackInfo(
+                    id = json.optString("trackId"),
+                    title = json.optString("title", "Hi-Res Stream"),
+                    artist = json.optString("artist", "DUO Studio"),
+                    album = "",
+                    ext = json.optString("ext", ".flac"),
+                    size = 0L,
+                    durationMs = 0L,
+                    source = json.optString("source", "windows"),
+                    streamPath = json.optString("streamPath"),
+                    sampleRateHz = json.optInt("sampleRateHz", 48000),
+                    bitDepth = json.optInt("bitDepth", 24),
+                    isLossless = true,
+                    isDsd = json.optBoolean("isDsd", false),
+                    formatBadge = json.optString("formatBadge", "Lossless")
+                )
+                setMusicVolume(json.optDouble("volume", _state.value.musicVolume.toDouble()).toFloat())
+                prepareTrackForBarrier(track, json.optInt("positionMs", 0))
+            }
+            "music_sync_go" -> {
+                val tid = json.optString("trackId")
+                val posMs = json.optInt("positionMs", 0)
+                val startAt = json.optLong("startAtServerMs", 0L)
+                if (preparedTrackId == tid && mediaPlayer != null) {
+                    releasePreparedTrackAt(tid, posMs, startAt)
+                } else {
+                    val cur = _state.value.currentTrack
+                    if (cur != null && cur.id == tid) {
+                        playTrackOnAndroid(cur, posMs, startAt)
+                    }
+                }
+            }
+            "audio_sync_host_reclaim" -> {
+                if (_state.value.actingAsAudioSyncHost) {
+                    val curPos = currentPlaybackPosMs()
+                    val track = _state.value.currentTrack
+                    stopStandbyAudioSyncHost("reclaimed by original host")
+                    if (track != null) {
+                        sendControl(
+                            JSONObject()
+                                .put("type", "audio_sync_handoff")
+                                .put("trackId", track.id)
+                                .put("source", track.source)
+                                .put("streamPath", track.streamPath)
+                                .put("positionMs", curPos)
+                                .put("playing", _state.value.musicPlaying)
+                                .put("volume", _state.value.musicVolume.toDouble())
+                        )
+                    }
+                }
+            }
+            // Precision Multi-Room Synchronized Playback start (legacy + fallback)!
             "music_sync_play" -> {
+                lagSkippedLocal = false
+                consecutiveResyncs = 0
+                consecutiveDriftHits = 0
+                _state.value = _state.value.copy(musicSyncLagSkipped = false, musicSyncLagReason = "")
                 val track = TrackInfo(
                     id = json.optString("trackId"),
                     title = json.optString("title", "Hi-Res Stream"),
@@ -2963,6 +3354,7 @@ class DuoClient(private val context: Context) {
                     startPositionMs = json.optInt("positionMs", 0),
                     scheduledStartServerMs = json.optLong("startAtServerMs", 0L)
                 )
+                startAudioSyncFailoverWatchdog()
             }
             "source_volume_state" -> {
                 val lvl = json.optInt("level", _state.value.sourceVolumeLevel).coerceIn(0, 100)
@@ -2982,48 +3374,102 @@ class DuoClient(private val context: Context) {
                         .put("muted", isMuted)
                 )
             }
-            // Precision Proportional PLL Drift Lock (Hires-DAC inspired: ±12ms lock band, click-free micro-skew!)
+            // Zero-Pitch-Shift PLL Drift Lock + Automatic Lag-Skip + Failover Topology Tracking
             "music_sync_beacon" -> {
+                lastAudioSyncBeaconRxMs = System.currentTimeMillis()
+                // Update failover/failback topology from Host beacon
+                json.optString("originHostPeerId").takeIf { it.isNotBlank() }?.let { originAudioHostPeerId = it }
+                json.optString("originHostIp").takeIf { it.isNotBlank() }?.let { originAudioHostIp = it }
+                val oPort = json.optInt("originHostPort", 0)
+                if (oPort > 0) originAudioHostPort = oPort
+                json.optString("syncHostPeerId").takeIf { it.isNotBlank() }?.let { currentAudioSyncHostPeerId = it }
+                json.optJSONArray("members")?.let { arr ->
+                    val list = mutableListOf<Triple<String, String, Int>>()
+                    for (i in 0 until arr.length()) {
+                        val m = arr.optJSONObject(i) ?: continue
+                        val pid = m.optString("peerId")
+                        if (pid.isNotBlank()) list.add(Triple(pid, m.optString("ip"), m.optInt("slot", 99)))
+                    }
+                    audioSyncMembers = list
+                }
+                if (_state.value.actingAsAudioSyncHost && currentAudioSyncHostPeerId.isNotBlank() && currentAudioSyncHostPeerId != stablePeerId) {
+                    stopStandbyAudioSyncHost("another host took over")
+                }
+
                 val tid = json.optString("trackId")
                 val playing = json.optBoolean("playing", false)
                 val beaconPosMs = json.optInt("positionMs", 0)
                 val beaconServerNow = json.optLong("serverNow", 0L)
+                if (lagSkippedLocal) return
+                val now = System.currentTimeMillis()
+                if (now < seekSettleUntilMs) return // Wait for MediaPlayer SEEK_CLOSEST pipeline to settle
+
                 if (_state.value.currentTrack?.id == tid && playing && beaconServerNow > 0L) {
-                    val estimatedServerNow = System.currentTimeMillis() + _state.value.clockOffsetMs
+                    val estimatedServerNow = now + _state.value.clockOffsetMs
                     val expectedPosMs = beaconPosMs + (estimatedServerNow - beaconServerNow)
                     val actualPosMs = if (usingDsdPlayer) dsdPlayer.positionMs().toLong()
                     else runCatching { mediaPlayer?.currentPosition?.toLong() }.getOrNull() ?: expectedPosMs
                     val rawDrift = expectedPosMs - actualPosMs
                     filteredDriftMs = if (filteredDriftMs == 0.0) rawDrift.toDouble()
-                    else (filteredDriftMs * 0.62) + (rawDrift * 0.38)
+                    else (filteredDriftMs * 0.65) + (rawDrift * 0.35)
                     val drift = filteredDriftMs.toLong()
                     _state.value = _state.value.copy(musicSyncDriftMs = drift)
 
-                    val now = System.currentTimeMillis()
-                    if (abs(rawDrift) > 180L && expectedPosMs > 0L) {
+                    if (abs(rawDrift) > 280L && expectedPosMs > 0L) {
                         consecutiveDriftHits++
-                        if (consecutiveDriftHits >= 2 && now - lastSyncSeekMs > 4000L) {
+                        val severeLag = abs(rawDrift) > 1800L
+                        if ((consecutiveDriftHits >= 3 || (severeLag && consecutiveDriftHits >= 2)) && now - lastSyncSeekMs > 5000L) {
                             consecutiveDriftHits = 0
+                            consecutiveResyncs++
                             lastSyncSeekMs = now
                             filteredDriftMs = 0.0
-                            DuoLogger.warn("audio", "Music sync drift (${rawDrift}ms) -> precision resync")
-                            seekMusic((expectedPosMs + 15L).toInt())
+
+                            if (consecutiveResyncs >= 3) {
+                                // Device is too laggy to stay in beat (e.g. MiTV decoder stalling 4.5s) -> Auto lag-skip & mark RED!
+                                lagSkippedLocal = true
+                                val reason = "drift_${rawDrift}ms"
+                                runCatching { mediaPlayer?.pause() }
+                                dsdPlayer.pause()
+                                _state.value = _state.value.copy(
+                                    musicPlaying = false,
+                                    musicSyncLagSkipped = true,
+                                    musicSyncLagReason = reason
+                                )
+                                DuoLogger.warn("audio", "Device too laggy (${rawDrift}ms x$consecutiveResyncs) -> auto skipped from sync group")
+                                sendControl(
+                                    JSONObject()
+                                        .put("type", "music_sync_lag_skip")
+                                        .put("trackId", tid)
+                                        .put("driftMs", rawDrift)
+                                        .put("reason", reason)
+                                )
+                                return
+                            }
+
+                            DuoLogger.warn("audio", "Music sync drift (${rawDrift}ms) -> SEEK_CLOSEST resync (#$consecutiveResyncs)")
+                            seekMusic(expectedPosMs.toInt())
                         }
                     } else {
                         consecutiveDriftHits = 0
-                        // Imperceptible proportional PLL speed nudge (0.975x .. 1.025x) to hold <12ms lock!
+                        if (abs(drift) < 120L) consecutiveResyncs = 0
+                        // Pitch-LOCKED micro-nudge capped at ±0.4% (0.996x..1.004x) -> ZERO audible pitch shift ("lệch tông")!
                         if (!usingDsdPlayer && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                             val mp = mediaPlayer
                             if (mp != null) {
                                 runCatching {
-                                    val targetSpeed = if (abs(drift) <= 12L) {
+                                    val targetSpeed = if (abs(drift) <= 30L) {
                                         1.0f
                                     } else {
-                                        (1.0f + (drift.toFloat() / 2800f)).coerceIn(0.975f, 1.025f)
+                                        (1.0f + (drift.toFloat() / 18000f)).coerceIn(0.996f, 1.004f)
                                     }
-                                    val curSpeed = mp.playbackParams?.speed ?: 1.0f
-                                    if (abs(curSpeed - targetSpeed) > 0.002f) {
-                                        mp.playbackParams = (mp.playbackParams ?: PlaybackParams()).setSpeed(targetSpeed)
+                                    val curParams = mp.playbackParams
+                                    val curSpeed = curParams?.speed ?: 1.0f
+                                    if (abs(curSpeed - targetSpeed) > 0.001f) {
+                                        val nextParams = PlaybackParams()
+                                            .setSpeed(targetSpeed)
+                                            .setPitch(1.0f)
+                                            .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
+                                        mp.playbackParams = nextParams
                                     }
                                 }
                             }

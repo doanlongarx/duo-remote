@@ -55,6 +55,7 @@ interface MusicViewProps {
   onOutputChange: (target: AudioOutputTarget) => void;
   onQualityModeChange: (mode: AudioQualityMode) => void;
   onTogglePeerAudioSync: (peerId: string, enabled: boolean) => void;
+  onRetryPeerSync?: (peerId: string) => void;
   onPrecacheCurrentQueue: () => void;
   onToggleLiveBridge: (dir: 'win_to_android' | 'android_to_win') => void;
   onAddMusicFolder: () => void;
@@ -105,6 +106,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
   onOutputChange,
   onQualityModeChange,
   onTogglePeerAudioSync,
+  onRetryPeerSync,
   onPrecacheCurrentQueue,
   onToggleLiveBridge,
   onAddMusicFolder,
@@ -319,14 +321,21 @@ export const MusicView: React.FC<MusicViewProps> = ({
                         style={{
                           fontFamily: 'var(--font-mono)',
                           fontSize: 11,
-                          color: pct >= 100 ? 'var(--accent)' : 'var(--ink-secondary)',
+                          color: p.audioSyncLagSkipped ? '#EF4444' : pct >= 100 ? 'var(--accent)' : 'var(--ink-secondary)',
+                          fontWeight: p.audioSyncLagSkipped ? 700 : 500,
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: 4,
                         }}
                       >
-                        {pct >= 100 && <CheckCircle2 size={12} />}
-                        {currentTrack ? (pct >= 100 ? t.cachedSynced : `Cache ${pct}%`) : 'Ready'}
+                        {!p.audioSyncLagSkipped && pct >= 100 && <CheckCircle2 size={12} />}
+                        {p.audioSyncLagSkipped
+                          ? 'Quá lag · Bỏ qua'
+                          : currentTrack
+                            ? pct >= 100
+                              ? t.cachedSynced
+                              : `Cache ${pct}%`
+                            : 'Ready'}
                       </span>
                     </div>
                   );
@@ -350,6 +359,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
             onTogglePeerMute={onTogglePeerMute}
             onSetAllVolumes={onSetAllVolumes}
             onToggleAllMute={onToggleAllMute}
+            onRetryPeerSync={onRetryPeerSync}
             title={t.sourceVolumeLabel}
           />
 

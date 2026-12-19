@@ -1159,6 +1159,33 @@ export const App: React.FC = () => {
               }
               break;
 
+            case 'audio_sync_handoff': {
+              const tid = String(msg.trackId || '');
+              const posMs = Number(msg.positionMs || 0);
+              const playing = Boolean(msg.playing);
+              if (tid && playing) {
+                const el = audioElRef.current;
+                const found =
+                  windowsTracks.find((x) => x.id === tid) ||
+                  androidTracks.find((x) => x.id === tid);
+                if (found && el) {
+                  setCurrentTrack(found);
+                  setIsPlaying(true);
+                  const rawPath = found.isDsd && found.pcmStreamPath ? found.pcmStreamPath : found.streamPath;
+                  const localUrl = rawPath.startsWith('http://') || rawPath.startsWith('https://') ? rawPath : `${HUB_HTTP}${rawPath}`;
+                  if (el.src !== localUrl) el.src = localUrl;
+                  el.currentTime = Math.max(0, posMs / 1000);
+                  void el.play().catch(() => {});
+                  syncPlaybackOriginRef.current = {
+                    trackId: found.id,
+                    startPosMs: posMs,
+                    startServerMs: Date.now(),
+                  };
+                }
+              }
+              break;
+            }
+
             case 'source_volume_state': {
               const lvl = Number(msg.level ?? 80);
               const muted = Boolean(msg.muted);
@@ -3134,6 +3161,7 @@ export const App: React.FC = () => {
                 onOutputChange={handleOutputChange}
                 onQualityModeChange={setQualityMode}
                 onTogglePeerAudioSync={(pid, en) => void window.duo.setPeerAudioSync(pid, en)}
+                onRetryPeerSync={(pid) => sendControl({ type: 'music_sync_retry', targetPeerId: pid })}
                 onPrecacheCurrentQueue={() => {
                   const ids = windowsTracks.slice(0, 5).map((t) => t.id);
                   if (ids.length > 0) void window.duo.precacheMusic(ids);

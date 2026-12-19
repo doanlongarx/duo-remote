@@ -141,6 +141,9 @@ export interface PeerInfo {
   displayMode: 'mirror' | 'extend';
   projectMode?: ProjectMode;
   audioSyncEnabled: boolean;
+  audioSyncLagSkipped?: boolean;
+  audioSyncLagReason?: string;
+  audioSyncDriftMs?: number;
   volumeLevel?: number;
   volumeMuted?: boolean;
   cachedTracks: Record<string, number>;
@@ -340,6 +343,9 @@ export interface LogIntegrationsStatus {
   };
   telegram: {
     loggedIn: boolean;
+    authMode?: 'phone' | 'bot';
+    phone?: string;
+    hasPhoneSession?: boolean;
     hasBotToken: boolean;
     botUsername: string;
     chatId: string;
@@ -564,6 +570,26 @@ export interface DuoBridgeApi {
     warnCount?: number;
     totalLines?: number;
     message?: string;
+    error?: string;
+  }>;
+  startTelegramPhoneLogin: (phone: string) => Promise<{
+    ok: boolean;
+    stage?: 'wait_code' | 'ready';
+    phone?: string;
+    status?: LogIntegrationsStatus;
+    error?: string;
+  }>;
+  submitTelegramPhoneCode: (code: string) => Promise<{
+    ok: boolean;
+    stage?: 'wait_password' | 'ready';
+    passwordHint?: string;
+    status?: LogIntegrationsStatus;
+    error?: string;
+  }>;
+  submitTelegramPassword: (password: string) => Promise<{
+    ok: boolean;
+    stage?: 'ready';
+    status?: LogIntegrationsStatus;
     error?: string;
   }>;
   startTelegramLogLogin: (botToken?: string) => Promise<{

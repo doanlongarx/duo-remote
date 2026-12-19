@@ -277,6 +277,57 @@ fun MusicScreen(
                             )
                         }
 
+                        if (state.actingAsAudioSyncHost) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(DuoColors.Accent.copy(alpha = 0.14f))
+                                    .border(1.dp, DuoColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.Radio, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
+                                Text(
+                                    "Đang làm Host đồng bộ âm thanh dự phòng (tự trả lại khi Host gốc quay lại)",
+                                    color = DuoColors.InkPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        if (state.musicSyncLagSkipped) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFFEF4444).copy(alpha = 0.16f))
+                                    .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    "Quá lag · Tạm bỏ qua khỏi nhóm đồng bộ",
+                                    color = Color(0xFFEF4444),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(Color(0xFFEF4444))
+                                        .duoInteractive(RoundedCornerShape(99.dp)) { client.retryAudioSync() }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Thử lại", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
                         // Real Hardware Source Device Volume Control (Windows Master / Remote Android Media!)
                         if (state.connected) {
                             Row(
