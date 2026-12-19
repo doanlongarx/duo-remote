@@ -79,7 +79,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <span className="dot-light" />
         </div>
         <span className="duo-wordmark">DUO</span>
-        <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
+        <span className="duo-version-tag" style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
           v{updateInfo?.currentVersion || '5.6.0'}
         </span>
       </div>
@@ -97,7 +97,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         ))}
       </nav>
 
-      <div className="duo-titlebar-right" style={{ gap: 8 }}>
+      <div className="duo-titlebar-right">
         {/* Windows Win+P Style Project Mode Button (icon-only on portrait) */}
         <button
           className="status-pill"
@@ -111,8 +111,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           onClick={onOpenProjectDrawer}
           title={`${t.projectTitle} (Ctrl+Shift+P)`}
         >
-          <Monitor size={14} color={projectMode !== 'source_only' ? '#D95D24' : 'var(--accent)'} />
-          {!isPortraitWin && <span style={{ fontWeight: 600 }}>{t.projectBtn}</span>}
+          <Monitor size={14} color={projectMode !== 'source_only' ? '#D95D24' : 'var(--accent)'} style={{ flexShrink: 0 }} />
+          {!isPortraitWin && <span className="duo-project-label" style={{ fontWeight: 600 }}>{t.projectBtn}</span>}
         </button>
 
         {/* Live Network Speedometer Gauge (replaces Language pill; icon turns Gray -> Orange with network quality) */}
@@ -193,7 +193,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </button>
 
         {!isPortraitWin && (
-          <div className="status-pill">
+          <div
+            className="status-pill status-peer-pill"
+            title={
+              peers.length > 1
+                ? `${peers.length} ${t.devicesConnected}${rttMs > 0 ? ` · ${rttMs}ms` : ''}`
+                : peer
+                  ? `${peer.deviceName} · ${peer.transport === 'usb' ? 'USB 0ms' : peer.transport === 'p2p' ? 'Wi-Fi Direct' : peer.transport === 'cloud' ? 'Global WAN' : 'LAN'}${rttMs > 0 ? ` · ${rttMs}ms` : ''}`
+                  : t.awaitingDevices
+            }
+          >
             <span className={`status-dot ${peers.length > 0 ? 'online' : ''}`} />
             {peers.length > 1 ? (
               <span>
@@ -230,9 +239,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           title={battery.hasBattery ? `Pin máy: ${battery.percent}%` : `Nguồn AC · ${battery.percent}%`}
         >
           {battery.charging ? (
-            <BatteryCharging size={13} color="#D95D24" />
+            <BatteryCharging size={13} color="#D95D24" style={{ flexShrink: 0 }} />
           ) : (
-            <Battery size={13} color={battery.percent <= 20 ? '#D95D24' : '#0B0B0B'} />
+            <Battery size={13} color={battery.percent <= 20 ? '#D95D24' : 'var(--ink-primary)'} style={{ flexShrink: 0 }} />
           )}
           <span style={{ fontSize: 11 }}>{battery.percent}%</span>
         </div>

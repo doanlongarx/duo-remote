@@ -833,18 +833,19 @@ export const HubView: React.FC<HubViewProps> = ({
               borderTop: '1px solid var(--border-hairline)',
               paddingTop: 14,
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))',
               gap: 16,
+              overflow: 'hidden',
             }}
           >
             {/* Direct IP Connect OR Wake + Auto-Push Installer (New Android / Windows Device) */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', gap: 5 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Zap size={13} color="var(--accent)" />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                  <Zap size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
                   <span>Đánh thức & gửi bộ cài (IP mới)</span>
                 </span>
-                <div className="segmented" style={{ padding: 2 }}>
+                <div className="segmented" style={{ padding: 2, flexShrink: 0 }}>
                   <button
                     className={manualTargetOs === 'android' ? 'active' : ''}
                     style={{ padding: '2px 7px', fontSize: 10 }}
@@ -861,17 +862,17 @@ export const HubView: React.FC<HubViewProps> = ({
                   </button>
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', minWidth: 0 }}>
                 <input
                   className="minimal-input"
-                  style={{ flex: 1, height: 32, fontSize: 11.5 }}
+                  style={{ flex: '1 1 115px', minWidth: 110, height: 32, fontSize: 11.5 }}
                   value={manualPcIp}
                   onChange={(e) => setManualPcIp(e.target.value)}
                   placeholder="192.168.1.50"
                 />
                 <button
                   className="btn-pill btn-accent"
-                  style={{ height: 32, padding: '0 10px', fontSize: 11 }}
+                  style={{ height: 32, padding: '0 10px', fontSize: 11, whiteSpace: 'nowrap', flexShrink: 0 }}
                   disabled={!manualPcIp.trim() || busyWakeId === manualPcIp.trim()}
                   onClick={() => void handleWake(manualPcIp.trim(), manualTargetOs)}
                   title="Đánh thức và tự động gửi thông báo cài đặt tới thiết bị mới"
@@ -881,7 +882,7 @@ export const HubView: React.FC<HubViewProps> = ({
                 </button>
                 <button
                   className="btn-pill btn-dark"
-                  style={{ height: 32, padding: '0 10px', fontSize: 11 }}
+                  style={{ height: 32, padding: '0 10px', fontSize: 11, whiteSpace: 'nowrap', flexShrink: 0 }}
                   disabled={!manualPcIp.trim()}
                   onClick={() => onConnectRemotePc(manualPcIp.trim(), 19840)}
                 >
@@ -890,15 +891,22 @@ export const HubView: React.FC<HubViewProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              {qrDataUrl && <img src={qrDataUrl} alt="QR" className="qr-img" style={{ width: 80, height: 80 }} />}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+              {qrDataUrl && (
+                <img
+                  src={qrDataUrl}
+                  alt="QR"
+                  className="qr-img"
+                  style={{ width: 80, height: 80, flexShrink: 0, display: 'block' }}
+                />
+              )}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0, flex: 1 }}>
                 <div style={{ fontSize: 12, fontWeight: 600 }}>{t.lanDirectHost}</div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span className="mono-badge" style={{ fontSize: 11.5 }}>{addressText}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
+                  <span className="mono-badge" style={{ fontSize: 11.5, overflowWrap: 'anywhere' }}>{addressText}</span>
                   <button
                     className="btn-pill btn-light"
-                    style={{ height: 28, padding: '0 8px' }}
+                    style={{ height: 28, padding: '0 8px', flexShrink: 0 }}
                     onClick={() => {
                       void navigator.clipboard.writeText(addressText);
                       setCopied(true);
@@ -911,15 +919,15 @@ export const HubView: React.FC<HubViewProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, fontWeight: 600 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Globe size={13} color={relayConnected ? 'var(--accent)' : 'var(--ink-muted)'} />
-                  {t.globalIdKicker}: {deviceId}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontSize: 12, fontWeight: 600 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                  <Globe size={13} color={relayConnected ? 'var(--accent)' : 'var(--ink-muted)'} style={{ flexShrink: 0 }} />
+                  <span>{t.globalIdKicker}: {deviceId}</span>
                 </span>
                 <button
                   className="btn-pill btn-light"
-                  style={{ height: 24, padding: '0 8px', fontSize: 10.5 }}
+                  style={{ height: 24, padding: '0 8px', fontSize: 10.5, whiteSpace: 'nowrap', flexShrink: 0 }}
                   onClick={() => {
                     void navigator.clipboard.writeText(deviceId);
                     setCopiedId(true);
@@ -929,17 +937,17 @@ export const HubView: React.FC<HubViewProps> = ({
                   {copiedId ? t.copied : t.copyId}
                 </button>
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', minWidth: 0 }}>
                 <input
                   className="minimal-input"
-                  style={{ flex: 1, height: 32, fontSize: 11.5 }}
+                  style={{ flex: '1 1 130px', minWidth: 110, height: 32, fontSize: 11.5 }}
                   value={relayInput}
                   onChange={(e) => setRelayInput(e.target.value)}
                   placeholder="Cloud Relay URL"
                 />
                 <button
                   className="btn-pill btn-dark"
-                  style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
+                  style={{ height: 32, padding: '0 12px', fontSize: 11.5, whiteSpace: 'nowrap', flexShrink: 0 }}
                   disabled={relaySaving}
                   onClick={async () => {
                     setRelaySaving(true);
@@ -952,7 +960,7 @@ export const HubView: React.FC<HubViewProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, fontWeight: 600 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                   <Usb size={13} /> {t.adbUsbDevices} ({adbDevices.length})
