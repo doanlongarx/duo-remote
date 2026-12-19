@@ -21,8 +21,11 @@ export interface MeshNodeInfo {
   activeStreams: number;
 }
 
+export type MeshMode = 'bond_to_host' | 'off' | 'balanced' | 'auto';
+
 export interface MeshSnapshot {
   enabled: boolean;
+  mode: MeshMode;
   proxyHost: string;
   proxyPort: number;
   primaryNodeId: string;
@@ -65,6 +68,7 @@ function detectWindowsInterfaces(): { names: string[]; estimatedMbps: number } {
 export class DuoNetMesh {
   private server: http.Server | null = null;
   private enabled = true;
+  private mode: MeshMode = 'bond_to_host';
   private primaryNodeId = 'windows-host';
   private nodes = new Map<string, MeshNodeInfo>();
   private totalBytesRouted = 0;
@@ -104,6 +108,15 @@ export class DuoNetMesh {
 
   public setEnabled(enabled: boolean): MeshSnapshot {
     this.enabled = enabled;
+    this.mode = enabled ? (this.mode === 'off' ? 'bond_to_host' : this.mode) : 'off';
+    const snap = this.getSnapshot();
+    this.onChange?.(snap);
+    return snap;
+  }
+
+  public setMode(mode: MeshMode): MeshSnapshot {
+    this.mode = mode;
+    this.enabled = mode !== 'off';
     const snap = this.getSnapshot();
     this.onChange?.(snap);
     return snap;
@@ -189,6 +202,7 @@ export class DuoNetMesh {
     const totalCombinedMbps = eligible.reduce((sum, n) => sum + n.estimatedMbps, 0);
     return {
       enabled: this.enabled,
+      mode: this.mode,
       proxyHost: this.nodes.get('windows-host')?.ip || '127.0.0.1',
       proxyPort: MESH_PROXY_PORT,
       primaryNodeId: this.primaryNodeId,
@@ -208,22 +222,48 @@ export class DuoNetMesh {
    *   pointing to Windows :19845 gets accelerated by Windows + ALL OTHER devices!).
    */
   private pickUplink(clientIp?: string): { kind: 'direct' } | { kind: 'helper'; node: MeshNodeInfo } {
-    if (!this.enabled) return { kind: 'direct' };
+    if (!this.enabled || this.mode === 'off') return { kind: 'direct' };
     const cleanClientIp = clientIp?.startsWith('::ffff:') ? clientIp.slice(7) : clientIp;
     const winNode = this.nodes.get('windows-host');
+    // ALL transports including USB & Type-C (`transport === 'usb'`), LAN, and P2P participate in bonding!
     const helpers = Array.from(this.nodes.values()).filter(
       (n) =>
-        n.os === 'android' &&
+        n.nodeId !== 'windows-host' &&
         n.sharingEnabled &&
         n.transport !== 'cloud' &&
         n.ip &&
         n.ip !== 'global-relay' &&
-        n.ip !== cleanClientIp &&
+        (n.transport === 'usb' || n.ip !== cleanClientIp) &&
         n.proxyPort > 0
     );
     if (helpers.length === 0) return { kind: 'direct' };
 
-    // Build weighted pool (Windows weight + each helper weight scaled by Mbps)
+    if (this.mode === 'balanced') {
+      // Equal load-balancing across ALL connected devices (1 slot each!)
+      const equalPool: Array<{ kind: 'direct' } | { kind: 'helper'; node: MeshNodeInfo }> = [
+        { kind: 'direct' },
+        ...helpers.map((node) => ({ kind: 'helper' as const, node })),
+      ];
+      const picked = equalPool[this.rrWeightCursor % equalPool.length];
+      this.rrWeightCursor = (this.rrWeightCursor + 1) % 100000;
+      return picked;
+    }
+
+    if (this.mode === 'auto') {
+      // Demand-aware optimization: score each node by available bandwidth / (1 + activeStreams * 0.6)
+      let bestScore = (winNode?.estimatedMbps || 500) / (1 + (winNode?.activeStreams || 0) * 0.6);
+      let bestPick: { kind: 'direct' } | { kind: 'helper'; node: MeshNodeInfo } = { kind: 'direct' };
+      for (const h of helpers) {
+        const s = h.estimatedMbps / (1 + h.activeStreams * 0.6);
+        if (s > bestScore) {
+          bestScore = s;
+          bestPick = { kind: 'helper', node: h };
+        }
+      }
+      return bestPick;
+    }
+
+    // Default `bond_to_host`: Weighted pool combining Windows + all USB/Type-C/LAN/P2P helpers toward Host
     const pool: Array<{ kind: 'direct' } | { kind: 'helper'; node: MeshNodeInfo }> = [];
     const winWeight = Math.max(1, Math.min(4, Math.round((winNode?.estimatedMbps || 500) / 250)));
     for (let i = 0; i < winWeight; i++) pool.push({ kind: 'direct' });

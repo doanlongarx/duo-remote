@@ -85,8 +85,12 @@ export interface MeshNodeInfo {
   activeStreams: number;
 }
 
+export type MeshMode = 'bond_to_host' | 'off' | 'balanced' | 'auto';
+export type PowerAction = 'shutdown' | 'restart' | 'cancel_timer';
+
 export interface MeshSnapshot {
   enabled: boolean;
+  mode: MeshMode;
   proxyHost: string;
   proxyPort: number;
   primaryNodeId: string;
@@ -127,6 +131,7 @@ export interface PeerInfo {
   os: 'android' | 'windows';
   screenWidth: number;
   screenHeight: number;
+  refreshRate?: number;
   rotation: number;
   remoteIp: string;
   androidHttpPort: number;
@@ -506,7 +511,15 @@ export interface DuoBridgeApi {
 
   getMeshState: () => Promise<MeshSnapshot | null>;
   setMeshEnabled: (enabled: boolean) => Promise<MeshSnapshot | null>;
+  setMeshMode: (mode: MeshMode) => Promise<MeshSnapshot | null>;
   setPrimaryMeshNode: (nodeId: string) => Promise<MeshSnapshot | null>;
+  sendPowerCommand: (opts: {
+    targetPeerId: string;
+    action: PowerAction;
+    delaySec?: number;
+  }) => Promise<{ ok: boolean; message: string; scheduledFor?: number }>;
+  getStartupEnabled: () => Promise<{ enabled: boolean; ok: boolean }>;
+  setStartupEnabled: (enabled: boolean) => Promise<{ enabled: boolean; ok: boolean; error?: string }>;
 
   precacheMusic: (trackIds: string[]) => Promise<boolean>;
   syncPlayMusic: (opts: {

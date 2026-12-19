@@ -836,6 +836,7 @@ class DuoClient(private val context: Context) {
                         netMeshActive = allowNetMesh && netTel.sharingActive,
                         errorMsg = null
                     )
+                    val hz = getDeviceRefreshRate()
                     sendControl(
                         JSONObject().apply {
                             put("type", "hello")
@@ -845,12 +846,12 @@ class DuoClient(private val context: Context) {
                             put("version", AppUpdater.CURRENT_VERSION)
                             put("screenWidth", sw)
                             put("screenHeight", sh)
+                            put("refreshRate", hz)
                             put("androidHttpPort", DuoProtocol.ANDROID_MEDIA_PORT)
                             put("meshProxyPort", NetMeshEngine.PROXY_PORT)
                             put("netInterfaces", JSONArray(netTel.interfaces))
                             put("estimatedMbps", netTel.estimatedMbps)
                             put("accessibilityEnabled", DuoAccessibilityService.isServiceEnabled.value)
-                            put("version", AppUpdater.CURRENT_VERSION)
                         }
                     )
                     syncAndroidMusicToHost()
@@ -2169,6 +2170,11 @@ class DuoClient(private val context: Context) {
                 val serial = json.optString("usbSerial", "")
                 triggerUsbConnectPrompt(hostName, hostIp, serial)
             }
+            "power_command" -> {
+                val action = json.optString("action", "cancel_timer")
+                val delaySec = json.optInt("delaySec", 0).coerceAtLeast(0)
+                handleRemotePowerCommand(action, delaySec)
+            }
             "project_mode_state" -> {
                 val m = json.optString("mode", "source_only")
                 val d = json.optString("direction", _state.value.projectDirection)
@@ -2780,10 +2786,40 @@ class DuoClient(private val context: Context) {
         }
     }
 
+    private var scheduledPowerJob: Job? = null
+
+    private fun handleRemotePowerCommand(action: String, delaySec: Int) {
+        scheduledPowerJob?.cancel()
+        scheduledPowerJob = null
+        if (action == "cancel_timer") {
+            _installerStatusBanner.value = "Đã hủy hẹn giờ nguồn từ thiết bị Host."
+            return
+        }
+        val label = if (action == "restart") "khởi động lại" else "tắt máy"
+        if (delaySec > 0) {
+            _installerStatusBanner.value = "Host đã hẹn giờ $label sau ${delaySec / 60} phút (${delaySec}s)."
+            scheduledPowerJob = scope.launch(Dispatchers.IO) {
+                delay(delaySec * 1000L)
+                executeLocalAndroidPower(action)
+            }
+        } else {
+            _installerStatusBanner.value = "Đang thực hiện lệnh $label từ Host..."
+            scope.launch(Dispatchers.IO) { executeLocalAndroidPower(action) }
+        }
+    }
+
+    private fun executeLocalAndroidPower(action: String) {
+        val cmd = if (action == "restart") "reboot" else "reboot -p"
+        runCatching {
+            Runtime.getRuntime().exec(arrayOf("sh", "-c", "svc power ${if (action == "restart") "reboot" else "shutdown"} || $cmd"))
+        }
+    }
+
     fun getDeviceResolution(): Pair<Int, Int> {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val b = wm.currentWindowMetrics.bounds
+            // Use maximumWindowMetrics (real full panel, immune to cutout/split-screen window resizing!)
+            val b = wm.maximumWindowMetrics.bounds
             b.width() to b.height()
         } else {
             val dm = DisplayMetrics()
@@ -2791,6 +2827,24 @@ class DuoClient(private val context: Context) {
             wm.defaultDisplay.getRealMetrics(dm)
             dm.widthPixels to dm.heightPixels
         }
+    }
+
+    fun getDeviceRefreshRate(): Int {
+        return runCatching {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val d = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                context.display
+            } else {
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay
+            }
+            val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && d?.mode != null) {
+                d.mode.refreshRate
+            } else {
+                d?.refreshRate ?: 60f
+            }
+            kotlin.math.round(raw).toInt().coerceIn(30, 240)
+        }.getOrDefault(60)
     }
 
     fun release() {

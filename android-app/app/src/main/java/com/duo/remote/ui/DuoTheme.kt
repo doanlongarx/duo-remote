@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,33 +54,54 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 object DuoColors {
-    val Canvas = Color(0xFFF6F4F0)
-    val Surface = Color(0xFFFFFFFF)
-    val Subtle = Color(0xFFEEEBE5)
-    val InkPrimary = Color(0xFF0A0A0A)
-    val InkSecondary = Color(0xFF5F5C57)
-    val InkMuted = Color(0xFF9A968F)
-    val Accent = Color(0xFFD95D24)
-    val AccentSoft = Color(0x1FD95D24)
-    val Hairline = Color(0xFFE4E0D8)
+    var isDark by mutableStateOf(false)
+
+    val Canvas: Color get() = if (isDark) Color(0xFF111113) else Color(0xFFF6F4F0)
+    val Surface: Color get() = if (isDark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF)
+    val Subtle: Color get() = if (isDark) Color(0xFF25252B) else Color(0xFFEEEBE5)
+    val InkPrimary: Color get() = if (isDark) Color(0xFFF4F2ED) else Color(0xFF0A0A0A)
+    val InkSecondary: Color get() = if (isDark) Color(0xFFB4AFA6) else Color(0xFF5F5C57)
+    val InkMuted: Color get() = if (isDark) Color(0xFF7F7B74) else Color(0xFF9A968F)
+    val Accent: Color get() = if (isDark) Color(0xFFEA6526) else Color(0xFFD95D24)
+    val AccentSoft: Color get() = if (isDark) Color(0x2EEA6526) else Color(0x1FD95D24)
+    val Hairline: Color get() = if (isDark) Color(0xFF2E2E35) else Color(0xFFE4E0D8)
     val DarkStage = Color(0xFF0D0D0D)
 }
 
 private val DuoLightScheme = lightColorScheme(
-    primary = DuoColors.InkPrimary,
+    primary = Color(0xFF0A0A0A),
     onPrimary = Color.White,
-    secondary = DuoColors.Accent,
+    secondary = Color(0xFFD95D24),
     onSecondary = Color.White,
-    background = DuoColors.Canvas,
-    onBackground = DuoColors.InkPrimary,
-    surface = DuoColors.Surface,
-    onSurface = DuoColors.InkPrimary,
-    outline = DuoColors.Hairline
+    background = Color(0xFFF6F4F0),
+    onBackground = Color(0xFF0A0A0A),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF0A0A0A),
+    outline = Color(0xFFE4E0D8)
+)
+
+private val DuoDarkScheme = darkColorScheme(
+    primary = Color(0xFFF4F2ED),
+    onPrimary = Color(0xFF111113),
+    secondary = Color(0xFFEA6526),
+    onSecondary = Color.White,
+    background = Color(0xFF111113),
+    onBackground = Color(0xFFF4F2ED),
+    surface = Color(0xFF1B1B1F),
+    onSurface = Color(0xFFF4F2ED),
+    outline = Color(0xFF2E2E35)
 )
 
 @Composable
-fun DuoTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = DuoLightScheme, content = content)
+fun DuoTheme(themeMode: String = "light", content: @Composable () -> Unit) {
+    val systemDark = isSystemInDarkTheme()
+    val useDark = when (themeMode) {
+        "dark" -> true
+        "system" -> systemDark
+        else -> false
+    }
+    DuoColors.isDark = useDark
+    MaterialTheme(colorScheme = if (useDark) DuoDarkScheme else DuoLightScheme, content = content)
 }
 
 /**

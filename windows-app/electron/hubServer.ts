@@ -1,3 +1,4 @@
+import { execFile } from 'child_process';
 import crypto from 'crypto';
 import dgram from 'dgram';
 import fs from 'fs';
@@ -9,6 +10,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import {
   checkAndPromptInstallViaAdb,
   ensureAndroidAccessibilityViaAdb,
+  executeAndroidPowerViaAdb,
   injectAndroidInputViaAdb,
   installApkOverUsbAdb,
   rotateAndroidScreenViaAdb,
@@ -39,7 +41,7 @@ import { getPwaHtml, getPwaManifestJson, getPwaServiceWorkerJs } from './pwaApp'
 import { UsbAttachEvent, UsbHotplugMonitor } from './usbMonitor';
 import { WifiDirectApSnapshot, WindowsWifiSoftAp } from './wifiSoftAp';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
-import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshSnapshot } from './netMesh';
+import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshMode, MeshSnapshot } from './netMesh';
 import {
   getDisplayOrientation,
   getScreenBounds,
@@ -72,6 +74,7 @@ export interface PeerInfo {
   os: 'android' | 'windows';
   screenWidth: number;
   screenHeight: number;
+  refreshRate?: number;
   rotation: number; // 0, 1, 2, 3
   remoteIp: string;
   androidHttpPort: number;
@@ -2107,6 +2110,9 @@ export class DuoHubServer {
         }
         peer.info.screenWidth = Number(msg.screenWidth || peer.info.screenWidth);
         peer.info.screenHeight = Number(msg.screenHeight || peer.info.screenHeight);
+        if (typeof msg.refreshRate === 'number' && msg.refreshRate >= 30 && msg.refreshRate <= 240) {
+          peer.info.refreshRate = Math.round(msg.refreshRate);
+        }
         peer.info.androidHttpPort = Number(msg.androidHttpPort || ANDROID_MEDIA_PORT);
         peer.info.meshProxyPort = Number(msg.meshProxyPort || ANDROID_MESH_PROXY_PORT);
         if (Array.isArray(msg.netInterfaces)) {
@@ -2664,6 +2670,100 @@ export class DuoHubServer {
     }
   }
 
+  public setMeshMode(mode: MeshMode): MeshSnapshot {
+    const snap = this.netMesh.setMode(mode);
+    this.sendToLocal({ type: 'mesh_state', mesh: snap });
+    this.broadcastToPeers({ type: 'mesh_mode_state', mode: snap.mode, enabled: snap.enabled }, false);
+    duoLogger.info('network', `Network bonding mode changed -> ${mode}`);
+    return snap;
+  }
+
+  private powerTimers = new Map<string, NodeJS.Timeout>();
+
+  public async executePowerCommand(opts: {
+    targetPeerId: string;
+    action: 'shutdown' | 'restart' | 'cancel_timer';
+    delaySec?: number;
+  }): Promise<{ ok: boolean; message: string; scheduledFor?: number }> {
+    const delaySec = Math.max(0, Math.round(Number(opts.delaySec || 0)));
+    const prev = this.powerTimers.get(opts.targetPeerId);
+    if (prev) {
+      clearTimeout(prev);
+      this.powerTimers.delete(opts.targetPeerId);
+    }
+
+    const peer = this.peers.get(opts.targetPeerId);
+    if (!peer) {
+      return { ok: false, message: 'Thiết bị chưa kết nối' };
+    }
+
+    // Notify target peer over WebSocket (handles Windows remote shutdown/restart/cancel & Android notification!)
+    this.sendToSpecificPeer(peer, {
+      type: 'power_command',
+      action: opts.action,
+      delaySec,
+    });
+
+    if (opts.action === 'cancel_timer') {
+      duoLogger.info('system', `Cancelled scheduled power timer on ${peer.info.deviceName}`);
+      return { ok: true, message: `Đã hủy hẹn giờ nguồn trên ${peer.info.deviceName}.` };
+    }
+
+    const actLabel = opts.action === 'restart' ? 'Khởi động lại' : 'Tắt máy';
+    if (peer.info.os === 'android') {
+      if (delaySec > 0) {
+        const t = setTimeout(() => {
+          this.powerTimers.delete(opts.targetPeerId);
+          void executeAndroidPowerViaAdb(
+            peer.info.transport === 'usb' ? '127.0.0.1' : peer.info.remoteIp,
+            opts.action as 'shutdown' | 'restart'
+          );
+        }, delaySec * 1000);
+        this.powerTimers.set(opts.targetPeerId, t);
+        duoLogger.info('system', `Scheduled ${opts.action} on ${peer.info.deviceName} in ${delaySec}s`);
+        return {
+          ok: true,
+          scheduledFor: Date.now() + delaySec * 1000,
+          message: `Đã hẹn giờ ${actLabel} ${peer.info.deviceName} sau ${Math.round(delaySec / 60)} phút.`,
+        };
+      }
+      const adbRes = await executeAndroidPowerViaAdb(
+        peer.info.transport === 'usb' ? '127.0.0.1' : peer.info.remoteIp,
+        opts.action
+      );
+      duoLogger.info('system', `Power command ${opts.action} -> ${peer.info.deviceName}`, { ok: adbRes.ok });
+      return {
+        ok: true,
+        message: adbRes.ok
+          ? `Đã gửi lệnh ${actLabel} tới ${peer.info.deviceName}.`
+          : `Đã gửi lệnh ${actLabel} tới ${peer.info.deviceName} (Android có thể yêu cầu quyền ADB/Root để tắt cứng).`,
+      };
+    }
+
+    if (peer.info.os === 'windows' && peer.info.remoteIp && !peer.info.remoteIp.startsWith('127.')) {
+      try {
+        await fetch(`http://${peer.info.remoteIp}:${HUB_PORT}/api/power`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: opts.action, delaySec }),
+          signal: AbortSignal.timeout(4000),
+        });
+      } catch {
+        // Fallback to WS command already sent above
+      }
+    }
+
+    duoLogger.info('system', `Sent Windows power command ${opts.action} (${delaySec}s) -> ${peer.info.deviceName}`);
+    return {
+      ok: true,
+      scheduledFor: delaySec > 0 ? Date.now() + delaySec * 1000 : undefined,
+      message:
+        delaySec > 0
+          ? `Đã hẹn giờ ${actLabel} ${peer.info.deviceName} sau ${Math.round(delaySec / 60)} phút.`
+          : `Đã gửi lệnh ${actLabel} tới ${peer.info.deviceName}.`,
+    };
+  }
+
   public getSoftApStatus(): WifiDirectApSnapshot {
     return this.softAp.getSnapshot();
   }
@@ -3080,6 +3180,57 @@ export class DuoHubServer {
     if (req.method === 'GET' && pathname === '/api/mesh') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(this.netMesh.getSnapshot()));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mesh/mode') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const allowed: MeshMode[] = ['bond_to_host', 'off', 'balanced', 'auto'];
+          const mode = allowed.includes(body.mode) ? (body.mode as MeshMode) : 'bond_to_host';
+          const snap = this.setMeshMode(mode);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, mode: snap.mode, mesh: snap }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/power') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const action = String(body.action || '');
+          const delaySec = Math.max(0, Math.round(Number(body.delaySec || 0)));
+          if (process.platform === 'win32' && (action === 'shutdown' || action === 'restart' || action === 'cancel_timer')) {
+            const args =
+              action === 'cancel_timer'
+                ? ['/a']
+                : action === 'restart'
+                  ? ['/r', '/t', String(delaySec)]
+                  : ['/s', '/t', String(delaySec)];
+            execFile('shutdown.exe', args, { timeout: 5000 }, (err) => {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: !err, action, delaySec, error: err?.message }));
+            });
+            duoLogger.info('system', `Executed local Windows power command: shutdown.exe ${args.join(' ')}`);
+            return;
+          }
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Unsupported power action or platform' }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));
+        }
+      });
       return;
     }
 

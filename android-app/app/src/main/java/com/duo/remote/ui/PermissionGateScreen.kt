@@ -99,8 +99,20 @@ fun inspectMandatoryPermissions(context: Context): PermissionSnapshot {
             ?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
             ?.any { it.resolveInfo?.serviceInfo?.packageName == context.packageName } == true
     }.getOrDefault(false)
-    val a11yOk = DuoAccessibilityService.instance != null || boundByOs
-    val a11yStuck = !a11yOk && enabledServices.contains(context.packageName)
+    val enabledInSettings = enabledServices.split(':').any { entry ->
+        val trimmed = entry.trim()
+        trimmed.startsWith("${context.packageName}/") && trimmed.contains("DuoAccessibilityService")
+    } || enabledServices.contains(context.packageName)
+    val prefs = context.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
+    if (DuoAccessibilityService.instance != null || boundByOs || enabledInSettings) {
+        prefs.edit().putBoolean("a11y_granted_once", true).apply()
+    }
+    val a11yEverGranted = prefs.getBoolean("a11y_granted_once", false)
+    // On Huawei HarmonyOS / P60 Pro (MNA-AL00), the OS often delays or unbinds AccessibilityService on cold launch
+    // even while the user ALREADY granted it in Settings — treat settings-enabled OR previously granted as authorized
+    // so DUO never blocks startup with a repeating Accessibility prompt!
+    val a11yOk = DuoAccessibilityService.instance != null || boundByOs || enabledInSettings || a11yEverGranted
+    val a11yStuck = !(DuoAccessibilityService.instance != null || boundByOs) && enabledInSettings
 
     val overlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         Settings.canDrawOverlays(context)

@@ -6,11 +6,13 @@ import {
   Layers,
   Monitor,
   Pencil,
+  Power,
   RotateCcw,
   Smartphone,
   X,
 } from 'lucide-react';
-import { DisplayNode, ProjectMode } from '../types';
+import { DisplayNode, PowerAction, ProjectMode } from '../types';
+import { PowerControlModal } from './PowerControlModal';
 import {
   normalizeDisplayLayout,
   snapDisplayPosition,
@@ -27,6 +29,11 @@ interface DisplayArrangementPanelProps {
   onSetDeviceMode: (deviceId: string, mode: ProjectMode) => Promise<void>;
   onExtendAll?: () => Promise<void>;
   onKvmAll?: () => Promise<void>;
+  onSendPowerCommand?: (opts: {
+    targetPeerId: string;
+    action: PowerAction;
+    delaySec?: number;
+  }) => Promise<{ ok: boolean; message: string; scheduledFor?: number }>;
   kvmFocusedDeviceId?: string;
   onClose?: () => void;
 }
@@ -41,9 +48,11 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
   onSetDeviceMode,
   onExtendAll,
   onKvmAll,
+  onSendPowerCommand,
   kvmFocusedDeviceId,
   onClose,
 }) => {
+  const [powerModalNode, setPowerModalNode] = useState<DisplayNode | null>(null);
   const [draft, setDraft] = useState<DisplayNode[]>(() => normalizeDisplayLayout(nodes));
   const [dirty, setDirty] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -717,6 +726,17 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                   <Pencil size={10} />
                   <span>Đổi tên</span>
                 </button>
+                {!activeNode.isPrimary && activeNode.connected && (
+                  <button
+                    className="btn-pill btn-light"
+                    style={{ height: 22, padding: '0 8px', fontSize: 10.5, color: 'var(--accent)' }}
+                    onClick={() => setPowerModalNode(activeNode)}
+                    title="Tắt máy / Khởi động lại / Hẹn giờ thiết bị phụ"
+                  >
+                    <Power size={10} />
+                    <span>Nguồn</span>
+                  </button>
+                )}
               </div>
               <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--ink-secondary)', marginTop: 2, wordBreak: 'break-word' }}>
                 {activeNode.width}×{activeNode.height} · {activeNode.refreshRate}Hz · Pos ({activeNode.x}, {activeNode.y}) · ID: {activeNode.deviceId}
@@ -724,6 +744,18 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
             </div>
           </div>
         </div>
+      )}
+
+      {powerModalNode && (
+        <PowerControlModal
+          targetPeerId={powerModalNode.deviceId}
+          targetName={powerModalNode.customName || powerModalNode.deviceName}
+          targetOs={powerModalNode.platform}
+          onExecute={(opts) =>
+            onSendPowerCommand ? onSendPowerCommand(opts) : window.duo.sendPowerCommand(opts)
+          }
+          onClose={() => setPowerModalNode(null)}
+        />
       )}
 
       {statusMsg && (

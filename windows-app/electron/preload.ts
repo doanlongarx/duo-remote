@@ -112,7 +112,20 @@ contextBridge.exposeInMainWorld('duo', {
   // Multi-Hardware Network Bonding & Sharing Mesh
   getMeshState: (): Promise<unknown> => ipcRenderer.invoke('duo:getMeshState'),
   setMeshEnabled: (enabled: boolean): Promise<unknown> => ipcRenderer.invoke('duo:setMeshEnabled', enabled),
+  setMeshMode: (mode: 'bond_to_host' | 'off' | 'balanced' | 'auto'): Promise<unknown> =>
+    ipcRenderer.invoke('duo:setMeshMode', mode),
   setPrimaryMeshNode: (nodeId: string): Promise<unknown> => ipcRenderer.invoke('duo:setPrimaryMeshNode', nodeId),
+
+  // Remote Power Controls & OS Startup
+  sendPowerCommand: (opts: {
+    targetPeerId: string;
+    action: 'shutdown' | 'restart' | 'cancel_timer';
+    delaySec?: number;
+  }): Promise<{ ok: boolean; message: string; scheduledFor?: number }> =>
+    ipcRenderer.invoke('duo:sendPowerCommand', opts),
+  getStartupEnabled: (): Promise<{ enabled: boolean; ok: boolean }> => ipcRenderer.invoke('duo:getStartupEnabled'),
+  setStartupEnabled: (enabled: boolean): Promise<{ enabled: boolean; ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('duo:setStartupEnabled', enabled),
 
   // Multi-Room Hi-Res Pre-Cache & Synchronized Playback
   precacheMusic: (trackIds: string[]): Promise<boolean> => ipcRenderer.invoke('duo:precacheMusic', trackIds),

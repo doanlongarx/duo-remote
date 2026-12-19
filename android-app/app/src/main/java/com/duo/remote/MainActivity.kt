@@ -243,7 +243,14 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            DuoTheme {
+            val duoPrefs = remember { getSharedPreferences("duo_prefs", MODE_PRIVATE) }
+            var themeModePref by remember {
+                mutableStateOf(duoPrefs.getString("theme_mode", "light") ?: "light")
+            }
+            var autoStartBootPref by remember {
+                mutableStateOf(duoPrefs.getBoolean("auto_start_on_boot", true))
+            }
+            DuoTheme(themeMode = themeModePref) {
                 var permissionsGranted by remember {
                     mutableStateOf(inspectMandatoryPermissions(this@MainActivity).allMandatoryGranted)
                 }
@@ -255,6 +262,16 @@ class MainActivity : ComponentActivity() {
                 } else {
                     DuoAndroidApp(
                         client = client,
+                        themeModePref = themeModePref,
+                        onChangeThemeMode = { mode ->
+                            themeModePref = mode
+                            duoPrefs.edit().putString("theme_mode", mode).apply()
+                        },
+                        autoStartBoot = autoStartBootPref,
+                        onToggleAutoStartBoot = { enabled ->
+                            autoStartBootPref = enabled
+                            duoPrefs.edit().putBoolean("auto_start_on_boot", enabled).apply()
+                        },
                         onOpenAccessibility = {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         },
@@ -466,6 +483,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun DuoAndroidApp(
     client: DuoClient,
+    themeModePref: String,
+    onChangeThemeMode: (String) -> Unit,
+    autoStartBoot: Boolean,
+    onToggleAutoStartBoot: (Boolean) -> Unit,
     onOpenAccessibility: () -> Unit,
     onRequestRuntimePermissions: () -> Unit,
     onPickFiles: (((List<Uri>) -> Unit)?) -> Unit,
@@ -1233,7 +1254,8 @@ private fun DuoAndroidApp(
                             0 to "Quyền",
                             1 to "Cập nhật",
                             2 to "Nhật ký",
-                            3 to "Ngôn ngữ"
+                            3 to "Ngôn ngữ",
+                            4 to "Giao diện"
                         ).forEach { (idx, label) ->
                             val selected = settingsTab == idx
                             Box(
@@ -1383,7 +1405,7 @@ private fun DuoAndroidApp(
                                     windowsPort = resolvedWinHost?.second ?: DuoProtocol.HUB_PORT
                                 )
                             }
-                            else -> {
+                            3 -> {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -1462,6 +1484,110 @@ private fun DuoAndroidApp(
                                     }
                                 }
                             }
+                            4 -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(DuoColors.Surface)
+                                            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "CHẾ ĐỘ GIAO DIỆN (DARK MODE)",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.sp,
+                                            color = DuoColors.Accent
+                                        )
+                                        listOf(
+                                            "light" to "Sáng (Light) — Nền kem ấm",
+                                            "dark" to "Tối (Dark) — Nền than tối dịu mắt",
+                                            "system" to "Theo hệ thống — Tự động theo Android"
+                                        ).forEach { (mode, title) ->
+                                            val selected = themeModePref == mode
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(if (selected) DuoColors.InkPrimary else DuoColors.Canvas)
+                                                    .border(
+                                                        1.dp,
+                                                        if (selected) DuoColors.Accent else DuoColors.Hairline,
+                                                        RoundedCornerShape(12.dp)
+                                                    )
+                                                    .duoInteractive(RoundedCornerShape(12.dp)) { onChangeThemeMode(mode) }
+                                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = title,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (selected) DuoColors.Surface else DuoColors.InkPrimary
+                                                )
+                                                if (selected) {
+                                                    Icon(
+                                                        Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = DuoColors.Accent,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(DuoColors.Surface)
+                                            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
+                                            .duoInteractive(RoundedCornerShape(16.dp)) { onToggleAutoStartBoot(!autoStartBoot) }
+                                            .padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "Khởi động cùng Android",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = DuoColors.InkPrimary
+                                            )
+                                            Text(
+                                                text = "Tự chạy nền & chờ kết nối ngay khi mở máy.",
+                                                fontSize = 11.sp,
+                                                color = DuoColors.InkSecondary
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(if (autoStartBoot) DuoColors.Accent else DuoColors.Subtle)
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = if (autoStartBoot) "BẬT" else "TẮT",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (autoStartBoot) Color.White else DuoColors.InkSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            else -> Unit
                         }
                     }
                 }

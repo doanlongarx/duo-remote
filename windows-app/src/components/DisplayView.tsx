@@ -26,6 +26,8 @@ import {
   DisplayNode,
   DisplaySource,
   HostInfo,
+  MeshMode,
+  MeshSnapshot,
   PeerInfo,
   ProjectMode,
   ResolutionMode,
@@ -38,6 +40,7 @@ import { computeOptimalMultiGrid } from '../utils/androidInput';
 import { AndroidScreenCell } from './AndroidScreenCell';
 import { AndroidScreenPickerModal } from './AndroidScreenPickerModal';
 import { DisplayArrangementPanel } from './DisplayArrangementPanel';
+import { MeshModeBar } from './MeshModeBar';
 
 interface DisplayViewProps {
   t: DuoStrings;
@@ -62,6 +65,8 @@ interface DisplayViewProps {
   onKvmAllPeers: () => Promise<void>;
   kvmFocusedDeviceId?: string;
   onFocusKvmPeer?: (peerId: string | null) => Promise<void>;
+  mesh?: MeshSnapshot | null;
+  onSetMeshMode?: (mode: MeshMode) => void;
   onInstallVdd: (count?: number) => void;
   onOpenWinDisplaySettings: () => void;
   onWakePeer: (peerId: string) => void;
@@ -111,6 +116,8 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   onKvmAllPeers,
   kvmFocusedDeviceId,
   onFocusKvmPeer,
+  mesh,
+  onSetMeshMode,
   onInstallVdd,
   onOpenWinDisplaySettings,
   onWakePeer,
@@ -676,6 +683,18 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* 4-Mode Network Bonding Selector shown during KVM or single/multi-device control */}
+      {!isFullscreen && (projectMode === 'kvm' || isControllingAndroid || isControllingRemotePc) && (
+        <MeshModeBar
+          mesh={mesh || host?.mesh || null}
+          compact
+          onChangeMode={(mode) => {
+            if (onSetMeshMode) onSetMeshMode(mode);
+            else void window.duo.setMeshMode(mode);
+          }}
+        />
+      )}
 
       {/* Windows Settings-Style Interactive Multi-Display Arrangement Canvas (Drag & Drop + Snap-to-Edge + Custom Alias + Identify) */}
       {showArrangement && !isFullscreen && !isControllingRemotePc && (

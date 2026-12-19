@@ -80,7 +80,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </div>
         <span className="duo-wordmark">DUO</span>
         <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-          v{updateInfo?.currentVersion || '5.5.0'}
+          v{updateInfo?.currentVersion || '5.6.0'}
         </span>
       </div>
 

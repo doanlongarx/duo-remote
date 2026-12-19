@@ -90,6 +90,7 @@ export interface VirtualDisplaySlot {
 interface PersistedDisplayPrefs {
   aliases: Record<string, string>;
   positions: Record<string, { x: number; y: number }>;
+  knownSpecs?: Record<string, { width: number; height: number; refreshRate: number }>;
 }
 
 /**
@@ -444,6 +445,7 @@ export class ExtendedDisplayManager {
       os: 'android' | 'windows';
       screenWidth: number;
       screenHeight: number;
+      refreshRate?: number;
       displaySlot: number;
       projectMode: ProjectMode;
     }>
@@ -497,12 +499,29 @@ export class ExtendedDisplayManager {
       sourceId?: string;
     }> = [];
 
+    let specChanged = false;
     for (const p of sortedPeers) {
       const slot = this.slots.get(p.peerId);
       const effectiveMode = slot?.projectMode || p.projectMode || 'source_only';
       const osMon = slot && effectiveMode === 'extend' ? this.findSlotOsMonitor(slot, osDisplays) : undefined;
-      const w = osMon?.width || (effectiveMode === 'kvm' ? p.screenWidth || slot?.width : slot?.width || p.screenWidth) || 1920;
-      const h = osMon?.height || (effectiveMode === 'kvm' ? p.screenHeight || slot?.height : slot?.height || p.screenHeight) || 1080;
+      if (!this.prefs.knownSpecs) this.prefs.knownSpecs = {};
+      const reportedW = p.screenWidth && p.screenWidth >= 320 ? p.screenWidth : 0;
+      const reportedH = p.screenHeight && p.screenHeight >= 240 ? p.screenHeight : 0;
+      const reportedHz = p.refreshRate && p.refreshRate >= 30 && p.refreshRate <= 240 ? Math.round(p.refreshRate) : 0;
+      const prevSpec = this.prefs.knownSpecs[p.peerId];
+      if (reportedW && reportedH && (!prevSpec || prevSpec.width !== reportedW || prevSpec.height !== reportedH || (reportedHz && prevSpec.refreshRate !== reportedHz))) {
+        this.prefs.knownSpecs[p.peerId] = {
+          width: reportedW,
+          height: reportedH,
+          refreshRate: reportedHz || prevSpec?.refreshRate || 60,
+        };
+        specChanged = true;
+      }
+      const stableSpec = this.prefs.knownSpecs[p.peerId];
+      // Always display each secondary device's real consistent hardware resolution & refresh rate (NEVER randomly overwrite with VDD slot mode!)
+      const w = stableSpec?.width || reportedW || osMon?.width || slot?.width || 1920;
+      const h = stableSpec?.height || reportedH || osMon?.height || slot?.height || 1080;
+      const hz = stableSpec?.refreshRate || reportedHz || osMon?.refreshRate || slot?.refreshRate || 60;
       const displayIndex = slot?.slotIndex || p.displaySlot || nodes.length + passiveNodesToPlace.length + 1;
 
       if (!isActiveLayoutMode(effectiveMode)) {
@@ -515,7 +534,7 @@ export class ExtendedDisplayManager {
           w,
           h,
           displayIndex,
-          refreshRate: osMon?.refreshRate || slot?.refreshRate || 60,
+          refreshRate: hz,
           mode: effectiveMode,
           osDisplayId: osMon?.electronId ?? slot?.osDisplayId,
           osDeviceName: osMon?.osDeviceName ?? slot?.osDeviceName,
@@ -551,7 +570,7 @@ export class ExtendedDisplayManager {
         displayIndex,
         width: w,
         height: h,
-        refreshRate: osMon?.refreshRate || slot?.refreshRate || 60,
+        refreshRate: hz,
         x,
         y,
         platform: p.os,
@@ -635,6 +654,7 @@ export class ExtendedDisplayManager {
       }
       if (prefsDirty) this.savePrefs();
     }
+    if (specChanged) this.savePrefs();
 
     // Place inactive (source_only / duplicate) peers in non-overlapping rects after active layout finalized
     const finalActiveRects = nodes.map((n) => ({ x: n.x, y: n.y, width: n.width, height: n.height }));

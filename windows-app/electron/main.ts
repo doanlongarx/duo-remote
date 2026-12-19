@@ -179,7 +179,12 @@ async function createWindow(): Promise<void> {
   });
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow?.show();
+    const startHidden = process.argv.includes('--startup');
+    if (!startHidden) {
+      mainWindow?.show();
+    } else {
+      duoLogger.info('system', 'DUO started with OS (--startup) — ready in system tray');
+    }
   });
 
   const isDev = process.argv.includes('--dev');
@@ -481,7 +486,41 @@ function registerIpcHandlers(): void {
   // Network Bonding Mesh
   ipcMain.handle('duo:getMeshState', () => hubServer?.getMeshSnapshot() || null);
   ipcMain.handle('duo:setMeshEnabled', (_ev, enabled: boolean) => hubServer?.netMesh.setEnabled(enabled) || null);
+  ipcMain.handle('duo:setMeshMode', (_ev, mode: 'bond_to_host' | 'off' | 'balanced' | 'auto') =>
+    hubServer?.setMeshMode(mode) || null
+  );
   ipcMain.handle('duo:setPrimaryMeshNode', (_ev, nodeId: string) => hubServer?.netMesh.setPrimaryNode(nodeId) || null);
+
+  // Remote Power Controls (Shutdown / Restart / Timed / Cancel Timer)
+  ipcMain.handle(
+    'duo:sendPowerCommand',
+    (_ev, opts: { targetPeerId: string; action: 'shutdown' | 'restart' | 'cancel_timer'; delaySec?: number }) =>
+      hubServer?.executePowerCommand(opts) || { ok: false, message: 'Hub unavailable' }
+  );
+
+  // OS Startup (Launch with Windows & stay ready in System Tray immediately)
+  ipcMain.handle('duo:getStartupEnabled', () => {
+    try {
+      const settings = app.getLoginItemSettings({ args: ['--startup'] });
+      return { ok: true, enabled: Boolean(settings.openAtLogin) };
+    } catch {
+      return { ok: false, enabled: false };
+    }
+  });
+  ipcMain.handle('duo:setStartupEnabled', (_ev, enabled: boolean) => {
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: Boolean(enabled),
+        args: ['--startup'],
+      });
+      duoLogger.info('system', `Windows startup setting updated: ${enabled ? 'enabled' : 'disabled'}`);
+      return { ok: true, enabled: Boolean(enabled) };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      duoLogger.warn('system', `Failed to update startup setting: ${msg}`);
+      return { ok: false, enabled: false, error: msg };
+    }
+  });
 
   // Multi-Room Hi-Res Audio Pre-Cache & Synchronized Play
   ipcMain.handle('duo:precacheMusic', (_ev, trackIds: string[]) => {
@@ -1033,8 +1072,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v5.5.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v5.5.0 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v5.6.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v5.6.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -1044,8 +1083,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v5.5.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v5.5.0 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v5.6.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v5.6.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

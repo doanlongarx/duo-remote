@@ -891,3 +891,107 @@ input[type='range'].duo-slider::-webkit-slider-thumb {
   background: var(--accent);
   cursor: pointer;
 }
+
+/* =========================================================
+ * DUO Dark Mode Theme ([data-theme="dark"])
+ * ========================================================= */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-canvas: #111113;
+  --bg-surface: #1b1b1f;
+  --bg-subtle: #25252b;
+  --ink-primary: #f4f2ed;
+  --ink-secondary: #b4afa6;
+  --ink-muted: #7f7b74;
+  --accent: #ea6526;
+  --accent-soft: rgba(234, 101, 38, 0.18);
+  --border-hairline: #2e2e35;
+  --border-strong: #3f3f48;
+}
+
+:root[data-theme='dark'] ::-webkit-scrollbar-thumb {
+  background: #3a3a42;
+}
+:root[data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
+  background: #52525c;
+}
+
+:root[data-theme='dark'] .btn-light,
+:root[data-theme='dark'] .minimal-input,
+:root[data-theme='dark'] .minimal-select,
+:root[data-theme='dark'] .win-btn {
+  background: var(--bg-subtle) !important;
+  color: var(--ink-primary) !important;
+  border-color: var(--border-strong) !important;
+}
+
+:root[data-theme='dark'] .btn-dark {
+  background: #f4f2ed !important;
+  color: #111113 !important;
+  border-color: #f4f2ed !important;
+}
+
+:root[data-theme='dark'] .segmented {
+  background: var(--bg-subtle) !important;
+  border-color: var(--border-hairline) !important;
+}
+:root[data-theme='dark'] .segmented button {
+  color: var(--ink-secondary);
+}
+:root[data-theme='dark'] .segmented button.active {
+  background: #0b0b0d !important;
+  color: #ffffff !important;
+}
+
+:root[data-theme='dark'] .nav-pill.active,
+:root[data-theme='dark'] .track-row.active {
+  background: #f4f2ed;
+  color: #111113;
+}
+:root[data-theme='dark'] .track-row.active .track-sub {
+  color: #4f4c46;
+}
+
+:root[data-theme='dark'] .duo-logo-mark .dot-dark {
+  background: #f4f2ed;
+}
+:root[data-theme='dark'] .duo-logo-mark .dot-light {
+  background: linear-gradient(135deg, #4b4b52 0%, #242429 45%, #18181c 100%);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+/* Override inline light card backgrounds cleanly in Dark Mode */
+:root[data-theme='dark'] [style*='background: rgb(255, 255, 255)'],
+:root[data-theme='dark'] [style*='background:#FFFFFF'],
+:root[data-theme='dark'] [style*='background: #FFFFFF'],
+:root[data-theme='dark'] [style*='background: #ffffff'],
+:root[data-theme='dark'] [style*='background: #F6F4F0'],
+:root[data-theme='dark'] [style*='background: #f6f4f0'] {
+  background: var(--bg-surface) !important;
+  color: var(--ink-primary) !important;
+}
+
+:root[data-theme='dark'] [style*='background: #F0EDE7'],
+:root[data-theme='dark'] [style*='background: #EEEBE5'],
+:root[data-theme='dark'] [style*='background: rgb(246, 244, 240)'] {
+  background: var(--bg-subtle) !important;
+  color: var(--ink-primary) !important;
+}
+
+:root[data-theme='dark'] [style*='color: rgb(11, 11, 11)'],
+:root[data-theme='dark'] [style*='color:#0B0B0B'],
+:root[data-theme='dark'] [style*='color: #0B0B0B'] {
+  color: var(--ink-primary) !important;
+}
+
+:root[data-theme='dark'] input[type='range'].duo-slider {
+  background: #3a3a42;
+}
+
+:root[data-theme='dark'] .duo-nav-pill {
+  color: var(--ink-secondary);
+}
+:root[data-theme='dark'] .duo-nav-pill.active {
+  background: var(--accent) !important;
+  color: #ffffff !important;
+}

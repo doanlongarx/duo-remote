@@ -10,6 +10,7 @@ import {
   Monitor,
   Network,
   Play,
+  Power,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -26,11 +27,15 @@ import {
   AuthStateSnapshot,
   DiscoveredAndroidDevice,
   HostInfo,
+  MeshMode,
   MeshSnapshot,
   PeerInfo,
+  PowerAction,
   ProjectMode,
   StreamDirection,
 } from '../types';
+import { MeshModeBar } from './MeshModeBar';
+import { PowerControlModal } from './PowerControlModal';
 
 interface HubViewProps {
   t: DuoStrings;
@@ -51,6 +56,12 @@ interface HubViewProps {
   onSelectPeer: (peerId: string) => void;
   onAssignExtended: (peer: PeerInfo, mode: 'mirror' | 'extend') => void;
   onToggleMesh: (enabled: boolean) => void;
+  onSetMeshMode?: (mode: MeshMode) => void;
+  onSendPowerCommand?: (opts: {
+    targetPeerId: string;
+    action: PowerAction;
+    delaySec?: number;
+  }) => Promise<{ ok: boolean; message: string; scheduledFor?: number }>;
   onSetPrimaryMeshNode: (nodeId: string) => void;
   onSaveRelayUrl: (url: string) => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -79,6 +90,8 @@ export const HubView: React.FC<HubViewProps> = ({
   onRefreshAdb,
   onEnableUsb,
   onToggleMesh,
+  onSetMeshMode,
+  onSendPowerCommand,
   onSaveRelayUrl,
   onSignOut,
   onLaunchDirection,
@@ -99,6 +112,7 @@ export const HubView: React.FC<HubViewProps> = ({
   const [busyWakeId, setBusyWakeId] = useState<string>('');
   const [busyConnectId, setBusyConnectId] = useState<string>('');
   const [usbStatus, setUsbStatus] = useState('');
+  const [powerTarget, setPowerTarget] = useState<PeerInfo | null>(null);
   const [deleteRevealedId, setDeleteRevealedId] = useState<string | null>(null);
   const holdTimerRef = React.useRef<number | null>(null);
   const holdTriggeredRef = React.useRef<boolean>(false);
@@ -175,7 +189,7 @@ export const HubView: React.FC<HubViewProps> = ({
     }
     return 0;
   };
-  const localVersion = host?.version || '5.5.0';
+  const localVersion = host?.version || '5.6.0';
 
   const addressText = host ? `${host.primaryIp}:${host.port}` : '127.0.0.1:19840';
   const deviceId = authState?.deviceId || host?.deviceId || '000-000-000';
@@ -587,7 +601,7 @@ export const HubView: React.FC<HubViewProps> = ({
                   </div>
 
                   {/* 2 Big Unmistakable 1-Click Actions */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 10 }}>
                     <button
                       className="btn-pill btn-dark"
                       style={{ height: 42, fontSize: 13 }}
@@ -606,6 +620,17 @@ export const HubView: React.FC<HubViewProps> = ({
                     >
                       <Monitor size={14} />
                       <span>{t.projectBtn}</span>
+                    </button>
+                    <button
+                      className="btn-pill btn-light"
+                      style={{ height: 42, width: 42, padding: 0, justifyContent: 'center' }}
+                      title="Nguồn (Tắt máy / Khởi động lại / Hẹn giờ)"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPowerTarget(p);
+                      }}
+                    >
+                      <Power size={15} />
                     </button>
                   </div>
                 </div>
@@ -774,19 +799,18 @@ export const HubView: React.FC<HubViewProps> = ({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <button
-              className={`btn-pill ${mesh?.enabled ? 'btn-accent' : 'btn-light'}`}
-              style={{ height: 34, padding: '0 14px', fontSize: 12 }}
-              onClick={() => onToggleMesh(!mesh?.enabled)}
-            >
-              <Network size={13} />
-              <span>
-                {mesh?.enabled ? t.meshActive : t.meshPaused} · {mesh?.totalCombinedMbps || 0} Mbps
-              </span>
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <MeshModeBar
+              mesh={mesh}
+              compact
+              onChangeMode={(mode) => {
+                if (onSetMeshMode) onSetMeshMode(mode);
+                else if (mode === 'off') onToggleMesh(false);
+                else void window.duo.setMeshMode(mode);
+              }}
+            />
 
-            <span style={{ fontSize: 12, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
+            <span style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
               ID: {deviceId}
             </span>
           </div>
@@ -1055,6 +1079,18 @@ export const HubView: React.FC<HubViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {powerTarget && (
+        <PowerControlModal
+          targetPeerId={powerTarget.peerId}
+          targetName={powerTarget.deviceName}
+          targetOs={powerTarget.os}
+          onExecute={(opts) =>
+            onSendPowerCommand ? onSendPowerCommand(opts) : window.duo.sendPowerCommand(opts)
+          }
+          onClose={() => setPowerTarget(null)}
+        />
       )}
 
       {actionDeviceModal && (

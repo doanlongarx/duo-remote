@@ -14,7 +14,7 @@ import { NetworkSpeedModal } from './components/NetworkSpeedModal';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { ProjectDrawer } from './components/ProjectDrawer';
 import { SendInstallerModal } from './components/SendInstallerModal';
-import { SettingsModal, SettingsTabId } from './components/SettingsModal';
+import { SettingsModal, SettingsTabId, ThemeMode } from './components/SettingsModal';
 import { TitleBar } from './components/TitleBar';
 import { UsbConnectModal } from './components/UsbConnectModal';
 import {
@@ -167,6 +167,45 @@ export const App: React.FC = () => {
   const [guideInitialStep, setGuideInitialStep] = useState<number>(0);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('permissions');
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem('duo_theme_mode');
+      if (saved === 'dark' || saved === 'light' || saved === 'system') return saved;
+    } catch {
+      // ignore
+    }
+    return 'light';
+  });
+  const [startupEnabled, setStartupEnabled] = useState<boolean>(false);
+
+  useEffect(() => {
+    const apply = () => {
+      const effective =
+        themeMode === 'system'
+          ? window.matchMedia('(prefers-color-scheme: dark)').matches
+            ? 'dark'
+            : 'light'
+          : themeMode;
+      document.documentElement.dataset.theme = effective;
+    };
+    apply();
+    try {
+      localStorage.setItem('duo_theme_mode', themeMode);
+    } catch {
+      // ignore
+    }
+    if (themeMode === 'system') {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      mq.addEventListener('change', apply);
+      return () => mq.removeEventListener('change', apply);
+    }
+  }, [themeMode]);
+
+  useEffect(() => {
+    void window.duo?.getStartupEnabled?.().then((res) => {
+      if (res?.ok) setStartupEnabled(Boolean(res.enabled));
+    });
+  }, []);
   const [networkSpeedOpen, setNetworkSpeedOpen] = useState<boolean>(false);
   const [networkSpeed, setNetworkSpeed] = useState<NetworkSpeedSnapshot>({
     downloadMbps: 0,
@@ -375,6 +414,9 @@ export const App: React.FC = () => {
       }
       lastWinStartTsRef.current = now;
       const gen = ++winStreamGenRef.current;
+      // Lock directionRef to 'win_to_android' BEFORE awaiting getDisplayMedia so Android-initiated stream_start isn't aborted!
+      directionRef.current = 'win_to_android';
+      setDirection('win_to_android');
       const cfg = overrideSettings || settingsRef.current;
       const dim = computeTargetResolution(cfg, 'win_to_android', hostRef.current, peerRef.current);
 
@@ -1041,6 +1083,8 @@ export const App: React.FC = () => {
                 };
                 setSettings(nextCfg);
                 settingsRef.current = nextCfg;
+                directionRef.current = 'win_to_android';
+                setDirection('win_to_android');
                 void startWindowsToAndroid(nextCfg);
               }
               break;
@@ -1058,6 +1102,8 @@ export const App: React.FC = () => {
                 };
                 setSettings(nextCfg);
                 settingsRef.current = nextCfg;
+                directionRef.current = 'win_to_android';
+                setDirection('win_to_android');
                 void startWindowsToAndroid(nextCfg);
               }
               break;
@@ -2038,6 +2084,14 @@ export const App: React.FC = () => {
         syncLangAll={syncLangAll}
         onChangeLang={handleChangeLang}
         onToggleSyncLangAll={setSyncLangAll}
+        themeMode={themeMode}
+        onChangeThemeMode={setThemeMode}
+        startupEnabled={startupEnabled}
+        onToggleStartup={(en) => {
+          void window.duo?.setStartupEnabled?.(en).then((res) => {
+            if (res?.ok) setStartupEnabled(Boolean(res.enabled));
+          });
+        }}
       />
 
       <NetworkSpeedModal
@@ -2459,6 +2513,8 @@ export const App: React.FC = () => {
                 }}
                 onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
                 onToggleMesh={(en) => void window.duo.setMeshEnabled(en).then((m) => m && setMesh(m))}
+                onSetMeshMode={(mode) => void window.duo.setMeshMode(mode).then((m) => m && setMesh(m))}
+                onSendPowerCommand={(opts) => window.duo.sendPowerCommand(opts)}
                 onSetPrimaryMeshNode={(nid) => void window.duo.setPrimaryMeshNode(nid).then((m) => m && setMesh(m))}
                 onSaveRelayUrl={async (url) => {
                   await window.duo.setRelayUrl(url);
@@ -2560,6 +2616,8 @@ export const App: React.FC = () => {
                   const st = await window.duo?.focusKvmPeer?.(pid);
                   if (st?.focusedDeviceId) setKvmFocusedDeviceId(st.focusedDeviceId);
                 }}
+                mesh={mesh}
+                onSetMeshMode={(mode) => void window.duo.setMeshMode(mode).then((m) => m && setMesh(m))}
                 onInstallVdd={(cnt) => void handleInstallVdd(cnt)}
                 onOpenWinDisplaySettings={() => void window.duo?.openWindowsDisplaySettings?.()}
                 onWakePeer={(pid) => void window.duo.wakeDevice(pid)}

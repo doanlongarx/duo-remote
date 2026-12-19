@@ -441,3 +441,21 @@ export async function installApkOverUsbAdb(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
+
+export async function executeAndroidPowerViaAdb(
+  remoteIpOrSerial: string,
+  action: 'shutdown' | 'restart'
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const serial = await resolveSerialForPeer(remoteIpOrSerial);
+    if (!serial) return { ok: false, error: 'ADB unavailable on device' };
+    const args =
+      action === 'restart'
+        ? ['-s', serial, 'reboot']
+        : ['-s', serial, 'shell', 'svc', 'power', 'shutdown'];
+    await runAdb(args, 6000);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}

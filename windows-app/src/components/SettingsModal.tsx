@@ -7,10 +7,13 @@ import {
   FolderOpen,
   Globe,
   Monitor,
+  Moon,
   MousePointer,
+  Power,
   RefreshCw,
   Settings,
   Shield,
+  Sun,
   Volume2,
   Wifi,
   X,
@@ -19,7 +22,8 @@ import { AppLangCode, AppLangPref, DuoStrings, LANG_OPTIONS } from '../i18n';
 import { DuoLogEntry, HostInfo, OnlineUpdateInfo, VddStatusSnapshot } from '../types';
 import { LogsView } from './LogsView';
 
-export type SettingsTabId = 'permissions' | 'update' | 'logs' | 'language';
+export type ThemeMode = 'light' | 'dark' | 'system';
+export type SettingsTabId = 'permissions' | 'update' | 'logs' | 'language' | 'appearance';
 
 interface SettingsModalProps {
   open: boolean;
@@ -47,6 +51,10 @@ interface SettingsModalProps {
   syncLangAll: boolean;
   onChangeLang: (pref: AppLangPref) => void;
   onToggleSyncLangAll: (sync: boolean) => void;
+  themeMode?: ThemeMode;
+  onChangeThemeMode?: (mode: ThemeMode) => void;
+  startupEnabled?: boolean;
+  onToggleStartup?: (enabled: boolean) => void;
 }
 
 interface WinPermissionRow {
@@ -85,6 +93,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   syncLangAll,
   onChangeLang,
   onToggleSyncLangAll,
+  themeMode = 'light',
+  onChangeThemeMode,
+  startupEnabled = false,
+  onToggleStartup,
 }) => {
   if (!open) return null;
 
@@ -199,7 +211,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div>
               <div style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>Cài đặt DUO</div>
               <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                Quyền của ứng dụng · Cập nhật Online · Nhật ký · Ngôn ngữ
+                Quyền · Giao diện tối · Khởi động cùng OS · Cập nhật · Nhật ký · Ngôn ngữ
               </div>
             </div>
           </div>
@@ -254,6 +266,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 id: 'language' as const,
                 icon: <Globe size={13} />,
                 label: `${t.languageLabel} (${langPref === 'auto' ? `AUTO·${effectiveLang.toUpperCase()}` : effectiveLang.toUpperCase()})`,
+              },
+              {
+                id: 'appearance' as const,
+                icon: themeMode === 'dark' ? <Moon size={13} /> : <Sun size={13} />,
+                label: 'Giao diện & Hệ thống',
               },
             ]
           ).map((tab) => {
@@ -422,7 +439,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }}
               >
                 <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.1em', color: '#D95D24', fontFamily: 'var(--font-mono)' }}>
-                  ONLINE AUTO-UPDATER · PHIÊN BẢN HIỆN TẠI v{updateInfo?.currentVersion || host?.version || '5.5.0'}
+                  ONLINE AUTO-UPDATER · PHIÊN BẢN HIỆN TẠI v{updateInfo?.currentVersion || host?.version || '5.6.0'}
                 </div>
                 <div style={{ fontSize: 18, fontWeight: 700, color: '#0B0B0B' }}>
                   {updateInfo?.updateAvailable
@@ -509,6 +526,113 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClear={onClearLogs}
               onOpenLogFile={onOpenLogFile}
             />
+          )}
+
+          {activeTab === 'appearance' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* Dark Mode Selector */}
+              <div
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 20,
+                  padding: 18,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.09em', textTransform: 'uppercase', color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
+                  CHẾ ĐỘ GIAO DIỆN (DARK MODE)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                  {(
+                    [
+                      { id: 'light' as const, label: 'Sáng (Light)', desc: 'Nền kem ấm tối giản', icon: <Sun size={16} /> },
+                      { id: 'dark' as const, label: 'Tối (Dark)', desc: 'Nền than tối dịu mắt', icon: <Moon size={16} /> },
+                      { id: 'system' as const, label: 'Theo hệ thống', desc: 'Tự đồng bộ Windows', icon: <Monitor size={16} /> },
+                    ]
+                  ).map((opt) => {
+                    const selected = themeMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeThemeMode?.(opt.id)}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'flex-start',
+                          gap: 6,
+                          padding: '14px 16px',
+                          borderRadius: 16,
+                          border: selected ? '2px solid var(--accent)' : '1px solid var(--border-hairline)',
+                          background: selected ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                          color: 'var(--ink-primary)',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                          <span style={{ color: selected ? 'var(--accent)' : 'var(--ink-secondary)' }}>{opt.icon}</span>
+                          {selected && <Check size={14} color="var(--accent)" />}
+                        </div>
+                        <div style={{ fontSize: 13, fontWeight: 700 }}>{opt.label}</div>
+                        <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{opt.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Startup with Windows Toggle */}
+              <div
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 20,
+                  padding: 18,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 16,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: '50%',
+                      background: startupEnabled ? 'var(--accent)' : 'var(--bg-subtle)',
+                      color: startupEnabled ? '#FFFFFF' : 'var(--ink-secondary)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Power size={18} />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                      Khởi động cùng Windows (Startup)
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                      Tự chạy ẩn ở khay hệ thống ngay khi mở máy, luôn sẵn sàng nhận kết nối & KVM tức thì.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={`btn-pill ${startupEnabled ? 'btn-accent' : 'btn-light'}`}
+                  style={{ height: 36, padding: '0 18px', fontSize: 12.5, flexShrink: 0 }}
+                  onClick={() => onToggleStartup?.(!startupEnabled)}
+                >
+                  {startupEnabled ? 'Đang bật' : 'Đang tắt'}
+                </button>
+              </div>
+            </div>
           )}
 
           {activeTab === 'language' && (
