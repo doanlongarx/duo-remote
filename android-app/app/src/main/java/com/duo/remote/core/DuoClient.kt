@@ -411,6 +411,8 @@ class DuoClient(private val context: Context) {
     private var pendingUsbDecisionSerial: String? = null
     private var pendingUsbDecisionAccepted: Boolean = false
     private var pendingUsbDecisionRole: String = "client"
+    @Volatile
+    private var usbSessionHostLocked: Boolean = false
 
     private var identifyDismissJob: Job? = null
     private var kvmCursorHideJob: Job? = null
@@ -1632,6 +1634,19 @@ class DuoClient(private val context: Context) {
     }
 
     fun triggerUsbConnectPrompt(hostName: String, hostIp: String, usbSerial: String = "") {
+        // Once a Host has already been selected for this USB/Type-C session, any newly plugged
+        // device automatically defaults to a Secondary Display Client without showing the dialog again!
+        if (usbSessionHostLocked || _state.value.isActingAsHost || _hostClients.value.isNotEmpty()) {
+            _usbConnectPrompt.value = null
+            if (!_state.value.isActingAsHost && !_state.value.connected && hostIp.isNotBlank()) {
+                pendingUsbDecisionSerial = usbSerial
+                pendingUsbDecisionAccepted = true
+                pendingUsbDecisionRole = "client"
+                connect(hostIp, DuoProtocol.HUB_PORT)
+            }
+            DuoLogger.info("network", "USB/Type-C auto-joined as Secondary Display (Host already locked)")
+            return
+        }
         _usbConnectPrompt.value = UsbConnectPromptState(
             hostName = hostName.ifBlank { "Windows PC" },
             hostIp = hostIp.ifBlank { "127.0.0.1" },
@@ -1656,9 +1671,16 @@ class DuoClient(private val context: Context) {
         val lanIp = DuoInstallerPush.getLocalIpv4()
         val role = if (claimHost) "host" else "client"
         if (claimHost) {
+            usbSessionHostLocked = true
             peerHubServer.start()
+            peerHubServer.broadcastControl(
+                JSONObject()
+                    .put("type", "usb_role_claimed")
+                    .put("role", "host_by_android")
+                    .put("hostName", Build.MODEL ?: "Android")
+            )
             _state.value = _state.value.copy(isActingAsHost = true, projectDirection = "android_to_win")
-            DuoLogger.info("network", "Claimed HOST role over ${prompt.hostName} (${prompt.hostIp}) — AndroidPeerHubServer ready at $lanIp:${DuoProtocol.ANDROID_HUB_PORT}")
+            DuoLogger.info("network", "Claimed HOST role over ${prompt.hostName} (${prompt.hostIp}) — locked for session")
         }
         val st = _state.value
         if (st.connected && st.hostIp == prompt.hostIp) {
@@ -2700,7 +2722,9 @@ class DuoClient(private val context: Context) {
                 }
             }
             "usb_role_claimed" -> {
-                // Other side clicked "Tôi là Host" or "Từ chối" -> dismiss our USB role prompt immediately!
+                // Other side clicked "Tôi là Host" -> dismiss our USB prompt AND lock session so
+                // future USB/Type-C plug-ins automatically default to Secondary Displays without prompting!
+                usbSessionHostLocked = true
                 _usbConnectPrompt.value = null
             }
             "set_android_screen_blank" -> {

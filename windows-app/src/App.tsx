@@ -1479,9 +1479,19 @@ export const App: React.FC = () => {
               }
               break;
             }
+            case 'usb_role_claimed': {
+              // The other device clicked "Tôi là Host" (or we did) -> immediately dismiss our USB prompt!
+              setUsbAttachEvent(null);
+              break;
+            }
             case 'usb_device_event': {
               const ev = msg.event as UsbAttachEvent | undefined;
               if (ev) {
+                if (msg.autoSecondary) {
+                  // Host already chosen for this session -> never re-prompt "Tôi là Host" on subsequent USB devices!
+                  setUsbAttachEvent(null);
+                  break;
+                }
                 setUsbAttachEvent(ev);
                 if (ev.status === 'connected') {
                   const usbPeer = peersRef.current.find((p) => p.transport === 'usb');

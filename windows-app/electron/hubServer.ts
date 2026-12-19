@@ -223,6 +223,8 @@ export class DuoHubServer {
   private pendingPeerVideoSockets = new Map<string, WebSocket>();
   private pendingPeerAudioSockets = new Map<string, WebSocket>();
   private activePeerId: string | null = null;
+  private usbSessionHostRole: 'none' | 'self' | 'peer' = 'none';
+  private usbSessionHostName: string = '';
   private discoveredDevices = new Map<string, DiscoveredDevice>();
   private dismissedDeviceKeys = new Set<string>();
   private knownDevicesPath = path.join(os.homedir(), '.duo-known-devices.json');
@@ -622,6 +624,27 @@ export class DuoHubServer {
       hasUsbPeerConnected: () =>
         Array.from(this.peers.values()).some((p) => p.info.transport === 'usb' && p.info.connected),
       onEvent: (ev: UsbAttachEvent) => {
+        // Once a Host has already been chosen for this USB/Type-C session, any newly plugged
+        // device automatically defaults to a Secondary Display Client with ZERO re-prompting!
+        if (this.usbSessionHostRole !== 'none') {
+          if (ev.serial) this.usbMonitor.markHandled(ev.serial);
+          duoLogger.info(
+            'network',
+            `USB/Type-C ${ev.model || ev.serial} auto-assigned as Secondary Display (Host locked: ${this.usbSessionHostName || this.usbSessionHostRole})`
+          );
+          if (ev.status === 'prompting_connect') {
+            this.sendToLocal({
+              type: 'usb_device_event',
+              event: { ...ev, status: 'auto_secondary' },
+              autoSecondary: true,
+            });
+            return;
+          }
+          if (ev.status === 'connected') {
+            this.sendToLocal({ type: 'usb_device_event', event: ev, autoSecondary: true });
+            return;
+          }
+        }
         this.sendToLocal({ type: 'usb_device_event', event: ev });
         // Also nudge any already-connected local USB peer control socket if prompting connect
         if (ev.status === 'prompting_connect') {
@@ -1814,6 +1837,10 @@ export class DuoHubServer {
         // ignore
       }
     }
+    if (this.peers.size === 0) {
+      this.usbSessionHostRole = 'none';
+      this.usbSessionHostName = '';
+    }
     this.onPeerDisconnectedCb?.(peerId);
     this.sendToLocal({ type: 'peer_stream_cleanup', peerId });
 
@@ -2035,6 +2062,16 @@ export class DuoHubServer {
               leadTimeMs: Number(msg.leadTimeMs || 380),
               volume: typeof msg.volume === 'number' ? msg.volume : 0.85,
             });
+            return;
+          }
+
+          if (type === 'usb_role_claimed') {
+            const role = String(msg.role || 'host_by_windows');
+            this.usbSessionHostRole = 'self';
+            this.usbSessionHostName = os.hostname();
+            duoLogger.info('network', `USB/Type-C HOST locked to THIS Windows PC (${this.usbSessionHostName}) — subsequent USB devices auto-join as Secondary Displays`);
+            this.broadcastToPeers({ ...msg, role, hostName: this.usbSessionHostName }, false);
+            this.sendToLocal({ type: 'usb_role_claimed', role, hostName: this.usbSessionHostName });
             return;
           }
 
@@ -2544,6 +2581,13 @@ export class DuoHubServer {
         const serial = String(msg.usbSerial || '');
         if (serial) this.usbMonitor.markHandled(serial);
         duoLogger.info('network', `USB/Type-C connect decision from ${peer.info.deviceName}: ${accepted ? `ACCEPTED (role=${role})` : 'DECLINED'}`);
+        if (accepted && role === 'host') {
+          this.usbSessionHostRole = 'peer';
+          this.usbSessionHostName = peer.info.deviceName;
+          // Auto-dismiss USB prompt on ALL devices immediately!
+          this.broadcastToPeers({ type: 'usb_role_claimed', role: 'host_by_peer', hostName: peer.info.deviceName }, false);
+          this.sendToLocal({ type: 'usb_role_claimed', role: 'host_by_peer', hostName: peer.info.deviceName });
+        }
         this.sendToLocal({
           type: 'usb_connect_decision',
           accepted,
@@ -2557,7 +2601,7 @@ export class DuoHubServer {
             hostPort: typeof msg.hostPort === 'number' ? msg.hostPort : undefined,
             usbSerial: serial || undefined,
           });
-        } else if (accepted) {
+        } else if (accepted && this.usbSessionHostRole === 'none') {
           this.sendToLocal({ type: 'usb_mode_chooser_prompt', peer: peer.info });
         }
         return;
@@ -2832,6 +2876,10 @@ export class DuoHubServer {
     this.peers.delete(peerId);
     if (this.activePeerId === peerId) {
       this.activePeerId = this.peers.keys().next().value || null;
+    }
+    if (this.peers.size === 0) {
+      this.usbSessionHostRole = 'none';
+      this.usbSessionHostName = '';
     }
     this.onPeerDisconnectedCb?.(peerId);
     this.emitPeersState();
