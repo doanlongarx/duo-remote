@@ -580,6 +580,9 @@ class DuoClient(private val context: Context) {
     private var filteredDriftMs = 0.0
     private var lastSyncSeekMs = 0L
     private var seekSettleUntilMs = 0L
+    private var deviceSeekLeadMs = 0L
+    private var prepareGen = 0L
+    private var preparedTrackTitle: String = ""
     private var lagSkippedLocal = false
     private var preparedTrackId: String = ""
     private var lastAudioSyncBeaconRxMs = 0L
@@ -2381,18 +2384,21 @@ class DuoClient(private val context: Context) {
     }
 
     private fun prepareTrackForBarrier(track: TrackInfo, startPositionMs: Int) {
+        val myGen = ++prepareGen
         scheduledSyncPlayJob?.cancel()
         lagSkippedLocal = false
         consecutiveResyncs = 0
         consecutiveDriftHits = 0
         filteredDriftMs = 0.0
         preparedTrackId = ""
+        preparedTrackTitle = track.title
         _state.value = _state.value.copy(
             currentTrack = track,
             musicSyncLagSkipped = false,
             musicSyncLagReason = ""
         )
         scheduledSyncPlayJob = scope.launch(Dispatchers.IO) {
+            if (myGen != prepareGen) return@launch
             val tStart = System.currentTimeMillis()
             val ownerPeerId = if (track.source == "android") extractAndroidOwnerPeerId(track.streamPath) else ""
             val localUri = if (track.source == "android" && (ownerPeerId.isBlank() || ownerPeerId == stablePeerId)) {
@@ -2473,13 +2479,22 @@ class DuoClient(private val context: Context) {
                             seekTo(startPositionMs)
                         }
                     }
+                    setOnErrorListener { _, what, extra ->
+                        DuoLogger.warn("audio", "MediaPlayer error: ${track.title}", "what=$what extra=$extra")
+                        false
+                    }
                     setOnCompletionListener {
                         _state.value = _state.value.copy(musicPlaying = false)
                         updateSyncWifiLock(false)
                     }
                 }
+                if (myGen != prepareGen) {
+                    runCatching { mp.release() }
+                    return@launch
+                }
                 mediaPlayer = mp
                 preparedTrackId = track.id
+                preparedTrackTitle = track.title
                 val prepMs = System.currentTimeMillis() - tStart
                 val isCachedNow = localUri != null || (localFile != null && localFile.exists())
                 DuoLogger.info("audio", "Sync pre-prepare ready: ${track.title}", "cached=$isCachedNow prepMs=$prepMs")
@@ -2535,16 +2550,24 @@ class DuoClient(private val context: Context) {
                 }
             }
             runCatching {
-                mp.start()
+                val targetStartPos = (startPositionMs + deviceSeekLeadMs.toInt()).coerceAtLeast(0)
+                if (targetStartPos > 0) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) mp.seekTo(targetStartPos.toLong(), MediaPlayer.SEEK_CLOSEST)
+                    else mp.seekTo(targetStartPos)
+                }
+                withContext(Dispatchers.Main) {
+                    mp.start()
+                }
                 lastAudioSyncBeaconRxMs = System.currentTimeMillis()
-                seekSettleUntilMs = System.currentTimeMillis() + 1800L
+                seekSettleUntilMs = System.currentTimeMillis() + 2400L
+                val loggedTitle = preparedTrackTitle.ifBlank { _state.value.currentTrack?.title ?: trackId }
                 _state.value = _state.value.copy(
                     musicPlaying = true,
                     musicPositionMs = startPositionMs,
                     musicDurationMs = mp.duration.coerceAtLeast(0)
                 )
                 startAudioSyncFailoverWatchdog()
-                DuoLogger.info("audio", "Sync GO released: ${_state.value.currentTrack?.title ?: trackId}", "late=${lateMs}ms pos=${startPositionMs}ms")
+                DuoLogger.info("audio", "Sync GO released: $loggedTitle", "late=${lateMs}ms pos=${startPositionMs}ms lead=${deviceSeekLeadMs}ms playing=${mp.isPlaying}")
             }
         }
     }
@@ -2942,11 +2965,17 @@ class DuoClient(private val context: Context) {
                     val rtt = (now - t0).coerceAtLeast(1L)
                     val offset = serverNow - (t0 + rtt / 2L)
                     synchronized(clockOffsetSamples) {
-                        clockOffsetSamples.addLast(rtt to offset)
-                        if (clockOffsetSamples.size > 12) clockOffsetSamples.removeFirst()
-                        // Min-RTT PTP/NTP filter: pick the lowest-queue-delay sample (±1-2ms LAN accuracy!)
-                        val best = clockOffsetSamples.minByOrNull { it.first } ?: (rtt to offset)
-                        _state.value = _state.value.copy(clockOffsetMs = best.second, rttMs = rtt.toInt())
+                        val existingBest = clockOffsetSamples.minByOrNull { it.first }
+                        // Reject noisy Wi-Fi RTT spikes (>120ms) once a clean LAN sample (<40ms) is already locked!
+                        if (existingBest != null && existingBest.first < 40L && rtt > 120L) {
+                            _state.value = _state.value.copy(rttMs = rtt.toInt())
+                        } else {
+                            clockOffsetSamples.addLast(rtt to offset)
+                            if (clockOffsetSamples.size > 12) clockOffsetSamples.removeFirst()
+                            // Min-RTT PTP/NTP filter: pick the lowest-queue-delay sample (±1-2ms LAN accuracy!)
+                            val best = clockOffsetSamples.minByOrNull { it.first } ?: (rtt to offset)
+                            _state.value = _state.value.copy(clockOffsetMs = best.second, rttMs = rtt.toInt())
+                        }
                     }
                 }
             }
@@ -3415,17 +3444,19 @@ class DuoClient(private val context: Context) {
                     val drift = filteredDriftMs.toLong()
                     _state.value = _state.value.copy(musicSyncDriftMs = drift)
 
-                    if (abs(rawDrift) > 280L && expectedPosMs > 0L) {
+                    if (abs(rawDrift) > 320L && expectedPosMs > 0L) {
                         consecutiveDriftHits++
                         val severeLag = abs(rawDrift) > 1800L
+                        val mpPlaying = runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
                         if ((consecutiveDriftHits >= 3 || (severeLag && consecutiveDriftHits >= 2)) && now - lastSyncSeekMs > 5000L) {
                             consecutiveDriftHits = 0
                             consecutiveResyncs++
                             lastSyncSeekMs = now
                             filteredDriftMs = 0.0
 
-                            if (consecutiveResyncs >= 3) {
-                                // Device is too laggy to stay in beat (e.g. MiTV decoder stalling 4.5s) -> Auto lag-skip & mark RED!
+                            val maxResyncBeforeSkip = if (severeLag) 2 else 5
+                            if (consecutiveResyncs >= maxResyncBeforeSkip) {
+                                // Device is genuinely too laggy / stalled (e.g. MiTV MediaPlayer frozen at 60ms) -> Auto lag-skip & mark RED!
                                 lagSkippedLocal = true
                                 val reason = "drift_${rawDrift}ms"
                                 runCatching { mediaPlayer?.pause() }
@@ -3435,7 +3466,11 @@ class DuoClient(private val context: Context) {
                                     musicSyncLagSkipped = true,
                                     musicSyncLagReason = reason
                                 )
-                                DuoLogger.warn("audio", "Device too laggy (${rawDrift}ms x$consecutiveResyncs) -> auto skipped from sync group")
+                                DuoLogger.warn(
+                                    "audio",
+                                    "Device too laggy (${rawDrift}ms x$consecutiveResyncs) -> auto skipped from sync group",
+                                    "actual=${actualPosMs}ms expected=${expectedPosMs}ms lead=${deviceSeekLeadMs}ms playing=$mpPlaying"
+                                )
                                 sendControl(
                                     JSONObject()
                                         .put("type", "music_sync_lag_skip")
@@ -3446,8 +3481,17 @@ class DuoClient(private val context: Context) {
                                 return
                             }
 
-                            DuoLogger.warn("audio", "Music sync drift (${rawDrift}ms) -> SEEK_CLOSEST resync (#$consecutiveResyncs)")
-                            seekMusic(expectedPosMs.toInt())
+                            // Adaptive per-device seek lead compensation (eliminates HTC 5G Hub's fixed ~450ms AudioFlinger offset!)
+                            if (!severeLag && rawDrift in 150L..1200L) {
+                                deviceSeekLeadMs = (deviceSeekLeadMs + (rawDrift * 0.8).toLong()).coerceIn(0L, 950L)
+                            }
+                            val seekTarget = (expectedPosMs + deviceSeekLeadMs).coerceAtLeast(0L).toInt()
+                            DuoLogger.warn(
+                                "audio",
+                                "Music sync drift (${rawDrift}ms) -> SEEK_CLOSEST resync (#$consecutiveResyncs)",
+                                "actual=${actualPosMs}ms expected=${expectedPosMs}ms seekTo=${seekTarget}ms lead=${deviceSeekLeadMs}ms playing=$mpPlaying"
+                            )
+                            seekMusic(seekTarget)
                         }
                     } else {
                         consecutiveDriftHits = 0

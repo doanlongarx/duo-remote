@@ -1713,7 +1713,7 @@ export const App: React.FC = () => {
       const localUrl = rawPath.startsWith('http://') || rawPath.startsWith('https://') ? rawPath : `${HUB_HTTP}${rawPath}`;
 
       if (target === 'android' || target === 'both') {
-        // Pre-load local audio element BEFORE requesting the 700ms sync barrier so Chromium decoder is already warm!
+        // Pre-load local audio element and wait for canplay (max 1000ms) so Windows starts advancing on beat 1!
         if (target === 'both' && el) {
           el.pause();
           el.preload = 'auto';
@@ -1721,6 +1721,18 @@ export const App: React.FC = () => {
           el.volume = volume;
           el.currentTime = 0;
           el.load();
+          if (el.readyState < 2) {
+            await new Promise<void>((resolve) => {
+              const done = () => {
+                el.removeEventListener('canplay', done);
+                el.removeEventListener('error', done);
+                resolve();
+              };
+              el.addEventListener('canplay', done, { once: true });
+              el.addEventListener('error', done, { once: true });
+              window.setTimeout(done, 1000);
+            });
+          }
         }
         const { startAtServerMs } = await window.duo.syncPlayMusic({
           trackId: track.id,
