@@ -42,6 +42,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -1321,6 +1322,45 @@ class DuoClient(private val context: Context) {
         val targetOs = if (host.os == "android") "android" else "windows"
         if (targetOs == "android") {
             discovery.sendWakeUdp(host.ip, host.peerId, autoConnect = false)
+            if (host.mac.isNotBlank()) {
+                discovery.sendWakeOnLan(host.mac, host.ip)
+            }
+            // Direct HTTP wake + Windows ADB relay fallback (critical for deep-standby Android TVs like MiTV-MOEU0!)
+            scope.launch(Dispatchers.IO) {
+                var wokeDirect = false
+                if (host.ip.isNotBlank()) {
+                    wokeDirect = runCatching {
+                        val req = Request.Builder()
+                            .url("http://${host.ip}:${DuoProtocol.ANDROID_HUB_PORT}/api/wake")
+                            .post("{}".toRequestBody("application/json".toMediaType()))
+                            .build()
+                        val qc = okHttp.newBuilder().connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS).build()
+                        qc.newCall(req).execute().use { it.isSuccessful }
+                    }.getOrDefault(false)
+                }
+                val relayWinIp = _state.value.hostIp.takeIf { _state.value.connected && _state.value.remoteOs == "windows" }
+                    ?: discovery.hosts.value.firstOrNull { it.os == "windows" && it.online }?.ip
+                if (!relayWinIp.isNullOrBlank() && host.ip.isNotBlank()) {
+                    runCatching {
+                        val payload = JSONObject()
+                            .put("target", host.ip)
+                            .put("targetOs", "android")
+                            .put("pushInstaller", false)
+                            .toString()
+                        val req = Request.Builder()
+                            .url("http://$relayWinIp:${DuoProtocol.HUB_PORT}/api/wake")
+                            .post(payload.toRequestBody("application/json".toMediaType()))
+                            .build()
+                        val qc = okHttp.newBuilder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build()
+                        qc.newCall(req).execute().use { resp ->
+                            DuoLogger.info("network", "Relayed wake for ${host.name} (${host.ip}) via Windows $relayWinIp -> HTTP ${resp.code}")
+                        }
+                    }
+                }
+                if (wokeDirect) {
+                    DuoLogger.info("network", "Direct HTTP wake succeeded for ${host.name} (${host.ip})")
+                }
+            }
             if (_state.value.connected && _state.value.hostIp == host.ip) {
                 sendControl(JSONObject().put("type", "wake_host"))
             } else {
@@ -2550,7 +2590,7 @@ class DuoClient(private val context: Context) {
                 }
             }
             runCatching {
-                val targetStartPos = (startPositionMs + deviceSeekLeadMs.toInt()).coerceAtLeast(0)
+                val targetStartPos = startPositionMs.coerceAtLeast(0)
                 if (targetStartPos > 0) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) mp.seekTo(targetStartPos.toLong(), MediaPlayer.SEEK_CLOSEST)
                     else mp.seekTo(targetStartPos)
@@ -3444,19 +3484,19 @@ class DuoClient(private val context: Context) {
                     val drift = filteredDriftMs.toLong()
                     _state.value = _state.value.copy(musicSyncDriftMs = drift)
 
-                    if (abs(rawDrift) > 320L && expectedPosMs > 0L) {
+                    if (abs(rawDrift) > 380L && expectedPosMs > 0L) {
                         consecutiveDriftHits++
-                        val severeLag = abs(rawDrift) > 1800L
+                        // Auto lag-skip ONLY when a device is genuinely, extremely laggy (>8s off repeatedly or 12+ failed resyncs!)
+                        val extremeLag = abs(rawDrift) > 8000L
                         val mpPlaying = runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
-                        if ((consecutiveDriftHits >= 3 || (severeLag && consecutiveDriftHits >= 2)) && now - lastSyncSeekMs > 5000L) {
+                        if ((consecutiveDriftHits >= 4 || (extremeLag && consecutiveDriftHits >= 3)) && now - lastSyncSeekMs > 6000L) {
                             consecutiveDriftHits = 0
                             consecutiveResyncs++
                             lastSyncSeekMs = now
                             filteredDriftMs = 0.0
 
-                            val maxResyncBeforeSkip = if (severeLag) 2 else 5
+                            val maxResyncBeforeSkip = if (extremeLag) 4 else 12
                             if (consecutiveResyncs >= maxResyncBeforeSkip) {
-                                // Device is genuinely too laggy / stalled (e.g. MiTV MediaPlayer frozen at 60ms) -> Auto lag-skip & mark RED!
                                 lagSkippedLocal = true
                                 val reason = "drift_${rawDrift}ms"
                                 runCatching { mediaPlayer?.pause() }
@@ -3468,7 +3508,7 @@ class DuoClient(private val context: Context) {
                                 )
                                 DuoLogger.warn(
                                     "audio",
-                                    "Device too laggy (${rawDrift}ms x$consecutiveResyncs) -> auto skipped from sync group",
+                                    "Device extremely laggy (${rawDrift}ms x$consecutiveResyncs) -> auto skipped from sync group",
                                     "actual=${actualPosMs}ms expected=${expectedPosMs}ms lead=${deviceSeekLeadMs}ms playing=$mpPlaying"
                                 )
                                 sendControl(
@@ -3481,9 +3521,9 @@ class DuoClient(private val context: Context) {
                                 return
                             }
 
-                            // Adaptive per-device seek lead compensation (eliminates HTC 5G Hub's fixed ~450ms AudioFlinger offset!)
-                            if (!severeLag && rawDrift in 150L..1200L) {
-                                deviceSeekLeadMs = (deviceSeekLeadMs + (rawDrift * 0.8).toLong()).coerceIn(0L, 950L)
+                            // Bidirectional damped seek-lead adjustment (fixes overshoot on HTC 5G Hub & M2105K81AC!)
+                            if (abs(rawDrift) in 180L..1800L) {
+                                deviceSeekLeadMs = (deviceSeekLeadMs + (rawDrift * 0.55).toLong()).coerceIn(-400L, 650L)
                             }
                             val seekTarget = (expectedPosMs + deviceSeekLeadMs).coerceAtLeast(0L).toInt()
                             DuoLogger.warn(

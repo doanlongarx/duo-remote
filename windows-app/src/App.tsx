@@ -2450,6 +2450,7 @@ export const App: React.FC = () => {
 
       <TitleBar
         t={t}
+        isHost={!remotePcSession?.connected}
         section={section}
         onSelectSection={setSection}
         peer={peer}

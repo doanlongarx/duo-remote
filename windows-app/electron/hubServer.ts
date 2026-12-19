@@ -3476,6 +3476,32 @@ export class DuoHubServer {
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/api/wake') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const target = String(body.target || body.ip || body.peerId || '').trim();
+          if (!target) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Missing target IP or peerId' }));
+            return;
+          }
+          const result = await this.wakeDevice(target, {
+            pushInstaller: Boolean(body.pushInstaller),
+            targetOs: body.targetOs === 'windows' ? 'windows' : 'android',
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result));
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        }
+      });
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/logs') {
       const category = parsed.searchParams.get('category') || 'all';
       const level = parsed.searchParams.get('level') || 'all';

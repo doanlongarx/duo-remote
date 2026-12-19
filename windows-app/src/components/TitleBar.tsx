@@ -22,6 +22,7 @@ interface TitleBarProps {
   onOpenSendInstaller: () => void;
   installerSendPercent: number | null;
   errorCount?: number;
+  isHost?: boolean;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -42,6 +43,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onOpenSendInstaller,
   installerSendPercent,
   errorCount = 0,
+  isHost = true,
 }) => {
   const [isPortraitWin, setIsPortraitWin] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false
@@ -74,13 +76,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header className="duo-titlebar">
       <div className="duo-brand">
-        <div className="duo-logo-mark" aria-hidden="true">
+        <div className="duo-logo-mark" aria-hidden="true" title={isHost ? 'Thiết bị này đang là Host' : 'Thiết bị phụ (Client)'}>
           <span className="dot-dark" />
-          <span className="dot-light" />
+          <span
+            className="dot-light"
+            style={isHost ? { background: 'var(--accent)', borderColor: 'var(--accent)' } : undefined}
+          />
         </div>
         <span className="duo-wordmark">DUO</span>
         <span className="duo-version-tag" style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-          v{updateInfo?.currentVersion || '6.4.2'}
+          v{updateInfo?.currentVersion || '6.4.3'}
         </span>
       </div>
 

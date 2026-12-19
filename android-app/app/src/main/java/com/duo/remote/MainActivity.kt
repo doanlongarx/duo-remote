@@ -680,7 +680,7 @@ private fun DuoAndroidApp(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DuoLogoMark()
+                        DuoLogoMark(isHost = state.isActingAsHost || state.actingAsAudioSyncHost)
                         Text(
                             text = "DUO",
                             fontSize = 14.sp,

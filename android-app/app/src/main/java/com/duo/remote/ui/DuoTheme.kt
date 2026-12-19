@@ -338,7 +338,7 @@ fun pearlescentLightCircleBrush(): Brush = Brush.radialGradient(
 )
 
 @Composable
-fun DuoLogoMark() {
+fun DuoLogoMark(isHost: Boolean = false) {
     Box(modifier = Modifier.size(width = 28.dp, height = 18.dp)) {
         Box(
             modifier = Modifier
@@ -350,8 +350,8 @@ fun DuoLogoMark() {
             modifier = Modifier
                 .size(14.dp)
                 .align(Alignment.CenterEnd)
-                .background(Color.White, CircleShape)
-                .border(1.dp, Color(0x260A0A0A), CircleShape)
+                .background(if (isHost) DuoColors.Accent else Color.White, CircleShape)
+                .border(1.dp, if (isHost) DuoColors.Accent else Color(0x260A0A0A), CircleShape)
         )
     }
 }

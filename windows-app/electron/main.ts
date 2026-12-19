@@ -1104,8 +1104,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v6.4.2] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v6.4.2 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v6.4.3] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v6.4.3 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -1115,8 +1115,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v6.4.2] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v6.4.2 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v6.4.3] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v6.4.3 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

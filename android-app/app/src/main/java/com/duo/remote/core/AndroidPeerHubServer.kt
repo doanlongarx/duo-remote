@@ -1121,6 +1121,18 @@ class AndroidPeerHubServer(
                 return
             }
 
+            if (method == "POST" && path == "/api/wake") {
+                onWakeRequested()
+                runCatching {
+                    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                        ?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    if (launch != null) context.startActivity(launch)
+                }
+                val body = JSONObject().put("ok", true).put("woke", true).toString().toByteArray(Charsets.UTF_8)
+                writeJsonResponse(out, 200, body)
+                return
+            }
+
             if (method == "GET" && path == "/api/info") {
                 val (sw, sh) = resolutionProvider()
                 val body = JSONObject().apply {
