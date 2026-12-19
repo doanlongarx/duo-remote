@@ -17,6 +17,7 @@ interface UsbConnectModalProps {
   usbEvent: UsbAttachEvent | null;
   onSelectMode: (mode: ProjectMode | 'kvm' | 'device_control', peer: PeerInfo) => void;
   onInstallUsbApk: (serial: string) => Promise<{ ok: boolean; error?: string }>;
+  onClaimHost?: (serial?: string) => void;
   onDismiss: () => void;
 }
 
@@ -30,6 +31,7 @@ export const UsbConnectModal: React.FC<UsbConnectModalProps> = ({
   usbEvent,
   onSelectMode,
   onInstallUsbApk,
+  onClaimHost,
   onDismiss,
 }) => {
   const [installing, setInstalling] = useState(false);
@@ -200,13 +202,33 @@ export const UsbConnectModal: React.FC<UsbConnectModalProps> = ({
             </div>
           </div>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, background: '#F6F4F0', border: '1px solid #E2DDD4' }}>
-            <Smartphone size={20} color="#D95D24" />
-            <div style={{ fontSize: 13, color: '#0B0B0B', lineHeight: 1.45 }}>
-              {usbEvent?.message}
-              <div style={{ fontSize: 11, color: '#6E6B64', marginTop: 4 }}>
-                Ngay khi thiết bị phụ bấm "Đồng ý kết nối", bảng chọn 5 chế độ (Duplicate / Extend / Second screen Only / KVM / Điều khiển thiết bị) sẽ hiện ra tại đây.
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, background: 'var(--bg-subtle)', border: '1px solid var(--border-hairline)' }}>
+              <Smartphone size={20} color="#D95D24" />
+              <div style={{ fontSize: 13, color: 'var(--ink-primary)', lineHeight: 1.45 }}>
+                {usbEvent?.message}
+                <div style={{ fontSize: 11, color: 'var(--ink-secondary)', marginTop: 4 }}>
+                  Thiết bị nào nhấn <strong>&quot;Tôi là Host&quot;</strong> sẽ giữ vai trò Host điều khiển & hiển thị lên thiết bị còn lại.
+                </div>
               </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <button
+                type="button"
+                className="btn-pill btn-light"
+                style={{ height: 42, justifyContent: 'center', fontSize: 13, fontWeight: 700 }}
+                onClick={onDismiss}
+              >
+                Từ chối
+              </button>
+              <button
+                type="button"
+                className="btn-pill btn-accent"
+                style={{ height: 42, justifyContent: 'center', fontSize: 13, fontWeight: 700 }}
+                onClick={() => onClaimHost?.(usbEvent?.serial)}
+              >
+                Tôi là Host
+              </button>
             </div>
           </div>
         )}

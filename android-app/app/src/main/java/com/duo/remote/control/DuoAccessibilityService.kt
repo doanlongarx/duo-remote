@@ -160,6 +160,8 @@ class DuoAccessibilityService : AccessibilityService() {
     private var dpadFocusRect: Rect? = null
     private var dpadLastPkg: String = ""
     private var lastHoverFocusMs = 0L
+    private var lastCursorDrawMs = 0L
+    private var lastCursorTimeoutRefreshMs = 0L
     private var cachedWm: WindowManager? = null
     private val isTelevisionDevice: Boolean by lazy {
         val ui = getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
@@ -239,11 +241,17 @@ class DuoAccessibilityService : AccessibilityService() {
 
     fun updateKvmCursor(visible: Boolean, nx: Float, ny: Float, scale: Float = 1f, shape: String = "crosshair") {
         mainHandler.post {
-            mainHandler.removeCallbacks(hideKvmCursorRunnable)
             if (!visible || suppressOverlayWhileAppForeground) {
+                mainHandler.removeCallbacks(hideKvmCursorRunnable)
                 removeKvmCursorView()
                 return@post
             }
+            val nowMs = System.currentTimeMillis()
+            val minIntervalMs = if (isTelevisionDevice) 24L else 14L
+            if (cursorView != null && nowMs - lastCursorDrawMs < minIntervalMs) {
+                return@post
+            }
+            lastCursorDrawMs = nowMs
             lastCursorNx = nx.coerceIn(0f, 1f)
             lastCursorNy = ny.coerceIn(0f, 1f)
             val (w, h) = screenSize()
@@ -253,9 +261,6 @@ class DuoAccessibilityService : AccessibilityService() {
 
             if (cursorView == null) {
                 runCatching {
-                    // Always use TYPE_ACCESSIBILITY_OVERLAY inside AccessibilityService so:
-                    // 1) WindowManager accepts AccessibilityService's window token cleanly (no BadTokenException)
-                    // 2) Cursor stays visible over ALL apps including Settings / system screens (never hidden by HIDE_NON_SYSTEM_OVERLAY_WINDOWS)
                     val lp = WindowManager.LayoutParams(
                         w.toInt().coerceAtLeast(1),
                         h.toInt().coerceAtLeast(1),
@@ -275,7 +280,6 @@ class DuoAccessibilityService : AccessibilityService() {
                     wm.addView(v, lp)
                     cursorView = v
                     isOverlayAttached = true
-                    v.invalidate()
                 }.onFailure {
                     isOverlayAttached = false
                     Log.w(TAG, "Failed to attach KVM cursor overlay: ${it.message}")
@@ -284,17 +288,17 @@ class DuoAccessibilityService : AccessibilityService() {
                 cursorView?.let { v ->
                     if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
                     v.setPointer(true, px, py, scale, shape)
-                    v.invalidate()
                 }
             }
-            mainHandler.postDelayed(hideKvmCursorRunnable, 120_000L)
+            if (nowMs - lastCursorTimeoutRefreshMs > 2500L) {
+                lastCursorTimeoutRefreshMs = nowMs
+                mainHandler.removeCallbacks(hideKvmCursorRunnable)
+                mainHandler.postDelayed(hideKvmCursorRunnable, 120_000L)
+            }
             // On Android TV (MiTV-MOEU0 etc.), update accessibility focus under mouse pointer (no ADB required!)
-            if (isTelevisionDevice) {
-                val nowMs = System.currentTimeMillis()
-                if (nowMs - lastHoverFocusMs >= 75L) {
-                    lastHoverFocusMs = nowMs
-                    focusNodeAt(px, py)
-                }
+            if (isTelevisionDevice && nowMs - lastHoverFocusMs >= 90L) {
+                lastHoverFocusMs = nowMs
+                focusNodeAt(px, py)
             }
         }
     }

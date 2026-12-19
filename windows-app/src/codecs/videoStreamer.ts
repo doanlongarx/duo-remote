@@ -432,27 +432,7 @@ export class WindowsScreenSender {
           ]
         : []),
       {
-        codec: 'avc1.4d002a', // Main Profile (much sharper & smaller over Wi-Fi than Baseline)
-        width,
-        height,
-        bitrate,
-        framerate,
-        latencyMode: 'realtime',
-        hardwareAcceleration: 'prefer-hardware',
-        avc: { format: 'annexb' },
-      },
-      {
-        codec: 'avc1.64002a', // High Profile
-        width,
-        height,
-        bitrate,
-        framerate,
-        latencyMode: 'realtime',
-        hardwareAcceleration: 'prefer-hardware',
-        avc: { format: 'annexb' },
-      },
-      {
-        codec: 'avc1.42e02a', // Constrained Baseline fallback
+        codec: 'avc1.42e02a', // Constrained Baseline FIRST: 0 B-frames / 0 reorder delay on MediaTek TV decoders!
         width,
         height,
         bitrate,
@@ -463,6 +443,26 @@ export class WindowsScreenSender {
       },
       {
         codec: 'avc1.420028',
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.4d002a', // Main Profile fallback
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.64002a', // High Profile fallback
         width,
         height,
         bitrate,

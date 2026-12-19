@@ -28,6 +28,7 @@ class KvmPointerView(context: Context) : View(context) {
 
     init {
         setWillNotDraw(false)
+        setLayerType(LAYER_TYPE_HARDWARE, null)
     }
 
     private val outerOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -64,12 +65,22 @@ class KvmPointerView(context: Context) : View(context) {
     }
 
     fun setPointer(visible: Boolean, x: Float, y: Float, scale: Float = 1f, shape: String = "crosshair") {
+        val nextShape = if (shape == "arrow") "arrow" else "crosshair"
+        val nextScale = scale.coerceIn(0.55f, 1.85f)
+        if (visible == showPointer &&
+            nextShape == curShape &&
+            nextScale == curScale &&
+            kotlin.math.abs(x - curX) < 0.75f &&
+            kotlin.math.abs(y - curY) < 0.75f
+        ) {
+            return
+        }
         showPointer = visible
         curX = x
         curY = y
-        curScale = scale.coerceIn(0.55f, 1.85f)
-        curShape = if (shape == "arrow") "arrow" else "crosshair"
-        postInvalidate()
+        curScale = nextScale
+        curShape = nextShape
+        postInvalidateOnAnimation()
     }
 
     fun setDpadFocusRect(rect: RectF?) {

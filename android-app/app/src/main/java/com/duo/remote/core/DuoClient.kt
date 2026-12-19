@@ -1511,7 +1511,7 @@ class DuoClient(private val context: Context) {
         )
     }
 
-    fun respondUsbConnectPrompt(accepted: Boolean) {
+    fun respondUsbConnectPrompt(accepted: Boolean, claimHost: Boolean = false) {
         val prompt = _usbConnectPrompt.value ?: return
         _usbConnectPrompt.value = null
         if (!accepted) {
@@ -1531,6 +1531,7 @@ class DuoClient(private val context: Context) {
                 JSONObject()
                     .put("type", "usb_connect_decision")
                     .put("accepted", true)
+                    .put("role", if (claimHost) "host" else "client")
                     .put("usbSerial", prompt.usbSerial)
             )
         } else {
@@ -2245,16 +2246,22 @@ class DuoClient(private val context: Context) {
                 kvmCursorHideJob?.cancel()
                 if (visible) {
                     wakeAndroidScreen()
-                    _kvmCursor.value = KvmCursorOverlayState(true, nx, ny, scale, shape, System.currentTimeMillis())
-                    kvmCursorHideJob = scope.launch {
-                        delay(120_000L)
+                    DuoAccessibilityService.instance?.updateKvmCursor(true, nx, ny, scale, shape)
+                    // Avoid double-cursor ghosting: only render Compose fallback overlay when native overlay is NOT attached
+                    if (!DuoAccessibilityService.isOverlayAttached) {
+                        _kvmCursor.value = KvmCursorOverlayState(true, nx, ny, scale, shape, System.currentTimeMillis())
+                        kvmCursorHideJob = scope.launch {
+                            delay(120_000L)
+                            _kvmCursor.value = null
+                        }
+                    } else {
                         _kvmCursor.value = null
                     }
                 } else {
                     _kvmCursor.value = null
+                    DuoAccessibilityService.instance?.updateKvmCursor(false, nx, ny, scale, shape)
                 }
-                DuoAccessibilityService.instance?.updateKvmCursor(visible, nx, ny, scale, shape)
-                DuoBackgroundService.updateFallbackCursor(visible, nx, ny, scale, shape)
+                DuoBackgroundService.updateFallbackCursor(visible && !DuoAccessibilityService.isOverlayAttached, nx, ny, scale, shape)
             }
             "stream_status" -> {
                 val act = json.optBoolean("active", false)
@@ -2272,6 +2279,10 @@ class DuoClient(private val context: Context) {
                         streamHeight = if (sh > 0) sh else _state.value.streamHeight
                     )
                 }
+            }
+            "usb_role_claimed" -> {
+                // Other side clicked "Tôi là Host" or "Từ chối" -> dismiss our USB role prompt immediately!
+                _usbConnectPrompt.value = null
             }
             "set_android_screen_blank" -> {
                 val blank = json.optBoolean("blank", false)

@@ -68,6 +68,9 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
 
   const [stats, setStats] = useState<{ w: number; h: number; fps: number }>({ w: 0, h: 0, fps: 0 });
   const [ripple, setRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
+  const [hudCollapsed, setHudCollapsed] = useState(false);
+  const [dotOffset, setDotOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dotDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
 
   const sendToThisPeer = (msg: Record<string, unknown>) => {
     onSendControlRef.current({ ...msg, targetPeerId: peer.peerId });
@@ -191,6 +194,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
   return (
     <div
       style={{
+        position: 'relative',
         display: 'flex',
         flexDirection: 'column',
         width: '100%',
@@ -203,7 +207,8 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
         overflow: 'hidden',
       }}
     >
-      {/* Top Status Bar inside every controlled screen (Lock touch + Close screen) */}
+      {/* Top Status Bar inside every controlled screen (hidden cleanly when orange toggle dot collapses HUD) */}
+      {!hudCollapsed && (
       <div
         style={{
           height: 34,
@@ -212,7 +217,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 6,
-          padding: '0 8px',
+          padding: '0 8px 0 38px',
           background: '#161616',
           borderBottom: '1px solid #292929',
           color: '#FFFFFF',
@@ -333,6 +338,56 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
           </button>
         </div>
       </div>
+      )}
+
+      {/* Independent Draggable Small Orange Circle Toggle (top-left beside FPS; moves to zoom/corner when collapsed) */}
+      <button
+        type="button"
+        title={hudCollapsed ? 'Hiện cụm (FPS · ms · Chỉ xem)' : 'Ẩn cụm (FPS · ms · Chỉ xem) — kéo để di chuyển'}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          dotDragRef.current = { sx: e.clientX, sy: e.clientY, ox: dotOffset.x, oy: dotOffset.y, moved: false };
+        }}
+        onPointerMove={(e) => {
+          const st = dotDragRef.current;
+          if (!st) return;
+          const dx = e.clientX - st.sx;
+          const dy = e.clientY - st.sy;
+          if (Math.hypot(dx, dy) > 4) st.moved = true;
+          if (st.moved) setDotOffset({ x: st.ox + dx, y: st.oy + dy });
+        }}
+        onPointerUp={(e) => {
+          const st = dotDragRef.current;
+          dotDragRef.current = null;
+          e.stopPropagation();
+          if (st && !st.moved) {
+            setHudCollapsed((v) => !v);
+            setDotOffset({ x: 0, y: 0 });
+          }
+        }}
+        style={{
+          position: 'absolute',
+          top: hudCollapsed ? 8 : 6,
+          left: hudCollapsed ? undefined : 8,
+          right: hudCollapsed ? 8 : undefined,
+          transform: `translate(${dotOffset.x}px, ${dotOffset.y}px)`,
+          width: 22,
+          height: 22,
+          borderRadius: '50%',
+          border: '1.5px solid #FFFFFF',
+          background: '#EA6526',
+          cursor: 'grab',
+          zIndex: 30,
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 0,
+          boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
+        }}
+      >
+        <span style={{ width: 6, height: 6, borderRadius: '50%', background: hudCollapsed ? '#FFFFFF' : '#0B0B0B' }} />
+      </button>
 
       {/* Live Video Canvas + Quick Floating Bottom Bar */}
       <div

@@ -10,10 +10,17 @@ import android.view.InputDevice
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.MotionEvent
 import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -134,6 +141,9 @@ fun DisplayScreen(
     var keyboardText by remember { mutableStateOf("") }
     var stageFocused by remember { mutableStateOf(false) }
     var viewOnlyLocked by remember { mutableStateOf(false) }
+    var hudCollapsed by remember { mutableStateOf(false) }
+    var hudToggleDragX by remember { mutableStateOf(0f) }
+    var hudToggleDragY by remember { mutableStateOf(0f) }
     val stageFocusRequester = remember { FocusRequester() }
 
     // Supports ALL Portrait & Landscape resolutions
@@ -460,32 +470,26 @@ fun DisplayScreen(
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
-                            TextureView(ctx).apply {
+                            // Direct zero-copy Hardware Overlay SurfaceView: eliminates TextureView/HWUI GPU copy
+                            // jank on Android TVs like MiTV-MOEU0 (MT9689/Mali-G52, 92% jank -> smooth HWC scanout!)
+                            SurfaceView(ctx).apply {
                                 isFocusable = true
                                 isFocusableInTouchMode = true
-                                isOpaque = true
-
-                                var boundSurface: Surface? = null
-                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                        val surf = Surface(st)
-                                        boundSurface = surf
-                                        client.attachVideoSurface(surf)
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(h: SurfaceHolder) {
+                                        client.attachVideoSurface(h.surface)
                                     }
 
-                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                        // TextureView scales smoothly in GPU without recreating Surface -> ZERO flicker!
+                                    override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                        if (h.surface.isValid) {
+                                            client.attachVideoSurface(h.surface)
+                                        }
                                     }
 
-                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    override fun surfaceDestroyed(h: SurfaceHolder) {
                                         client.attachVideoSurface(null)
-                                        boundSurface?.release()
-                                        boundSurface = null
-                                        return true
                                     }
-
-                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
-                                }
+                                })
 
                                 val activeMouseButtons = mutableSetOf<String>()
 
@@ -812,8 +816,11 @@ fun DisplayScreen(
                 }
             }
 
-            // Minimal floating corner HUD when in immersive fullscreen
-            if (isFullscreen) {
+            // Independent draggable small orange circle toggle beside (fps ms Chỉ xem...) HUD cluster
+            // - Tap: hides the entire (fps ms Chỉ xem...) cluster & slides circle to zoom/fullscreen corner position
+            // - Tap again: restores the entire cluster
+            // - Drag: freely reposition anywhere inside the screen bounds
+            if (isFullscreen && !hudCollapsed) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -878,6 +885,80 @@ fun DisplayScreen(
                             tint = Color.White,
                             modifier = Modifier.size(16.dp)
                         )
+                    }
+                }
+            }
+
+            if (state.streamActive && state.streamDirection == "win_to_android") {
+                Box(
+                    modifier = Modifier
+                        .align(if (hudCollapsed) Alignment.TopEnd else Alignment.TopStart)
+                        .padding(
+                            top = 12.dp,
+                            start = if (hudCollapsed) 0.dp else 12.dp,
+                            end = if (hudCollapsed) 12.dp else 0.dp
+                        )
+                        .offset { IntOffset(hudToggleDragX.roundToInt(), hudToggleDragY.roundToInt()) }
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(DuoColors.Accent)
+                        .border(1.5.dp, Color.White, CircleShape)
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                hudToggleDragX += dragAmount.x
+                                hudToggleDragY += dragAmount.y
+                            }
+                        }
+                        .pointerInput(hudCollapsed) {
+                            detectTapGestures {
+                                hudCollapsed = !hudCollapsed
+                                hudToggleDragX = 0f
+                                hudToggleDragY = 0f
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (hudCollapsed) Color.White else Color(0xFF0A0A0A))
+                    )
+                }
+            }
+
+            // Default Android navigation bar when Android 1 controls Android 2
+            if (state.streamActive && state.streamDirection == "win_to_android" && state.remoteOs == "android" && !hudCollapsed) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC0A0A0A))
+                        .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        "back" to "← Lùi",
+                        "home" to "○ Home",
+                        "recents" to "□ Đa nhiệm",
+                        "notifications" to "☰ TB",
+                        "rotate" to "↻ Xoay"
+                    ).forEach { (act, lbl) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .duoInteractive(CircleShape) {
+                                    if (act == "rotate") client.sendRotateWindows("next")
+                                    else client.sendRemoteAndroidAction(act)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
                     }
                 }
             }

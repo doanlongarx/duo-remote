@@ -2223,6 +2223,15 @@ export const App: React.FC = () => {
       <UsbConnectModal
         modeChooserPeer={usbModeChooserPeer}
         usbEvent={usbAttachEvent}
+        onClaimHost={(serial) => {
+          const usbPeer =
+            peersRef.current.find((p) => p.transport === 'usb') ||
+            peersRef.current.find((p) => p.os === 'android') ||
+            null;
+          sendControl({ type: 'usb_role_claimed', role: 'host_by_windows', serial: serial || '', broadcast: true });
+          setUsbAttachEvent(null);
+          if (usbPeer) setUsbModeChooserPeer(usbPeer);
+        }}
         onSelectMode={(mode, usbPeer) => {
           setUsbModeChooserPeer(null);
           setUsbAttachEvent(null);

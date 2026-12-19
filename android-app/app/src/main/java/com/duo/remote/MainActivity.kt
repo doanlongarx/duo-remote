@@ -1957,11 +1957,11 @@ private fun DuoAndroidApp(
                                 .weight(1f)
                                 .clip(CircleShape)
                                 .background(DuoColors.Accent)
-                                .duoInteractive(CircleShape) { client.respondUsbConnectPrompt(true) }
+                                .duoInteractive(CircleShape) { client.respondUsbConnectPrompt(accepted = true, claimHost = true) }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("✓ Đồng ý kết nối", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("Tôi là Host", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }

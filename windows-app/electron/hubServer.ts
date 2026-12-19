@@ -2524,16 +2524,18 @@ export class DuoHubServer {
 
       case 'usb_connect_decision': {
         const accepted = Boolean(msg.accepted);
+        const role = String(msg.role || 'client');
         const serial = String(msg.usbSerial || '');
         if (serial) this.usbMonitor.markHandled(serial);
-        duoLogger.info('network', `USB/Type-C connect decision from ${peer.info.deviceName}: ${accepted ? 'ACCEPTED' : 'DECLINED'}`);
+        duoLogger.info('network', `USB/Type-C connect decision from ${peer.info.deviceName}: ${accepted ? `ACCEPTED (role=${role})` : 'DECLINED'}`);
         this.sendToLocal({
           type: 'usb_connect_decision',
           accepted,
+          role,
           peer: peer.info,
           usbSerial: serial,
         });
-        if (accepted) {
+        if (accepted && role !== 'host') {
           this.sendToLocal({ type: 'usb_mode_chooser_prompt', peer: peer.info });
         }
         return;
