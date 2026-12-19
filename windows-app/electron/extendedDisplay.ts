@@ -59,6 +59,10 @@ export interface DisplayNode {
   connected: boolean;
   mode: ProjectMode;
   backingType: 'os_monitor' | 'virtual_workspace' | 'presentation' | 'kvm_input';
+  minFps?: number;
+  liveFps?: number;
+  streamWidth?: number;
+  streamHeight?: number;
   osDisplayId?: number;
   osDeviceName?: string;
   sourceId?: string;
@@ -91,6 +95,7 @@ interface PersistedDisplayPrefs {
   aliases: Record<string, string>;
   positions: Record<string, { x: number; y: number }>;
   knownSpecs?: Record<string, { width: number; height: number; refreshRate: number }>;
+  minFpsPrefs?: Record<string, number>;
 }
 
 /**
@@ -168,6 +173,28 @@ export class ExtendedDisplayManager {
   public getAlias(deviceId: string, fallbackName: string): string {
     const custom = this.prefs.aliases[deviceId]?.trim();
     return custom || fallbackName;
+  }
+
+  public getDisplayMinFps(deviceId: string): number {
+    const val = this.prefs.minFpsPrefs?.[deviceId];
+    if (typeof val === 'number' && val >= 0 && val <= 120) return Math.round(val);
+    return 0; // 0 = Auto (optimizes highest resolution keeping >= 20 FPS!)
+  }
+
+  public setDisplayMinFps(deviceId: string, minFps: number): { ok: boolean; deviceId: string; minFps: number } {
+    if (!this.prefs.minFpsPrefs) this.prefs.minFpsPrefs = {};
+    const clean = minFps <= 0 ? 0 : Math.max(10, Math.min(120, Math.round(minFps)));
+    this.prefs.minFpsPrefs[deviceId] = clean;
+    this.savePrefs();
+    return { ok: true, deviceId, minFps: clean };
+  }
+
+  public syncSlotMode(deviceId: string, projectMode: ProjectMode): void {
+    const slot = this.slots.get(deviceId);
+    if (slot) {
+      slot.projectMode = projectMode;
+      slot.mode = projectMode === 'extend' ? 'extend' : 'mirror';
+    }
   }
 
   public setCustomAlias(deviceId: string, customName: string): { ok: boolean; deviceId: string; customName: string } {
@@ -502,7 +529,11 @@ export class ExtendedDisplayManager {
     let specChanged = false;
     for (const p of sortedPeers) {
       const slot = this.slots.get(p.peerId);
-      const effectiveMode = slot?.projectMode || p.projectMode || 'source_only';
+      // Always honor latest peer.projectMode so Display Arrangement pills switch immediately & never stick on stale slot mode!
+      const effectiveMode = p.projectMode || slot?.projectMode || 'source_only';
+      if (slot && slot.projectMode !== effectiveMode) {
+        slot.projectMode = effectiveMode;
+      }
       const osMon = slot && effectiveMode === 'extend' ? this.findSlotOsMonitor(slot, osDisplays) : undefined;
       if (!this.prefs.knownSpecs) this.prefs.knownSpecs = {};
       const reportedW = p.screenWidth && p.screenWidth >= 320 ? p.screenWidth : 0;
@@ -578,6 +609,7 @@ export class ExtendedDisplayManager {
         connected: true,
         mode: effectiveMode,
         backingType: effectiveMode === 'kvm' ? 'kvm_input' : 'os_monitor',
+        minFps: this.getDisplayMinFps(p.peerId),
         osDisplayId: effectiveMode === 'kvm' ? undefined : (osMon?.electronId ?? slot?.osDisplayId),
         osDeviceName: effectiveMode === 'kvm' ? undefined : (osMon?.osDeviceName ?? slot?.osDeviceName),
         sourceId: effectiveMode === 'kvm' ? '' : (osMon?.sourceId ?? slot?.sourceId),
@@ -690,6 +722,7 @@ export class ExtendedDisplayManager {
         connected: true,
         mode: p.mode,
         backingType: 'os_monitor',
+        minFps: this.getDisplayMinFps(p.peerId),
         osDisplayId: p.osDisplayId,
         osDeviceName: p.osDeviceName,
         sourceId: p.sourceId,

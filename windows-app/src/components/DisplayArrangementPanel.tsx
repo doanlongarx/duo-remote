@@ -27,6 +27,7 @@ interface DisplayArrangementPanelProps {
   onRenameAlias: (deviceId: string, customName: string) => Promise<void>;
   onIdentify: () => Promise<void>;
   onSetDeviceMode: (deviceId: string, mode: ProjectMode) => Promise<void>;
+  onSetDeviceMinFps?: (deviceId: string, minFps: number) => Promise<void>;
   onExtendAll?: () => Promise<void>;
   onKvmAll?: () => Promise<void>;
   onSendPowerCommand?: (opts: {
@@ -46,6 +47,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
   onRenameAlias,
   onIdentify,
   onSetDeviceMode,
+  onSetDeviceMinFps,
   onExtendAll,
   onKvmAll,
   onSendPowerCommand,
@@ -78,10 +80,33 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [snappedTargetId, setSnappedTargetId] = useState<string | null>(null);
 
-  // Sync incoming nodes when not actively editing/dirty
+  // Always sync non-position fields (mode, minFps, liveFps, stream dims, name, connected) even while dragging/dirty!
   useEffect(() => {
     if (!dirty && !dragRef.current) {
       setDraft(normalizeDisplayLayout(nodes));
+    } else if (nodes.length > 0) {
+      const byId = new Map(nodes.map((n) => [n.deviceId, n]));
+      setDraft((prev) =>
+        prev.map((d) => {
+          const fresh = byId.get(d.deviceId);
+          if (!fresh) return d;
+          return {
+            ...d,
+            mode: fresh.mode,
+            connected: fresh.connected,
+            customName: fresh.customName,
+            deviceName: fresh.deviceName,
+            width: fresh.width,
+            height: fresh.height,
+            refreshRate: fresh.refreshRate,
+            backingType: fresh.backingType,
+            minFps: fresh.minFps,
+            liveFps: fresh.liveFps,
+            streamWidth: fresh.streamWidth,
+            streamHeight: fresh.streamHeight,
+          };
+        })
+      );
     }
   }, [nodes, dirty]);
 
@@ -594,8 +619,81 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                     textOverflow: 'ellipsis',
                   }}
                 >
-                  {node.width}×{node.height} · {node.refreshRate}Hz
+                  {node.streamWidth && node.streamHeight && (node.mode === 'extend' || node.mode === 'duplicate' || node.mode === 'second_only')
+                    ? `${node.streamWidth}×${node.streamHeight} · ${node.refreshRate}Hz`
+                    : `${node.width}×${node.height} · ${node.refreshRate}Hz`}
                 </div>
+
+                {/* Per-display Minimum FPS Target + Live FPS readout directly inside each secondary monitor frame */}
+                {!node.isPrimary && (() => {
+                  const targetMin = node.minFps && node.minFps > 0 ? node.minFps : 20;
+                  const isAuto = !node.minFps || node.minFps <= 0;
+                  const hasLive = typeof node.liveFps === 'number' && node.liveFps > 0;
+                  const fpsHealthy = hasLive && (node.liveFps as number) >= targetMin;
+                  const fpsColor = !hasLive ? '#B8B4AC' : fpsHealthy ? '#34C759' : '#EA6526';
+                  return (
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 4,
+                        flexWrap: 'wrap',
+                        maxWidth: '100%',
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 8.5,
+                          fontFamily: 'var(--font-mono)',
+                          fontWeight: 700,
+                          color: fpsColor,
+                          whiteSpace: 'nowrap',
+                        }}
+                        title="FPS mục tiêu và FPS thực tế đang chạy trên màn hình phụ"
+                      >
+                        {isAuto ? 'Auto ≥20' : `Min ${targetMin}`}
+                        {hasLive ? ` · ${node.liveFps}fps` : ''}
+                      </span>
+                      <select
+                        value={node.minFps && node.minFps > 0 ? node.minFps : 0}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          const nextVal = Number(e.target.value) || 0;
+                          setDraft((prev) =>
+                            prev.map((d) => (d.deviceId === node.deviceId ? { ...d, minFps: nextVal } : d))
+                          );
+                          if (onSetDeviceMinFps) {
+                            void onSetDeviceMinFps(node.deviceId, nextVal);
+                          } else {
+                            void window.duo?.setDisplayMinFps?.(node.deviceId, nextVal);
+                          }
+                        }}
+                        style={{
+                          height: 18,
+                          fontSize: 8.5,
+                          padding: '0 4px',
+                          borderRadius: 6,
+                          border: '1px solid rgba(255,255,255,0.22)',
+                          background: '#1E1E25',
+                          color: '#FFFFFF',
+                          cursor: 'pointer',
+                        }}
+                        title="Đặt FPS tối thiểu (hoặc Auto ≥20 FPS để tự tối ưu độ phân giải)"
+                      >
+                        <option value={0}>Auto (≥20)</option>
+                        <option value={15}>15 FPS</option>
+                        <option value={20}>20 FPS</option>
+                        <option value={24}>24 FPS</option>
+                        <option value={30}>30 FPS</option>
+                        <option value={45}>45 FPS</option>
+                        <option value={60}>60 FPS</option>
+                      </select>
+                    </div>
+                  );
+                })()}
 
                 {!node.isPrimary && (
                   <div
@@ -625,6 +723,9 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            setDraft((prev) =>
+                              prev.map((d) => (d.deviceId === node.deviceId ? { ...d, mode: m } : d))
+                            );
                             void onSetDeviceMode(node.deviceId, m);
                           }}
                           style={{

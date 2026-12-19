@@ -409,6 +409,11 @@ class DuoAccessibilityService : AccessibilityService() {
             val tapDuration = if (elapsed > 380L) elapsed else 45L
             dispatchOneShotPath(path, tapDuration, fallbackClickX = downX, fallbackClickY = downY)
         } else {
+            if (isTelevisionDevice && dist >= 60.0) {
+                if (performNodeScrollAt(downX, downY, endX - downX, endY - downY)) {
+                    return
+                }
+            }
             path.moveTo(pointsCopy.first().first, pointsCopy.first().second)
             val step = (pointsCopy.size / 24).coerceAtLeast(1)
             var i = step
@@ -1412,21 +1417,26 @@ class DuoAccessibilityService : AccessibilityService() {
         fun scan(node: AccessibilityNodeInfo?) {
             if (node == null) return
             node.getBoundsInScreen(rect)
-            if (!rect.contains(ix, iy)) return
-            val matches = if (requireClickable) {
-                node.isClickable || node.isCheckable || node.actionList.any {
-                    it.id == AccessibilityNodeInfo.ACTION_CLICK
+            val hasBounds = rect.width() > 0 && rect.height() > 0
+            val contains = hasBounds && rect.contains(ix, iy)
+            if (contains) {
+                val matches = if (requireClickable) {
+                    node.isClickable || node.isCheckable || node.actionList.any {
+                        it.id == AccessibilityNodeInfo.ACTION_CLICK
+                    }
+                } else {
+                    node.isFocusable || node.isClickable || node.isCheckable
                 }
-            } else {
-                node.isFocusable || node.isClickable || node.isCheckable
-            }
-            if (matches && node.isVisibleToUser && node.isEnabled) {
-                val area = rect.width().toLong() * rect.height().toLong()
-                if (area in 1 until bestArea) {
-                    bestArea = area
-                    best = node
+                if (matches && node.isVisibleToUser && node.isEnabled) {
+                    val area = rect.width().toLong() * rect.height().toLong()
+                    if (area in 1 until bestArea) {
+                        bestArea = area
+                        best = node
+                    }
                 }
             }
+            // Only prune subtrees that have valid non-zero bounds outside (ix, iy)
+            if (hasBounds && !contains) return
             for (i in 0 until node.childCount) {
                 scan(node.getChild(i))
             }
@@ -1446,6 +1456,47 @@ class DuoAccessibilityService : AccessibilityService() {
         return best
     }
 
+    private fun performNodeScrollAt(px: Float, py: Float, dx: Float, dy: Float): Boolean {
+        val ix = px.toInt()
+        val iy = py.toInt()
+        val rect = Rect()
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+
+        fun scan(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            node.getBoundsInScreen(rect)
+            val hasBounds = rect.width() > 0 && rect.height() > 0
+            if (hasBounds && !rect.contains(ix, iy)) return
+            val canFwd = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }
+            val canBwd = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
+            if ((node.isScrollable || canFwd || canBwd) && node.isVisibleToUser && hasBounds) {
+                val area = rect.width().toLong() * rect.height().toLong()
+                if (area in 1 until bestArea) {
+                    bestArea = area
+                    best = node
+                }
+            }
+            for (i in 0 until node.childCount) scan(node.getChild(i))
+        }
+
+        val winList = runCatching { windows }.getOrNull()
+        if (!winList.isNullOrEmpty()) {
+            for (win in winList.sortedByDescending { it.layer }) {
+                if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
+                win.root?.let { scan(it) }
+                if (best != null) break
+            }
+        }
+        if (best == null) runCatching { scan(rootInActiveWindow) }
+        val target = best ?: return false
+        val primaryDelta = if (abs(dy) >= abs(dx)) dy else dx
+        val action = if (primaryDelta < 0f) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val ok = runCatching { target.performAction(action) }.getOrDefault(false)
+        Log.i(TAG, "Node scroll at ($ix,$iy) dx=$dx dy=$dy action=$action ok=$ok")
+        return ok
+    }
+
     private fun focusNodeAt(px: Float, py: Float) {
         val node = findBestNodeAt(px, py, requireClickable = false) ?: return
         runCatching {
@@ -1455,11 +1506,26 @@ class DuoAccessibilityService : AccessibilityService() {
     }
 
     private fun performNodeClickAt(px: Float, py: Float): Boolean {
-        val node = findBestNodeAt(px, py, requireClickable = true) ?: return false
-        return runCatching {
-            if (node.isFocusable) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }.getOrDefault(false)
+        val raw = findBestNodeAt(px, py, requireClickable = true)
+            ?: findBestNodeAt(px, py, requireClickable = false)
+            ?: return false
+        // Walk up up to 4 ancestors if leaf node doesn't accept ACTION_CLICK itself (common on Android TV Leanback cards!)
+        var cur: AccessibilityNodeInfo? = raw
+        var depth = 0
+        while (cur != null && depth <= 4) {
+            val clicked = runCatching {
+                if (cur.isFocusable) cur.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }.getOrDefault(false)
+            if (clicked) {
+                Log.i(TAG, "Node click succeeded at (${px.toInt()},${py.toInt()}) depth=$depth pkg=${cur.packageName}")
+                return true
+            }
+            cur = runCatching { cur.parent }.getOrNull()
+            depth++
+        }
+        Log.w(TAG, "Node click returned false at (${px.toInt()},${py.toInt()})")
+        return false
     }
 
     private fun dispatchOneShotPath(

@@ -18,6 +18,8 @@ export interface SenderConfig {
   fps: number;
   bitrateMbps: number;
   includeAudio: boolean;
+  /** Minimum FPS target for adaptive resolution scaling (0 = Auto >= 20 FPS). */
+  minFps?: number;
 }
 
 export interface StreamStatsCallback {
@@ -44,6 +46,56 @@ export class WindowsScreenSender {
   private tailFlushTimer: number | null = null;
   private keepaliveTimer: number | null = null;
   private lastEncodeTs = 0;
+  private nativeWidth = 1920;
+  private nativeHeight = 1080;
+  private targetFps = 60;
+  private targetBitrate = 10_000_000;
+  private minFps = 0; // 0 = Auto (target >= 20 FPS)
+  private readonly scaleLadder = [1.0, 0.85, 0.72, 0.6, 0.5, 0.42];
+  private scaleIdx = 0;
+  private lowFpsStreak = 0;
+  private highFpsStreak = 0;
+  private lastAdaptTs = 0;
+  private lastReceiverFps: number | null = null;
+  private lastReceiverTs = 0;
+
+  public setMinFps(minFps: number): void {
+    this.minFps = minFps <= 0 ? 0 : Math.max(10, Math.min(120, Math.round(minFps)));
+    this.lowFpsStreak = 0;
+    this.highFpsStreak = 0;
+  }
+
+  public reportReceiverStats(liveFps: number): void {
+    this.lastReceiverFps = Math.max(0, liveFps);
+    this.lastReceiverTs = performance.now();
+  }
+
+  private async reconfigureScale(nextIdx: number): Promise<void> {
+    if (!this.running || !this.encoder || this.encoder.state === 'closed') return;
+    const clamped = Math.max(0, Math.min(this.scaleLadder.length - 1, nextIdx));
+    if (clamped === this.scaleIdx) return;
+    const scale = this.scaleLadder[clamped];
+    const nextW = alignEven(Math.round(this.nativeWidth * scale), 640, 3840);
+    const nextH = alignEven(Math.round(this.nativeHeight * scale), 360, 3840);
+    try {
+      const scaledBitrate = Math.max(1_500_000, Math.round(this.targetBitrate * scale * scale + 500_000));
+      const cfg = await this.pickBestEncoderConfig(nextW, nextH, this.targetFps, scaledBitrate);
+      if (!this.running || !this.encoder || this.encoder.state !== 'configured') return;
+      this.encoder.configure(cfg);
+      this.scaleIdx = clamped;
+      this.currentWidth = nextW;
+      this.currentHeight = nextH;
+      this.forceNextKeyframe = true;
+      this.lastAdaptTs = performance.now();
+      void window.duo?.addLog?.(
+        'info',
+        'video',
+        `Adaptive resolution -> ${nextW}x${nextH} (scale ${Math.round(scale * 100)}%, min ${this.minFps > 0 ? this.minFps : 20} FPS)`
+      );
+    } catch {
+      // keep existing encoder config on transient failure
+    }
+  }
 
   public async start(
     config: SenderConfig,
@@ -105,6 +157,16 @@ export class WindowsScreenSender {
     const encH = alignEven(targetH || trackSettings.height || 1080, 240, 3840);
     this.currentWidth = encW;
     this.currentHeight = encH;
+    this.nativeWidth = encW;
+    this.nativeHeight = encH;
+    this.targetFps = fps;
+    this.targetBitrate = bitrate;
+    this.minFps = config.minFps && config.minFps > 0 ? Math.round(config.minFps) : 0;
+    this.scaleIdx = 0;
+    this.lowFpsStreak = 0;
+    this.highFpsStreak = 0;
+    this.lastAdaptTs = performance.now();
+    this.lastReceiverFps = null;
 
     const chosenConfig = await this.pickBestEncoderConfig(encW, encH, fps, bitrate);
     this.encoderLabel = chosenConfig.hardwareAcceleration === 'prefer-hardware' ? 'HW H.264 (GPU)' : 'SW H.264';
@@ -151,15 +213,43 @@ export class WindowsScreenSender {
 
     this.statsTimer = window.setInterval(() => {
       const mbps = Number(((this.byteCounter * 8) / 1_000_000).toFixed(1));
+      const sentFps = this.frameCounter;
+      const now = performance.now();
+      const useRx = this.lastReceiverFps !== null && now - this.lastReceiverTs < 3500;
+      const effectiveFps = useRx ? (this.lastReceiverFps as number) : sentFps;
       onStats({
         width: this.currentWidth,
         height: this.currentHeight,
-        fps: this.frameCounter,
+        fps: effectiveFps,
         bitrateMbps: mbps,
         encoderLabel: this.encoderLabel,
       });
       this.frameCounter = 0;
       this.byteCounter = 0;
+
+      // Adaptive resolution controller: keep highest resolution sustaining >= minFps (default Auto = 20 FPS)
+      const targetMin = this.minFps > 0 ? this.minFps : 20;
+      const cooldownOk = now - this.lastAdaptTs > 2200;
+      if (cooldownOk && (sentFps > 0 || (useRx && effectiveFps > 0))) {
+        if (effectiveFps < targetMin) {
+          this.lowFpsStreak++;
+          this.highFpsStreak = 0;
+          if (this.lowFpsStreak >= 2 && this.scaleIdx < this.scaleLadder.length - 1) {
+            this.lowFpsStreak = 0;
+            void this.reconfigureScale(this.scaleIdx + 1);
+          }
+        } else if (effectiveFps >= Math.max(targetMin + 8, Math.round(targetMin * 1.35))) {
+          this.highFpsStreak++;
+          this.lowFpsStreak = 0;
+          if (this.highFpsStreak >= 5 && this.scaleIdx > 0) {
+            this.highFpsStreak = 0;
+            void this.reconfigureScale(this.scaleIdx - 1);
+          }
+        } else {
+          this.lowFpsStreak = 0;
+          this.highFpsStreak = 0;
+        }
+      }
     }, 1000);
 
     if (!this.running || videoTrack.readyState === 'ended') {

@@ -362,6 +362,10 @@ export interface DisplayNode {
   connected: boolean;
   mode: ProjectMode;
   backingType: 'os_monitor' | 'virtual_workspace' | 'presentation' | 'kvm_input';
+  minFps?: number;
+  liveFps?: number;
+  streamWidth?: number;
+  streamHeight?: number;
   osDisplayId?: number;
   osDeviceName?: string;
   sourceId?: string;
@@ -443,6 +447,10 @@ export interface DuoBridgeApi {
     deviceId: string,
     customName: string
   ) => Promise<{ ok: boolean; deviceId?: string; customName?: string; nodes?: DisplayNode[] }>;
+  setDisplayMinFps: (
+    deviceId: string,
+    minFps: number
+  ) => Promise<{ ok: boolean; deviceId?: string; minFps?: number; nodes?: DisplayNode[] }>;
   identifyDisplays: (durationMs?: number) => Promise<DisplayNode[]>;
   getKvmStatus?: () => Promise<KvmFocusState | null>;
   focusKvmPeer?: (peerId: string | null) => Promise<KvmFocusState | null>;

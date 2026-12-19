@@ -515,6 +515,17 @@ class DuoClient(private val context: Context) {
                 streamFps = fps,
                 streamBitrateMbps = mbps
             )
+            // Report real decoded FPS back to Host for per-display adaptive resolution optimization!
+            if (_state.value.connected && w > 0) {
+                sendControl(
+                    JSONObject()
+                        .put("type", "video_stats")
+                        .put("width", w)
+                        .put("height", h)
+                        .put("fps", fps)
+                        .put("bitrateMbps", mbps.toDouble())
+                )
+            }
             if (_state.value.projectMode == "second_only" && w > 0) {
                 sendControl(
                     JSONObject()

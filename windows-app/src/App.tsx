@@ -432,6 +432,7 @@ export const App: React.FC = () => {
             fps: cfg.fps,
             bitrateMbps: cfg.bitrateMbps,
             includeAudio: cfg.includeAudio,
+            minFps: peerRef.current ? (displayNodes.find((n) => n.deviceId === peerRef.current?.peerId)?.minFps ?? 0) : 0,
           },
           sendVideoBinary,
           (stats) => {
@@ -1286,6 +1287,36 @@ export const App: React.FC = () => {
               }
               break;
             }
+            case 'peer_video_stats': {
+              const pid = String(msg.peerId || '');
+              const fps = Number(msg.fps || 0);
+              const sw = Number(msg.width || 0);
+              const sh = Number(msg.height || 0);
+              if (pid) {
+                const ext = extendedSendersRef.current.get(pid);
+                if (ext) {
+                  ext.sender.reportReceiverStats(fps);
+                } else if (screenSenderRef.current) {
+                  screenSenderRef.current.reportReceiverStats(fps);
+                }
+                setDisplayNodes((prev) =>
+                  prev.map((n) =>
+                    n.deviceId === pid
+                      ? { ...n, liveFps: fps, streamWidth: sw > 0 ? sw : n.streamWidth, streamHeight: sh > 0 ? sh : n.streamHeight }
+                      : n
+                  )
+                );
+              }
+              break;
+            }
+            case 'display_min_fps': {
+              const did = String(msg.deviceId || '');
+              const minFps = Number(msg.minFps || 0);
+              const ext = extendedSendersRef.current.get(did);
+              if (ext) ext.sender.setMinFps(minFps);
+              else if (peerRef.current?.peerId === did) screenSenderRef.current?.setMinFps(minFps);
+              break;
+            }
             case 'kvm_focus_state': {
               if (msg.kvm && typeof (msg.kvm as { focusedDeviceId?: unknown }).focusedDeviceId === 'string') {
                 setKvmFocusedDeviceId((msg.kvm as { focusedDeviceId: string }).focusedDeviceId);
@@ -1670,6 +1701,7 @@ export const App: React.FC = () => {
             fps: cfg.fps,
             bitrateMbps: cfg.bitrateMbps,
             includeAudio: false,
+            minFps: displayNodes.find((n) => n.deviceId === targetPeer.peerId)?.minFps ?? 0,
           },
           (buf) => {
             if (extWs.readyState === WebSocket.OPEN) extWs.send(buf);
@@ -2600,6 +2632,13 @@ export const App: React.FC = () => {
                 onSetDeviceProjectMode={async (deviceId, m) => {
                   const p = peers.find((x) => x.peerId === deviceId);
                   if (p) await handleApplyProjectMode(m, 'win_to_android', p);
+                }}
+                onSetDeviceMinFps={async (deviceId, minFps) => {
+                  const res = await window.duo?.setDisplayMinFps?.(deviceId, minFps);
+                  if (res?.nodes) setDisplayNodes(res.nodes);
+                  const ext = extendedSendersRef.current.get(deviceId);
+                  if (ext) ext.sender.setMinFps(minFps);
+                  else if (peerRef.current?.peerId === deviceId) screenSenderRef.current?.setMinFps(minFps);
                 }}
                 onExtendAllPeers={async () => {
                   for (const p of peers) {

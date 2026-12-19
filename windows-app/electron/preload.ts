@@ -69,6 +69,8 @@ contextBridge.exposeInMainWorld('duo', {
   ): Promise<unknown> => ipcRenderer.invoke('duo:applyDisplayLayout', nodes),
   setDisplayAlias: (deviceId: string, customName: string): Promise<unknown> =>
     ipcRenderer.invoke('duo:setDisplayAlias', deviceId, customName),
+  setDisplayMinFps: (deviceId: string, minFps: number): Promise<unknown> =>
+    ipcRenderer.invoke('duo:setDisplayMinFps', deviceId, minFps),
   identifyDisplays: (durationMs?: number): Promise<unknown[]> =>
     ipcRenderer.invoke('duo:identifyDisplays', durationMs),
   getKvmStatus: (): Promise<unknown> => ipcRenderer.invoke('duo:getKvmStatus'),

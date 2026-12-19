@@ -256,10 +256,35 @@ export class DuoHubServer {
     this.onPeerDisconnectedCb = cb;
   }
 
+  private peerLiveStats = new Map<string, { liveFps: number; streamWidth: number; streamHeight: number; updatedAt: number }>();
+
   public async getDisplayLayoutNodes(): Promise<DisplayNode[]> {
     if (!this.displayManager) return [];
     const peers = this.getPeers();
-    return this.displayManager.buildDisplayLayout(peers);
+    const nodes = await this.displayManager.buildDisplayLayout(peers);
+    const now = Date.now();
+    return nodes.map((n) => {
+      const st = this.peerLiveStats.get(n.deviceId);
+      const fresh = st && now - st.updatedAt < 4500 ? st : undefined;
+      return {
+        ...n,
+        liveFps: fresh?.liveFps,
+        streamWidth: fresh?.streamWidth,
+        streamHeight: fresh?.streamHeight,
+      };
+    });
+  }
+
+  public async setDisplayMinFps(
+    deviceId: string,
+    minFps: number
+  ): Promise<{ ok: boolean; deviceId: string; minFps: number; nodes: DisplayNode[] }> {
+    const res = this.displayManager
+      ? this.displayManager.setDisplayMinFps(deviceId, minFps)
+      : { ok: false, deviceId, minFps };
+    const nodes = await this.broadcastDisplayLayout();
+    this.sendToLocal({ type: 'display_min_fps', deviceId, minFps: res.minFps });
+    return { ...res, nodes };
   }
 
   public async broadcastDisplayLayout(): Promise<DisplayNode[]> {
@@ -729,6 +754,7 @@ export class DuoHubServer {
     if (conn) {
       conn.info.projectMode = projectMode;
       conn.info.displayMode = projectMode === 'extend' ? 'extend' : 'mirror';
+      this.displayManager?.syncSlotMode(peerId, projectMode);
       if (projectMode !== 'extend') {
         const ded = this.localVideoSockets.get(peerId);
         if (ded) {
@@ -2275,6 +2301,27 @@ export class DuoHubServer {
         return;
       }
 
+      case 'video_stats': {
+        const fps = Math.max(0, Math.round(Number(msg.fps || 0)));
+        const width = Math.max(0, Math.round(Number(msg.width || 0)));
+        const height = Math.max(0, Math.round(Number(msg.height || 0)));
+        this.peerLiveStats.set(peer.info.peerId, {
+          liveFps: fps,
+          streamWidth: width,
+          streamHeight: height,
+          updatedAt: Date.now(),
+        });
+        this.sendToLocal({
+          type: 'peer_video_stats',
+          peerId: peer.info.peerId,
+          fps,
+          width,
+          height,
+          bitrateMbps: Number(msg.bitrateMbps || 0),
+        });
+        return;
+      }
+
       // Cross-platform Display Arrangement & Custom Alias & Identify commands from remote peers!
       case 'get_display_layout': {
         void this.getDisplayLayoutNodes().then((nodes) => {
@@ -3279,6 +3326,23 @@ export class DuoHubServer {
           const nodes = await this.broadcastDisplayLayout();
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ...applyRes, nodes, displays: nodes }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/displays/minfps') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const resData = await this.setDisplayMinFps(String(body.deviceId || ''), Number(body.minFps || 0));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(resData));
         } catch (err) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));

@@ -61,6 +61,7 @@ interface DisplayViewProps {
   onRenameDisplayAlias: (deviceId: string, customName: string) => Promise<void>;
   onIdentifyDisplays: () => Promise<void>;
   onSetDeviceProjectMode: (deviceId: string, mode: ProjectMode) => Promise<void>;
+  onSetDeviceMinFps?: (deviceId: string, minFps: number) => Promise<void>;
   onExtendAllPeers: () => Promise<void>;
   onKvmAllPeers: () => Promise<void>;
   kvmFocusedDeviceId?: string;
@@ -112,6 +113,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   onRenameDisplayAlias,
   onIdentifyDisplays,
   onSetDeviceProjectMode,
+  onSetDeviceMinFps,
   onExtendAllPeers,
   onKvmAllPeers,
   kvmFocusedDeviceId,
@@ -730,6 +732,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           onRenameAlias={onRenameDisplayAlias}
           onIdentify={onIdentifyDisplays}
           onSetDeviceMode={onSetDeviceProjectMode}
+          onSetDeviceMinFps={onSetDeviceMinFps}
           onExtendAll={onExtendAllPeers}
           onKvmAll={onKvmAllPeers}
           kvmFocusedDeviceId={kvmFocusedDeviceId}
