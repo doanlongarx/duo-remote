@@ -6,6 +6,7 @@ export interface RemotePcSession {
   hostIp: string;
   port: number;
   hostName: string;
+  hostOs?: 'windows' | 'android';
   screenWidth: number;
   screenHeight: number;
   displaySlot: number;
@@ -24,6 +25,7 @@ export interface RemoteHostClientCallbacks {
   onLanguageSync: (lang: string) => void;
   onMusicSyncPlay?: (msg: Record<string, unknown>) => void;
   onMusicControl?: (msg: Record<string, unknown>) => void;
+  onControlMessage?: (msg: Record<string, unknown>) => void;
 }
 
 /**
@@ -53,6 +55,7 @@ export class RemoteHostClient {
     hostIp: string;
     port?: number;
     hostName?: string;
+    hostOs?: 'windows' | 'android';
     selfDeviceId: string;
     selfDeviceName: string;
     selfIp: string;
@@ -70,7 +73,8 @@ export class RemoteHostClient {
       connecting: true,
       hostIp: opts.hostIp,
       port,
-      hostName: opts.hostName || `Windows PC (${opts.hostIp})`,
+      hostName: opts.hostName || `Host (${opts.hostIp})`,
+      hostOs: opts.hostOs || 'windows',
       screenWidth: 1920,
       screenHeight: 1080,
       displaySlot: 2,
@@ -106,7 +110,7 @@ export class RemoteHostClient {
         port: 19840,
         localIp: opts.selfIp,
         accessibilityEnabled: true,
-        version: '4.8.0',
+        version: '6.0.0',
       });
 
       if (opts.initialProjectMode && opts.initialProjectMode !== 'source_only') {
@@ -173,6 +177,7 @@ export class RemoteHostClient {
         this.session = {
           ...this.session,
           hostName: String(msg.deviceName || this.session.hostName),
+          hostOs: msg.os === 'android' ? 'android' : msg.os === 'windows' ? 'windows' : this.session.hostOs,
           screenWidth: Number(msg.screenWidth || this.session.screenWidth),
           screenHeight: Number(msg.screenHeight || this.session.screenHeight),
           displaySlot: Number(msg.displaySlot || this.session.displaySlot),
@@ -206,6 +211,7 @@ export class RemoteHostClient {
 
       case 'stream_stop':
         this.session = { ...this.session, streamActive: false };
+        this.callbacks.onControlMessage?.(msg);
         this.emit();
         return;
 
@@ -286,8 +292,35 @@ export class RemoteHostClient {
         void window.duo?.injectLocalInput?.(msg);
         return;
 
+      case 'touch':
+      case 'mouse_move':
+      case 'mouse_button':
+      case 'mouse_scroll':
+      case 'key':
+      case 'text':
+      case 'win_shortcut':
+      case 'android_action':
+      case 'rotate_screen':
+      case 'stream_start':
+      case 'request_keyframe':
+      case 'kvm_cursor':
+        this.callbacks.onControlMessage?.(msg);
+        return;
+
       default:
         return;
+    }
+  }
+
+  public sendVideoBinary(buf: ArrayBuffer): void {
+    if (this.videoWs && this.videoWs.readyState === WebSocket.OPEN) {
+      this.videoWs.send(buf);
+    }
+  }
+
+  public sendAudioBinary(buf: ArrayBuffer): void {
+    if (this.audioWs && this.audioWs.readyState === WebSocket.OPEN) {
+      this.audioWs.send(buf);
     }
   }
 

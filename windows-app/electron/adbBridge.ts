@@ -148,6 +148,30 @@ export async function disableUsbBridge(serial?: string): Promise<void> {
 }
 
 /**
+ * For USB-only Android-Host -> Windows-Client role reversal:
+ * forwards localPort (default 19841, avoiding conflict with Windows' own :19840 Hub)
+ * to Android's embedded AndroidPeerHubServer (:19840) over USB/Type-C!
+ */
+export async function forwardPortToHost(
+  serial?: string,
+  localPort = 19844,
+  remotePort = 19843
+): Promise<{ ok: boolean; serial?: string; localPort: number; error?: string }> {
+  try {
+    const devices = await listAdbDevices();
+    const online = devices.filter((d) => d.state === 'device');
+    const target = serial ? online.find((d) => d.serial === serial) : online[0];
+    if (!target) {
+      return { ok: false, localPort, error: 'No authorized Android USB device detected' };
+    }
+    await runAdb(['-s', target.serial, 'forward', `tcp:${localPort}`, `tcp:${remotePort}`]);
+    return { ok: true, serial: target.serial, localPort };
+  } catch (err) {
+    return { ok: false, localPort, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
  * Safely enables DUO Accessibility Service on Android via ADB without removing
  * any existing accessibility services configured by the user.
  */

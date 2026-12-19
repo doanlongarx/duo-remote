@@ -132,7 +132,9 @@ data class DuoUiState(
     val netTelemetry: AndroidNetTelemetry? = null,
     val projectMode: String = "source_only",
     val projectDirection: String = "win_to_android",
-    val screenBlanked: Boolean = false
+    val screenBlanked: Boolean = false,
+    val isActingAsHost: Boolean = false,
+    val activeHostControlPeerId: String? = null
 )
 
 class DuoClient(private val context: Context) {
@@ -224,16 +226,24 @@ class DuoClient(private val context: Context) {
         },
         onIncomingVideoPacket = { pkt ->
             val st = _state.value
-            val receivingPrimary = st.connected && st.streamActive && st.streamDirection == "win_to_android"
-            if (!receivingPrimary) {
+            if (st.activeHostControlPeerId != null) {
                 decoder.feedPacket(pkt)
+            } else {
+                val receivingPrimary = st.connected && st.streamActive && st.streamDirection == "win_to_android"
+                if (!receivingPrimary) {
+                    decoder.feedPacket(pkt)
+                }
             }
         },
         onIncomingAudioPacket = { pkt ->
             val st = _state.value
-            val receivingPrimary = st.connected && st.streamActive && st.streamDirection == "win_to_android"
-            if (!receivingPrimary) {
+            if (st.activeHostControlPeerId != null) {
                 audioEngine.writeIncomingAudio(pkt)
+            } else {
+                val receivingPrimary = st.connected && st.streamActive && st.streamDirection == "win_to_android"
+                if (!receivingPrimary) {
+                    audioEngine.writeIncomingAudio(pkt)
+                }
             }
         },
         onIncomingFileReceived = { rec -> upsertTransfer(rec) },
@@ -282,8 +292,27 @@ class DuoClient(private val context: Context) {
         cachedWindowsHostProvider = {
             _state.value.hostIp.takeIf { it.isNotBlank() && _state.value.remoteOs == "windows" }
                 ?: discovery.hosts.value.firstOrNull { it.os == "windows" && it.online }?.ip
+        },
+        onClientsChanged = { list ->
+            _hostClients.value = list
+            val curCtrl = _state.value.activeHostControlPeerId
+            val stillThere = curCtrl != null && list.any { it.peerId == curCtrl }
+            if (list.isNotEmpty()) {
+                _state.value = _state.value.copy(
+                    isActingAsHost = true,
+                    activeHostControlPeerId = if (stillThere) curCtrl else null
+                )
+            } else if (curCtrl != null) {
+                _state.value = _state.value.copy(activeHostControlPeerId = null, streamActive = false)
+            }
+        },
+        onClaimHostRequested = { targetIp, targetPort ->
+            claimHostRoleOverPeer(targetIp, targetPort)
         }
     )
+
+    private val _hostClients = MutableStateFlow<List<AndroidHostClient>>(emptyList())
+    val hostClients: StateFlow<List<AndroidHostClient>> = _hostClients.asStateFlow()
 
     private val _state = MutableStateFlow(DuoUiState())
     val state: StateFlow<DuoUiState> = _state.asStateFlow()
@@ -335,6 +364,7 @@ class DuoClient(private val context: Context) {
     @Volatile
     private var pendingUsbDecisionSerial: String? = null
     private var pendingUsbDecisionAccepted: Boolean = false
+    private var pendingUsbDecisionRole: String = "client"
 
     private var identifyDismissJob: Job? = null
     private var kvmCursorHideJob: Job? = null
@@ -869,10 +899,16 @@ class DuoClient(private val context: Context) {
                     val pendingSerial = pendingUsbDecisionSerial
                     if (pendingSerial != null) {
                         pendingUsbDecisionSerial = null
+                        val role = pendingUsbDecisionRole
+                        pendingUsbDecisionRole = "client"
+                        val lanIp = DuoInstallerPush.getLocalIpv4()
                         sendControl(
                             JSONObject()
                                 .put("type", "usb_connect_decision")
                                 .put("accepted", pendingUsbDecisionAccepted)
+                                .put("role", role)
+                                .put("hostIp", lanIp)
+                                .put("hostPort", DuoProtocol.ANDROID_HUB_PORT)
                                 .put("usbSerial", pendingSerial)
                         )
                     }
@@ -1307,6 +1343,17 @@ class DuoClient(private val context: Context) {
     }
 
     fun sendControl(json: JSONObject) {
+        val ctrlPeerId = _state.value.activeHostControlPeerId
+        if (ctrlPeerId != null) {
+            val type = json.optString("type")
+            if (type == "mouse_move" || type == "mouse_button" || type == "mouse_scroll" ||
+                type == "key" || type == "text" || type == "touch" ||
+                type == "android_action" || type == "win_shortcut" ||
+                type == "request_keyframe" || type == "rotate_screen"
+            ) {
+                if (peerHubServer.sendControlToPeer(ctrlPeerId, json)) return
+            }
+        }
         controlWs?.send(json.toString())
     }
 
@@ -1525,20 +1572,113 @@ class DuoClient(private val context: Context) {
             }
             return
         }
+        val lanIp = DuoInstallerPush.getLocalIpv4()
+        val role = if (claimHost) "host" else "client"
+        if (claimHost) {
+            peerHubServer.start()
+            _state.value = _state.value.copy(isActingAsHost = true, projectDirection = "android_to_win")
+            DuoLogger.info("network", "Claimed HOST role over ${prompt.hostName} (${prompt.hostIp}) — AndroidPeerHubServer ready at $lanIp:${DuoProtocol.ANDROID_HUB_PORT}")
+        }
         val st = _state.value
         if (st.connected && st.hostIp == prompt.hostIp) {
             sendControl(
                 JSONObject()
                     .put("type", "usb_connect_decision")
                     .put("accepted", true)
-                    .put("role", if (claimHost) "host" else "client")
+                    .put("role", role)
+                    .put("hostIp", lanIp)
+                    .put("hostPort", DuoProtocol.ANDROID_HUB_PORT)
                     .put("usbSerial", prompt.usbSerial)
             )
         } else {
             pendingUsbDecisionSerial = prompt.usbSerial
             pendingUsbDecisionAccepted = true
+            pendingUsbDecisionRole = role
             connect(prompt.hostIp.ifBlank { "127.0.0.1" }, DuoProtocol.HUB_PORT)
         }
+    }
+
+    /**
+     * 1-tap Symmetric Role Reversal over Wi-Fi/LAN/Wi-Fi Direct/USB/Type-C:
+     * Makes THIS Android device (e.g. HTC 5G Hub) the HOST and turns the target Windows PC / Android
+     * (e.g. Administrator 192.168.1.212) into a Secondary Display Client!
+     */
+    fun claimHostRoleOverPeer(targetIp: String, targetPort: Int = DuoProtocol.HUB_PORT) {
+        val cleanIp = targetIp.trim()
+        if (cleanIp.isBlank()) return
+        val lanIp = DuoInstallerPush.getLocalIpv4()
+        peerHubServer.start()
+        _state.value = _state.value.copy(isActingAsHost = true, projectDirection = "android_to_win")
+        DuoLogger.info("network", "Requesting role swap: THIS Android ($lanIp:${DuoProtocol.ANDROID_HUB_PORT}) -> HOST, $cleanIp:$targetPort -> Client")
+
+        val st = _state.value
+        if (st.connected && st.hostIp == cleanIp) {
+            sendControl(
+                JSONObject()
+                    .put("type", "role_swap_to_client")
+                    .put("hostIp", lanIp)
+                    .put("hostPort", DuoProtocol.ANDROID_HUB_PORT)
+                    .put("hostName", Build.MODEL ?: "Android")
+                    .put("hostOs", "android")
+            )
+        } else {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val bodyJson = JSONObject()
+                        .put("hostIp", lanIp)
+                        .put("hostPort", DuoProtocol.ANDROID_HUB_PORT)
+                        .put("hostName", Build.MODEL ?: "Android")
+                        .put("hostOs", "android")
+                        .put("peerId", stablePeerId)
+                        .toString()
+                    val req = Request.Builder()
+                        .url("http://$cleanIp:$targetPort/api/role/swap")
+                        .post(object : RequestBody() {
+                            override fun contentType() = "application/json; charset=utf-8".toMediaType()
+                            override fun writeTo(sink: BufferedSink) {
+                                sink.writeUtf8(bodyJson)
+                            }
+                        })
+                        .build()
+                    fileHttp.newCall(req).execute().use { resp ->
+                        DuoLogger.info("network", "HTTP role swap response from $cleanIp: HTTP ${resp.code}")
+                    }
+                }.onFailure { err ->
+                    DuoLogger.warn("network", "HTTP role swap to $cleanIp failed: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun setHostClientMode(peerId: String, mode: String) {
+        if (peerId == "all") {
+            peerHubServer.sendProjectModeToAll(mode)
+        } else {
+            peerHubServer.sendProjectModeToPeer(peerId, mode)
+        }
+    }
+
+    fun controlHostClient(peerId: String) {
+        val target = _hostClients.value.firstOrNull { it.peerId == peerId } ?: return
+        _state.value = _state.value.copy(
+            activeHostControlPeerId = peerId,
+            hostName = target.deviceName,
+            remoteOs = target.platform,
+            streamActive = true,
+            streamDirection = "win_to_android",
+            errorMsg = null
+        )
+        decoder.reset()
+        peerHubServer.requestRemoteClientStream(peerId, 1280, 720, 60, 10)
+    }
+
+    fun stopControlHostClient() {
+        val peerId = _state.value.activeHostControlPeerId ?: return
+        peerHubServer.stopRemoteClientStream(peerId)
+        _state.value = _state.value.copy(
+            activeHostControlPeerId = null,
+            streamActive = false
+        )
     }
 
     // ===== HI-RES PRE-CACHED & SYNCHRONIZED MULTI-ROOM AUDIO PLAYBACK (DSD, FLAC, WAV, LOSSLESS) =====
@@ -2146,6 +2286,11 @@ class DuoClient(private val context: Context) {
             "rotate_screen" -> {
                 val rot = json.optString("rotation", "next")
                 onRotateScreenRequested?.invoke(rot)
+            }
+            "role_swap_ack" -> {
+                val cName = json.optString("clientName", "Client")
+                DuoLogger.info("network", "Role swap accepted by $cName — connecting back as secondary client!")
+                _state.value = _state.value.copy(isActingAsHost = true)
             }
             "set_language" -> {
                 val incoming = json.optString("lang", "auto")

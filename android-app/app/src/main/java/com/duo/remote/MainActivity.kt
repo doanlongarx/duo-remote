@@ -537,6 +537,7 @@ private fun DuoAndroidApp(
     }
     val identifyOverlay by client.identifyOverlay.collectAsState()
     val displayLayout by client.displayLayout.collectAsState()
+    val hostClients by client.hostClients.collectAsState()
     val kvmCursor by client.kvmCursor.collectAsState()
     val showKeymapGuide3s by client.showKeymapGuide3s.collectAsState()
     val usbConnectPrompt by client.usbConnectPrompt.collectAsState()
@@ -1013,6 +1014,7 @@ private fun DuoAndroidApp(
                         savedRemoteId = savedRemoteId,
                         discoveredHosts = discovered,
                         displayNodes = displayLayout,
+                        hostClients = hostClients,
                         localPeerId = client.stablePeerId,
                         accessibilityEnabled = accessibilityEnabled,
                         onConnect = { ip, port -> client.connect(ip, port) },
@@ -1071,6 +1073,16 @@ private fun DuoAndroidApp(
                                     client.wakeWindowsHost(host, pushInstaller = false)
                                 }
                             }
+                        },
+                        onClaimHostOver = { ip, port ->
+                            client.claimHostRoleOverPeer(ip, port)
+                        },
+                        onHostClientMode = { peerId, mode ->
+                            client.setHostClientMode(peerId, mode)
+                        },
+                        onControlHostClient = { peerId ->
+                            client.controlHostClient(peerId)
+                            tab = 1
                         },
                         onRunInBackground = onRunInBackground,
                         contentEntryFocus = connectEntryFocus

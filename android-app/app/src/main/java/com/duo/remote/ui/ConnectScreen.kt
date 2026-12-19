@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.LaunchedEffect
 import com.duo.remote.core.AndroidAuthSession
+import com.duo.remote.core.AndroidHostClient
 import com.duo.remote.core.DiscoveredHost
 import com.duo.remote.core.DisplayNode
 import com.duo.remote.core.DuoAndroidStrings
@@ -80,6 +81,7 @@ fun ConnectScreen(
     savedRemoteId: String,
     discoveredHosts: List<DiscoveredHost>,
     displayNodes: List<DisplayNode> = emptyList(),
+    hostClients: List<AndroidHostClient> = emptyList(),
     localPeerId: String = "",
     accessibilityEnabled: Boolean,
     onConnect: (ip: String, port: Int) -> Unit,
@@ -97,6 +99,9 @@ fun ConnectScreen(
     onOpenProjectDialog: () -> Unit = {},
     onWakeHost: (DiscoveredHost) -> Unit = {},
     onRemoveHost: (String) -> Unit = {},
+    onClaimHostOver: (targetIp: String, targetPort: Int) -> Unit = { _, _ -> },
+    onHostClientMode: (peerId: String, mode: String) -> Unit = { _, _ -> },
+    onControlHostClient: (peerId: String) -> Unit = {},
     onRunInBackground: () -> Unit = {},
     contentEntryFocus: FocusRequester = remember { FocusRequester() }
 ) {
@@ -316,22 +321,166 @@ fun ConnectScreen(
                     }
 
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape)
-                            .background(Color(0xFF1E1D1B))
-                            .border(1.dp, Color(0xFF33302B), CircleShape)
-                            .duoInteractive(CircleShape) { onRunInBackground() }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Accent.copy(alpha = 0.22f))
+                                .border(1.dp, DuoColors.Accent, CircleShape)
+                                .duoInteractive(CircleShape) { onClaimHostOver(state.hostIp, state.hostPort) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Tôi là Host (Đảo vai trò)",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(Color(0xFF1E1D1B))
+                                .border(1.dp, Color(0xFF33302B), CircleShape)
+                                .duoInteractive(CircleShape) { onRunInBackground() }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Chạy ẩn nền (KVM)",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFE7E2D8)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1.2 ANDROID HOST MODE — Connected Windows / Android Secondary Clients!
+            if (hostClients.isNotEmpty() || state.isActingAsHost) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(DuoColors.HeroCard)
+                        .border(1.dp, DuoColors.Accent, RoundedCornerShape(22.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Chạy ẩn nền (Dùng chuột/phím KVM, Nhạc & Tệp trên mọi app)",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFE7E2D8)
-                        )
+                        Column {
+                            Text(
+                                text = "CHẾ ĐỘ HOST · MÁY NÀY LÀ MÀN #1",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DuoColors.Accent
+                            )
+                            Text(
+                                text = if (hostClients.isEmpty()) "Đang chờ thiết bị phụ kết nối..." else "${hostClients.size} thiết bị phụ đang kết nối",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    if (hostClients.size > 1) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("duplicate" to "Dup Tất cả", "extend" to "Extend Tất cả", "kvm" to "KVM Tất cả", "source_only" to "Tắt").forEach { (m, label) ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF1F1F1F))
+                                        .border(1.dp, Color(0xFF3A3A3A), CircleShape)
+                                        .duoInteractive(CircleShape) { onHostClientMode("all", m) }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                            }
+                        }
+                    }
+
+                    hostClients.forEach { hc ->
+                        key(hc.peerId) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF191919))
+                                    .border(1.dp, Color(0xFF2D2D2D), RoundedCornerShape(14.dp))
+                                    .padding(11.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(
+                                            if (hc.platform == "windows") Icons.Default.Computer else Icons.Default.Smartphone,
+                                            contentDescription = null,
+                                            tint = DuoColors.Accent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Column {
+                                            Text(hc.deviceName, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            Text("#${hc.displayIndex} · ${if (hc.platform == "windows") "Windows" else "Android"} · ${hc.ip}", fontSize = 10.5.sp, color = Color(0xFFA7A39D))
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color.White)
+                                            .duoInteractive(CircleShape) { onControlHostClient(hc.peerId) }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text("Điều khiển", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A0A0A))
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        "duplicate" to "Duplicate",
+                                        "extend" to "Extend",
+                                        "second_only" to "Màn phụ",
+                                        "kvm" to "KVM",
+                                        "source_only" to "Tắt"
+                                    ).forEach { (m, label) ->
+                                        val active = hc.mode == m
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(CircleShape)
+                                                .background(if (active) DuoColors.Accent else Color(0xFF262626))
+                                                .duoInteractive(CircleShape) { onHostClientMode(hc.peerId, m) }
+                                                .padding(vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(label, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1021,7 +1170,23 @@ fun ConnectScreen(
                         Text(strings.tapToConnect, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DuoColors.Surface)
                     }
 
-                    // 2. Đánh thức
+                    // 2. Tôi là Host (Đảo vai trò: thiết bị kia trở thành màn hình phụ!)
+                    Button(
+                        onClick = {
+                            selectedActionHost = null
+                            onClaimHostOver(targetHost.ip, targetHost.port)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .duoFocusRing(CircleShape),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F1F1F))
+                    ) {
+                        Text("Tôi là Host (${targetHost.name} làm màn phụ)", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
+                    }
+
+                    // 3. Đánh thức
                     Button(
                         onClick = {
                             selectedActionHost = null

@@ -39,6 +39,24 @@ import java.util.concurrent.Executors
  * - Hi-Res Music Library Listing & HTTP Range Streaming (/api/music/list, /api/music/stream/<id>)
  * - Remote Wake, Remote Rotate, and Live Fleet Language Sync
  */
+data class AndroidHostClient(
+    val peerId: String,
+    val deviceName: String,
+    val platform: String,
+    val ip: String,
+    val mode: String,
+    val displayIndex: Int
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("peerId", peerId)
+        put("deviceName", deviceName)
+        put("platform", platform)
+        put("ip", ip)
+        put("mode", mode)
+        put("displayIndex", displayIndex)
+    }
+}
+
 class AndroidPeerHubServer(
     private val context: Context,
     private val peerIdProvider: () -> String,
@@ -63,7 +81,9 @@ class AndroidPeerHubServer(
     private val onHostLayoutChanged: (List<DisplayNode>) -> Unit = {},
     private val openDownloadStreamProvider: ((String) -> Pair<OutputStream, String>)? = null,
     private val onInstallerServeProgress: (active: Boolean, percent: Int, fileName: String, targetIp: String) -> Unit = { _, _, _, _ -> },
-    private val cachedWindowsHostProvider: () -> String? = { null }
+    private val cachedWindowsHostProvider: () -> String? = { null },
+    private val onClientsChanged: (List<AndroidHostClient>) -> Unit = {},
+    private val onClaimHostRequested: (targetIp: String, targetPort: Int) -> Unit = { _, _ -> }
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
@@ -76,7 +96,8 @@ class AndroidPeerHubServer(
         val channel: String,
         var peerId: String,
         var peerName: String = "Android Peer",
-        var platform: String = "android"
+        var platform: String = "android",
+        var remoteIp: String = ""
     ) {
         private val writeLock = Any()
 
@@ -195,9 +216,76 @@ class AndroidPeerHubServer(
         audioClients.forEach { it.sendBinary(bytes) }
     }
 
+    fun getConnectedClients(): List<AndroidHostClient> {
+        return controlClients.map { c ->
+            val sess = multiDisplayManager.getSession(c.peerId)
+            AndroidHostClient(
+                peerId = c.peerId,
+                deviceName = c.peerName,
+                platform = c.platform,
+                ip = c.remoteIp,
+                mode = sess?.mode ?: "source_only",
+                displayIndex = sess?.displayIndex ?: 2
+            )
+        }
+    }
+
+    private fun emitClientsChanged() {
+        runCatching { onClientsChanged(getConnectedClients()) }
+    }
+
+    fun sendControlToPeer(peerId: String, json: JSONObject): Boolean {
+        val text = json.toString()
+        val targets = controlClients.filter { it.peerId == peerId }
+        targets.forEach { it.sendText(text) }
+        return targets.isNotEmpty()
+    }
+
+    fun sendProjectModeToPeer(peerId: String, mode: String): Boolean {
+        val target = controlClients.firstOrNull { it.peerId == peerId } ?: return false
+        val req = JSONObject()
+            .put("type", "project_mode_request")
+            .put("mode", mode)
+            .put("direction", "win_to_android")
+        dispatchWsMessage(target, 0x1, req.toString().toByteArray(Charsets.UTF_8))
+        return true
+    }
+
+    fun sendProjectModeToAll(mode: String): Int {
+        var count = 0
+        controlClients.forEach { c ->
+            val req = JSONObject()
+                .put("type", "project_mode_request")
+                .put("mode", mode)
+                .put("direction", "win_to_android")
+            dispatchWsMessage(c, 0x1, req.toString().toByteArray(Charsets.UTF_8))
+            count++
+        }
+        return count
+    }
+
+    fun requestRemoteClientStream(peerId: String, width: Int = 1280, height: Int = 720, fps: Int = 60, bitrateMbps: Int = 10): Boolean {
+        return sendControlToPeer(
+            peerId,
+            JSONObject()
+                .put("type", "stream_start")
+                .put("direction", "win_to_android")
+                .put("width", width)
+                .put("height", height)
+                .put("fps", fps)
+                .put("bitrateMbps", bitrateMbps)
+                .put("includeAudio", true)
+        )
+    }
+
+    fun stopRemoteClientStream(peerId: String): Boolean {
+        return sendControlToPeer(peerId, JSONObject().put("type", "stream_stop"))
+    }
+
     fun broadcastDisplayLayout(): List<DisplayNode> {
         val nodes = multiDisplayManager.buildDisplayLayout()
         onHostLayoutChanged(nodes)
+        emitClientsChanged()
         val arr = JSONArray()
         nodes.forEach { arr.put(it.toJson()) }
         broadcastControl(JSONObject().put("type", "display_layout_state").put("displays", arr))
@@ -345,8 +433,17 @@ class AndroidPeerHubServer(
             else -> "control"
         }
         val queryPeerId = parseQueryParam(fullTarget, "peerId").trim()
-        val initialPeerId = queryPeerId.ifBlank { "peer-${socket.inetAddress?.hostAddress ?: "net"}-${socket.port}" }
-        val client = WsClient(socket, out, channel, peerId = initialPeerId)
+        val queryOs = parseQueryParam(fullTarget, "os").trim().lowercase()
+        val remoteIp = socket.inetAddress?.hostAddress.orEmpty().removePrefix("::ffff:")
+        val initialPeerId = queryPeerId.ifBlank { "peer-${remoteIp.ifBlank { "net" }}-${socket.port}" }
+        val client = WsClient(
+            socket = socket,
+            out = out,
+            channel = channel,
+            peerId = initialPeerId,
+            platform = if (queryOs == "windows") "windows" else "android",
+            remoteIp = remoteIp
+        )
 
         when (channel) {
             "control" -> {
@@ -653,6 +750,9 @@ class AndroidPeerHubServer(
                 onScreenBlankChanged(false)
             }
 
+            "role_swap_ack" -> {
+                DuoLogger.info("network", "Role swap acknowledged by ${json.optString("clientName", client.peerName)} (${json.optString("clientOs", "windows")})")
+            }
             "project_mode_request" -> {
                 val mode = json.optString("mode", "duplicate")
                 val dir = json.optString("direction", "win_to_android")
@@ -661,6 +761,7 @@ class AndroidPeerHubServer(
                 when (mode) {
                     "source_only" -> {
                         multiDisplayManager.stopExtendSession(client.peerId)
+                        sess.mode = "source_only"
                         client.sendText(
                             JSONObject()
                                 .put("type", "project_mode_state")
@@ -677,6 +778,37 @@ class AndroidPeerHubServer(
                             onScreenBlankChanged(false)
                             onStopScreenShareRequested()
                         }
+                        broadcastDisplayLayout()
+                    }
+                    "kvm" -> {
+                        // KVM mode: Keep every device's own screen untouched, share mouse/keyboard/D-pad seamlessly!
+                        multiDisplayManager.stopExtendSession(client.peerId)
+                        sess.mode = "kvm"
+                        onScreenBlankChanged(false)
+                        val anyMirrorLeft = controlClients.any {
+                            val m = multiDisplayManager.getSession(it.peerId)?.mode
+                            m == "duplicate" || m == "second_only"
+                        }
+                        if (!anyMirrorLeft) {
+                            onStopScreenShareRequested()
+                        }
+                        client.sendText(
+                            JSONObject()
+                                .put("type", "project_mode_state")
+                                .put("mode", "kvm")
+                                .put("direction", dir)
+                                .put("displaySlot", sess.displayIndex)
+                                .toString()
+                        )
+                        client.sendText(
+                            JSONObject()
+                                .put("type", "stream_status")
+                                .put("active", false)
+                                .put("direction", "win_to_android")
+                                .put("displayMode", "kvm")
+                                .put("displaySlot", sess.displayIndex)
+                                .toString()
+                        )
                         broadcastDisplayLayout()
                     }
                     "extend" -> {
@@ -767,12 +899,14 @@ class AndroidPeerHubServer(
 
     private fun sendHelloToPeer(client: WsClient, displaySlot: Int = 2) {
         val (sw, sh) = resolutionProvider()
+        val lanIp = DuoInstallerPush.getLocalIpv4()
         client.sendText(
             JSONObject().apply {
                 put("type", "hello")
                 put("peerId", peerIdProvider())
                 put("deviceName", Build.MODEL ?: "Android")
                 put("os", "android")
+                put("localIp", lanIp)
                 put("screenWidth", sw)
                 put("screenHeight", sh)
                 put("port", DuoProtocol.ANDROID_HUB_PORT)
@@ -823,12 +957,72 @@ class AndroidPeerHubServer(
                     put("deviceName", Build.MODEL ?: "Android")
                     put("peerId", peerIdProvider())
                     put("os", "android")
+                    put("lanIp", DuoInstallerPush.getLocalIpv4())
                     put("port", DuoProtocol.ANDROID_HUB_PORT)
                     put("screenWidth", sw)
                     put("screenHeight", sh)
+                    put("clientCount", controlClients.size)
                     put("version", AppUpdater.CURRENT_VERSION)
                 }.toString().toByteArray(Charsets.UTF_8)
                 writeJsonResponse(out, 200, body)
+                return
+            }
+
+            if (method == "GET" && path == "/api/host/clients") {
+                val arr = JSONArray()
+                getConnectedClients().forEach { arr.put(it.toJson()) }
+                val body = JSONObject().put("ok", true).put("clients", arr).toString().toByteArray(Charsets.UTF_8)
+                writeJsonResponse(out, 200, body)
+                return
+            }
+
+            if (method == "POST" && path == "/api/host/mode") {
+                val bodyStr = readBodyUtf8(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val mode = json?.optString("mode", "duplicate") ?: "duplicate"
+                val peerId = json?.optString("peerId", "").orEmpty()
+                val affected = if (peerId.isBlank() || peerId == "all") {
+                    sendProjectModeToAll(mode)
+                } else {
+                    if (sendProjectModeToPeer(peerId, mode)) 1 else 0
+                }
+                writeJsonResponse(
+                    out,
+                    200,
+                    JSONObject().put("ok", affected > 0).put("mode", mode).put("affected", affected).toString().toByteArray(Charsets.UTF_8)
+                )
+                return
+            }
+
+            if (method == "POST" && path == "/api/host/control") {
+                val bodyStr = readBodyUtf8(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val peerId = json?.optString("peerId", "").orEmpty().ifBlank { controlClients.firstOrNull()?.peerId.orEmpty() }
+                val start = json?.optBoolean("start", true) ?: true
+                val ok = if (start) requestRemoteClientStream(peerId) else stopRemoteClientStream(peerId)
+                writeJsonResponse(
+                    out,
+                    200,
+                    JSONObject().put("ok", ok).put("peerId", peerId).put("start", start).toString().toByteArray(Charsets.UTF_8)
+                )
+                return
+            }
+
+            if (method == "POST" && path == "/api/host/claim") {
+                val bodyStr = readBodyUtf8(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val targetIp = json?.optString("targetIp", "").orEmpty()
+                val targetPort = json?.optInt("targetPort", DuoProtocol.HUB_PORT) ?: DuoProtocol.HUB_PORT
+                if (targetIp.isBlank()) {
+                    writeJsonResponse(out, 400, """{"ok":false,"error":"Missing targetIp"}""".toByteArray(Charsets.UTF_8))
+                } else {
+                    onClaimHostRequested(targetIp, targetPort)
+                    writeJsonResponse(
+                        out,
+                        200,
+                        JSONObject().put("ok", true).put("targetIp", targetIp).put("targetPort", targetPort).toString().toByteArray(Charsets.UTF_8)
+                    )
+                }
                 return
             }
 

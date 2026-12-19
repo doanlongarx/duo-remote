@@ -10,6 +10,10 @@ contextBridge.exposeInMainWorld('duo', {
   getPeers: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getPeers'),
   setActivePeer: (peerId: string): Promise<unknown> => ipcRenderer.invoke('duo:setActivePeer', peerId),
   disconnectPeer: (peerId: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('duo:disconnectPeer', peerId),
+  becomeClientOfPeer: (
+    peerId: string
+  ): Promise<{ ok: boolean; hostIp?: string; hostPort?: number; error?: string }> =>
+    ipcRenderer.invoke('duo:becomeClientOfPeer', peerId),
   assignExtendedDisplay: (opts: {
     peerId: string;
     peerName: string;

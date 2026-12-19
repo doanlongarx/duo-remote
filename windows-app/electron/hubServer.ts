@@ -11,6 +11,7 @@ import {
   checkAndPromptInstallViaAdb,
   ensureAndroidAccessibilityViaAdb,
   executeAndroidPowerViaAdb,
+  forwardPortToHost,
   injectAndroidInputViaAdb,
   installApkOverUsbAdb,
   rotateAndroidScreenViaAdb,
@@ -2535,9 +2536,25 @@ export class DuoHubServer {
           peer: peer.info,
           usbSerial: serial,
         });
-        if (accepted && role !== 'host') {
+        if (accepted && role === 'host') {
+          void this.triggerBecomeSecondaryForPeer(peer, {
+            hostIp: typeof msg.hostIp === 'string' ? msg.hostIp : undefined,
+            hostPort: typeof msg.hostPort === 'number' ? msg.hostPort : undefined,
+            usbSerial: serial || undefined,
+          });
+        } else if (accepted) {
           this.sendToLocal({ type: 'usb_mode_chooser_prompt', peer: peer.info });
         }
+        return;
+      }
+
+      case 'role_swap_to_client': {
+        duoLogger.info('network', `Role swap requested by ${peer.info.deviceName} (${peer.info.os}) — becoming secondary client`);
+        void this.triggerBecomeSecondaryForPeer(peer, {
+          hostIp: typeof msg.hostIp === 'string' ? msg.hostIp : undefined,
+          hostPort: typeof msg.hostPort === 'number' ? msg.hostPort : undefined,
+          usbSerial: typeof msg.usbSerial === 'string' ? msg.usbSerial : undefined,
+        });
         return;
       }
 
@@ -2717,6 +2734,72 @@ export class DuoHubServer {
         if (cur && cur.audioWs === ws) cur.audioWs = null;
       });
     }
+  }
+
+  private isLoopbackHost(ip: string): boolean {
+    const clean = (ip || '').replace(/^::ffff:/i, '').trim().toLowerCase();
+    return !clean || clean === '127.0.0.1' || clean === 'localhost' || clean === '::1' || clean === '0.0.0.0';
+  }
+
+  private async triggerBecomeSecondaryForPeer(
+    peer: PeerConnection,
+    opts?: { hostIp?: string; hostPort?: number; usbSerial?: string }
+  ): Promise<{ ok: boolean; hostIp?: string; hostPort?: number; error?: string }> {
+    const rawCandidateIp = (opts?.hostIp || '').replace(/^::ffff:/i, '').trim();
+    const peerIp = (peer.info.remoteIp || '').replace(/^::ffff:/i, '').trim();
+    let hostIp = !this.isLoopbackHost(rawCandidateIp)
+      ? rawCandidateIp
+      : !this.isLoopbackHost(peerIp)
+        ? peerIp
+        : '';
+    let hostPort = Number(opts?.hostPort || (peer.info.os === 'android' ? 19843 : 19840)) || (peer.info.os === 'android' ? 19843 : 19840);
+
+    if (!hostIp && peer.info.os === 'android') {
+      const fwd = await forwardPortToHost(opts?.usbSerial, 19844, 19843);
+      if (!fwd.ok) {
+        const err = fwd.error || 'No reachable IP or USB forward for Android Host';
+        duoLogger.warn('network', `Role swap failed for ${peer.info.deviceName}: ${err}`);
+        return { ok: false, error: err };
+      }
+      hostIp = '127.0.0.1';
+      hostPort = fwd.localPort;
+    }
+
+    if (!hostIp) {
+      return { ok: false, error: 'Host IP unavailable for role swap' };
+    }
+
+    const hostInfo = this.getHostInfo();
+    this.sendToSpecificPeer(peer, {
+      type: 'role_swap_ack',
+      ok: true,
+      clientName: hostInfo.deviceName,
+      clientOs: 'windows',
+      clientIp: hostInfo.primaryIp,
+    });
+    this.sendToLocal({
+      type: 'become_secondary_for_host',
+      hostIp,
+      hostPort,
+      hostName: peer.info.deviceName,
+      hostOs: peer.info.os,
+      peerId: peer.info.peerId,
+    });
+    duoLogger.info(
+      'network',
+      `Role reversal active: ${peer.info.deviceName} (${peer.info.os}) is HOST -> this Windows PC (${hostInfo.deviceName}) connecting as Client to ${hostIp}:${hostPort}`
+    );
+    return { ok: true, hostIp, hostPort };
+  }
+
+  public async requestRoleSwapToClient(
+    peerId: string
+  ): Promise<{ ok: boolean; hostIp?: string; hostPort?: number; error?: string }> {
+    const peer = this.peers.get(peerId);
+    if (!peer) {
+      return { ok: false, error: 'Peer not connected' };
+    }
+    return this.triggerBecomeSecondaryForPeer(peer);
   }
 
   public disconnectPeer(peerId: string): boolean {
@@ -3371,6 +3454,53 @@ export class DuoHubServer {
           const nodes = await this.broadcastDisplayLayout();
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ...aliasRes, nodes, displays: nodes }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/role/swap') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>;
+          const reqIp = (req.socket.remoteAddress || '').replace(/^::ffff:/i, '').trim();
+          const suppliedIp = typeof body.hostIp === 'string' ? body.hostIp.replace(/^::ffff:/i, '').trim() : '';
+          const hostIp = !this.isLoopbackHost(suppliedIp) ? suppliedIp : (!this.isLoopbackHost(reqIp) ? reqIp : '');
+          const hostOs = body.hostOs === 'windows' ? 'windows' : 'android';
+          const defaultPort = hostOs === 'android' ? 19843 : 19840;
+          const hostPort = Number(body.hostPort || defaultPort) || defaultPort;
+          const hostName = String(body.hostName || body.deviceName || 'Remote Host');
+          const peerId = String(body.peerId || '');
+          const peer = peerId ? this.peers.get(peerId) : Array.from(this.peers.values()).find((p) => p.info.remoteIp === hostIp);
+          if (peer) {
+            void this.triggerBecomeSecondaryForPeer(peer, { hostIp: hostIp || undefined, hostPort }).then((r) => {
+              res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(r));
+            });
+            return;
+          }
+          if (!hostIp) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Missing hostIp' }));
+            return;
+          }
+          const hostInfo = this.getHostInfo();
+          this.sendToLocal({
+            type: 'become_secondary_for_host',
+            hostIp,
+            hostPort,
+            hostName,
+            hostOs,
+            peerId,
+          });
+          duoLogger.info('network', `HTTP role swap accepted: ${hostName} (${hostOs} @ ${hostIp}:${hostPort}) is HOST -> this PC becoming Client`);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, hostIp, hostPort, clientName: hostInfo.deviceName, clientIp: hostInfo.primaryIp }));
         } catch (err) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));

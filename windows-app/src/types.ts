@@ -429,6 +429,7 @@ export interface DuoBridgeApi {
   getPeers: () => Promise<PeerInfo[]>;
   setActivePeer: (peerId: string) => Promise<PeerInfo | null>;
   disconnectPeer: (peerId: string) => Promise<{ ok: boolean }>;
+  becomeClientOfPeer: (peerId: string) => Promise<{ ok: boolean; hostIp?: string; hostPort?: number; error?: string }>;
   assignExtendedDisplay: (opts: {
     peerId: string;
     peerName: string;

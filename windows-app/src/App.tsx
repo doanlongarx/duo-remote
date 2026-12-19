@@ -352,6 +352,7 @@ export const App: React.FC = () => {
   const videoReceiverRef = useRef<AndroidVideoReceiver | null>(null);
   const audioBridgeRef = useRef<WindowsAudioBridge | null>(null);
   const remotePcClientRef = useRef<RemoteHostClient | null>(null);
+  const remoteClientSenderRef = useRef<WindowsScreenSender | null>(null);
   const pendingProjectRef = useRef<{ mode: ProjectMode; dir: StreamDirection; pos: ExtendedPosition } | null>(null);
   const autoPromptedVddRef = useRef(false);
   const lastWinStartTsRef = useRef(0);
@@ -770,6 +771,8 @@ export const App: React.FC = () => {
   );
 
   const handleDisconnectRemotePc = useCallback(() => {
+    remoteClientSenderRef.current?.stop();
+    remoteClientSenderRef.current = null;
     remotePcClientRef.current?.disconnect();
     videoReceiverRef.current?.reset();
     setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
@@ -924,6 +927,98 @@ export const App: React.FC = () => {
         if (['auto', 'vi', 'en', 'zh', 'ja', 'ko'].includes(incoming)) {
           setLangPref(incoming as AppLangPref);
           saveLangPref(incoming as AppLangPref);
+        }
+      },
+      onControlMessage: (msg) => {
+        const type = String(msg.type || '');
+        if (type === 'touch') {
+          const act = String(msg.action || 'up');
+          const nx = Number(msg.x ?? 0.5);
+          const ny = Number(msg.y ?? 0.5);
+          if (act === 'move') {
+            void window.duo?.injectLocalInput?.({ kind: 'mouse_move', x: nx, y: ny });
+          } else {
+            void window.duo?.injectLocalInput?.({
+              kind: 'mouse_button',
+              button: 'left',
+              action: act === 'down' ? 'down' : 'up',
+              x: nx,
+              y: ny,
+            });
+          }
+        } else if (type === 'mouse_move') {
+          void window.duo?.injectLocalInput?.({
+            kind: 'mouse_move',
+            x: Number(msg.x ?? 0.5),
+            y: Number(msg.y ?? 0.5),
+          });
+        } else if (type === 'mouse_button') {
+          void window.duo?.injectLocalInput?.({
+            kind: 'mouse_button',
+            button: String(msg.button || 'left'),
+            action: String(msg.action || 'click'),
+            x: typeof msg.x === 'number' ? msg.x : undefined,
+            y: typeof msg.y === 'number' ? msg.y : undefined,
+          });
+        } else if (type === 'mouse_scroll') {
+          void window.duo?.injectLocalInput?.({
+            kind: 'mouse_scroll',
+            dx: Number(msg.dx || 0),
+            dy: Number(msg.dy || 0),
+            x: typeof msg.x === 'number' ? msg.x : undefined,
+            y: typeof msg.y === 'number' ? msg.y : undefined,
+          });
+        } else if (type === 'key') {
+          void window.duo?.injectLocalInput?.({
+            kind: 'key',
+            action: String(msg.action || 'press'),
+            code: msg.code,
+            key: msg.key,
+            ctrl: msg.ctrl,
+            alt: msg.alt,
+            shift: msg.shift,
+            meta: msg.meta,
+          });
+        } else if (type === 'text') {
+          void window.duo?.injectLocalInput?.({ kind: 'text', text: String(msg.text || '') });
+        } else if (type === 'android_action') {
+          const act = String(msg.action || '');
+          if (act === 'back') void window.duo?.injectLocalInput?.({ kind: 'key', action: 'press', key: 'Escape', code: 'Escape' });
+          else if (act === 'home') void window.duo?.injectLocalInput?.({ kind: 'key', action: 'press', key: 'Meta', code: 'MetaLeft' });
+          else if (act === 'recents') void window.duo?.injectLocalInput?.({ kind: 'key', action: 'press', key: 'Tab', code: 'Tab', alt: true });
+        } else if (type === 'rotate_screen') {
+          void window.duo?.rotateWindowsDisplay?.('next');
+        } else if (type === 'request_keyframe') {
+          remoteClientSenderRef.current?.requestKeyframe();
+        } else if (type === 'stream_stop') {
+          remoteClientSenderRef.current?.stop();
+          remoteClientSenderRef.current = null;
+        } else if (type === 'stream_start') {
+          // Android/Windows HOST wants to view & control THIS Windows Client screen!
+          const sender = remoteClientSenderRef.current || new WindowsScreenSender();
+          remoteClientSenderRef.current = sender;
+          const rw = Number(msg.width || 1280);
+          const rh = Number(msg.height || 720);
+          const rfps = Math.min(120, Math.max(15, Number(msg.fps || 60)));
+          const rmbps = Math.min(30, Math.max(2, Number(msg.bitrateMbps || 10)));
+          void sender
+            .start(
+              { width: rw, height: rh, fps: rfps, bitrateMbps: rmbps, includeAudio: Boolean(msg.includeAudio) },
+              (buf) => remoteClient.sendVideoBinary(buf),
+              () => { /* host receives stats */ },
+              (audioTrack) => {
+                if (msg.includeAudio && audioTrack && audioBridgeRef.current) {
+                  void audioBridgeRef.current.startCapture(
+                    (abuf) => remoteClient.sendAudioBinary(abuf),
+                    setAudioLevel,
+                    audioTrack
+                  );
+                }
+              }
+            )
+            .catch(() => {
+              /* ignore */
+            });
         }
       },
     });
@@ -1376,6 +1471,34 @@ export const App: React.FC = () => {
               if (usbPeer) {
                 setUsbAttachEvent(null);
                 setUsbModeChooserPeer(usbPeer);
+              }
+              break;
+            }
+            case 'become_secondary_for_host': {
+              const hostIp = String(msg.hostIp || '').trim();
+              const hostPort = Number(msg.hostPort || 19840) || 19840;
+              const hostName = String(msg.hostName || `Host (${hostIp})`);
+              const hostOs = msg.hostOs === 'windows' ? 'windows' : 'android';
+              if (hostIp && remotePcClientRef.current) {
+                // Stop acting as Host screen-sender so we cleanly reverse roles into Secondary Display Client!
+                screenSenderRef.current?.stop();
+                audioBridgeRef.current?.stopCapture();
+                setUsbAttachEvent(null);
+                setUsbModeChooserPeer(null);
+                videoReceiverRef.current?.reset();
+                void audioBridgeRef.current?.ensurePlaybackReady();
+                remotePcClientRef.current.connect({
+                  hostIp,
+                  port: hostPort,
+                  hostName,
+                  hostOs,
+                  selfDeviceId: hostRef.current?.deviceId || 'win-pc',
+                  selfDeviceName: hostRef.current?.deviceName || 'Windows PC',
+                  selfIp: hostRef.current?.primaryIp || '127.0.0.1',
+                  autoStartStream: true,
+                  initialProjectMode: 'duplicate',
+                });
+                setSection('display');
               }
               break;
             }

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronUp,
@@ -189,7 +190,7 @@ export const HubView: React.FC<HubViewProps> = ({
     }
     return 0;
   };
-  const localVersion = host?.version || '5.9.0';
+  const localVersion = host?.version || '6.0.0';
 
   const addressText = host ? `${host.primaryIp}:${host.port}` : '127.0.0.1:19840';
   const deviceId = authState?.deviceId || host?.deviceId || '000-000-000';
@@ -601,7 +602,7 @@ export const HubView: React.FC<HubViewProps> = ({
                   </div>
 
                   {/* Big 1-Click Actions: Clicking "Điều khiển" again disconnects back to "Kết nối ngay" */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto auto', gap: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto auto auto', gap: 8 }}>
                     <button
                       className="btn-pill btn-dark"
                       style={{ height: 42, fontSize: 13 }}
@@ -620,6 +621,17 @@ export const HubView: React.FC<HubViewProps> = ({
                     >
                       <Monitor size={14} />
                       <span>{t.projectBtn}</span>
+                    </button>
+                    <button
+                      className="btn-pill btn-light"
+                      style={{ height: 42, width: 42, padding: 0, justifyContent: 'center' }}
+                      title={`Đảo vai trò: ${p.deviceName} làm HOST · Máy này làm màn hình phụ`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void window.duo?.becomeClientOfPeer?.(p.peerId);
+                      }}
+                    >
+                      <ArrowLeftRight size={14} color="#D95D24" />
                     </button>
                     <button
                       className="btn-pill btn-light"
