@@ -77,6 +77,8 @@ class DuoCaptureService : Service() {
 
     fun hasProjection(): Boolean = mediaProjection != null
 
+    fun isVideoStreaming(): Boolean = encoder != null
+
     fun startVideoStream(
         width: Int,
         height: Int,

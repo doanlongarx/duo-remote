@@ -31,11 +31,13 @@ import {
   mouseButton,
   mouseScroll,
   moveMouseNormalized,
+  moveMouseRelative,
   rotatePrimaryDisplay,
   setWindowsMasterMute,
   setWindowsMasterVolume,
   stepWindowsMasterVolume,
   stopWindowsVolumeHelper,
+  triggerWinShortcut,
   typeUnicodeText,
   wakeWindowsDisplay,
 } from './win32Input';
@@ -381,7 +383,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:injectLocalInput', (_ev, msg: Record<string, unknown>) => {
     const kind = String(msg.kind || '');
     if (kind === 'mouse_move') {
-      moveMouseNormalized(Number(msg.x || 0), Number(msg.y || 0));
+      if (msg.relative) {
+        moveMouseRelative(Number(msg.dx || 0), Number(msg.dy || 0));
+      } else {
+        moveMouseNormalized(Number(msg.x || 0), Number(msg.y || 0));
+      }
     } else if (kind === 'mouse_button') {
       mouseButton(
         (msg.button as 'left' | 'right' | 'middle') || 'left',
@@ -410,6 +416,8 @@ function registerIpcHandlers(): void {
       );
     } else if (kind === 'text') {
       typeUnicodeText(String(msg.text || ''));
+    } else if (kind === 'win_shortcut') {
+      triggerWinShortcut(String(msg.shortcut || ''));
     }
     return true;
   });
@@ -1083,8 +1091,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v6.0.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v6.0.0 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v6.1.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v6.1.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -1094,8 +1102,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v6.0.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v6.0.0 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v6.1.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v6.1.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

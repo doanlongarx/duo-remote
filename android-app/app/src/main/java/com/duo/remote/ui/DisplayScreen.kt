@@ -111,6 +111,9 @@ fun DisplayScreen(
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showArrangement by remember { mutableStateOf(false) }
     val displayLayout by client.displayLayout.collectAsState()
+    val hostClients by client.hostClients.collectAsState()
+    val activeKvmPeerId by client.activeHostKvmPeerId.collectAsState()
+    val hostKvmCursor by client.hostKvmCursor.collectAsState()
     val showBatteryOverlay by client.prefsStore.showBatteryOverlay.collectAsState()
     val context = LocalContext.current
     var batteryPct by remember {
@@ -709,6 +712,255 @@ fun DisplayScreen(
                         fontSize = 12.sp,
                         color = Color(0xFF9F9C96)
                     )
+                }
+            } else if (hostClients.any { it.mode == "kvm" }) {
+                // ANDROID HOST MULTI-SCREEN KVM STAGE:
+                // Move USB/BT mouse, touchscreen trackpad, keyboard & D-pad seamlessly across ALL Android + Windows clients!
+                val kvmClients = hostClients.filter { it.mode == "kvm" }
+                val focusedClient = kvmClients.firstOrNull { it.peerId == activeKvmPeerId } ?: kvmClients.first()
+                var kvmTyped by remember { mutableStateOf("") }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "KVM HOST:",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DuoColors.Accent
+                        )
+                        kvmClients.forEach { kc ->
+                            val isFocus = kc.peerId == focusedClient.peerId
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (isFocus) DuoColors.Accent else Color(0xFF1F1F24))
+                                    .border(1.dp, if (isFocus) DuoColors.Accent else Color(0xFF3A3A44), CircleShape)
+                                    .duoInteractive(CircleShape) { client.focusHostKvmClient(kc.peerId) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "#${kc.displayIndex} ${kc.deviceName} (${if (kc.platform == "windows") "PC" else "Android"})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF18181D))
+                            .border(1.5.dp, DuoColors.Accent.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                android.view.View(ctx).apply {
+                                    isFocusable = true
+                                    isFocusableInTouchMode = true
+                                    var prevX = 0f
+                                    var prevY = 0f
+                                    var moved = 0f
+                                    var downTs = 0L
+                                    var maxPointers = 1
+                                    var dragging = false
+                                    var lastTapTs = 0L
+
+                                    setOnGenericMotionListener { v, ev ->
+                                        val w = v.width.coerceAtLeast(1).toFloat()
+                                        val h = v.height.coerceAtLeast(1).toFloat()
+                                        val nx = (ev.x / w).coerceIn(0f, 1f)
+                                        val ny = (ev.y / h).coerceIn(0f, 1f)
+                                        when (ev.actionMasked) {
+                                            MotionEvent.ACTION_HOVER_MOVE -> {
+                                                client.sendHostKvmMove(nx, ny, false)
+                                                true
+                                            }
+                                            MotionEvent.ACTION_SCROLL -> {
+                                                val vs = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                                                val hs = ev.getAxisValue(MotionEvent.AXIS_HSCROLL)
+                                                client.sendHostKvmScroll(hs * 2f, vs * 2f)
+                                                true
+                                            }
+                                            MotionEvent.ACTION_BUTTON_PRESS -> {
+                                                val btn = when (ev.actionButton) {
+                                                    MotionEvent.BUTTON_SECONDARY -> "right"
+                                                    MotionEvent.BUTTON_TERTIARY -> "middle"
+                                                    else -> "left"
+                                                }
+                                                client.sendHostKvmButton(btn, "down", nx, ny)
+                                                true
+                                            }
+                                            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                                                val btn = when (ev.actionButton) {
+                                                    MotionEvent.BUTTON_SECONDARY -> "right"
+                                                    MotionEvent.BUTTON_TERTIARY -> "middle"
+                                                    else -> "left"
+                                                }
+                                                client.sendHostKvmButton(btn, "up", nx, ny)
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
+
+                                    setOnTouchListener { v, ev ->
+                                        val w = v.width.coerceAtLeast(1).toFloat()
+                                        val h = v.height.coerceAtLeast(1).toFloat()
+                                        val isMouse = ev.isFromSource(InputDevice.SOURCE_MOUSE) ||
+                                            (ev.pointerCount > 0 && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
+                                        if (isMouse) {
+                                            val nx = (ev.x / w).coerceIn(0f, 1f)
+                                            val ny = (ev.y / h).coerceIn(0f, 1f)
+                                            when (ev.actionMasked) {
+                                                MotionEvent.ACTION_DOWN -> {
+                                                    val btn = if ((ev.buttonState and MotionEvent.BUTTON_SECONDARY) != 0) "right" else "left"
+                                                    client.sendHostKvmButton(btn, "down", nx, ny)
+                                                }
+                                                MotionEvent.ACTION_MOVE -> client.sendHostKvmMove(nx, ny, true)
+                                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> client.sendHostKvmButton("left", "up", nx, ny)
+                                            }
+                                            return@setOnTouchListener true
+                                        }
+                                        when (ev.actionMasked) {
+                                            MotionEvent.ACTION_DOWN -> {
+                                                v.requestFocus()
+                                                prevX = ev.x; prevY = ev.y
+                                                moved = 0f; downTs = System.currentTimeMillis(); maxPointers = 1
+                                                dragging = (downTs - lastTapTs) < 260L
+                                                if (dragging) client.sendHostKvmButton("left", "down")
+                                            }
+                                            MotionEvent.ACTION_POINTER_DOWN -> {
+                                                maxPointers = maxOf(maxPointers, ev.pointerCount)
+                                            }
+                                            MotionEvent.ACTION_MOVE -> {
+                                                val dx = (ev.x - prevX) / w
+                                                val dy = (ev.y - prevY) / h
+                                                moved += hypot((ev.x - prevX).toDouble(), (ev.y - prevY).toDouble()).toFloat()
+                                                prevX = ev.x; prevY = ev.y
+                                                if (ev.pointerCount >= 2) {
+                                                    client.sendHostKvmScroll(dx * 8f, dy * 10f)
+                                                } else {
+                                                    client.sendHostKvmMoveRelative(dx * 1.45f, dy * 1.45f, dragging)
+                                                }
+                                            }
+                                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                                if (dragging) {
+                                                    client.sendHostKvmButton("left", "up")
+                                                    dragging = false
+                                                } else if (moved < 18f && (System.currentTimeMillis() - downTs) < 280L) {
+                                                    if (maxPointers >= 2) {
+                                                        client.sendHostKvmButton("right", "click")
+                                                    } else {
+                                                        client.sendHostKvmButton("left", "click")
+                                                        lastTapTs = System.currentTimeMillis()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        true
+                                    }
+                                }
+                            }
+                        )
+
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "ĐANG ĐIỀU KHIỂN KVM → #${focusedClient.displayIndex} ${focusedClient.deviceName}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Di chuột/chạm ở đây · Trượt quá mép trái/phải để nhảy sang màn kế tiếp · Chạm 1 ngón = Click · 2 ngón = Chuột phải / Cuộn",
+                                fontSize = 10.5.sp,
+                                color = Color(0xFFA7A39D)
+                            )
+                            Text(
+                                text = "Con trỏ: ${(hostKvmCursor.first * 100).toInt()}%, ${(hostKvmCursor.second * 100).toInt()}%",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DuoColors.Accent
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = kvmTyped,
+                            onValueChange = { kvmTyped = it },
+                            placeholder = { Text("Gõ phím gửi sang ${focusedClient.deviceName}...", fontSize = 11.5.sp, color = Color(0xFF9A968F)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        )
+                        Button(
+                            onClick = {
+                                if (kvmTyped.isNotEmpty()) {
+                                    client.sendHostKvmText(kvmTyped)
+                                    kvmTyped = ""
+                                } else {
+                                    client.sendHostKvmKey("Enter", "Enter")
+                                }
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(40.dp)
+                        ) {
+                            Text("Gửi", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                        if (focusedClient.platform == "android") {
+                            listOf("back" to "←", "home" to "○", "recents" to "□").forEach { (act, sym) ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF232329))
+                                        .duoInteractive(CircleShape) { client.sendHostKvmAndroidAction(act) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(sym, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                            }
+                        } else {
+                            listOf("Escape" to "Esc", "Backspace" to "⌫").forEach { (k, lbl) ->
+                                Box(
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF232329))
+                                        .duoInteractive(CircleShape) { client.sendHostKvmKey(k, k) }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 Column(

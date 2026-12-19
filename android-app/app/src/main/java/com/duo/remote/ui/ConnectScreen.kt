@@ -102,6 +102,7 @@ fun ConnectScreen(
     onClaimHostOver: (targetIp: String, targetPort: Int) -> Unit = { _, _ -> },
     onHostClientMode: (peerId: String, mode: String) -> Unit = { _, _ -> },
     onControlHostClient: (peerId: String) -> Unit = {},
+    onOpenHostKvmStage: () -> Unit = {},
     onRunInBackground: () -> Unit = {},
     contentEntryFocus: FocusRequester = remember { FocusRequester() }
 ) {
@@ -397,9 +398,15 @@ fun ConnectScreen(
                     if (hostClients.size > 1) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            listOf("duplicate" to "Dup Tất cả", "extend" to "Extend Tất cả", "kvm" to "KVM Tất cả", "source_only" to "Tắt").forEach { (m, label) ->
+                            listOf(
+                                "duplicate" to "Dup Tất cả",
+                                "extend" to "Extend All",
+                                "second_only" to "Màn phụ",
+                                "kvm" to "KVM All",
+                                "source_only" to "Tắt"
+                            ).forEach { (m, label) ->
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -410,7 +417,65 @@ fun ConnectScreen(
                                         .padding(vertical = 7.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text(label, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                            }
+                        }
+                    }
+
+                    if (hostClients.any { it.mode == "kvm" }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .background(DuoColors.Accent)
+                                .duoInteractive(CircleShape) { onOpenHostKvmStage() }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Mở Bàn di KVM (Chuột · Phím · D-Pad đa màn hình)",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    // Quick 1-tap invite additional online Android / Windows secondary displays!
+                    val alreadyConnectedIps = hostClients.map { it.ip }.toSet()
+                    val inviteCandidates = discoveredHosts.filter { it.online && it.ip !in alreadyConnectedIps }
+                    if (inviteCandidates.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "+ Thêm màn hình phụ (Android & Windows):",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFA7A39D)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                inviteCandidates.take(3).forEach { cand ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1E1E22))
+                                            .border(1.dp, Color(0xFF3A3A44), CircleShape)
+                                            .duoInteractive(CircleShape) { onClaimHostOver(cand.ip, cand.port) }
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "+ ${cand.name.take(12)}",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }

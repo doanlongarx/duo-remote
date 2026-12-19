@@ -371,7 +371,9 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
             <>
               <div className="status-pill" style={{ background: '#0B0B0B', color: '#FFFFFF', borderColor: '#0B0B0B' }}>
                 <span className="status-dot online" />
-                <span>PC ↔ PC · {remotePcSession.hostName}</span>
+                <span>
+                  {remotePcSession.hostOs === 'android' ? 'Android Host → PC' : 'PC ↔ PC'} · {remotePcSession.hostName}
+                </span>
                 {remotePcSession.rttMs > 0 && <span style={{ color: '#D95D24' }}>{remotePcSession.rttMs}ms</span>}
               </div>
               <button
@@ -798,13 +800,13 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
             </div>
           )}
 
-        {/* Live Video Canvas (Remote PC-to-PC Control / Monitor #2) */}
+        {/* Live Video Canvas (Remote Host -> Windows Secondary Display / Control) */}
         <canvas
           ref={canvasRef}
           tabIndex={0}
           className="remote-canvas"
           style={{
-            display: isControllingRemotePc ? 'block' : 'none',
+            display: isControllingRemotePc && remotePcSession?.projectMode !== 'kvm' ? 'block' : 'none',
             aspectRatio:
               telemetry.width > 0 && telemetry.height > 0
                 ? `${telemetry.width} / ${telemetry.height}`
@@ -818,6 +820,32 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           onWheel={handleWheel}
           onKeyDown={handleKeyDown}
         />
+
+        {/* KVM Client Status Banner when an Android/Windows Host is driving THIS Windows PC via KVM */}
+        {isControllingRemotePc && remotePcSession?.projectMode === 'kvm' && (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 10,
+              padding: 32,
+              textAlign: 'center',
+              color: '#F4F2ED',
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.12em', color: '#D95D24', textTransform: 'uppercase' }}>
+              ◀ KVM ĐANG HOẠT ĐỘNG · MÁY PHỤ #{remotePcSession.displaySlot} ▶
+            </div>
+            <div style={{ fontSize: 22, fontWeight: 700 }}>
+              {remotePcSession.hostName} đang dùng chuột & phím điều khiển PC này
+            </div>
+            <div style={{ fontSize: 13, color: '#A7A39D', maxWidth: 480 }}>
+              Bạn có thể thu nhỏ DUO xuống chạy nền và sử dụng mọi phần mềm Windows bình thường bằng chuột/bàn phím từ {remotePcSession.hostName}.
+            </div>
+          </div>
+        )}
 
         {/* Multi-Android Screen Auto-Grid (1 or N independent Android displays with top status bar per screen) */}
         {isControllingAndroid && controlledPeers.length > 0 && (
@@ -957,28 +985,57 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           </div>
         )}
 
-        {/* Bottom Windows Shortcut Bar (STRICTLY ONLY when controlling a Remote Windows PC and unlocked!) */}
+        {/* Bottom Shortcut Bar: Android Nav when Host is Android, Windows Shortcuts when Host is Windows! */}
         {isControllingRemotePc && !viewOnlyLocked && (
           <div className="stage-hud-bottom">
-            <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'win' })}>
-              <span>Win</span>
-            </button>
-            <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'alt_tab' })}>
-              <span>Alt+Tab</span>
-            </button>
-            <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'copy' })}>
-              <span>Ctrl+C</span>
-            </button>
-            <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'paste' })}>
-              <span>Ctrl+V</span>
-            </button>
-            <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'task_manager' })}>
-              <span>Task Mgr</span>
-            </button>
-            <button className="nav-key-btn" onClick={() => onRemotePcProjectMode('extend')}>
-              <Monitor size={13} />
-              <span>{t.actAsMonitor2}</span>
-            </button>
+            {remotePcSession?.hostOs === 'android' ? (
+              <>
+                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'android_action', action: 'back' })}>
+                  <span>← Lùi</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'android_action', action: 'home' })}>
+                  <span>○ Home</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'android_action', action: 'recents' })}>
+                  <span>□ Đa nhiệm</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'rotate_screen', rotation: 'next' })}>
+                  <span>↻ Xoay</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onRemotePcProjectMode('duplicate')}>
+                  <span>Duplicate</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onRemotePcProjectMode('extend')}>
+                  <Monitor size={13} />
+                  <span>Extend #{remotePcSession.displaySlot}</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onRemotePcProjectMode('kvm')}>
+                  <span>KVM</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'win' })}>
+                  <span>Win</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'alt_tab' })}>
+                  <span>Alt+Tab</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'copy' })}>
+                  <span>Ctrl+C</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'paste' })}>
+                  <span>Ctrl+V</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'task_manager' })}>
+                  <span>Task Mgr</span>
+                </button>
+                <button className="nav-key-btn" onClick={() => onRemotePcProjectMode('extend')}>
+                  <Monitor size={13} />
+                  <span>{t.actAsMonitor2}</span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

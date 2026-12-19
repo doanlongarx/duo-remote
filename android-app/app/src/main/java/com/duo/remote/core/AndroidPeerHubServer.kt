@@ -83,7 +83,9 @@ class AndroidPeerHubServer(
     private val onInstallerServeProgress: (active: Boolean, percent: Int, fileName: String, targetIp: String) -> Unit = { _, _, _, _ -> },
     private val cachedWindowsHostProvider: () -> String? = { null },
     private val onClientsChanged: (List<AndroidHostClient>) -> Unit = {},
-    private val onClaimHostRequested: (targetIp: String, targetPort: Int) -> Unit = { _, _ -> }
+    private val onClaimHostRequested: (targetIp: String, targetPort: Int) -> Unit = { _, _ -> },
+    private val onBecomeClientForHost: (hostIp: String, hostPort: Int, hostName: String, hostOs: String) -> Unit = { _, _, _, _ -> },
+    private val onSecondOnlyConfirmNeeded: (clientName: String) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
@@ -194,11 +196,17 @@ class AndroidPeerHubServer(
         controlClients.forEach { it.sendText(text) }
     }
 
+    @Volatile
+    private var lastMirrorConfigPacket: ByteArray? = null
+
     fun broadcastVideoPacket(bytes: ByteArray) {
-        // Mirror / Duplicate packets go ONLY to clients NOT receiving an independent Extend stream
+        if (bytes.size > 5 && ((bytes[4].toInt() and DuoProtocol.VIDEO_FLAG_CONFIG) != 0)) {
+            lastMirrorConfigPacket = bytes.copyOf()
+        }
+        // Mirror / Duplicate / Second-Only packets go ONLY to clients actively mirroring!
         videoClients.forEach { vc ->
             val sess = multiDisplayManager.getSession(vc.peerId)
-            if (sess?.mode != "extend") {
+            if (sess == null || sess.mode == "duplicate" || sess.mode == "second_only") {
                 vc.sendBinary(bytes)
             }
         }
@@ -264,12 +272,129 @@ class AndroidPeerHubServer(
         return count
     }
 
+    fun sendKvmCursor(peerId: String, visible: Boolean, nx: Float, ny: Float, scale: Float = 1f) {
+        val c = controlClients.firstOrNull { it.peerId == peerId } ?: return
+        // Hide cursor on all OTHER clients so zero ghost cursors ever remain!
+        if (visible) {
+            val hideJson = JSONObject()
+                .put("type", "kvm_cursor")
+                .put("visible", false)
+                .put("nx", 0.5)
+                .put("ny", 0.5)
+                .toString()
+            controlClients.forEach { other ->
+                if (other.peerId != peerId) other.sendText(hideJson)
+            }
+        }
+        if (c.platform == "windows") {
+            if (visible) {
+                c.sendText(
+                    JSONObject()
+                        .put("type", "kvm_input")
+                        .put("kind", "mouse_move")
+                        .put("x", nx.toDouble())
+                        .put("y", ny.toDouble())
+                        .toString()
+                )
+            }
+        } else {
+            c.sendText(
+                JSONObject()
+                    .put("type", "kvm_cursor")
+                    .put("visible", visible)
+                    .put("nx", nx.toDouble())
+                    .put("ny", ny.toDouble())
+                    .put("scale", scale.toDouble())
+                    .put("shape", "crosshair")
+                    .toString()
+            )
+        }
+    }
+
+    fun clearAllKvmCursors() {
+        val hideJson = JSONObject()
+            .put("type", "kvm_cursor")
+            .put("visible", false)
+            .put("nx", 0.5)
+            .put("ny", 0.5)
+            .toString()
+        controlClients.forEach { it.sendText(hideJson) }
+    }
+
+    fun sendKvmInputToPeer(peerId: String, input: JSONObject): Boolean {
+        val c = controlClients.firstOrNull { it.peerId == peerId } ?: return false
+        val kind = input.optString("kind", "")
+        if (c.platform == "windows") {
+            val msg = JSONObject(input.toString()).put("type", "kvm_input")
+            c.sendText(msg.toString())
+            return true
+        }
+        // Target is an Android secondary client: route directly to Accessibility + KvmPointerView!
+        when (kind) {
+            "mouse_move" -> {
+                val nx = input.optDouble("x", 0.5).coerceIn(0.0, 1.0)
+                val ny = input.optDouble("y", 0.5).coerceIn(0.0, 1.0)
+                sendKvmCursor(peerId, true, nx.toFloat(), ny.toFloat())
+                if (input.optBoolean("dragging", false)) {
+                    c.sendText(JSONObject().put("type", "touch").put("action", "move").put("x", nx).put("y", ny).toString())
+                }
+            }
+            "mouse_button" -> {
+                val btn = input.optString("button", "left")
+                val act = input.optString("action", "click")
+                val nx = input.optDouble("x", 0.5).coerceIn(0.0, 1.0)
+                val ny = input.optDouble("y", 0.5).coerceIn(0.0, 1.0)
+                sendKvmCursor(peerId, true, nx.toFloat(), ny.toFloat())
+                if (btn == "right") {
+                    if (act == "click" || act == "up") {
+                        c.sendText(JSONObject().put("type", "android_action").put("action", "back").toString())
+                    }
+                } else {
+                    when (act) {
+                        "down" -> c.sendText(JSONObject().put("type", "touch").put("action", "down").put("x", nx).put("y", ny).toString())
+                        "up" -> c.sendText(JSONObject().put("type", "touch").put("action", "up").put("x", nx).put("y", ny).toString())
+                        "click", "dblclick" -> {
+                            c.sendText(JSONObject().put("type", "touch").put("action", "down").put("x", nx).put("y", ny).toString())
+                            c.sendText(JSONObject().put("type", "touch").put("action", "up").put("x", nx).put("y", ny).toString())
+                        }
+                    }
+                }
+            }
+            "mouse_scroll" -> {
+                c.sendText(
+                    JSONObject()
+                        .put("type", "mouse_scroll")
+                        .put("dx", input.optDouble("dx", 0.0))
+                        .put("dy", input.optDouble("dy", 0.0))
+                        .put("x", input.optDouble("x", 0.5))
+                        .put("y", input.optDouble("y", 0.5))
+                        .toString()
+                )
+            }
+            "key" -> {
+                c.sendText(JSONObject().put("type", "key").put("key", input.optString("key", "")).put("code", input.optString("code", "")).toString())
+            }
+            "text" -> {
+                c.sendText(JSONObject().put("type", "text").put("text", input.optString("text", "")).toString())
+            }
+            "android_action" -> {
+                c.sendText(JSONObject().put("type", "android_action").put("action", input.optString("action", "")).toString())
+            }
+            else -> {
+                c.sendText(JSONObject(input.toString()).put("type", "kvm_input").toString())
+            }
+        }
+        return true
+    }
+
     fun requestRemoteClientStream(peerId: String, width: Int = 1280, height: Int = 720, fps: Int = 60, bitrateMbps: Int = 10): Boolean {
+        val target = controlClients.firstOrNull { it.peerId == peerId } ?: return false
+        val dir = if (target.platform == "android") "android_to_win" else "win_to_android"
         return sendControlToPeer(
             peerId,
             JSONObject()
                 .put("type", "stream_start")
-                .put("direction", "win_to_android")
+                .put("direction", dir)
                 .put("width", width)
                 .put("height", height)
                 .put("fps", fps)
@@ -753,6 +878,17 @@ class AndroidPeerHubServer(
             "role_swap_ack" -> {
                 DuoLogger.info("network", "Role swap acknowledged by ${json.optString("clientName", client.peerName)} (${json.optString("clientOs", "windows")})")
             }
+            "role_swap_to_client" -> {
+                val hostIp = json.optString("hostIp", client.remoteIp).ifBlank { client.remoteIp }
+                val hostOs = json.optString("hostOs", client.platform).ifBlank { "android" }
+                val defaultPort = if (hostOs == "android") DuoProtocol.ANDROID_HUB_PORT else DuoProtocol.HUB_PORT
+                val hostPort = json.optInt("hostPort", defaultPort)
+                val hostName = json.optString("hostName", client.peerName).ifBlank { "Host" }
+                if (hostIp.isNotBlank()) {
+                    DuoLogger.info("network", "WS role_swap_to_client from $hostName ($hostOs @ $hostIp:$hostPort) -> connecting as Secondary Client")
+                    onBecomeClientForHost(hostIp, hostPort, hostName, hostOs)
+                }
+            }
             "project_mode_request" -> {
                 val mode = json.optString("mode", "duplicate")
                 val dir = json.optString("direction", "win_to_android")
@@ -852,7 +988,12 @@ class AndroidPeerHubServer(
                     "duplicate", "second_only" -> {
                         multiDisplayManager.stopExtendSession(client.peerId)
                         sess.mode = mode
-                        onScreenBlankChanged(mode == "second_only")
+                        // For second_only: NEVER blindly dim Host before confirming secondary screen displays!
+                        if (mode == "duplicate") {
+                            onScreenBlankChanged(false)
+                        } else {
+                            onSecondOnlyConfirmNeeded(client.peerName)
+                        }
                         client.sendText(
                             JSONObject()
                                 .put("type", "project_mode_state")
@@ -862,15 +1003,44 @@ class AndroidPeerHubServer(
                                 .toString()
                         )
                         val (sw, sh) = resolutionProvider()
-                        startStreamingToPeers(
-                            PendingAndroidStreamReq(
-                                width = DuoProtocol.alignEven(sw.coerceAtMost(1280)),
-                                height = DuoProtocol.alignEven(sh.coerceAtMost(1280)),
-                                fps = 60,
-                                bitrateMbps = 8f,
-                                includeAudio = true
+                        val aspect = sw.toFloat() / sh.coerceAtLeast(1).toFloat()
+                        val maxLong = 1280
+                        val (fitW, fitH) = if (sw >= sh) {
+                            val w = sw.coerceAtMost(maxLong)
+                            DuoProtocol.alignEven(w, 320, 1920) to DuoProtocol.alignEven((w / aspect).toInt(), 240, 1920)
+                        } else {
+                            val h = sh.coerceAtMost(maxLong)
+                            DuoProtocol.alignEven((h * aspect).toInt(), 320, 1920) to DuoProtocol.alignEven(h, 240, 1920)
+                        }
+                        val alreadyStreaming = DuoCaptureService.instance?.isVideoStreaming() == true
+                        if (alreadyStreaming) {
+                            // Reuse live MediaProjection encoder for 2nd/3rd client without interrupting Client #1!
+                            lastMirrorConfigPacket?.let { cfg -> sendVideoToPeer(client.peerId, cfg) }
+                            DuoCaptureService.instance?.requestKeyframe()
+                            client.sendText(
+                                JSONObject().apply {
+                                    put("type", "stream_status")
+                                    put("active", true)
+                                    put("direction", "win_to_android")
+                                    put("displayMode", mode)
+                                    put("displaySlot", sess.displayIndex)
+                                    put("width", fitW)
+                                    put("height", fitH)
+                                    put("fps", 60)
+                                    put("bitrateMbps", 8)
+                                }.toString()
                             )
-                        )
+                        } else {
+                            startStreamingToPeers(
+                                PendingAndroidStreamReq(
+                                    width = fitW,
+                                    height = fitH,
+                                    fps = 60,
+                                    bitrateMbps = 8f,
+                                    includeAudio = true
+                                )
+                            )
+                        }
                         broadcastDisplayLayout()
                     }
                 }
@@ -1004,6 +1174,50 @@ class AndroidPeerHubServer(
                     out,
                     200,
                     JSONObject().put("ok", ok).put("peerId", peerId).put("start", start).toString().toByteArray(Charsets.UTF_8)
+                )
+                return
+            }
+
+            if (method == "POST" && path == "/api/role/swap") {
+                val bodyStr = readBodyUtf8(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val reqIp = socket.inetAddress?.hostAddress.orEmpty().removePrefix("::ffff:")
+                val suppliedIp = json?.optString("hostIp", "").orEmpty().removePrefix("::ffff:")
+                val hostIp = suppliedIp.ifBlank { reqIp }
+                val hostOs = json?.optString("hostOs", "android").orEmpty().ifBlank { "android" }
+                val defaultPort = if (hostOs == "android") DuoProtocol.ANDROID_HUB_PORT else DuoProtocol.HUB_PORT
+                val hostPort = json?.optInt("hostPort", defaultPort) ?: defaultPort
+                val hostName = json?.optString("hostName", "Remote Host").orEmpty().ifBlank { "Remote Host" }
+                if (hostIp.isBlank()) {
+                    writeJsonResponse(out, 400, """{"ok":false,"error":"Missing hostIp"}""".toByteArray(Charsets.UTF_8))
+                } else {
+                    DuoLogger.info("network", "HTTP /api/role/swap accepted: $hostName ($hostOs @ $hostIp:$hostPort) is HOST -> this Android becoming Client")
+                    onBecomeClientForHost(hostIp, hostPort, hostName, hostOs)
+                    writeJsonResponse(
+                        out,
+                        200,
+                        JSONObject()
+                            .put("ok", true)
+                            .put("hostIp", hostIp)
+                            .put("hostPort", hostPort)
+                            .put("clientName", Build.MODEL ?: "Android")
+                            .put("clientOs", "android")
+                            .toString()
+                            .toByteArray(Charsets.UTF_8)
+                    )
+                }
+                return
+            }
+
+            if (method == "POST" && path == "/api/host/kvm") {
+                val bodyStr = readBodyUtf8(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val peerId = json?.optString("peerId", "").orEmpty().ifBlank { controlClients.firstOrNull()?.peerId.orEmpty() }
+                val ok = if (json != null && peerId.isNotBlank()) sendKvmInputToPeer(peerId, json) else false
+                writeJsonResponse(
+                    out,
+                    200,
+                    JSONObject().put("ok", ok).put("peerId", peerId).toString().toByteArray(Charsets.UTF_8)
                 )
                 return
             }

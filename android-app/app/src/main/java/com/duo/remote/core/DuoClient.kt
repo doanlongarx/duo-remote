@@ -215,6 +215,12 @@ class DuoClient(private val context: Context) {
                     if (req.includeAudio) {
                         svc.startAudioCapture(audioEngine) { audioPkt -> sendAudio(audioPkt) }
                     }
+                    scope.launch {
+                        delay(250L)
+                        DuoCaptureService.instance?.requestKeyframe()
+                        delay(600L)
+                        DuoCaptureService.instance?.requestKeyframe()
+                    }
                 }
             }
             val svc = DuoCaptureService.instance
@@ -308,11 +314,32 @@ class DuoClient(private val context: Context) {
         },
         onClaimHostRequested = { targetIp, targetPort ->
             claimHostRoleOverPeer(targetIp, targetPort)
+        },
+        onBecomeClientForHost = { hostIp, hostPort, _, _ ->
+            stopAllStreams(notifyHost = false)
+            _state.value = _state.value.copy(
+                isActingAsHost = false,
+                activeHostControlPeerId = null
+            )
+            _activeHostKvmPeerId.value = null
+            connect(hostIp, hostPort)
+        },
+        onSecondOnlyConfirmNeeded = { clientName ->
+            _pendingSecondOnlyConfirm.value = clientName
         }
     )
 
     private val _hostClients = MutableStateFlow<List<AndroidHostClient>>(emptyList())
     val hostClients: StateFlow<List<AndroidHostClient>> = _hostClients.asStateFlow()
+
+    private val _pendingSecondOnlyConfirm = MutableStateFlow<String?>(null)
+    val pendingSecondOnlyConfirm: StateFlow<String?> = _pendingSecondOnlyConfirm.asStateFlow()
+
+    private val _activeHostKvmPeerId = MutableStateFlow<String?>(null)
+    val activeHostKvmPeerId: StateFlow<String?> = _activeHostKvmPeerId.asStateFlow()
+
+    private val _hostKvmCursor = MutableStateFlow(0.5f to 0.5f)
+    val hostKvmCursor: StateFlow<Pair<Float, Float>> = _hostKvmCursor.asStateFlow()
 
     private val _state = MutableStateFlow(DuoUiState())
     val state: StateFlow<DuoUiState> = _state.asStateFlow()
@@ -1656,6 +1683,150 @@ class DuoClient(private val context: Context) {
         } else {
             peerHubServer.sendProjectModeToPeer(peerId, mode)
         }
+        if (mode == "kvm") {
+            val targetId = if (peerId == "all") _hostClients.value.firstOrNull()?.peerId else peerId
+            if (targetId != null) focusHostKvmClient(targetId)
+        } else if (peerId == "all" || peerId == _activeHostKvmPeerId.value) {
+            val nextKvm = _hostClients.value.firstOrNull { it.mode == "kvm" && it.peerId != peerId }?.peerId
+            focusHostKvmClient(nextKvm)
+        }
+    }
+
+    fun confirmHostSecondOnlyBlank(shouldBlankHost: Boolean) {
+        _pendingSecondOnlyConfirm.value = null
+        _state.value = _state.value.copy(screenBlanked = shouldBlankHost)
+        onScreenBlankChanged?.invoke(shouldBlankHost)
+    }
+
+    fun focusHostKvmClient(peerId: String?) {
+        val prev = _activeHostKvmPeerId.value
+        if (prev != null && prev != peerId) {
+            peerHubServer.sendKvmCursor(prev, false, 0.5f, 0.5f)
+        }
+        _activeHostKvmPeerId.value = peerId
+        if (peerId == null) {
+            peerHubServer.clearAllKvmCursors()
+        } else {
+            val (cx, cy) = _hostKvmCursor.value
+            peerHubServer.sendKvmCursor(peerId, true, cx, cy)
+        }
+    }
+
+    fun sendHostKvmMove(nx: Float, ny: Float, dragging: Boolean = false) {
+        val peerId = _activeHostKvmPeerId.value ?: _hostClients.value.firstOrNull { it.mode == "kvm" }?.peerId ?: return
+        if (_activeHostKvmPeerId.value != peerId) _activeHostKvmPeerId.value = peerId
+        val cx = nx.coerceIn(0f, 1f)
+        val cy = ny.coerceIn(0f, 1f)
+        _hostKvmCursor.value = cx to cy
+        peerHubServer.sendKvmInputToPeer(
+            peerId,
+            JSONObject()
+                .put("kind", "mouse_move")
+                .put("x", cx.toDouble())
+                .put("y", cy.toDouble())
+                .put("dragging", dragging)
+        )
+    }
+
+    /**
+     * Smooth relative Trackpad / D-Pad KVM pointer movement with automatic cross-screen edge switching!
+     * When the cursor crosses x < 0 or x > 1, seamlessly jumps to the adjacent KVM client in display order!
+     */
+    fun sendHostKvmMoveRelative(dxNorm: Float, dyNorm: Float, dragging: Boolean = false) {
+        val kvmList = _hostClients.value.filter { it.mode == "kvm" }.ifEmpty { _hostClients.value }
+        if (kvmList.isEmpty()) return
+        var curId = _activeHostKvmPeerId.value
+        if (curId == null || kvmList.none { it.peerId == curId }) {
+            curId = kvmList.first().peerId
+            _activeHostKvmPeerId.value = curId
+        }
+        val (oldX, oldY) = _hostKvmCursor.value
+        var nx = oldX + dxNorm
+        val ny = (oldY + dyNorm).coerceIn(0f, 1f)
+
+        if (!dragging && kvmList.size > 1) {
+            val idx = kvmList.indexOfFirst { it.peerId == curId }
+            if (nx > 1.02f && idx in 0 until (kvmList.size - 1)) {
+                val nextId = kvmList[idx + 1].peerId
+                peerHubServer.sendKvmCursor(curId, false, 1f, ny)
+                curId = nextId
+                _activeHostKvmPeerId.value = curId
+                nx = 0.03f
+            } else if (nx < -0.02f && idx > 0) {
+                val prevId = kvmList[idx - 1].peerId
+                peerHubServer.sendKvmCursor(curId, false, 0f, ny)
+                curId = prevId
+                _activeHostKvmPeerId.value = curId
+                nx = 0.97f
+            }
+        }
+        sendHostKvmMove(nx.coerceIn(0f, 1f), ny, dragging)
+    }
+
+    fun sendHostKvmButton(button: String, action: String, nx: Float? = null, ny: Float? = null) {
+        val peerId = _activeHostKvmPeerId.value ?: _hostClients.value.firstOrNull { it.mode == "kvm" }?.peerId ?: return
+        val (cx, cy) = if (nx != null && ny != null) {
+            val p = nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f)
+            _hostKvmCursor.value = p
+            p
+        } else _hostKvmCursor.value
+        peerHubServer.sendKvmInputToPeer(
+            peerId,
+            JSONObject()
+                .put("kind", "mouse_button")
+                .put("button", button)
+                .put("action", action)
+                .put("x", cx.toDouble())
+                .put("y", cy.toDouble())
+        )
+    }
+
+    fun sendHostKvmScroll(dx: Float, dy: Float) {
+        val peerId = _activeHostKvmPeerId.value ?: _hostClients.value.firstOrNull { it.mode == "kvm" }?.peerId ?: return
+        val (cx, cy) = _hostKvmCursor.value
+        peerHubServer.sendKvmInputToPeer(
+            peerId,
+            JSONObject()
+                .put("kind", "mouse_scroll")
+                .put("dx", dx.toDouble())
+                .put("dy", dy.toDouble())
+                .put("x", cx.toDouble())
+                .put("y", cy.toDouble())
+        )
+    }
+
+    fun sendHostKvmKey(
+        key: String,
+        code: String = key,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        shift: Boolean = false,
+        meta: Boolean = false
+    ) {
+        val peerId = _activeHostKvmPeerId.value ?: _hostClients.value.firstOrNull { it.mode == "kvm" }?.peerId ?: return
+        peerHubServer.sendKvmInputToPeer(
+            peerId,
+            JSONObject()
+                .put("kind", "key")
+                .put("action", "press")
+                .put("key", key)
+                .put("code", code)
+                .put("ctrl", ctrl)
+                .put("alt", alt)
+                .put("shift", shift)
+                .put("meta", meta)
+        )
+    }
+
+    fun sendHostKvmText(text: String) {
+        if (text.isEmpty()) return
+        val peerId = _activeHostKvmPeerId.value ?: _hostClients.value.firstOrNull { it.mode == "kvm" }?.peerId ?: return
+        peerHubServer.sendKvmInputToPeer(peerId, JSONObject().put("kind", "text").put("text", text))
+    }
+
+    fun sendHostKvmAndroidAction(action: String) {
+        val peerId = _activeHostKvmPeerId.value ?: _hostClients.value.firstOrNull { it.mode == "kvm" }?.peerId ?: return
+        peerHubServer.sendKvmInputToPeer(peerId, JSONObject().put("kind", "android_action").put("action", action))
     }
 
     fun controlHostClient(peerId: String) {
@@ -2452,6 +2623,42 @@ class DuoClient(private val context: Context) {
             "stream_stop" -> stopAllStreams(notifyHost = false)
             "request_keyframe" -> DuoCaptureService.instance?.requestKeyframe()
             "touch" -> ensureAccessibilityServiceOrNotify()?.handleTouch(json.optString("action", "up"), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
+            "kvm_input" -> {
+                val kind = json.optString("kind", "")
+                when (kind) {
+                    "mouse_move" -> {
+                        val nx = json.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
+                        val ny = json.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                        DuoAccessibilityService.instance?.updateKvmCursor(true, nx, ny, 1f, "crosshair")
+                        if (json.optBoolean("dragging", false)) {
+                            ensureAccessibilityServiceOrNotify()?.handleTouch("move", nx, ny)
+                        }
+                    }
+                    "mouse_button" -> {
+                        val btn = json.optString("button", "left")
+                        val act = json.optString("action", "click")
+                        val nx = json.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
+                        val ny = json.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                        if (btn == "right") {
+                            if (act == "click" || act == "up") ensureAccessibilityServiceOrNotify()?.handleSystemAction("back")
+                        } else if (act == "down" || act == "up") {
+                            ensureAccessibilityServiceOrNotify()?.handleTouch(act, nx, ny)
+                        } else {
+                            ensureAccessibilityServiceOrNotify()?.handleTouch("down", nx, ny)
+                            ensureAccessibilityServiceOrNotify()?.handleTouch("up", nx, ny)
+                        }
+                    }
+                    "mouse_scroll" -> ensureAccessibilityServiceOrNotify()?.handleScroll(
+                        json.optDouble("dx", 0.0).toFloat(),
+                        json.optDouble("dy", 0.0).toFloat(),
+                        json.optDouble("x", 0.5).toFloat(),
+                        json.optDouble("y", 0.5).toFloat()
+                    )
+                    "key" -> ensureAccessibilityServiceOrNotify()?.handleSpecialKey(json.optString("key"))
+                    "text" -> ensureAccessibilityServiceOrNotify()?.handleTextInput(json.optString("text"))
+                    "android_action" -> ensureAccessibilityServiceOrNotify()?.handleSystemAction(json.optString("action"))
+                }
+            }
             "mouse_scroll" -> ensureAccessibilityServiceOrNotify()?.handleScroll(json.optDouble("dx", 0.0).toFloat(), json.optDouble("dy", 0.0).toFloat(), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
             "android_action" -> ensureAccessibilityServiceOrNotify()?.handleSystemAction(json.optString("action"))
             "open_accessibility_settings" -> onOpenAccessibilityRequested?.invoke()

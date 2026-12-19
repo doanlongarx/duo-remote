@@ -538,6 +538,7 @@ private fun DuoAndroidApp(
     val identifyOverlay by client.identifyOverlay.collectAsState()
     val displayLayout by client.displayLayout.collectAsState()
     val hostClients by client.hostClients.collectAsState()
+    val pendingHostSecondOnly by client.pendingSecondOnlyConfirm.collectAsState()
     val kvmCursor by client.kvmCursor.collectAsState()
     val showKeymapGuide3s by client.showKeymapGuide3s.collectAsState()
     val usbConnectPrompt by client.usbConnectPrompt.collectAsState()
@@ -1082,6 +1083,9 @@ private fun DuoAndroidApp(
                         },
                         onControlHostClient = { peerId ->
                             client.controlHostClient(peerId)
+                            tab = 1
+                        },
+                        onOpenHostKvmStage = {
                             tab = 1
                         },
                         onRunInBackground = onRunInBackground,
@@ -1848,6 +1852,65 @@ private fun DuoAndroidApp(
                                     showAndroidSecondOnlyConfirm = false
                                     client.confirmSecondOnlyBlankAndroid(true)
                                 }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Đã hiện · Tắt chính", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Android Host -> Secondary Client "Second screen Only" confirmation (never dims Host before confirmation!)
+        pendingHostSecondOnly?.let { clientLabel ->
+            Dialog(onDismissRequest = { client.confirmHostSecondOnlyBlank(false) }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Accent, RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "CHỈ MÀN HÌNH PHỤ (ANDROID HOST)",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.4.sp,
+                        color = DuoColors.Accent
+                    )
+                    Text(
+                        text = "Màn hình phụ $clientLabel đã hiển thị chưa?",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.InkPrimary
+                    )
+                    Text(
+                        text = "Màn hình chính sẽ chỉ tắt tối sau khi bạn xác nhận $clientLabel đã hiện hình ổn định. Chạm bất kỳ để bật sáng lại.",
+                        fontSize = 12.5.sp,
+                        color = DuoColors.InkSecondary
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Canvas)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { client.confirmHostSecondOnlyBlank(false) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Chưa hiện", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Accent)
+                                .duoInteractive(CircleShape) { client.confirmHostSecondOnlyBlank(true) }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
