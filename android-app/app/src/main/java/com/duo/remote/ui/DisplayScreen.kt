@@ -144,7 +144,7 @@ fun DisplayScreen(
     var keyboardText by remember { mutableStateOf("") }
     var stageFocused by remember { mutableStateOf(false) }
     var viewOnlyLocked by remember { mutableStateOf(false) }
-    var hudCollapsed by remember { mutableStateOf(false) }
+    var hudCollapsed by remember { mutableStateOf(true) }
     var hudToggleDragX by remember { mutableStateOf(0f) }
     var hudToggleDragY by remember { mutableStateOf(0f) }
     val stageFocusRequester = remember { FocusRequester() }
@@ -1068,125 +1068,132 @@ fun DisplayScreen(
                 }
             }
 
-            // Independent draggable small orange circle toggle beside (fps ms Chỉ xem...) HUD cluster
-            // - Tap: hides the entire (fps ms Chỉ xem...) cluster & slides circle to zoom/fullscreen corner position
-            // - Tap again: restores the entire cluster
-            // - Drag: freely reposition anywhere inside the screen bounds
-            if (isFullscreen && !hudCollapsed) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xB80A0A0A))
-                        .border(1.dp, Color(0x28FFFFFF), CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "${state.streamFps}fps · ${state.rttMs}ms",
-                        fontSize = 11.sp,
-                        color = Color(0xFFEAE7E0)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (viewOnlyLocked) DuoColors.Accent else Color.Transparent)
-                            .duoInteractive(CircleShape) { viewOnlyLocked = !viewOnlyLocked }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(
-                                if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                                contentDescription = "Toggle View Lock",
-                                tint = if (viewOnlyLocked) Color.White else DuoColors.Accent,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = if (viewOnlyLocked) "Khóa" else "Chỉ xem",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .duoInteractive(CircleShape) { cycleInputMode() }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = currentInputLabel,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = DuoColors.Accent
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .duoInteractive(CircleShape) { onToggleFullscreen() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Default.FullscreenExit,
-                            contentDescription = "Exit Fullscreen",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-
+            // Default collapsed: tiny glowing ORANGE dot at top-right.
+            // Expanded: tiny glowing GRAY dot sits immediately to the LEFT of the (fps ms Chỉ xem...) cluster.
             if (state.streamActive && state.streamDirection == "win_to_android") {
-                Box(
-                    modifier = Modifier
-                        .align(if (hudCollapsed) Alignment.TopEnd else Alignment.TopStart)
-                        .padding(
-                            top = 10.dp,
-                            start = if (hudCollapsed) 0.dp else 10.dp,
-                            end = if (hudCollapsed) 10.dp else 0.dp
-                        )
-                        .offset { IntOffset(hudToggleDragX.roundToInt(), hudToggleDragY.roundToInt()) }
-                        .size(22.dp)
-                        .pointerInput(Unit) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                hudToggleDragX += dragAmount.x
-                                hudToggleDragY += dragAmount.y
-                            }
-                        }
-                        .pointerInput(hudCollapsed) {
-                            detectTapGestures {
-                                hudCollapsed = !hudCollapsed
-                                hudToggleDragX = 0f
-                                hudToggleDragY = 0f
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    // Exact status-dot style: soft halo + tiny solid core
-                    // Gray when HUD cluster is visible; Orange when HUD cluster is hidden
+                val toggleDot: @Composable () -> Unit = {
                     Box(
                         modifier = Modifier
-                            .size(13.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (hudCollapsed) Color(0x47D95D24) else Color(0x3D8C8984)
-                            ),
+                            .offset { IntOffset(hudToggleDragX.roundToInt(), hudToggleDragY.roundToInt()) }
+                            .size(22.dp)
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    hudToggleDragX += dragAmount.x
+                                    hudToggleDragY += dragAmount.y
+                                }
+                            }
+                            .pointerInput(hudCollapsed) {
+                                detectTapGestures {
+                                    hudCollapsed = !hudCollapsed
+                                    hudToggleDragX = 0f
+                                    hudToggleDragY = 0f
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(6.5.dp)
+                                .size(13.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (hudCollapsed) DuoColors.Accent else Color(0xFF8C8984)
+                                    if (hudCollapsed) Color(0x47D95D24) else Color(0x3D8C8984)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.5.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (hudCollapsed) DuoColors.Accent else Color(0xFF8C8984)
+                                    )
+                            )
+                        }
+                    }
+                }
+
+                if (hudCollapsed) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 12.dp, end = 12.dp)
+                    ) {
+                        toggleDot()
+                    }
+                } else if (isFullscreen) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        toggleDot()
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xB80A0A0A))
+                                .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "${state.streamFps}fps · ${state.rttMs}ms",
+                                fontSize = 11.sp,
+                                color = Color(0xFFEAE7E0)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (viewOnlyLocked) DuoColors.Accent else Color.Transparent)
+                                    .duoInteractive(CircleShape) { viewOnlyLocked = !viewOnlyLocked }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(
+                                        if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                        contentDescription = "Toggle View Lock",
+                                        tint = if (viewOnlyLocked) Color.White else DuoColors.Accent,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = if (viewOnlyLocked) "Khóa" else "Chỉ xem",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .duoInteractive(CircleShape) { cycleInputMode() }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = currentInputLabel,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = DuoColors.Accent
                                 )
-                        )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .duoInteractive(CircleShape) { onToggleFullscreen() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.FullscreenExit,
+                                    contentDescription = "Exit Fullscreen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }

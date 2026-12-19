@@ -68,7 +68,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
 
   const [stats, setStats] = useState<{ w: number; h: number; fps: number }>({ w: 0, h: 0, fps: 0 });
   const [ripple, setRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
-  const [hudCollapsed, setHudCollapsed] = useState(false);
+  const [hudCollapsed, setHudCollapsed] = useState(true);
   const [dotOffset, setDotOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const dotDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
 
@@ -368,9 +368,9 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
         }}
         style={{
           position: 'absolute',
-          top: hudCollapsed ? 6 : 5,
-          left: hudCollapsed ? undefined : 6,
+          top: hudCollapsed ? 6 : 7,
           right: hudCollapsed ? 6 : undefined,
+          left: hudCollapsed ? undefined : 8,
           transform: `translate(${dotOffset.x}px, ${dotOffset.y}px)`,
           width: 20,
           height: 20,
