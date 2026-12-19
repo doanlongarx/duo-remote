@@ -1136,7 +1136,8 @@ private fun DuoAndroidApp(
                         client = client,
                         state = state,
                         windowsTracks = windowsTracks,
-                        androidTracks = androidTracks
+                        androidTracks = androidTracks,
+                        onRunInBackground = onRunInBackground
                     )
                 }
             }

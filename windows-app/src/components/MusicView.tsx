@@ -380,6 +380,19 @@ export const MusicView: React.FC<MusicViewProps> = ({
                 {liveBridgeDirection === 'android_to_win' ? t.stopAndroidAudio : t.androidAudioToPc}
               </button>
             </div>
+            <button
+              className="btn-pill btn-light"
+              style={{ height: 32, fontSize: 11.5, width: '100%' }}
+              onClick={() => {
+                if (liveBridgeDirection !== 'win_to_android' && peer) {
+                  onToggleLiveBridge('win_to_android');
+                }
+                void window.duo?.minimizeWindow?.();
+              }}
+              title="Thu nhỏ xuống khay hệ thống và tiếp tục phát âm thanh từ bất kỳ ứng dụng nào trên máy"
+            >
+              <span>Chạy nền & Stream mọi ứng dụng</span>
+            </button>
           </div>
         </div>
 

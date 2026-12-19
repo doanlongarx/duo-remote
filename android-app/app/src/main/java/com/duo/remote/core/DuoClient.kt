@@ -1544,6 +1544,9 @@ class DuoClient(private val context: Context) {
             audioEngine.stopPlayback()
             _state.value = _state.value.copy(liveAudioDirection = "off")
             sendControl(JSONObject().put("type", "audio_bridge_stop"))
+            if (_hostClients.value.isNotEmpty()) {
+                peerHubServer.broadcastControl(JSONObject().put("type", "audio_bridge_stop"))
+            }
             return
         }
         if (direction == "win_to_android") {
@@ -1563,17 +1566,36 @@ class DuoClient(private val context: Context) {
             val startCap = {
                 val svc = DuoCaptureService.instance
                 if (svc != null && svc.hasProjection()) {
-                    val ok = svc.startAudioCapture(audioEngine) { pkt -> sendAudioPacket(pkt) }
+                    val ok = svc.startAudioCapture(audioEngine) { pkt ->
+                        if (_state.value.connected) sendAudioPacket(pkt)
+                        if (_hostClients.value.isNotEmpty()) peerHubServer.broadcastAudioPacket(pkt)
+                    }
                     if (ok) {
                         _state.value = _state.value.copy(liveAudioDirection = "android_to_win")
-                        sendControl(
-                            JSONObject().apply {
-                                put("type", "audio_bridge_start")
-                                put("direction", "android_to_win")
-                                put("sampleRate", 48000)
-                                put("channels", 2)
-                            }
+                        // Keep persistent background service + Wi-Fi Low-Latency lock active so audio
+                        // continues streaming seamlessly from ANY app (YouTube, Spotify, games, etc.)!
+                        DuoBackgroundService.syncState(
+                            context,
+                            true,
+                            "Đang stream âm thanh mọi ứng dụng nền (48kHz Stereo)"
                         )
+                        val startMsg = JSONObject().apply {
+                            put("type", "audio_bridge_start")
+                            put("direction", "android_to_win")
+                            put("sampleRate", 48000)
+                            put("channels", 2)
+                        }
+                        if (_state.value.connected) sendControl(startMsg)
+                        if (_hostClients.value.isNotEmpty()) {
+                            peerHubServer.broadcastControl(
+                                JSONObject().apply {
+                                    put("type", "audio_bridge_start")
+                                    put("direction", "win_to_android")
+                                    put("sampleRate", 48000)
+                                    put("channels", 2)
+                                }
+                            )
+                        }
                     }
                 }
             }

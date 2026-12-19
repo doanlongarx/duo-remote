@@ -58,7 +58,8 @@ fun MusicScreen(
     client: DuoClient,
     state: DuoUiState,
     windowsTracks: List<TrackInfo>,
-    androidTracks: List<TrackInfo>
+    androidTracks: List<TrackInfo>,
+    onRunInBackground: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf("windows") }
     val tracks = if (selectedTab == "windows") windowsTracks else androidTracks
@@ -141,7 +142,7 @@ fun MusicScreen(
                             }
                             Button(
                                 onClick = { client.toggleLiveAudioBridge("android_to_win") },
-                                enabled = state.connected,
+                                enabled = state.connected || state.isActingAsHost,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(38.dp)
@@ -159,6 +160,28 @@ fun MusicScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .background(if (state.liveAudioDirection == "android_to_win") DuoColors.Accent.copy(alpha = 0.22f) else Color(0xFF1F1F24))
+                                .border(1.dp, if (state.liveAudioDirection == "android_to_win") DuoColors.Accent else Color(0xFF36363F), CircleShape)
+                                .duoInteractive(CircleShape) {
+                                    if (state.liveAudioDirection != "android_to_win") {
+                                        client.toggleLiveAudioBridge("android_to_win")
+                                    }
+                                    onRunInBackground()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Chạy nền & Stream âm thanh từ mọi ứng dụng",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
                         }
                     }
 
