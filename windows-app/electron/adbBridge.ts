@@ -367,7 +367,8 @@ export async function checkAndPromptInstallViaAdb(
 
 export async function wakeAndroidViaAdb(
   remoteIpOrSerial: string,
-  hostIp?: string
+  hostIp?: string,
+  extraStrings?: Record<string, string>
 ): Promise<{ ok: boolean; serial?: string }> {
   try {
     let serial = await resolveSerialForPeer(remoteIpOrSerial);
@@ -382,16 +383,61 @@ export async function wakeAndroidViaAdb(
     if (!serial) return { ok: false };
     await runAdb(['-s', serial, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], 3000);
     await runAdb(['-s', serial, 'shell', 'wm', 'dismiss-keyguard'], 3000);
+    const args = ['-s', serial, 'shell', 'am', 'start', '-n', 'com.duo.remote/.MainActivity'];
     if (hostIp) {
-      await runAdb(
-        ['-s', serial, 'shell', 'am', 'start', '-n', 'com.duo.remote/.MainActivity', '--es', 'host', hostIp],
-        3500
-      );
-    } else {
-      await runAdb(['-s', serial, 'shell', 'am', 'start', '-n', 'com.duo.remote/.MainActivity'], 3500);
+      args.push('--es', 'host', hostIp);
     }
+    if (extraStrings) {
+      for (const [k, v] of Object.entries(extraStrings)) {
+        args.push('--es', k, v);
+      }
+    }
+    await runAdb(args, 3500);
     return { ok: true, serial };
   } catch {
     return { ok: false };
+  }
+}
+
+export async function isDuoInstalledViaAdb(serial: string): Promise<boolean> {
+  try {
+    const out = (await runAdb(['-s', serial, 'shell', 'pm', 'path', 'com.duo.remote'], 3000)).trim();
+    return out.startsWith('package:');
+  } catch {
+    return false;
+  }
+}
+
+export async function pushFileAndPromptInstallViaUsbAdb(
+  serial: string,
+  localApkPath: string,
+  apkFileName: string,
+  installPageUrl: string
+): Promise<{ ok: boolean; remotePath: string; error?: string }> {
+  const remotePath = `/sdcard/Download/${apkFileName}`;
+  try {
+    if (fs.existsSync(localApkPath)) {
+      await runAdb(['-s', serial, 'push', localApkPath, remotePath], 35000);
+    }
+    await runAdb(['-s', serial, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], 3000);
+    await runAdb(['-s', serial, 'shell', 'wm', 'dismiss-keyguard'], 3000);
+    await runAdb(['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', installPageUrl], 4000);
+    return { ok: true, remotePath };
+  } catch (err) {
+    return { ok: false, remotePath, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function installApkOverUsbAdb(
+  serial: string,
+  localApkPath: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    if (!fs.existsSync(localApkPath)) return { ok: false, error: 'APK file missing' };
+    await runAdb(['-s', serial, 'install', '-r', localApkPath], 60000);
+    await runAdb(['-s', serial, 'shell', 'am', 'start', '-n', 'com.duo.remote/.MainActivity'], 3500);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

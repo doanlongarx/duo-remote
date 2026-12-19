@@ -5,8 +5,10 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Globe,
   Laptop,
   QrCode,
+  Radio,
   RefreshCw,
   Send,
   Share2,
@@ -17,28 +19,39 @@ import {
 import {
   BluetoothTarget,
   DiscoveredAndroidDevice,
+  HostInfo,
   InstallerSendProgress,
   PeerInfo,
+  WifiDirectApSnapshot,
 } from '../types';
 
 interface SendInstallerModalProps {
   open: boolean;
+  host?: HostInfo | null;
+  softAp?: WifiDirectApSnapshot | null;
   peers: PeerInfo[];
   discoveredDevices: DiscoveredAndroidDevice[];
   sendProgress: InstallerSendProgress | null;
+  onStartSoftAp?: () => Promise<void>;
+  onStopSoftAp?: () => Promise<void>;
   onClose: () => void;
 }
 
 export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
   open,
+  host,
+  softAp,
   peers,
   discoveredDevices,
   sendProgress,
+  onStartSoftAp,
+  onStopSoftAp,
   onClose,
 }) => {
   const [btDevices, setBtDevices] = useState<BluetoothTarget[]>([]);
   const [scanningBt, setScanningBt] = useState(false);
   const [showWaitingBt, setShowWaitingBt] = useState(false);
+  const [softApBusy, setSoftApBusy] = useState(false);
   const [qrOsHint, setQrOsHint] = useState<'auto' | 'android' | 'windows' | 'pwa'>('auto');
   const [qrInfo, setQrInfo] = useState<{ url: string; dataUrl: string }>({ url: '', dataUrl: '' });
   const [methodBanner, setMethodBanner] = useState('');
@@ -532,6 +545,23 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
               {qrInfo.url}
             </div>
 
+            {qrOsHint === 'pwa' && (
+              <div style={{ width: '100%', padding: '8px 10px', borderRadius: 10, background: '#FFFFFF', border: '1px solid #E4E0D8', fontSize: 10.5, textAlign: 'left', color: '#4E4B46', lineHeight: 1.45 }}>
+                <div style={{ fontWeight: 700, color: '#0B0B0B', display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <Globe size={12} color="#D95D24" />
+                  <span>Tên miền .local (Không cần nhớ IP):</span>
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', color: '#D95D24', marginTop: 2 }}>
+                  http://duo.local:{host?.webAliasPort || host?.port || 19840}/app
+                </div>
+                {host?.webAliasPort && (
+                  <div style={{ fontFamily: 'var(--font-mono)', color: '#6E6B64' }}>
+                    hoặc http://duo.local:{host.port}/app
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               className="btn-pill btn-light"
@@ -547,6 +577,63 @@ export const SendInstallerModal: React.FC<SendInstallerModalProps> = ({
               {copied ? <Check size={12} color="#34C759" /> : <Copy size={12} />}
               <span>{copied ? 'Đã sao chép link' : 'Sao chép link LAN'}</span>
             </button>
+
+            {/* Router-Free / Internet-Free Wi-Fi Direct Legacy AP 2-Step QR Card */}
+            {(onStartSoftAp || softAp?.active) && (
+              <div style={{ width: '100%', borderTop: '1px solid #E4E0D8', paddingTop: 10, marginTop: 2, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <button
+                  type="button"
+                  data-softap-toggle="true"
+                  className={`btn-pill ${softAp?.active ? 'btn-accent' : 'btn-dark'}`}
+                  style={{ height: 30, padding: '0 12px', fontSize: 11, width: '100%' }}
+                  disabled={softApBusy || Boolean(softAp?.starting)}
+                  onClick={async () => {
+                    setSoftApBusy(true);
+                    try {
+                      if (softAp?.active) await onStopSoftAp?.();
+                      else await onStartSoftAp?.();
+                    } finally {
+                      setSoftApBusy(false);
+                    }
+                  }}
+                >
+                  <Radio size={12} />
+                  <span>
+                    {softApBusy || softAp?.starting
+                      ? 'Đang bật Wi-Fi Trực Tiếp...'
+                      : softAp?.active
+                        ? `Đang phát ${softAp.ssid} (Bấm tắt)`
+                        : 'Phát Wi-Fi Trực Tiếp (Không Router/Internet)'}
+                  </span>
+                </button>
+
+                {softAp?.active && softAp.wifiQrDataUrl && softAp.webQrDataUrl && (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, background: '#FFFFFF', borderRadius: 12, padding: 8, border: '1px solid rgba(217,93,36,0.4)' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+                      <div style={{ fontSize: 10, fontWeight: 800, color: '#0B0B0B' }}>1. Bắt Wi-Fi</div>
+                      <img src={softAp.wifiQrDataUrl} alt="WiFi QR" style={{ width: 96, height: 96 }} />
+                      <div style={{ fontSize: 9.5, fontFamily: 'var(--font-mono)', color: '#4E4B46', wordBreak: 'break-all' }}>
+                        {softAp.ssid} / {softAp.password}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+                      <div style={{ fontSize: 10, fontWeight: 800, color: '#D95D24' }}>2. Mở Web App</div>
+                      <img src={softAp.webQrDataUrl} alt="PWA Direct QR" style={{ width: 96, height: 96 }} />
+                      <div style={{ fontSize: 9.5, fontFamily: 'var(--font-mono)', color: '#D95D24', wordBreak: 'break-all' }}>
+                        {softAp.webUrl}
+                      </div>
+                    </div>
+                    <div style={{ gridColumn: '1 / -1', fontSize: 9.5, color: '#6E6B64', lineHeight: 1.35 }}>
+                      Nếu iPhone hỏi không có Internet, chọn <strong>Tiếp tục thử Wi-Fi (Keep Trying Wi-Fi)</strong> rồi quét QR số 2.
+                    </div>
+                  </div>
+                )}
+
+                {softAp?.error && (
+                  <div style={{ fontSize: 10, color: '#FF3B30' }}>{softAp.error}</div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

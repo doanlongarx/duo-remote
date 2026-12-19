@@ -205,6 +205,20 @@ contextBridge.exposeInMainWorld('duo', {
   getCachedBluetoothDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getCachedBluetoothDevices'),
   getInstallerQr: (osHint?: 'android' | 'windows' | 'auto' | 'pwa'): Promise<{ url: string; dataUrl: string }> =>
     ipcRenderer.invoke('duo:getInstallerQr', osHint),
+  getSoftApStatus: (): Promise<unknown> => ipcRenderer.invoke('duo:getSoftApStatus'),
+  startSoftAp: (): Promise<unknown> => ipcRenderer.invoke('duo:startSoftAp'),
+  stopSoftAp: (): Promise<unknown> => ipcRenderer.invoke('duo:stopSoftAp'),
+  triggerUsbScan: (): Promise<unknown[]> => ipcRenderer.invoke('duo:triggerUsbScan'),
+  installUsbApk: (serial: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('duo:installUsbApk', serial),
+  openFloatingControlWindow: (peerIds?: string[]): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('duo:openFloatingControlWindow', peerIds),
+  toggleFloatingFullscreen: (): Promise<{ fullscreen: boolean }> =>
+    ipcRenderer.invoke('duo:toggleFloatingFullscreen'),
+  setFloatingAlwaysOnTop: (pinned: boolean): Promise<{ pinned: boolean }> =>
+    ipcRenderer.invoke('duo:setFloatingAlwaysOnTop', pinned),
+  closeFloatingControlWindow: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('duo:closeFloatingControlWindow'),
   sendInstallerSmart: (opts: {
     targetOs: 'android' | 'windows' | 'auto';
     method: 'auto' | 'nearby' | 'quickshare' | 'bluetooth_bait' | 'duo_lan';

@@ -10,6 +10,7 @@ import {
   checkAndPromptInstallViaAdb,
   ensureAndroidAccessibilityViaAdb,
   injectAndroidInputViaAdb,
+  installApkOverUsbAdb,
   rotateAndroidScreenViaAdb,
   wakeAndroidViaAdb,
 } from './adbBridge';
@@ -33,7 +34,10 @@ import {
 } from './bluetoothInstaller';
 import { DuoLogExporter } from './logExporter';
 import { APP_VERSION } from './updater';
+import { DuoMdnsServer } from './mdnsServer';
 import { getPwaHtml, getPwaManifestJson, getPwaServiceWorkerJs } from './pwaApp';
+import { UsbAttachEvent, UsbHotplugMonitor } from './usbMonitor';
+import { WifiDirectApSnapshot, WindowsWifiSoftAp } from './wifiSoftAp';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshSnapshot } from './netMesh';
 import {
@@ -57,6 +61,7 @@ import {
 } from './win32Input';
 
 export const HUB_PORT = 19840;
+export const WEB_ALIAS_PORT = 8080;
 export const ANDROID_MEDIA_PORT = 19841;
 export const DISCOVERY_PORT = 19842;
 
@@ -187,12 +192,17 @@ function normalizeRemoteIp(raw?: string): string {
 
 export class DuoHubServer {
   private server: http.Server;
+  private webAliasServer: http.Server | null = null;
+  private webAliasPort: number | null = null;
   private wssControl: WebSocketServer;
   private wssVideo: WebSocketServer;
   private wssAudio: WebSocketServer;
   private wssWeb: WebSocketServer;
   private udpSocket: dgram.Socket | null = null;
   private beaconTimer: NodeJS.Timeout | null = null;
+  private mdnsServer: DuoMdnsServer;
+  private softAp: WindowsWifiSoftAp;
+  private usbMonitor: UsbHotplugMonitor;
 
   private localControls = new Set<WebSocket>();
   private localVideoSockets = new Map<string, WebSocket>(); // 'default' or peerId
@@ -539,7 +549,7 @@ export class DuoHubServer {
       socket.setKeepAlive(true, 10000);
     });
 
-    this.server.on('upgrade', (req, socket, head) => {
+    const handleUpgradeReq = (req: http.IncomingMessage, socket: import('net').Socket | import('stream').Duplex, head: Buffer) => {
       if ('setNoDelay' in socket && typeof socket.setNoDelay === 'function') {
         socket.setNoDelay(true);
       }
@@ -568,7 +578,62 @@ export class DuoHubServer {
       } else {
         socket.destroy();
       }
+    };
+
+    this.server.on('upgrade', handleUpgradeReq);
+
+    this.mdnsServer = new DuoMdnsServer(HUB_PORT);
+    this.softAp = new WindowsWifiSoftAp(HUB_PORT, (snap) => {
+      this.sendToLocal({ type: 'softap_state', softAp: snap });
     });
+    this.usbMonitor = new UsbHotplugMonitor({
+      httpPort: HUB_PORT,
+      hasUsbPeerConnected: () =>
+        Array.from(this.peers.values()).some((p) => p.info.transport === 'usb' && p.info.connected),
+      onEvent: (ev: UsbAttachEvent) => {
+        this.sendToLocal({ type: 'usb_device_event', event: ev });
+        // Also nudge any already-connected local USB peer control socket if prompting connect
+        if (ev.status === 'prompting_connect') {
+          for (const p of this.peers.values()) {
+            if (p.info.transport === 'usb' && p.controlWs?.readyState === WebSocket.OPEN) {
+              this.sendToSpecificPeer(p, {
+                type: 'usb_connect_prompt',
+                hostName: os.hostname(),
+                hostIp: '127.0.0.1',
+                usbSerial: ev.serial,
+              });
+            }
+          }
+        }
+      },
+    });
+    this.setupWebAliasServer(handleUpgradeReq);
+  }
+
+  private setupWebAliasServer(
+    onUpgrade: (req: http.IncomingMessage, socket: import('net').Socket | import('stream').Duplex, head: Buffer) => void
+  ): void {
+    try {
+      const alias = http.createServer((req, res) => this.handleHttp(req, res));
+      alias.on('connection', (socket) => {
+        socket.setNoDelay(true);
+        socket.setKeepAlive(true, 10000);
+      });
+      alias.on('upgrade', onUpgrade);
+      alias.on('error', () => {
+        // Port 8080 may be in use on some systems — :19840 always remains primary
+        this.webAliasPort = null;
+        this.webAliasServer = null;
+      });
+      alias.listen(WEB_ALIAS_PORT, '0.0.0.0', () => {
+        this.webAliasServer = alias;
+        this.webAliasPort = WEB_ALIAS_PORT;
+        this.softAp.setWebAliasPort(WEB_ALIAS_PORT);
+        duoLogger.info('network', `Web PWA & mDNS alias active on :${WEB_ALIAS_PORT} (http://duo.local:${WEB_ALIAS_PORT})`);
+      });
+    } catch {
+      this.webAliasPort = null;
+    }
   }
 
   public async start(): Promise<void> {
@@ -588,6 +653,8 @@ export class DuoHubServer {
         });
         duoLogger.info('system', `DUO Hub started on :${HUB_PORT}`, { primaryIp: ifaces[0]?.ip || '127.0.0.1' });
         this.startDiscoveryBeacon();
+        this.mdnsServer.start();
+        this.usbMonitor.start();
         resolve();
       });
     });
@@ -597,6 +664,14 @@ export class DuoHubServer {
     if (this.beaconTimer) clearInterval(this.beaconTimer);
     try {
       this.udpSocket?.close();
+    } catch {
+      // ignore
+    }
+    this.mdnsServer.stop();
+    this.usbMonitor.stop();
+    void this.softAp.stop();
+    try {
+      this.webAliasServer?.close();
     } catch {
       // ignore
     }
@@ -1104,6 +1179,9 @@ export class DuoHubServer {
       os: 'windows' as const,
       version: APP_VERSION,
       port: HUB_PORT,
+      webAliasPort: this.webAliasPort,
+      mdnsHostnames: this.mdnsServer.getHostnames(),
+      softAp: this.softAp.getSnapshot(),
       androidMediaPort: ANDROID_MEDIA_PORT,
       ips: ifaces.map((i) => i.ip),
       primaryIp: ifaces[0]?.ip || '127.0.0.1',
@@ -2391,6 +2469,23 @@ export class DuoHubServer {
         return;
       }
 
+      case 'usb_connect_decision': {
+        const accepted = Boolean(msg.accepted);
+        const serial = String(msg.usbSerial || '');
+        if (serial) this.usbMonitor.markHandled(serial);
+        duoLogger.info('network', `USB/Type-C connect decision from ${peer.info.deviceName}: ${accepted ? 'ACCEPTED' : 'DECLINED'}`);
+        this.sendToLocal({
+          type: 'usb_connect_decision',
+          accepted,
+          peer: peer.info,
+          usbSerial: serial,
+        });
+        if (accepted) {
+          this.sendToLocal({ type: 'usb_mode_chooser_prompt', peer: peer.info });
+        }
+        return;
+      }
+
       default:
         this.sendToLocal({ ...msg, fromPeerId: peer.info.peerId });
         return;
@@ -2567,6 +2662,36 @@ export class DuoHubServer {
         if (cur && cur.audioWs === ws) cur.audioWs = null;
       });
     }
+  }
+
+  public getSoftApStatus(): WifiDirectApSnapshot {
+    return this.softAp.getSnapshot();
+  }
+
+  public startSoftAp(): Promise<WifiDirectApSnapshot> {
+    return this.softAp.start();
+  }
+
+  public stopSoftAp(): Promise<WifiDirectApSnapshot> {
+    return this.softAp.stop();
+  }
+
+  public getMdnsHostnames(): string[] {
+    return this.mdnsServer.getHostnames();
+  }
+
+  public getWebAliasPort(): number | null {
+    return this.webAliasPort;
+  }
+
+  public triggerManualUsbScan(): Promise<UsbAttachEvent[]> {
+    return this.usbMonitor.triggerManualUsbCheck();
+  }
+
+  public async installUsbApk(serial: string): Promise<{ ok: boolean; error?: string }> {
+    const inst = resolveLocalInstaller('android');
+    if (!inst?.filePath) return { ok: false, error: 'APK installer not found' };
+    return installApkOverUsbAdb(serial, inst.filePath);
   }
 
   private resolvePwaIcon(): Buffer | null {
@@ -2789,16 +2914,44 @@ export class DuoHubServer {
 
     if (req.method === 'GET' && pathname === '/api/web/status') {
       const info = this.getHostInfo();
+      const port = this.webAliasPort || HUB_PORT;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
           ok: true,
           viewers: this.webViewers.size,
           url: `http://${info.primaryIp}:${HUB_PORT}/app`,
+          aliasUrl: `http://${info.primaryIp}:${port}/app`,
+          mdnsUrl: `http://duo.local:${port}/app`,
+          mdnsHostnames: this.mdnsServer.getHostnames(),
+          webAliasPort: this.webAliasPort,
+          softAp: this.softAp.getSnapshot(),
           hostName: info.deviceName,
           version: APP_VERSION,
         })
       );
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/softap/status') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, softAp: this.softAp.getSnapshot() }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/softap/start') {
+      void this.softAp.start().then((snap) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: snap.active, softAp: snap }));
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/softap/stop') {
+      void this.softAp.stop().then((snap) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, softAp: snap }));
+      });
       return;
     }
 

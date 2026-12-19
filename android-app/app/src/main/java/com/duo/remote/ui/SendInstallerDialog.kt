@@ -34,6 +34,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +71,25 @@ fun SendInstallerDialog(
     val clipboard = LocalClipboardManager.current
     var qrOsHint by remember { mutableStateOf("auto") }
     var copied by remember { mutableStateOf(false) }
+
+    val wifiDirect by client.wifiDirect.state.collectAsState()
+    val wifiDirectQrUrl = remember(wifiDirect.groupActive, wifiDirect.ssid, wifiDirect.passphrase) {
+        if (wifiDirect.groupActive && wifiDirect.ssid.isNotBlank() && wifiDirect.passphrase.isNotBlank()) {
+            "WIFI:T:WPA;S:${wifiDirect.ssid};P:${wifiDirect.passphrase};;"
+        } else {
+            ""
+        }
+    }
+    val wifiDirectQrBmp = remember(wifiDirectQrUrl) {
+        if (wifiDirectQrUrl.isNotBlank()) BluetoothShareHelper.generateQrBitmap(wifiDirectQrUrl, 300) else null
+    }
+    val p2pWebQrUrl = remember(wifiDirect.groupActive, wifiDirect.groupOwnerIp, qrOsHint) {
+        val hint = if (qrOsHint == "android" || qrOsHint == "windows") "?os=$qrOsHint" else ""
+        "http://${wifiDirect.groupOwnerIp.ifBlank { "192.168.49.1" }}:19843/dl$hint"
+    }
+    val p2pWebQrBmp = remember(p2pWebQrUrl, wifiDirect.groupActive) {
+        if (wifiDirect.groupActive) BluetoothShareHelper.generateQrBitmap(p2pWebQrUrl, 300) else null
+    }
 
     val qrUrl = remember(qrOsHint) { client.getInstallerDownloadUrl(qrOsHint) }
     val qrBitmap = remember(qrUrl) { BluetoothShareHelper.generateQrBitmap(qrUrl, 380) }
@@ -526,6 +546,52 @@ fun SendInstallerDialog(
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = DuoColors.InkPrimary, modifier = Modifier.size(12.dp))
                     Text(if (copied) "Đã chép link!" else "Sao chép link LAN", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                // Direct Wi-Fi SoftAP (No Router / No Internet) 2-QR Card on Android
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (wifiDirect.groupActive) DuoColors.Accent else DuoColors.InkPrimary)
+                        .duoInteractive(CircleShape) {
+                            if (wifiDirect.groupActive) client.wifiDirect.stopGroup()
+                            else client.wifiDirect.startDirectGroup()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Rounded.Wifi, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                    Text(
+                        if (wifiDirect.groupActive) "Đang phát Wi-Fi ${wifiDirect.ssid} (Bấm tắt)"
+                        else "Phát Wi-Fi Trực Tiếp (Không Router/Internet)",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+
+                if (wifiDirect.groupActive && wifiDirectQrBmp != null && p2pWebQrBmp != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White)
+                            .border(1.dp, DuoColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("1. Bắt Wi-Fi", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            Image(bitmap = wifiDirectQrBmp, contentDescription = "WiFi QR", modifier = Modifier.size(110.dp))
+                            Text("${wifiDirect.ssid} / ${wifiDirect.passphrase}", fontSize = 9.5.sp, color = DuoColors.InkSecondary)
+                        }
+                        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("2. Tải / Kết nối", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
+                            Image(bitmap = p2pWebQrBmp, contentDescription = "Direct Link QR", modifier = Modifier.size(110.dp))
+                            Text(p2pWebQrUrl, fontSize = 9.5.sp, color = DuoColors.Accent)
+                        }
+                    }
                 }
             }
         }

@@ -4,6 +4,7 @@ import {
   Battery,
   BatteryCharging,
   Download,
+  ExternalLink,
   LayoutGrid,
   Lock,
   LockOpen,
@@ -514,6 +515,24 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                 {settings.includeAudio ? <Volume2 size={13} /> : <VolumeX size={13} />}
                 <span>{t.audioBtn}</span>
               </button>
+
+              {peer && (
+                <button
+                  className="btn-pill btn-light"
+                  style={{ height: 34, padding: '0 10px', fontSize: 11 }}
+                  onClick={() => {
+                    const targetIds =
+                      controlledPeerIds.length > 0
+                        ? controlledPeerIds
+                        : peers.filter((p) => p.os === 'android').slice(0, 1).map((p) => p.peerId);
+                    void window.duo?.openFloatingControlWindow?.(targetIds);
+                  }}
+                  title="Mở cửa sổ nổi điều khiển thiết bị (Co kéo · Chia màn hình · Fullscreen)"
+                >
+                  <ExternalLink size={12} />
+                  <span>Cửa sổ nổi</span>
+                </button>
+              )}
 
               <button
                 className={`btn-pill ${showAdvanced ? 'btn-dark' : 'btn-light'}`}

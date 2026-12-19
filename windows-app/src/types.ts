@@ -171,6 +171,9 @@ export interface HostInfo {
   os: 'windows';
   version?: string;
   port: number;
+  webAliasPort?: number | null;
+  mdnsHostnames?: string[];
+  softAp?: WifiDirectApSnapshot;
   androidMediaPort: number;
   ips: string[];
   primaryIp: string;
@@ -278,6 +281,32 @@ export interface BluetoothTarget {
   remembered: boolean;
   ready: boolean;
   classOfDevice: number;
+}
+
+export interface WifiDirectApSnapshot {
+  active: boolean;
+  starting: boolean;
+  ssid: string;
+  password: string;
+  hostIp: string;
+  httpPort: number;
+  webAliasPort: number | null;
+  wifiQrPayload: string;
+  wifiQrDataUrl: string;
+  webUrl: string;
+  webQrDataUrl: string;
+  mdnsUrl: string;
+  error?: string;
+}
+
+export interface UsbAttachEvent {
+  serial: string;
+  model: string;
+  os: 'android' | 'windows';
+  duoInstalled: boolean;
+  pushedFile?: string;
+  status: 'prompting_connect' | 'needs_install' | 'connected';
+  message: string;
 }
 
 export interface InstallerSendProgress {
@@ -593,6 +622,15 @@ export interface DuoBridgeApi {
   scanBluetoothDevices: () => Promise<BluetoothTarget[]>;
   getCachedBluetoothDevices: () => Promise<BluetoothTarget[]>;
   getInstallerQr: (osHint?: 'android' | 'windows' | 'auto' | 'pwa') => Promise<{ url: string; dataUrl: string }>;
+  getSoftApStatus?: () => Promise<WifiDirectApSnapshot | null>;
+  startSoftAp?: () => Promise<WifiDirectApSnapshot | null>;
+  stopSoftAp?: () => Promise<WifiDirectApSnapshot | null>;
+  triggerUsbScan?: () => Promise<UsbAttachEvent[]>;
+  installUsbApk?: (serial: string) => Promise<{ ok: boolean; error?: string }>;
+  openFloatingControlWindow?: (peerIds?: string[]) => Promise<{ ok: boolean }>;
+  toggleFloatingFullscreen?: () => Promise<{ fullscreen: boolean }>;
+  setFloatingAlwaysOnTop?: (pinned: boolean) => Promise<{ pinned: boolean }>;
+  closeFloatingControlWindow?: () => Promise<{ ok: boolean }>;
   sendInstallerSmart: (opts: {
     targetOs: 'android' | 'windows' | 'auto';
     method: 'auto' | 'nearby' | 'quickshare' | 'bluetooth_bait' | 'duo_lan';

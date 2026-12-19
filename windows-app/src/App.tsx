@@ -16,6 +16,7 @@ import { ProjectDrawer } from './components/ProjectDrawer';
 import { SendInstallerModal } from './components/SendInstallerModal';
 import { SettingsModal, SettingsTabId } from './components/SettingsModal';
 import { TitleBar } from './components/TitleBar';
+import { UsbConnectModal } from './components/UsbConnectModal';
 import {
   AppLangPref,
   getStrings,
@@ -46,6 +47,8 @@ import {
   OnlineUpdateInfo,
   PeerInfo,
   ProjectMode,
+  UsbAttachEvent,
+  WifiDirectApSnapshot,
   StreamDirection,
   StreamSettings,
   StreamTelemetry,
@@ -224,6 +227,9 @@ export const App: React.FC = () => {
   const [installerToast, setInstallerToast] = useState<string>('');
   const [showSendInstallerModal, setShowSendInstallerModal] = useState<boolean>(false);
   const [installerSendProgress, setInstallerSendProgress] = useState<InstallerSendProgress | null>(null);
+  const [usbAttachEvent, setUsbAttachEvent] = useState<UsbAttachEvent | null>(null);
+  const [usbModeChooserPeer, setUsbModeChooserPeer] = useState<PeerInfo | null>(null);
+  const [softApState, setSoftApState] = useState<WifiDirectApSnapshot | null>(null);
 
   useEffect(() => {
     if (!installerSendProgress) return;
@@ -932,7 +938,11 @@ export const App: React.FC = () => {
           const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
           switch (msg.type) {
             case 'hub_snapshot':
-              if (msg.host) setHost(msg.host as HostInfo);
+              if (msg.host) {
+                const h = msg.host as HostInfo;
+                setHost(h);
+                if (h.softAp) setSoftApState(h.softAp);
+              }
               setPeer((msg.peer as PeerInfo) || null);
               if (Array.isArray(msg.peers)) setPeers(msg.peers as PeerInfo[]);
               if (Array.isArray(msg.discoveredDevices)) setDiscoveredDevices(msg.discoveredDevices as DiscoveredAndroidDevice[]);
@@ -1271,6 +1281,29 @@ export const App: React.FC = () => {
               } else {
                 pwaStreamerRef.current?.stop();
               }
+              break;
+            }
+            case 'usb_device_event': {
+              const ev = msg.event as UsbAttachEvent | undefined;
+              if (ev) {
+                setUsbAttachEvent(ev);
+                if (ev.status === 'connected') {
+                  const usbPeer = peersRef.current.find((p) => p.transport === 'usb');
+                  if (usbPeer) setUsbModeChooserPeer(usbPeer);
+                }
+              }
+              break;
+            }
+            case 'usb_mode_chooser_prompt': {
+              const usbPeer = msg.peer as PeerInfo | undefined;
+              if (usbPeer) {
+                setUsbAttachEvent(null);
+                setUsbModeChooserPeer(usbPeer);
+              }
+              break;
+            }
+            case 'softap_state': {
+              if (msg.softAp) setSoftApState(msg.softAp as WifiDirectApSnapshot);
               break;
             }
             default:
@@ -2085,10 +2118,45 @@ export const App: React.FC = () => {
 
       <SendInstallerModal
         open={showSendInstallerModal}
+        host={host}
+        softAp={softApState}
         peers={peers}
         discoveredDevices={discoveredDevices}
         sendProgress={installerSendProgress}
+        onStartSoftAp={async () => {
+          const snap = await window.duo?.startSoftAp?.();
+          if (snap) setSoftApState(snap);
+        }}
+        onStopSoftAp={async () => {
+          const snap = await window.duo?.stopSoftAp?.();
+          if (snap) setSoftApState(snap);
+        }}
         onClose={() => setShowSendInstallerModal(false)}
+      />
+
+      <UsbConnectModal
+        modeChooserPeer={usbModeChooserPeer}
+        usbEvent={usbAttachEvent}
+        onSelectMode={(mode, usbPeer) => {
+          setUsbModeChooserPeer(null);
+          setUsbAttachEvent(null);
+          if (mode === 'device_control') {
+            setControlledPeerIds([usbPeer.peerId]);
+            setDirection('android_to_win');
+            setSection('display');
+            void window.duo?.openFloatingControlWindow?.([usbPeer.peerId]);
+          } else {
+            void handleApplyProjectMode(mode, 'win_to_android', usbPeer);
+            setSection('display');
+          }
+        }}
+        onInstallUsbApk={(serial) =>
+          window.duo?.installUsbApk?.(serial) || Promise.resolve({ ok: false, error: 'Unavailable' })
+        }
+        onDismiss={() => {
+          setUsbModeChooserPeer(null);
+          setUsbAttachEvent(null);
+        }}
       />
 
       {installerToast && (

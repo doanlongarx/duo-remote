@@ -41,7 +41,10 @@ function detectWindowsInterfaces(): { names: string[]; estimatedMbps: number } {
     if (!entries) continue;
     const low = name.toLowerCase();
     if (low.includes('loopback') || low.includes('vethernet') || low.includes('wsl') || low.includes('virtual')) continue;
-    const hasIpv4 = entries.some((e) => e.family === 'IPv4' && !e.internal && !e.address.startsWith('169.254.'));
+    const isUsbLink = low.includes('rndis') || low.includes('usb') || low.includes('p2p');
+    const hasIpv4 = entries.some(
+      (e) => e.family === 'IPv4' && !e.internal && (isUsbLink || !e.address.startsWith('169.254.'))
+    );
     if (!hasIpv4) continue;
     names.push(name);
     if (low.includes('ethernet')) estMbps += 1000;

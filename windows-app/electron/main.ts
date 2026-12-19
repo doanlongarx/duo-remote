@@ -120,6 +120,7 @@ function reclaimPortFromStaleDuo(port: number): Promise<{ reclaimed: boolean; ow
 }
 
 let mainWindow: BrowserWindow | null = null;
+let floatingControlWindow: BrowserWindow | null = null;
 let appTray: Tray | null = null;
 let isQuitting = false;
 let authStore: WindowsAuthStore | null = null;
@@ -690,14 +691,94 @@ function registerIpcHandlers(): void {
     async (_ev, osHint?: 'android' | 'windows' | 'auto' | 'pwa') => {
       const hostInfo = hubServer?.getHostInfo();
       const ip = hostInfo?.primaryIp || '127.0.0.1';
+      const webPort = hubServer?.getWebAliasPort() || HUB_PORT;
       const url =
         osHint === 'pwa'
-          ? `http://${ip}:${HUB_PORT}/app`
+          ? `http://${ip}:${webPort}/app`
           : `http://${ip}:${HUB_PORT}/dl${osHint && osHint !== 'auto' ? `?os=${osHint}` : ''}`;
       const dataUrl = await QRCode.toDataURL(url, { width: 220, margin: 1 });
       return { url, dataUrl };
     }
   );
+  ipcMain.handle('duo:getSoftApStatus', () => hubServer?.getSoftApStatus() || null);
+  ipcMain.handle('duo:startSoftAp', () => hubServer?.startSoftAp() || null);
+  ipcMain.handle('duo:stopSoftAp', () => hubServer?.stopSoftAp() || null);
+  ipcMain.handle('duo:triggerUsbScan', () => hubServer?.triggerManualUsbScan() || []);
+  ipcMain.handle('duo:installUsbApk', (_ev, serial: string) =>
+    hubServer?.installUsbApk(serial) || { ok: false, error: 'Hub unavailable' }
+  );
+  ipcMain.handle('duo:openFloatingControlWindow', async (_ev, peerIds?: string[]) => {
+    const iconPng = path.join(__dirname, '..', 'build', 'icon.png');
+    const iconIco = path.join(__dirname, '..', 'build', 'icon.ico');
+    const resolvedIcon = fs.existsSync(iconPng) ? iconPng : fs.existsSync(iconIco) ? iconIco : undefined;
+    const listParam = Array.isArray(peerIds) && peerIds.length > 0 ? peerIds.join(',') : '';
+    const hash = `#/floating-control${listParam ? `?peers=${encodeURIComponent(listParam)}` : ''}`;
+
+    if (floatingControlWindow && !floatingControlWindow.isDestroyed()) {
+      const isDev = process.argv.includes('--dev');
+      if (isDev) {
+        await floatingControlWindow.loadURL(`http://localhost:5173/${hash}`);
+      } else {
+        await floatingControlWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), {
+          hash: hash.slice(1),
+        });
+      }
+      if (floatingControlWindow.isMinimized()) floatingControlWindow.restore();
+      floatingControlWindow.show();
+      floatingControlWindow.focus();
+      return { ok: true };
+    }
+
+    floatingControlWindow = new BrowserWindow({
+      width: 460,
+      height: 820,
+      minWidth: 320,
+      minHeight: 400,
+      resizable: true,
+      maximizable: true,
+      minimizable: true,
+      frame: false,
+      titleBarStyle: 'hidden',
+      backgroundColor: '#0D0D0D',
+      icon: resolvedIcon,
+      alwaysOnTop: true,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
+    });
+    floatingControlWindow.on('closed', () => {
+      floatingControlWindow = null;
+    });
+    const isDev = process.argv.includes('--dev');
+    if (isDev) {
+      await floatingControlWindow.loadURL(`http://localhost:5173/${hash}`);
+    } else {
+      await floatingControlWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), {
+        hash: hash.slice(1),
+      });
+    }
+    return { ok: true };
+  });
+  ipcMain.handle('duo:toggleFloatingFullscreen', () => {
+    if (!floatingControlWindow || floatingControlWindow.isDestroyed()) return { fullscreen: false };
+    const next = !floatingControlWindow.isFullScreen();
+    floatingControlWindow.setFullScreen(next);
+    return { fullscreen: next };
+  });
+  ipcMain.handle('duo:setFloatingAlwaysOnTop', (_ev, pinned: boolean) => {
+    if (!floatingControlWindow || floatingControlWindow.isDestroyed()) return { pinned: false };
+    floatingControlWindow.setAlwaysOnTop(Boolean(pinned));
+    return { pinned: Boolean(pinned) };
+  });
+  ipcMain.handle('duo:closeFloatingControlWindow', () => {
+    if (floatingControlWindow && !floatingControlWindow.isDestroyed()) {
+      floatingControlWindow.close();
+    }
+    return { ok: true };
+  });
   ipcMain.handle(
     'duo:sendInstallerSmart',
     (
@@ -952,8 +1033,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v5.4.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v5.4.0 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v5.5.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v5.5.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -963,8 +1044,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v5.4.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v5.4.0 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v5.5.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v5.5.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

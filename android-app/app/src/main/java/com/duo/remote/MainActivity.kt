@@ -229,7 +229,13 @@ class MainActivity : ComponentActivity() {
         val intentRelay = intent?.getStringExtra("relay")
         val intentDeviceId = intent?.getStringExtra("deviceId")
         val intentHost = intent?.getStringExtra("host")
-        if (!intentRelay.isNullOrBlank() && !intentDeviceId.isNullOrBlank()) {
+        val intentUsbPrompt = intent?.getStringExtra("usb_prompt") == "1"
+        if (intentUsbPrompt) {
+            val hName = intent?.getStringExtra("host_name") ?: "Windows PC"
+            val hIp = intentHost ?: "127.0.0.1"
+            val uSerial = intent?.getStringExtra("usb_serial") ?: ""
+            client.triggerUsbConnectPrompt(hName, hIp, uSerial)
+        } else if (!intentRelay.isNullOrBlank() && !intentDeviceId.isNullOrBlank()) {
             client.connectViaRelay(intentRelay, intentDeviceId)
         } else if (!intentHost.isNullOrBlank()) {
             val port = intent.getIntExtra("port", DuoProtocol.HUB_PORT)
@@ -357,7 +363,13 @@ class MainActivity : ComponentActivity() {
         val intentRelay = intent.getStringExtra("relay")
         val intentDeviceId = intent.getStringExtra("deviceId")
         val intentHost = intent.getStringExtra("host")
-        if (!intentRelay.isNullOrBlank() && !intentDeviceId.isNullOrBlank()) {
+        val intentUsbPrompt = intent.getStringExtra("usb_prompt") == "1"
+        if (intentUsbPrompt) {
+            val hName = intent.getStringExtra("host_name") ?: "Windows PC"
+            val hIp = intentHost ?: "127.0.0.1"
+            val uSerial = intent.getStringExtra("usb_serial") ?: ""
+            client.triggerUsbConnectPrompt(hName, hIp, uSerial)
+        } else if (!intentRelay.isNullOrBlank() && !intentDeviceId.isNullOrBlank()) {
             client.connectViaRelay(intentRelay, intentDeviceId)
         } else if (!intentHost.isNullOrBlank()) {
             val port = intent.getIntExtra("port", DuoProtocol.HUB_PORT)
@@ -506,6 +518,7 @@ private fun DuoAndroidApp(
     val displayLayout by client.displayLayout.collectAsState()
     val kvmCursor by client.kvmCursor.collectAsState()
     val showKeymapGuide3s by client.showKeymapGuide3s.collectAsState()
+    val usbConnectPrompt by client.usbConnectPrompt.collectAsState()
     val customKeyBindings by client.prefsStore.customKeyBindings.collectAsState()
     val learningDpadSlot by client.learningDpadSlot.collectAsState()
     val accessibilityEnabled by DuoAccessibilityService.isServiceEnabled.collectAsState()
@@ -1760,6 +1773,59 @@ private fun DuoAndroidApp(
                             contentAlignment = Alignment.Center
                         ) {
                             Text("✓ Gửi file cài đặt", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+
+        usbConnectPrompt?.let { usbPrompt ->
+            Dialog(onDismissRequest = { client.respondUsbConnectPrompt(false) }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "KẾT NỐI USB / TYPE-C",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp,
+                        color = DuoColors.Accent
+                    )
+                    Text(
+                        text = "${usbPrompt.hostName} vừa cắm kết nối qua USB / Type-C. Bạn có muốn kết nối DUO không?",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DuoColors.InkPrimary
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Canvas)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { client.respondUsbConnectPrompt(false) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Từ chối", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(DuoColors.Accent)
+                                .duoInteractive(CircleShape) { client.respondUsbConnectPrompt(true) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("✓ Đồng ý kết nối", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }

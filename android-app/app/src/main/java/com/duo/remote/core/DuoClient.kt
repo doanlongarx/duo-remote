@@ -60,6 +60,12 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
+data class UsbConnectPromptState(
+    val hostName: String,
+    val hostIp: String,
+    val usbSerial: String = ""
+)
+
 data class InstallerSendState(
     val active: Boolean = false,
     val completed: Boolean = false,
@@ -323,6 +329,12 @@ class DuoClient(private val context: Context) {
 
     private val _showKeymapGuide3s = MutableStateFlow(false)
     val showKeymapGuide3s: StateFlow<Boolean> = _showKeymapGuide3s.asStateFlow()
+
+    private val _usbConnectPrompt = MutableStateFlow<UsbConnectPromptState?>(null)
+    val usbConnectPrompt: StateFlow<UsbConnectPromptState?> = _usbConnectPrompt.asStateFlow()
+    @Volatile
+    private var pendingUsbDecisionSerial: String? = null
+    private var pendingUsbDecisionAccepted: Boolean = false
 
     private var identifyDismissJob: Job? = null
     private var kvmCursorHideJob: Job? = null
@@ -842,6 +854,16 @@ class DuoClient(private val context: Context) {
                         }
                     )
                     syncAndroidMusicToHost()
+                    val pendingSerial = pendingUsbDecisionSerial
+                    if (pendingSerial != null) {
+                        pendingUsbDecisionSerial = null
+                        sendControl(
+                            JSONObject()
+                                .put("type", "usb_connect_decision")
+                                .put("accepted", pendingUsbDecisionAccepted)
+                                .put("usbSerial", pendingSerial)
+                        )
+                    }
                     syncCustomKeysToHost()
                     startPingAndClockSyncLoop(allowNetMesh)
                 }
@@ -1467,6 +1489,43 @@ class DuoClient(private val context: Context) {
 
     fun sendRemoteAndroidAction(action: String) {
         sendControl(JSONObject().put("type", "android_action").put("action", action))
+    }
+
+    fun triggerUsbConnectPrompt(hostName: String, hostIp: String, usbSerial: String = "") {
+        _usbConnectPrompt.value = UsbConnectPromptState(
+            hostName = hostName.ifBlank { "Windows PC" },
+            hostIp = hostIp.ifBlank { "127.0.0.1" },
+            usbSerial = usbSerial
+        )
+    }
+
+    fun respondUsbConnectPrompt(accepted: Boolean) {
+        val prompt = _usbConnectPrompt.value ?: return
+        _usbConnectPrompt.value = null
+        if (!accepted) {
+            if (_state.value.connected) {
+                sendControl(
+                    JSONObject()
+                        .put("type", "usb_connect_decision")
+                        .put("accepted", false)
+                        .put("usbSerial", prompt.usbSerial)
+                )
+            }
+            return
+        }
+        val st = _state.value
+        if (st.connected && st.hostIp == prompt.hostIp) {
+            sendControl(
+                JSONObject()
+                    .put("type", "usb_connect_decision")
+                    .put("accepted", true)
+                    .put("usbSerial", prompt.usbSerial)
+            )
+        } else {
+            pendingUsbDecisionSerial = prompt.usbSerial
+            pendingUsbDecisionAccepted = true
+            connect(prompt.hostIp.ifBlank { "127.0.0.1" }, DuoProtocol.HUB_PORT)
+        }
     }
 
     // ===== HI-RES PRE-CACHED & SYNCHRONIZED MULTI-ROOM AUDIO PLAYBACK (DSD, FLAC, WAV, LOSSLESS) =====
@@ -2103,6 +2162,12 @@ class DuoClient(private val context: Context) {
                         handleIncomingInstallerOffer(it)
                     }
                 }
+            }
+            "usb_connect_prompt" -> {
+                val hostName = json.optString("hostName", _state.value.hostName.ifBlank { "Windows PC" })
+                val hostIp = json.optString("hostIp", _state.value.hostIp.ifBlank { "127.0.0.1" })
+                val serial = json.optString("usbSerial", "")
+                triggerUsbConnectPrompt(hostName, hostIp, serial)
             }
             "project_mode_state" -> {
                 val m = json.optString("mode", "source_only")
