@@ -115,6 +115,10 @@ select {
   background: linear-gradient(135deg, #c2c0bc 0%, #f5f4f0 45%, #ffffff 100%);
   border: 1px solid rgba(11, 11, 11, 0.14);
 }
+.duo-logo-mark.is-host .dot-light {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
 
 .duo-wordmark {
   font-size: 14px;
@@ -1045,11 +1049,16 @@ input[type='range'].duo-slider::-webkit-slider-thumb {
 }
 
 :root[data-theme='dark'] .duo-logo-mark .dot-dark {
-  background: #f4f2ed;
+  background: #1C1C20;
+  border: 1px solid rgba(255, 255, 255, 0.24);
 }
 :root[data-theme='dark'] .duo-logo-mark .dot-light {
-  background: linear-gradient(135deg, #4b4b52 0%, #242429 45%, #18181c 100%);
-  border-color: rgba(255, 255, 255, 0.2);
+  background: linear-gradient(135deg, #dcd9d2 0%, #f5f4f0 45%, #ffffff 100%);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+:root[data-theme='dark'] .duo-logo-mark.is-host .dot-light {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
 }
 
 /* Dark gray card/surface overrides -> white text & icons */

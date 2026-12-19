@@ -339,12 +339,15 @@ fun pearlescentLightCircleBrush(): Brush = Brush.radialGradient(
 
 @Composable
 fun DuoLogoMark(isHost: Boolean = false) {
+    val leftOrbColor = if (DuoColors.isDark) Color(0xFF1C1C20) else DuoColors.InkPrimary
+    val leftOrbBorder = if (DuoColors.isDark) Color(0x3DFFFFFF) else Color.Transparent
     Box(modifier = Modifier.size(width = 28.dp, height = 18.dp)) {
         Box(
             modifier = Modifier
                 .size(16.dp)
                 .align(Alignment.CenterStart)
-                .background(DuoColors.InkPrimary, CircleShape)
+                .background(leftOrbColor, CircleShape)
+                .border(1.dp, leftOrbBorder, CircleShape)
         )
         Box(
             modifier = Modifier

@@ -582,6 +582,7 @@ class DuoClient(private val context: Context) {
     private var lastSyncSeekMs = 0L
     private var seekSettleUntilMs = 0L
     private var deviceSeekLeadMs = 0L
+    @Volatile private var seekStallDetectedForTrack = false
     private var prepareGen = 0L
     private var preparedTrackTitle: String = ""
     private var lagSkippedLocal = false
@@ -1310,11 +1311,12 @@ class DuoClient(private val context: Context) {
         runCatching {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val wl = pm?.newWakeLock(
-                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                PowerManager.FULL_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
                 "duo:remote_wake"
             )
-            wl?.acquire(4000L)
+            wl?.acquire(6000L)
         }
+        DuoBackgroundService.triggerWakeScreenNotification(context)
         onWakeScreenRequested?.invoke()
     }
 
@@ -1338,10 +1340,15 @@ class DuoClient(private val context: Context) {
                         qc.newCall(req).execute().use { it.isSuccessful }
                     }.getOrDefault(false)
                 }
-                val relayWinIp = _state.value.hostIp.takeIf { _state.value.connected && _state.value.remoteOs == "windows" }
-                    ?: discovery.hosts.value.firstOrNull { it.os == "windows" && it.online }?.ip
-                if (!relayWinIp.isNullOrBlank() && host.ip.isNotBlank()) {
-                    runCatching {
+                val relayCandidates = buildList {
+                    _state.value.hostIp.takeIf { _state.value.connected && _state.value.remoteOs == "windows" && it.isNotBlank() }?.let { add(it) }
+                    discovery.hosts.value
+                        .filter { it.os == "windows" && it.ip.isNotBlank() && it.ip != host.ip }
+                        .sortedByDescending { it.online }
+                        .forEach { if (!contains(it.ip)) add(it.ip) }
+                }
+                for (relayWinIp in relayCandidates) {
+                    val relayed = runCatching {
                         val payload = JSONObject()
                             .put("target", host.ip)
                             .put("targetOs", "android")
@@ -1351,11 +1358,13 @@ class DuoClient(private val context: Context) {
                             .url("http://$relayWinIp:${DuoProtocol.HUB_PORT}/api/wake")
                             .post(payload.toRequestBody("application/json".toMediaType()))
                             .build()
-                        val qc = okHttp.newBuilder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build()
+                        val qc = okHttp.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build()
                         qc.newCall(req).execute().use { resp ->
                             DuoLogger.info("network", "Relayed wake for ${host.name} (${host.ip}) via Windows $relayWinIp -> HTTP ${resp.code}")
+                            resp.isSuccessful
                         }
-                    }
+                    }.getOrDefault(false)
+                    if (relayed) break
                 }
                 if (wokeDirect) {
                     DuoLogger.info("network", "Direct HTTP wake succeeded for ${host.name} (${host.ip})")
@@ -1376,6 +1385,18 @@ class DuoClient(private val context: Context) {
                 discovery.sendWakeOnLan(host.mac, host.ip)
             }
             discovery.sendWakeUdp(host.ip, host.peerId, autoConnect = false)
+            if (host.ip.isNotBlank()) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val req = Request.Builder()
+                            .url("http://${host.ip}:${DuoProtocol.ANDROID_HUB_PORT}/api/wake")
+                            .post("{}".toRequestBody("application/json".toMediaType()))
+                            .build()
+                        val qc = okHttp.newBuilder().connectTimeout(1, TimeUnit.SECONDS).readTimeout(1, TimeUnit.SECONDS).build()
+                        qc.newCall(req).execute().close()
+                    }
+                }
+            }
             if (_state.value.connected && _state.value.hostIp == host.ip) {
                 sendControl(JSONObject().put("type", "wake_host"))
             } else {
@@ -1480,6 +1501,7 @@ class DuoClient(private val context: Context) {
             netMeshActive = false,
             projectMode = "source_only",
             screenBlanked = false,
+            isActingAsHost = _hostClients.value.isNotEmpty(),
             rttMs = 0
         )
         onScreenBlankChanged?.invoke(false)
@@ -2492,6 +2514,7 @@ class DuoClient(private val context: Context) {
             }
 
             usingDsdPlayer = false
+            seekStallDetectedForTrack = false
             dsdPlayer.stop()
             runCatching {
                 val oldMp = mediaPlayer
@@ -2517,6 +2540,11 @@ class DuoClient(private val context: Context) {
                             seekTo(startPositionMs.toLong(), MediaPlayer.SEEK_CLOSEST)
                         } else {
                             seekTo(startPositionMs)
+                        }
+                    }
+                    setOnSeekCompleteListener { player ->
+                        if (_state.value.musicPlaying && !lagSkippedLocal && !player.isPlaying) {
+                            runCatching { player.start() }
                         }
                     }
                     setOnErrorListener { _, what, extra ->
@@ -2599,7 +2627,7 @@ class DuoClient(private val context: Context) {
                     mp.start()
                 }
                 lastAudioSyncBeaconRxMs = System.currentTimeMillis()
-                seekSettleUntilMs = System.currentTimeMillis() + 2400L
+                seekSettleUntilMs = System.currentTimeMillis() + 5800L
                 val loggedTitle = preparedTrackTitle.ifBlank { _state.value.currentTrack?.title ?: trackId }
                 _state.value = _state.value.copy(
                     musicPlaying = true,
@@ -2621,11 +2649,17 @@ class DuoClient(private val context: Context) {
         runCatching {
             val mp = mediaPlayer ?: return@runCatching
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                mp.seekTo(positionMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+                val mode = if (seekStallDetectedForTrack) MediaPlayer.SEEK_PREVIOUS_SYNC else MediaPlayer.SEEK_CLOSEST
+                mp.seekTo(positionMs.toLong(), mode)
             } else {
                 mp.seekTo(positionMs)
             }
-            seekSettleUntilMs = System.currentTimeMillis() + 1600L
+            scope.launch(Dispatchers.Main) {
+                if (_state.value.musicPlaying && !lagSkippedLocal && !mp.isPlaying) {
+                    runCatching { mp.start() }
+                }
+            }
+            seekSettleUntilMs = System.currentTimeMillis() + 3200L
             _state.value = _state.value.copy(musicPositionMs = positionMs)
         }
     }
@@ -3474,6 +3508,16 @@ class DuoClient(private val context: Context) {
                 if (now < seekSettleUntilMs) return // Wait for MediaPlayer SEEK_CLOSEST pipeline to settle
 
                 if (_state.value.currentTrack?.id == tid && playing && beaconServerNow > 0L) {
+                    val mpPlaying = usingDsdPlayer || runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
+                    if (!mpPlaying && _state.value.musicPlaying && !usingDsdPlayer) {
+                        // Recovery from MediaTek TV SEEK_CLOSEST decoder pause instead of miscounting as lag!
+                        seekStallDetectedForTrack = true
+                        seekSettleUntilMs = now + 2200L
+                        scope.launch(Dispatchers.Main) {
+                            runCatching { mediaPlayer?.start() }
+                        }
+                        return
+                    }
                     val estimatedServerNow = now + _state.value.clockOffsetMs
                     val expectedPosMs = beaconPosMs + (estimatedServerNow - beaconServerNow)
                     val actualPosMs = if (usingDsdPlayer) dsdPlayer.positionMs().toLong()
@@ -3486,16 +3530,15 @@ class DuoClient(private val context: Context) {
 
                     if (abs(rawDrift) > 380L && expectedPosMs > 0L) {
                         consecutiveDriftHits++
-                        // Auto lag-skip ONLY when a device is genuinely, extremely laggy (>8s off repeatedly or 12+ failed resyncs!)
-                        val extremeLag = abs(rawDrift) > 8000L
-                        val mpPlaying = runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
-                        if ((consecutiveDriftHits >= 4 || (extremeLag && consecutiveDriftHits >= 3)) && now - lastSyncSeekMs > 6000L) {
+                        // Auto lag-skip ONLY when a device is genuinely, extremely laggy (>15s off repeatedly or 24+ failed resyncs!)
+                        val extremeLag = abs(rawDrift) > 15000L
+                        if ((consecutiveDriftHits >= 5 || (extremeLag && consecutiveDriftHits >= 4)) && now - lastSyncSeekMs > 8500L) {
                             consecutiveDriftHits = 0
                             consecutiveResyncs++
                             lastSyncSeekMs = now
                             filteredDriftMs = 0.0
 
-                            val maxResyncBeforeSkip = if (extremeLag) 4 else 12
+                            val maxResyncBeforeSkip = if (extremeLag) 8 else 24
                             if (consecutiveResyncs >= maxResyncBeforeSkip) {
                                 lagSkippedLocal = true
                                 val reason = "drift_${rawDrift}ms"

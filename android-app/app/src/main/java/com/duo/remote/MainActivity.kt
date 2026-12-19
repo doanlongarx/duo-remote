@@ -3,6 +3,7 @@ package com.duo.remote
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -241,6 +242,9 @@ class MainActivity : ComponentActivity() {
             val port = intent.getIntExtra("port", DuoProtocol.HUB_PORT)
             client.connect(intentHost, port)
         }
+        if (intent?.getBooleanExtra("wake_screen", false) == true) {
+            wakeActivityWindow()
+        }
 
         setContent {
             val duoPrefs = remember { getSharedPreferences("duo_prefs", MODE_PRIVATE) }
@@ -366,10 +370,17 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching {
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                    km?.requestDismissKeyguard(this, null)
+                }
+            }
         } else {
             window.addFlags(
                 WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
             )
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -377,6 +388,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.getBooleanExtra("wake_screen", false)) {
+            wakeActivityWindow()
+        }
         val intentRelay = intent.getStringExtra("relay")
         val intentDeviceId = intent.getStringExtra("deviceId")
         val intentHost = intent.getStringExtra("host")
@@ -391,6 +405,9 @@ class MainActivity : ComponentActivity() {
         } else if (!intentHost.isNullOrBlank()) {
             val port = intent.getIntExtra("port", DuoProtocol.HUB_PORT)
             client.connect(intentHost, port)
+        }
+        if (intent?.getBooleanExtra("wake_screen", false) == true) {
+            wakeActivityWindow()
         }
     }
 
@@ -680,7 +697,15 @@ private fun DuoAndroidApp(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DuoLogoMark(isHost = state.isActingAsHost || state.actingAsAudioSyncHost)
+                        val isLocalMusicHost = state.musicPlaying &&
+                            state.currentTrack?.source == "android" &&
+                            (!state.connected || state.currentTrack?.streamPath?.contains(client.stablePeerId) == true)
+                        DuoLogoMark(
+                            isHost = state.isActingAsHost ||
+                                state.actingAsAudioSyncHost ||
+                                hostClients.isNotEmpty() ||
+                                isLocalMusicHost
+                        )
                         Text(
                             text = "DUO",
                             fontSize = 14.sp,
@@ -1063,16 +1088,15 @@ private fun DuoAndroidApp(
                             showProjectDialog = true
                         },
                         onWakeHost = { host ->
+                            // Send wake immediately on tap (zero probe latency) while probing version in background
+                            client.wakeWindowsHost(host, pushInstaller = false)
                             scope.launch {
                                 val probed = client.probeHostVersion(host)
                                 val installed = probed.first
                                 val remoteVer = probed.second
                                 val cmp = if (remoteVer.isNotBlank()) AppUpdater.compareSemVer(remoteVer, AppUpdater.CURRENT_VERSION) else -1
                                 if (!installed || cmp < 0) {
-                                    client.wakeWindowsHost(host, pushInstaller = false)
                                     pendingAndroidWakePrompt = host to probed
-                                } else {
-                                    client.wakeWindowsHost(host, pushInstaller = false)
                                 }
                             }
                         },

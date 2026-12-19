@@ -76,7 +76,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header className="duo-titlebar">
       <div className="duo-brand">
-        <div className="duo-logo-mark" aria-hidden="true" title={isHost ? 'Thiết bị này đang là Host' : 'Thiết bị phụ (Client)'}>
+        <div className={`duo-logo-mark${isHost ? ' is-host' : ''}`} aria-hidden="true" title={isHost ? 'Thiết bị này đang là Host' : 'Thiết bị phụ (Client)'}>
           <span className="dot-dark" />
           <span
             className="dot-light"
@@ -85,7 +85,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </div>
         <span className="duo-wordmark">DUO</span>
         <span className="duo-version-tag" style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-          v{updateInfo?.currentVersion || '6.4.3'}
+          v{updateInfo?.currentVersion || '6.4.4'}
         </span>
       </div>
 

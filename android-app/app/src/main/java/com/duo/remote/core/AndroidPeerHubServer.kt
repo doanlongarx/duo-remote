@@ -739,6 +739,7 @@ class AndroidPeerHubServer(
             }
             "wake_host", "wake_device" -> {
                 onWakeRequested()
+                DuoBackgroundService.triggerWakeScreenNotification(context)
                 client.sendText(JSONObject().put("type", "host_awake").put("ok", true).toString())
             }
             "rotate_screen" -> onRotateRequested(json.optString("rotation", "next"))
@@ -1123,11 +1124,7 @@ class AndroidPeerHubServer(
 
             if (method == "POST" && path == "/api/wake") {
                 onWakeRequested()
-                runCatching {
-                    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                        ?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                    if (launch != null) context.startActivity(launch)
-                }
+                DuoBackgroundService.triggerWakeScreenNotification(context)
                 val body = JSONObject().put("ok", true).put("woke", true).toString().toByteArray(Charsets.UTF_8)
                 writeJsonResponse(out, 200, body)
                 return

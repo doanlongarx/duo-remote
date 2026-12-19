@@ -34,7 +34,9 @@ class DuoBackgroundService : Service() {
 
     companion object {
         const val CHANNEL_ID = "duo_bg_runtime_v1"
+        const val WAKE_CHANNEL_ID = "duo_wake_screen_v1"
         const val NOTIF_ID = 1985
+        const val WAKE_NOTIF_ID = 1986
         private const val ACTION_DISCONNECT = "com.duo.remote.ACTION_BG_DISCONNECT"
         private const val EXTRA_SUMMARY = "summary"
 
@@ -63,6 +65,75 @@ class DuoBackgroundService : Service() {
 
         fun updateFallbackCursor(visible: Boolean, nx: Float, ny: Float, scale: Float, shape: String) {
             instance?.updateFallbackCursor(visible, nx, ny, scale, shape)
+        }
+
+        /**
+         * Launches MainActivity with wake_screen=true + high-priority FullScreenIntent so Android TV
+         * (e.g. MiTV-MOEU0 in Dreaming/screensaver) or locked phones reliably wake up without requiring ADB!
+         */
+        @Suppress("DEPRECATION")
+        fun triggerWakeScreenNotification(context: Context) {
+            val appCtx = context.applicationContext
+            runCatching {
+                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val wl = pm?.newWakeLock(
+                    PowerManager.FULL_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                    "DUO:WakeInterrupt"
+                )
+                wl?.acquire(6000L)
+            }
+            val openIntent = runCatching {
+                Intent(appCtx, Class.forName("com.duo.remote.MainActivity")).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                    putExtra("wake_screen", true)
+                }
+            }.getOrNull() ?: return
+
+            runCatching { appCtx.startActivity(openIntent) }
+
+            runCatching {
+                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return@runCatching
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val ch = NotificationChannel(
+                        WAKE_CHANNEL_ID,
+                        "DUO Đánh thức màn hình",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        setSound(null, null)
+                        enableVibration(false)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    }
+                    nm.createNotificationChannel(ch)
+                }
+                val pi = PendingIntent.getActivity(
+                    appCtx,
+                    1986,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val nb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Notification.Builder(appCtx, WAKE_CHANNEL_ID)
+                } else {
+                    @Suppress("DEPRECATION")
+                    Notification.Builder(appCtx)
+                }
+                nb.setContentTitle("DUO đang đánh thức thiết bị")
+                    .setContentText("Chạm để điều khiển từ xa")
+                    .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                    .setAutoCancel(true)
+                    .setCategory(Notification.CATEGORY_CALL)
+                    .setFullScreenIntent(pi, true)
+                    .setContentIntent(pi)
+                nm.notify(WAKE_NOTIF_ID, nb.build())
+                Handler(Looper.getMainLooper()).postDelayed({
+                    runCatching { nm.cancel(WAKE_NOTIF_ID) }
+                }, 2500L)
+            }
         }
     }
 
