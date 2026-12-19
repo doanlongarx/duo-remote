@@ -837,7 +837,7 @@ export class KvmController extends EventEmitter {
       }
     };
 
-    if (force || now - this.lastCursorPushMs >= 14) {
+    if (force || now - this.lastCursorPushMs >= 8) {
       if (this.pendingCursorFlush) {
         clearTimeout(this.pendingCursorFlush);
         this.pendingCursorFlush = null;
@@ -847,7 +847,7 @@ export class KvmController extends EventEmitter {
       this.pendingCursorFlush = setTimeout(() => {
         this.pendingCursorFlush = null;
         if (this.focusedDeviceId === node.deviceId) sendNow();
-      }, 14);
+      }, 8);
     }
   }
 

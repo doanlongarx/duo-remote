@@ -189,7 +189,7 @@ export const HubView: React.FC<HubViewProps> = ({
     }
     return 0;
   };
-  const localVersion = host?.version || '5.6.0';
+  const localVersion = host?.version || '5.7.0';
 
   const addressText = host ? `${host.primaryIp}:${host.port}` : '127.0.0.1:19840';
   const deviceId = authState?.deviceId || host?.deviceId || '000-000-000';
@@ -600,17 +600,17 @@ export const HubView: React.FC<HubViewProps> = ({
                     </button>
                   </div>
 
-                  {/* 2 Big Unmistakable 1-Click Actions */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 10 }}>
+                  {/* Big 1-Click Actions: Clicking "Điều khiển" again disconnects back to "Kết nối ngay" */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto auto', gap: 8 }}>
                     <button
                       className="btn-pill btn-dark"
                       style={{ height: 42, fontSize: 13 }}
+                      title="Nhấn lại để ngắt kết nối và quay về Kết nối ngay"
                       onClick={() => {
-                        if (isWinPeer) onConnectRemotePc(p.remoteIp, 19840, p.deviceName, false);
-                        else onLaunchDirection('android_to_win', p.peerId);
+                        void window.duo?.disconnectPeer?.(p.peerId);
                       }}
                     >
-                      <Play size={13} fill="currentColor" />
+                      <Check size={13} />
                       <span>{t.controlNowBtn}</span>
                     </button>
                     <button
@@ -620,6 +620,18 @@ export const HubView: React.FC<HubViewProps> = ({
                     >
                       <Monitor size={14} />
                       <span>{t.projectBtn}</span>
+                    </button>
+                    <button
+                      className="btn-pill btn-light"
+                      style={{ height: 42, width: 42, padding: 0, justifyContent: 'center' }}
+                      title="Mở màn hình điều khiển thiết bị"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isWinPeer) onConnectRemotePc(p.remoteIp, 19840, p.deviceName, false);
+                        else onLaunchDirection('android_to_win', p.peerId);
+                      }}
+                    >
+                      <Play size={14} fill="currentColor" />
                     </button>
                     <button
                       className="btn-pill btn-light"

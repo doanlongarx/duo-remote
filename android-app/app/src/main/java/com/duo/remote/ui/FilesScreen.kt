@@ -259,7 +259,7 @@ fun FilesScreen(
                             text = if (selectedTargetIps.isNotEmpty()) "Gửi tới ${selectedTargetIps.size} máy DUO" else strings.selectFilesToSend,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                            color = if (state.connected) DuoColors.Surface else Color.White
                         )
                     }
                     Row(
@@ -405,7 +405,7 @@ fun FilesScreen(
                                         }
                                         .padding(horizontal = 9.dp, vertical = 4.dp)
                                 ) {
-                                    Text("Gửi", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text("Gửi", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DuoColors.Surface)
                                 }
                             }
                         }

@@ -159,6 +159,13 @@ class DuoAccessibilityService : AccessibilityService() {
     private val clearDpadHighlightRunnable = Runnable { clearDpadHighlight() }
     private var dpadFocusRect: Rect? = null
     private var dpadLastPkg: String = ""
+    private var lastHoverFocusMs = 0L
+    private var cachedWm: WindowManager? = null
+    private val isTelevisionDevice: Boolean by lazy {
+        val ui = getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+        ui?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+    }
     @Volatile
     private var micMutedState: Boolean? = null
     private var recentsModeActive = false
@@ -242,7 +249,7 @@ class DuoAccessibilityService : AccessibilityService() {
             val (w, h) = screenSize()
             val px = lastCursorNx * (w - 1f)
             val py = lastCursorNy * (h - 1f)
-            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val wm = cachedWm ?: (getSystemService(Context.WINDOW_SERVICE) as WindowManager).also { cachedWm = it }
 
             if (cursorView == null) {
                 runCatching {
@@ -281,6 +288,14 @@ class DuoAccessibilityService : AccessibilityService() {
                 }
             }
             mainHandler.postDelayed(hideKvmCursorRunnable, 120_000L)
+            // On Android TV (MiTV-MOEU0 etc.), update accessibility focus under mouse pointer (no ADB required!)
+            if (isTelevisionDevice) {
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastHoverFocusMs >= 75L) {
+                    lastHoverFocusMs = nowMs
+                    focusNodeAt(px, py)
+                }
+            }
         }
     }
 
@@ -382,12 +397,17 @@ class DuoAccessibilityService : AccessibilityService() {
 
         val path = Path()
         if (dist < 14.0 || pointsCopy.size <= 1) {
+            // Android TV apps (Leanback / TV Launcher / Settings) often ignore finger-touch gestures;
+            // fire direct Accessibility ACTION_CLICK on the node under pointer (NO ADB required!).
+            if (isTelevisionDevice && performNodeClickAt(downX, downY)) {
+                return
+            }
             val tx = (downX + 1f).coerceAtMost(screenW - 2f)
             val ty = (downY + 1f).coerceAtMost(screenH - 2f)
             path.moveTo(downX, downY)
             path.lineTo(tx, ty)
-            val tapDuration = if (elapsed > 380L) elapsed else 55L
-            dispatchOneShotPath(path, tapDuration)
+            val tapDuration = if (elapsed > 380L) elapsed else 45L
+            dispatchOneShotPath(path, tapDuration, fallbackClickX = downX, fallbackClickY = downY)
         } else {
             path.moveTo(pointsCopy.first().first, pointsCopy.first().second)
             val step = (pointsCopy.size / 24).coerceAtLeast(1)
@@ -1382,7 +1402,72 @@ class DuoAccessibilityService : AccessibilityService() {
         showFeedbackToast("Thiết bị không hỗ trợ chụp ảnh qua Accessibility")
     }
 
-    private fun dispatchOneShotPath(path: Path, durationMs: Long) {
+    private fun findBestNodeAt(px: Float, py: Float, requireClickable: Boolean): AccessibilityNodeInfo? {
+        val ix = px.toInt()
+        val iy = py.toInt()
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        val rect = Rect()
+
+        fun scan(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            node.getBoundsInScreen(rect)
+            if (!rect.contains(ix, iy)) return
+            val matches = if (requireClickable) {
+                node.isClickable || node.isCheckable || node.actionList.any {
+                    it.id == AccessibilityNodeInfo.ACTION_CLICK
+                }
+            } else {
+                node.isFocusable || node.isClickable || node.isCheckable
+            }
+            if (matches && node.isVisibleToUser && node.isEnabled) {
+                val area = rect.width().toLong() * rect.height().toLong()
+                if (area in 1 until bestArea) {
+                    bestArea = area
+                    best = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                scan(node.getChild(i))
+            }
+        }
+
+        val winList = runCatching { windows }.getOrNull()
+        if (!winList.isNullOrEmpty()) {
+            val sorted = winList.sortedByDescending { it.layer }
+            for (win in sorted) {
+                if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
+                val root = win.root ?: continue
+                scan(root)
+                if (best != null) return best
+            }
+        }
+        runCatching { scan(rootInActiveWindow) }
+        return best
+    }
+
+    private fun focusNodeAt(px: Float, py: Float) {
+        val node = findBestNodeAt(px, py, requireClickable = false) ?: return
+        runCatching {
+            if (node.isFocusable) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+        }
+    }
+
+    private fun performNodeClickAt(px: Float, py: Float): Boolean {
+        val node = findBestNodeAt(px, py, requireClickable = true) ?: return false
+        return runCatching {
+            if (node.isFocusable) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrDefault(false)
+    }
+
+    private fun dispatchOneShotPath(
+        path: Path,
+        durationMs: Long,
+        fallbackClickX: Float? = null,
+        fallbackClickY: Float? = null
+    ) {
         val ok = runCatching {
             val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(35L))
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -1395,11 +1480,19 @@ class DuoAccessibilityService : AccessibilityService() {
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
                         Log.w(TAG, "One-shot gesture cancelled")
+                        if (fallbackClickX != null && fallbackClickY != null) {
+                            performNodeClickAt(fallbackClickX, fallbackClickY)
+                        }
                     }
                 },
                 mainHandler
             )
         }.getOrDefault(false)
-        if (!ok) Log.w(TAG, "dispatchOneShotPath returned false")
+        if (!ok) {
+            Log.w(TAG, "dispatchOneShotPath returned false")
+            if (fallbackClickX != null && fallbackClickY != null) {
+                performNodeClickAt(fallbackClickX, fallbackClickY)
+            }
+        }
     }
 }

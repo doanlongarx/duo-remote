@@ -94,6 +94,11 @@ export class WindowsScreenSender {
 
     const videoTrack = media.getVideoTracks()[0];
     if (!videoTrack) throw new Error('No video track captured');
+    try {
+      videoTrack.contentHint = 'motion';
+    } catch {
+      // ignore unsupported contentHint
+    }
 
     const trackSettings = videoTrack.getSettings();
     const encW = alignEven(targetW || trackSettings.width || 1920, 320, 3840);
@@ -170,10 +175,10 @@ export class WindowsScreenSender {
 
       const encodeVideoFrame = (vf: VideoFrame, forceKey: boolean) => {
         if (!this.running || !this.encoder || this.encoder.state !== 'configured') return;
-        const queueLimit = forceKey ? 8 : 4;
+        const queueLimit = forceKey ? 3 : 2;
         if (this.encoder.encodeQueueSize > queueLimit) return;
         const now = performance.now();
-        const keyFrame = forceKey || this.forceNextKeyframe || now - this.lastKeyframeTs > 2000;
+        const keyFrame = forceKey || this.forceNextKeyframe || now - this.lastKeyframeTs > 5000;
         if (keyFrame) {
           this.forceNextKeyframe = false;
           this.lastKeyframeTs = now;
@@ -187,29 +192,13 @@ export class WindowsScreenSender {
       };
 
       const scheduleTailFlush = () => {
-        if (this.tailFlushTimer !== null) {
-          clearTimeout(this.tailFlushTimer);
-          this.tailFlushTimer = null;
-        }
-        this.tailFlushTimer = window.setTimeout(() => {
-          this.tailFlushTimer = null;
-          if (!this.running || !this.lastFrame) return;
-          if (performance.now() - this.lastEncodeTs >= 55) {
-            try {
-              const dup = this.lastFrame.clone();
-              encodeVideoFrame(dup, false);
-              dup.close();
-            } catch {
-              // ignore closed frame
-            }
-          }
-        }, 70);
+        // No redundant static re-encoding: keeps Wi-Fi bandwidth & decoder queue ultra-clean for 0-lag motion
       };
 
       this.keepaliveTimer = window.setInterval(() => {
         if (!this.running || !this.lastFrame) return;
         const now = performance.now();
-        if (this.forceNextKeyframe || now - this.lastEncodeTs > 1800) {
+        if (this.forceNextKeyframe || now - this.lastEncodeTs > 4500) {
           try {
             const dup = this.lastFrame.clone();
             encodeVideoFrame(dup, true);
@@ -218,7 +207,7 @@ export class WindowsScreenSender {
             // ignore
           }
         }
-      }, 400);
+      }, 1000);
 
       const pump = async () => {
         while (this.running) {
@@ -353,7 +342,27 @@ export class WindowsScreenSender {
           ]
         : []),
       {
-        codec: 'avc1.42e02a',
+        codec: 'avc1.4d002a', // Main Profile (much sharper & smaller over Wi-Fi than Baseline)
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.64002a', // High Profile
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.42e02a', // Constrained Baseline fallback
         width,
         height,
         bitrate,
@@ -364,16 +373,6 @@ export class WindowsScreenSender {
       },
       {
         codec: 'avc1.420028',
-        width,
-        height,
-        bitrate,
-        framerate,
-        latencyMode: 'realtime',
-        hardwareAcceleration: 'prefer-hardware',
-        avc: { format: 'annexb' },
-      },
-      {
-        codec: 'avc1.4d002a',
         width,
         height,
         bitrate,

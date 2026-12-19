@@ -424,6 +424,7 @@ export interface DuoBridgeApi {
 
   getPeers: () => Promise<PeerInfo[]>;
   setActivePeer: (peerId: string) => Promise<PeerInfo | null>;
+  disconnectPeer: (peerId: string) => Promise<{ ok: boolean }>;
   assignExtendedDisplay: (opts: {
     peerId: string;
     peerName: string;

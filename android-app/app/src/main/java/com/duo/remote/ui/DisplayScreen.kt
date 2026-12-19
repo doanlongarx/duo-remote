@@ -291,7 +291,7 @@ fun DisplayScreen(
                         Icon(
                             Icons.Default.GridView,
                             contentDescription = "Arrange Displays",
-                            tint = if (showArrangement) Color.White else DuoColors.InkPrimary,
+                            tint = if (showArrangement) DuoColors.Surface else DuoColors.InkPrimary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -320,7 +320,7 @@ fun DisplayScreen(
                         Icon(
                             if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                             contentDescription = if (viewOnlyLocked) "Unlock Control" else "Lock View Only",
-                            tint = if (viewOnlyLocked) Color.White else DuoColors.InkPrimary,
+                            tint = if (viewOnlyLocked) DuoColors.Surface else DuoColors.InkPrimary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -393,7 +393,7 @@ fun DisplayScreen(
                             onClick = { client.stopAllStreams(true) },
                             modifier = Modifier.height(34.dp),
                             shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary),
+                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary, contentColor = DuoColors.Surface),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -910,7 +910,7 @@ fun DisplayScreen(
                         }
                     },
                     shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary, contentColor = DuoColors.Surface)
                 ) {
                     Text("Send", fontSize = 12.sp)
                 }
@@ -1067,7 +1067,7 @@ fun DisplayScreen(
                         }
                     },
                     shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary, contentColor = DuoColors.Surface)
                 ) {
                     Text("Apply")
                 }
@@ -1095,7 +1095,7 @@ private fun QuickChip(label: String, active: Boolean, onClick: () -> Unit) {
             text = label,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
-            color = if (active) Color.White else DuoColors.InkPrimary
+            color = if (active) DuoColors.Surface else DuoColors.InkPrimary
         )
     }
 }

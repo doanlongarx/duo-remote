@@ -108,7 +108,8 @@ class H264HardwareDecoder(
             }
 
             try {
-                val inputIndex = mc.dequeueInputBuffer(10_000)
+                // Keep WS receive thread responsive: never block 10ms waiting for a full decoder queue
+                val inputIndex = mc.dequeueInputBuffer(2_000)
                 if (inputIndex >= 0) {
                     val inputBuf = mc.getInputBuffer(inputIndex) ?: return
                     inputBuf.clear()
@@ -119,6 +120,9 @@ class H264HardwareDecoder(
                     } else {
                         mc.queueInputBuffer(inputIndex, 0, 0, 0, 0)
                     }
+                } else if (!isKey && !isConfig) {
+                    // Drop stale non-keyframe under backlog rather than building lag!
+                    return
                 }
             } catch (e: Exception) {
                 DuoLogger.warn("video", "Decoder queue error, re-syncing keyframe", e.message ?: "")
@@ -143,6 +147,9 @@ class H264HardwareDecoder(
         try {
             val primaryFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, 60)
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 }
@@ -172,11 +179,23 @@ class H264HardwareDecoder(
                 while (running) {
                     val active = codec ?: break
                     try {
-                        val outIdx = active.dequeueOutputBuffer(info, 12_000)
-                        if (outIdx >= 0) {
-                            active.releaseOutputBuffer(outIdx, true)
+                        var latestIdx = active.dequeueOutputBuffer(info, 8_000)
+                        if (latestIdx >= 0) {
+                            // Zero-lag frame-skip: if MediaTek/Qualcomm decoder buffered multiple frames,
+                            // discard older queued frames and render ONLY the freshest frame immediately!
+                            while (true) {
+                                val nextIdx = active.dequeueOutputBuffer(info, 0)
+                                if (nextIdx >= 0) {
+                                    active.releaseOutputBuffer(latestIdx, false)
+                                    latestIdx = nextIdx
+                                    framesDecoded.incrementAndGet()
+                                } else {
+                                    break
+                                }
+                            }
+                            active.releaseOutputBuffer(latestIdx, true)
                             val n = framesDecoded.incrementAndGet()
-                            if (!firstFrameNotified && n == 1) {
+                            if (!firstFrameNotified && n >= 1) {
                                 firstFrameNotified = true
                                 DuoLogger.info("video", "First frame rendered ${configuredWidth}x${configuredHeight}")
                                 onStats(configuredWidth, configuredHeight, 1, 0f)

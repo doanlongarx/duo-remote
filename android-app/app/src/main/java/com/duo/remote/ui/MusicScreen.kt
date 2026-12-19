@@ -98,7 +98,8 @@ fun MusicScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(20.dp))
-                            .background(DuoColors.InkPrimary)
+                            .background(DuoColors.HeroCard)
+                            .border(1.dp, if (DuoColors.isDark) DuoColors.Hairline else Color.Transparent, RoundedCornerShape(22.dp))
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -128,7 +129,7 @@ fun MusicScreen(
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (state.liveAudioDirection == "win_to_android") DuoColors.Accent else Color.White,
-                                    contentColor = if (state.liveAudioDirection == "win_to_android") Color.White else DuoColors.InkPrimary
+                                    contentColor = if (state.liveAudioDirection == "win_to_android") Color.White else Color(0xFF0A0A0A)
                                 ),
                                 contentPadding = PaddingValues(horizontal = 8.dp)
                             ) {

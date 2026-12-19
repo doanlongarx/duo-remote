@@ -2510,11 +2510,11 @@ export class DuoHubServer {
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
     const flags = buf.length > 5 ? buf[4] : 0;
     const isCritical = (flags & 0x03) !== 0;
-    if (!isCritical && target.bufferedAmount > 450_000) {
+    if (!isCritical && target.bufferedAmount > 180_000) {
       this.droppedVideoFrames++;
       return;
     }
-    target.send(buf, { binary: true });
+    target.send(buf, { binary: true, compress: false });
   }
 
   private forwardPeerAudioToLocal(data: unknown): void {
@@ -2567,11 +2567,11 @@ export class DuoHubServer {
         }
 
         for (const target of targets) {
-          if (!isCritical && target.bufferedAmount > 450_000) {
+          if (!isCritical && target.bufferedAmount > 180_000) {
             this.droppedVideoFrames++;
             continue;
           }
-          target.send(buf, { binary: true });
+          target.send(buf, { binary: true, compress: false });
         }
       });
 
@@ -2668,6 +2668,29 @@ export class DuoHubServer {
         if (cur && cur.audioWs === ws) cur.audioWs = null;
       });
     }
+  }
+
+  public disconnectPeer(peerId: string): boolean {
+    const peer = this.peers.get(peerId);
+    if (!peer) return false;
+    try {
+      this.sendToSpecificPeer(peer, { type: 'stream_stop' });
+      this.sendToSpecificPeer(peer, { type: 'kvm_cursor', visible: false });
+    } catch {
+      // ignore
+    }
+    try { peer.controlWs?.close(); } catch { /* ignore */ }
+    try { peer.videoWs?.close(); } catch { /* ignore */ }
+    try { peer.audioWs?.close(); } catch { /* ignore */ }
+    this.peers.delete(peerId);
+    if (this.activePeerId === peerId) {
+      this.activePeerId = this.peers.keys().next().value || null;
+    }
+    this.onPeerDisconnectedCb?.(peerId);
+    this.emitPeersState();
+    void this.broadcastDisplayLayout();
+    duoLogger.info('network', `User disconnected peer ${peer.info.deviceName} (${peerId}) -> reverted to Connect Now`);
+    return true;
   }
 
   public setMeshMode(mode: MeshMode): MeshSnapshot {

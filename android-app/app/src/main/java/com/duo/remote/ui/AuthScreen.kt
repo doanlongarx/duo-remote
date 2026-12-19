@@ -235,7 +235,7 @@ fun AuthScreen(
                                     text = spec.label,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (selected) Color.White else DuoColors.InkPrimary
+                                    color = if (selected) DuoColors.Surface else DuoColors.InkPrimary
                                 )
                             }
                         }

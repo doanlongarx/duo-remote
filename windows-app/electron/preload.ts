@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('duo', {
   // Multi-Device & Extended Display (Monitor #2, #3, ..., #N)
   getPeers: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getPeers'),
   setActivePeer: (peerId: string): Promise<unknown> => ipcRenderer.invoke('duo:setActivePeer', peerId),
+  disconnectPeer: (peerId: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('duo:disconnectPeer', peerId),
   assignExtendedDisplay: (opts: {
     peerId: string;
     peerName: string;
