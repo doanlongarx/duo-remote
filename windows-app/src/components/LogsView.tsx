@@ -53,6 +53,7 @@ export const LogsView: React.FC<LogsViewProps> = ({ t, logs, onRefresh, onClear,
   const [includePeers, setIncludePeers] = useState(true);
   const [sendingAg, setSendingAg] = useState(false);
   const [sendingTg, setSendingTg] = useState(false);
+  const [mergingLogs, setMergingLogs] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
     kind: 'ok' | 'err' | 'info';
     text: string;
@@ -162,6 +163,35 @@ export const LogsView: React.FC<LogsViewProps> = ({ t, logs, onRefresh, onClear,
       setStatusBanner({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
     } finally {
       setSendingAg(false);
+    }
+  };
+
+  const executeMergeAllLogsToTelegram = async () => {
+    if (mergingLogs) return;
+    setMergingLogs(true);
+    setStatusBanner({ kind: 'info', text: 'Đang gộp Log từ toàn bộ thiết bị cùng kết nối...' });
+    try {
+      const res = await window.duo?.sendLogsToTelegram?.({
+        includeConnectedPeers: true,
+        note: 'Gộp Log toàn bộ thiết bị kết nối',
+      });
+      if (res?.needsLogin) {
+        setTgPendingSendAfterLogin(true);
+        setTgModalOpen(true);
+        setStatusBanner({ kind: 'info', text: 'Vui lòng đăng nhập Telegram để gửi file gộp Log (.txt).' });
+      } else if (res?.ok) {
+        setStatusBanner({
+          kind: 'ok',
+          text: `Đã gộp đủ Log toàn bộ thiết bị (${res.fileName || 'logs.txt'}) & gửi tới Telegram (${res.sentTo || 'OK'})!`,
+          savedPath: res.savedPath,
+        });
+      } else {
+        setStatusBanner({ kind: 'err', text: res?.error || 'Gộp Log / gửi Telegram thất bại.' });
+      }
+    } catch (err) {
+      setStatusBanner({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setMergingLogs(false);
     }
   };
 
@@ -413,6 +443,26 @@ export const LogsView: React.FC<LogsViewProps> = ({ t, logs, onRefresh, onClear,
                 }}
               />
             )}
+          </button>
+
+          {/* Merge All Connected Devices Logs -> 1 .txt -> Notify & Send Telegram */}
+          <button
+            className="btn-pill"
+            style={{
+              height: 34,
+              padding: '0 13px',
+              fontSize: 12,
+              fontWeight: 700,
+              background: '#2AABEE',
+              color: '#FFFFFF',
+              border: 'none',
+            }}
+            disabled={mergingLogs}
+            onClick={() => void executeMergeAllLogsToTelegram()}
+            title="Gộp toàn bộ log của tất cả thiết bị đang kết nối vào chung 1 file .txt rồi gửi Telegram"
+          >
+            {mergingLogs ? <Loader2 size={13} className="spin" /> : <FileText size={13} />}
+            <span>{mergingLogs ? 'Đang gộp...' : 'Gộp Log'}</span>
           </button>
 
           {/* Send Telegram (.txt) Button */}

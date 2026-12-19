@@ -60,6 +60,7 @@ object DuoColors {
     val Surface: Color get() = if (isDark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF)
     val Subtle: Color get() = if (isDark) Color(0xFF25252B) else Color(0xFFEEEBE5)
     val InkPrimary: Color get() = if (isDark) Color(0xFFF4F2ED) else Color(0xFF0A0A0A)
+    val OnInkPrimary: Color get() = if (isDark) Color(0xFF0D0D0F) else Color.White
     val InkSecondary: Color get() = if (isDark) Color(0xFFB4AFA6) else Color(0xFF5F5C57)
     val InkMuted: Color get() = if (isDark) Color(0xFF7F7B74) else Color(0xFF9A968F)
     val Accent: Color get() = if (isDark) Color(0xFFEA6526) else Color(0xFFD95D24)

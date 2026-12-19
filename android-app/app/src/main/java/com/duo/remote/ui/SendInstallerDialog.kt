@@ -160,7 +160,7 @@ fun SendInstallerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFFFFF4EE))
+                        .background(if (DuoColors.isDark) Color(0xFF2B1F19) else Color(0xFFFFF4EE))
                         .border(1.dp, DuoColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -219,9 +219,9 @@ fun SendInstallerDialog(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Rounded.Share, contentDescription = null, tint = DuoColors.OnInkPrimary, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Quick Share (And→And)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
+                    Text("Quick Share (And→And)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.OnInkPrimary, maxLines = 1)
                 }
 
                 Row(
@@ -268,7 +268,7 @@ fun SendInstallerDialog(
                                 modifier = Modifier.size(16.dp)
                             )
                             Column {
-                                Text(host.name, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(host.name, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${host.os} · ${host.ip}", fontSize = 10.5.sp, color = DuoColors.InkSecondary)
                             }
                         }
@@ -289,8 +289,8 @@ fun SendInstallerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Rounded.Wifi, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
-                            Text("Gửi LAN", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Icon(Icons.Rounded.Wifi, contentDescription = null, tint = DuoColors.OnInkPrimary, modifier = Modifier.size(12.dp))
+                            Text("Gửi LAN", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.OnInkPrimary)
                         }
                     }
                 }
@@ -348,7 +348,7 @@ fun SendInstallerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFFFFF5EF))
+                            .background(if (DuoColors.isDark) Color(0xFF2B1F19) else Color(0xFFFFF5EF))
                             .border(1.5.dp, DuoColors.Accent.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -398,8 +398,8 @@ fun SendInstallerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFFF2F1EE))
-                        .border(1.dp, Color(0xFFDFDDD6), RoundedCornerShape(12.dp))
+                        .background(if (DuoColors.isDark) DuoColors.Canvas else Color(0xFFF2F1EE))
+                        .border(1.dp, if (DuoColors.isDark) DuoColors.Hairline else Color(0xFFDFDDD6), RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         modifier = Modifier
@@ -413,13 +413,13 @@ fun SendInstallerDialog(
                             "Danh sách chờ · Không sẵn sàng (${waitingBt.size})",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF7A766E)
+                            color = if (DuoColors.isDark) DuoColors.InkSecondary else Color(0xFF7A766E)
                         )
                         Text(
                             if (showWaitingBt) "Thu gọn" else "Mở xem",
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF8E8A82)
+                            color = if (DuoColors.isDark) DuoColors.InkSecondary else Color(0xFF8E8A82)
                         )
                     }
                     if (showWaitingBt) {
@@ -433,8 +433,8 @@ fun SendInstallerDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFFECEAE5))
-                                        .border(1.dp, Color(0xFFDCD9D2), RoundedCornerShape(10.dp))
+                                        .background(if (DuoColors.isDark) DuoColors.Subtle else Color(0xFFECEAE5))
+                                        .border(1.dp, if (DuoColors.isDark) DuoColors.Hairline else Color(0xFFDCD9D2), RoundedCornerShape(10.dp))
                                         .padding(horizontal = 10.dp, vertical = 7.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
@@ -443,15 +443,15 @@ fun SendInstallerDialog(
                                         Icon(
                                             if (isWin) Icons.Rounded.Computer else Icons.Rounded.Smartphone,
                                             contentDescription = null,
-                                            tint = Color(0xFF7A766E),
+                                            tint = if (DuoColors.isDark) DuoColors.InkSecondary else Color(0xFF7A766E),
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Column {
-                                            Text(bt.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color(0xFF5A5751))
+                                            Text(bt.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (DuoColors.isDark) DuoColors.InkPrimary else Color(0xFF5A5751))
                                             Text(
                                                 "Không sẵn sàng · ${if (isWin) "Windows/Laptop" else if (bt.deviceType == "android") "Phone/Android" else "Bluetooth"} · ${bt.address}",
                                                 fontSize = 9.5.sp,
-                                                color = Color(0xFF8E8A82)
+                                                color = if (DuoColors.isDark) DuoColors.InkSecondary else Color(0xFF8E8A82)
                                             )
                                         }
                                     }
@@ -494,7 +494,7 @@ fun SendInstallerDialog(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
-                    Text("Quét QR tải trực tiếp qua LAN (Nhanh & Ổn định nhất)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Quét QR tải trực tiếp qua LAN (Nhanh & Ổn định nhất)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -508,7 +508,7 @@ fun SendInstallerDialog(
                                 .duoInteractive(CircleShape) { qrOsHint = k }
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
-                            Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = if (active) Color.White else DuoColors.InkPrimary)
+                            Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = if (active) DuoColors.OnInkPrimary else DuoColors.InkPrimary)
                         }
                     }
                 }
@@ -545,7 +545,7 @@ fun SendInstallerDialog(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = DuoColors.InkPrimary, modifier = Modifier.size(12.dp))
-                    Text(if (copied) "Đã chép link!" else "Sao chép link LAN", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(if (copied) "Đã chép link!" else "Sao chép link LAN", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
                 }
 
                 // Direct Wi-Fi SoftAP (No Router / No Internet) 2-QR Card on Android
@@ -561,13 +561,13 @@ fun SendInstallerDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(Icons.Rounded.Wifi, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                    Icon(Icons.Rounded.Wifi, contentDescription = null, tint = if (wifiDirect.groupActive) Color.White else DuoColors.OnInkPrimary, modifier = Modifier.size(13.dp))
                     Text(
                         if (wifiDirect.groupActive) "Đang phát Wi-Fi ${wifiDirect.ssid} (Bấm tắt)"
                         else "Phát Wi-Fi Trực Tiếp (Không Router/Internet)",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White
+                        color = if (wifiDirect.groupActive) Color.White else DuoColors.OnInkPrimary
                     )
                 }
 
@@ -582,9 +582,9 @@ fun SendInstallerDialog(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("1. Bắt Wi-Fi", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            Text("1. Bắt Wi-Fi", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A0A0A))
                             Image(bitmap = wifiDirectQrBmp, contentDescription = "WiFi QR", modifier = Modifier.size(110.dp))
-                            Text("${wifiDirect.ssid} / ${wifiDirect.passphrase}", fontSize = 9.5.sp, color = DuoColors.InkSecondary)
+                            Text("${wifiDirect.ssid} / ${wifiDirect.passphrase}", fontSize = 9.5.sp, color = Color(0xFF4A4843))
                         }
                         Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("2. Tải / Kết nối", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)

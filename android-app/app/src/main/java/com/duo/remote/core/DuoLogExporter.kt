@@ -481,4 +481,196 @@ class DuoLogExporter(private val context: Context) {
             error = "Vui lòng đăng nhập Telegram trước khi gửi file nhật ký (.txt)."
         )
     }
+
+    /**
+     * Merge logs from THIS Android device + ALL devices sharing the same control connection
+     * (Windows Host + every connected Android/Windows peer in Host's /api/info peers list)
+     * into ONE .txt file, notify completion, and automatically send to Telegram!
+     */
+    suspend fun mergeFleetLogsAndSendToTelegram(
+        entries: List<DuoLogEntry>,
+        windowsHostIp: String?,
+        windowsPort: Int = DuoProtocol.HUB_PORT,
+        onProgress: (String) -> Unit = {}
+    ): LogExportResult = withContext(Dispatchers.IO) {
+        val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val safeSelf = currentDeviceLabel().replace(Regex("[^a-zA-Z0-9._-]+"), "_").take(24).ifBlank { "Android" }
+        val fileName = "DUO-Merged-Logs-$safeSelf-$stamp.txt"
+
+        data class PeerEndpoint(val name: String, val ip: String, val port: Int, val os: String)
+        val targets = linkedMapOf<String, PeerEndpoint>()
+
+        // Discover all peers sharing the same control Host
+        if (!windowsHostIp.isNullOrBlank()) {
+            targets["$windowsHostIp:$windowsPort"] = PeerEndpoint("Host ($windowsHostIp)", windowsHostIp, windowsPort, "windows")
+            onProgress("Đang lấy danh sách thiết bị cùng kết nối từ $windowsHostIp...")
+            runCatching {
+                val req = Request.Builder().url("http://$windowsHostIp:$windowsPort/api/info").get().build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val json = JSONObject(resp.body?.string().orEmpty())
+                        val hostName = json.optString("deviceName", "Host")
+                        val hostOs = json.optString("os", "windows")
+                        targets["$windowsHostIp:$windowsPort"] = PeerEndpoint(hostName, windowsHostIp, windowsPort, hostOs)
+                        val peersArr = json.optJSONArray("peers")
+                        if (peersArr != null) {
+                            for (i in 0 until peersArr.length()) {
+                                val p = peersArr.optJSONObject(i) ?: continue
+                                val ip = p.optString("remoteIp", "").trim()
+                                if (ip.isBlank() || ip == "127.0.0.1") continue
+                                val os = p.optString("os", "android")
+                                val port = if (os == "windows") DuoProtocol.HUB_PORT else DuoProtocol.ANDROID_HUB_PORT
+                                val key = "$ip:$port"
+                                if (!targets.containsKey(key)) {
+                                    targets[key] = PeerEndpoint(p.optString("deviceName", ip), ip, port, os)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val (selfTxt, selfErr, selfWarn) = formatLogsToTxt(entries)
+        val sections = mutableListOf<String>()
+        sections.add(selfTxt)
+        var totalLines = entries.size
+        var totalErr = selfErr
+        var totalWarn = selfWarn
+        var fetchedCount = 1
+        val totalExpected = 1 + targets.size
+        val summaryNames = mutableListOf("${currentDeviceLabel()} (${entries.size})")
+
+        for ((_, ep) in targets) {
+            onProgress("Đang gộp Log ${fetchedCount}/${totalExpected}: ${ep.name}...")
+            runCatching {
+                val req = Request.Builder().url("http://${ep.ip}:${ep.port}/api/logs?limit=350").get().build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val json = JSONObject(resp.body?.string().orEmpty())
+                    val arr = json.optJSONArray("logs") ?: return@use
+                    val devName = json.optString("device", ep.name)
+                    var dErr = 0
+                    var dWarn = 0
+                    val sb = StringBuilder()
+                    sb.appendLine()
+                    sb.appendLine("============================================================")
+                    sb.appendLine("DEVICE: $devName (${ep.os} · ${ep.ip}:${ep.port}) — ${arr.length()} entries")
+                    sb.appendLine("============================================================")
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val lvl = item.optString("level", "info").lowercase(Locale.US)
+                        if (lvl == "error") dErr++
+                        if (lvl == "warn") dWarn++
+                        val ts = item.optLong("ts", 0L)
+                        val cat = item.optString("category", "system")
+                        val msg = item.optString("message", "")
+                        val det = item.optString("detail", "")
+                        val tsStr = if (ts > 0L) timeFmt.format(Date(ts)) else "--:--:--.---"
+                        sb.appendLine("[$tsStr] [${lvl.uppercase(Locale.US)}] [$cat] $msg${if (det.isNotBlank()) " | $det" else ""}")
+                    }
+                    sections.add(sb.toString())
+                    totalLines += arr.length()
+                    totalErr += dErr
+                    totalWarn += dWarn
+                    fetchedCount++
+                    summaryNames.add("$devName (${arr.length()})")
+                }
+            }
+        }
+
+        val header = buildString {
+            appendLine("############################################################")
+            appendLine("DUO MERGED FLEET DIAGNOSTIC LOGS · v${AppUpdater.CURRENT_VERSION}")
+            appendLine("Merged By: ${currentDeviceLabel()} (Android)")
+            appendLine("Devices Collected: $fetchedCount / $totalExpected")
+            appendLine("Breakdown: ${summaryNames.joinToString(" | ")}")
+            appendLine("Totals: $totalLines entries | $totalErr errors | $totalWarn warnings")
+            appendLine("############################################################")
+            appendLine()
+        }
+        val mergedText = header + sections.joinToString("\n")
+        val mergedFile = java.io.File(context.cacheDir, fileName).apply { writeText(mergedText, Charsets.UTF_8) }
+        // Mirror to Downloads/DUO if writable
+        runCatching {
+            val dlDir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "DUO")
+            dlDir.mkdirs()
+            java.io.File(dlDir, fileName).writeText(mergedText, Charsets.UTF_8)
+        }
+
+        val caption = "📋 DUO v${AppUpdater.CURRENT_VERSION} GỘP LOG ($fetchedCount/$totalExpected thiết bị)\n" +
+            "• Thiết bị gộp: ${summaryNames.joinToString(", ")}\n" +
+            "• Tổng: $totalLines dòng | $totalErr lỗi | $totalWarn cảnh báo"
+        onProgress("Đã gộp đủ $fetchedCount/$totalExpected thiết bị! Đang gửi Telegram...")
+
+        // 0. Native TDLib Saved Messages
+        if (phoneClient.state.value.stage == DuoTgPhoneStage.READY) {
+            val (ok, msg) = phoneClient.sendLogFileToSavedMessages(mergedFile, caption)
+            return@withContext if (ok) {
+                LogExportResult(ok = true, message = "Đã gộp đủ $fetchedCount/$totalExpected thiết bị ($fileName) & gửi Telegram!")
+            } else {
+                LogExportResult(ok = false, error = "Đã gộp $fileName nhưng gửi TDLib lỗi: $msg")
+            }
+        }
+
+        // 1. Local Bot Token
+        val token = prefs.getString("tg_bot_token", "") ?: ""
+        val chatId = prefs.getString("tg_chat_id", "") ?: ""
+        if (token.isNotBlank() && chatId.isNotBlank()) {
+            return@withContext try {
+                val body = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("chat_id", chatId)
+                    .addFormDataPart("caption", caption.take(1000))
+                    .addFormDataPart("document", fileName, mergedText.toRequestBody("text/plain; charset=utf-8".toMediaType()))
+                    .build()
+                val req = Request.Builder().url("https://api.telegram.org/bot$token/sendDocument").post(body).build()
+                http.newCall(req).execute().use { resp ->
+                    val json = JSONObject(resp.body?.string().orEmpty())
+                    if (json.optBoolean("ok", false)) {
+                        LogExportResult(ok = true, message = "Đã gộp đủ $fetchedCount/$totalExpected thiết bị ($fileName) & gửi Telegram!")
+                    } else {
+                        LogExportResult(ok = false, error = "Đã gộp $fileName nhưng gửi Telegram lỗi: ${json.optString("description")}")
+                    }
+                }
+            } catch (e: Exception) {
+                LogExportResult(ok = false, error = "Đã gộp $fileName nhưng gửi Telegram lỗi: ${e.message}")
+            }
+        }
+
+        // 2. Relay via Windows Hub Telegram session
+        if (!windowsHostIp.isNullOrBlank()) {
+            runCatching {
+                val payload = JSONObject().apply {
+                    put("deviceName", "Merged-${currentDeviceLabel()}")
+                    put("os", "fleet")
+                    put("version", AppUpdater.CURRENT_VERSION)
+                    put("logText", mergedText)
+                    put("errorCount", totalErr)
+                    put("warnCount", totalWarn)
+                }
+                val req = Request.Builder()
+                    .url("http://$windowsHostIp:$windowsPort/api/logs/send-telegram")
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val json = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                    if (resp.isSuccessful && json?.optBoolean("ok", false) == true) {
+                        val sentTo = json.optString("sentTo", "Telegram")
+                        return@withContext LogExportResult(
+                            ok = true,
+                            message = "Đã gộp đủ $fetchedCount/$totalExpected thiết bị ($fileName) & gửi Telegram ($sentTo)!"
+                        )
+                    }
+                }
+            }
+        }
+
+        LogExportResult(
+            ok = false,
+            needsLogin = true,
+            error = "Đã gộp đủ $fetchedCount/$totalExpected thiết bị ($fileName) — vui lòng đăng nhập Telegram để gửi!"
+        )
+    }
 }

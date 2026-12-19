@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -83,6 +84,7 @@ fun LogsScreen(
 
     var sendingAg by remember { mutableStateOf(false) }
     var sendingTg by remember { mutableStateOf(false) }
+    var mergingLogs by remember { mutableStateOf(false) }
     var feedbackBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     // Telegram Login Dialog state (Default: Phone + OTP + 2FA via TDLib like Hires-DAC!)
@@ -238,7 +240,48 @@ fun LogsScreen(
                 )
             }
 
-            // 2. Send Telegram (.txt)
+            // 2. Merge ALL Connected Devices Logs -> Single .txt -> Notify & Send Telegram
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0xFF2AABEE))
+                    .duoInteractive(CircleShape) {
+                        if (mergingLogs) return@duoInteractive
+                        mergingLogs = true
+                        feedbackBanner = true to "Đang gộp Log từ toàn bộ thiết bị cùng kết nối..."
+                        scope.launch {
+                            val res = logExporter.mergeFleetLogsAndSendToTelegram(
+                                entries = entries,
+                                windowsHostIp = windowsHostIp,
+                                windowsPort = windowsPort,
+                                onProgress = { msg -> feedbackBanner = true to msg }
+                            )
+                            mergingLogs = false
+                            if (res.ok) {
+                                feedbackBanner = true to res.message
+                            } else if (res.needsLogin) {
+                                feedbackBanner = false to res.error
+                                pendingSendAfterLogin = true
+                                showTgDialog = true
+                            } else {
+                                feedbackBanner = false to res.error
+                            }
+                        }
+                    }
+                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.MergeType, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Text(
+                    text = if (mergingLogs) "Đang gộp..." else "Gộp Log",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+
+            // 3. Send Telegram (.txt)
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
@@ -248,12 +291,12 @@ fun LogsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Default.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                Icon(Icons.Default.Send, contentDescription = null, tint = DuoColors.OnInkPrimary, modifier = Modifier.size(13.dp))
                 Text(
                     text = if (sendingTg) "Đang gửi .txt..." else "Gửi Telegram (.txt)",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = DuoColors.OnInkPrimary
                 )
             }
 
@@ -519,7 +562,7 @@ fun LogsScreen(
                                         .padding(vertical = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("Gửi .txt vào Saved Messages", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text("Gửi .txt vào Saved Messages", color = DuoColors.OnInkPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                                 Box(
                                     modifier = Modifier
@@ -650,7 +693,7 @@ fun LogsScreen(
                                                 .padding(vertical = 10.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text(if (tgLoginBusy) "Đang gửi OTP..." else "Gửi mã OTP Telegram", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(if (tgLoginBusy) "Đang gửi OTP..." else "Gửi mã OTP Telegram", color = DuoColors.OnInkPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -722,7 +765,7 @@ fun LogsScreen(
                         ) {
                             Text(
                                 text = if (tgLoginBusy) "Đang kết nối..." else "Mở Telegram để đăng nhập (1 chạm)",
-                                color = Color.White,
+                                color = DuoColors.OnInkPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -820,7 +863,7 @@ private fun LogFilterChip(label: String, active: Boolean, onClick: () -> Unit) {
             text = label,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (active) Color.White else DuoColors.InkSecondary
+            color = if (active) DuoColors.OnInkPrimary else DuoColors.InkSecondary
         )
     }
 }

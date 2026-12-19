@@ -442,7 +442,7 @@ export class DuoLogExporter {
   }> {
     const deviceName = opts?.deviceName || os.hostname();
     const osName = opts?.os || 'windows';
-    const version = opts?.version || '6.4.0';
+    const version = opts?.version || '6.4.1';
 
     let mainText = '';
     let errorCount = opts?.errorCount ?? 0;
@@ -470,12 +470,14 @@ export class DuoLogExporter {
     }
 
     let fleetSection = '';
+    let mergedPeerCount = 0;
     if (opts?.includeConnectedPeers && this.peerLogFetcher) {
       try {
         const peerLogs = await this.peerLogFetcher();
         for (const pl of peerLogs) {
           errorCount += pl.errorCount;
           warnCount += pl.warnCount;
+          mergedPeerCount++;
           fleetSection += `\n\n-------------------- PEER: ${pl.deviceName} (${pl.os} · ${pl.ip}) --------------------\n${pl.text}`;
         }
       } catch {
@@ -485,7 +487,8 @@ export class DuoLogExporter {
 
     const fullText = `${mainText}${fleetSection}`.trim() + '\n';
     const totalLines = fullText.split('\n').length;
-    const fileName = `DUO-Logs-${sanitizeFilePart(deviceName)}-${fileStamp()}.txt`;
+    const prefix = opts?.includeConnectedPeers && mergedPeerCount > 0 ? 'DUO-Merged-Logs' : 'DUO-Logs';
+    const fileName = `${prefix}-${sanitizeFilePart(deviceName)}-${fileStamp()}.txt`;
 
     return { deviceName, osName, version, fullText, errorCount, warnCount, totalLines, fileName };
   }
