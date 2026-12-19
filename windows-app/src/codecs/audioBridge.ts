@@ -53,11 +53,11 @@ class DuoPcmPlaybackProcessor extends AudioWorkletProcessor {
     this.available = 0;
 
     // Smooth Studio Jitter Buffer:
-    // - Prime 70ms (3360 frames) before audio starts -> absorbs Wi-Fi bursts with ZERO crackle!
-    // - Cap at 240ms (11520 frames), smoothly crossfade down to 100ms (4800 frames) -> ZERO click!
-    this.primeThreshold = 3360;
-    this.maxLatencySamples = 11520;
-    this.targetAfterTrim = 4800;
+    // - Prime 80ms (3840 frames) before audio starts -> absorbs Wi-Fi bursts with ZERO crackle!
+    // - Cap at 400ms (19200 frames), smoothly crossfade down to 140ms (6720 frames) -> ZERO click/overflow storm!
+    this.primeThreshold = 3840;
+    this.maxLatencySamples = 19200;
+    this.targetAfterTrim = 6720;
     this.priming = true;
     this.fadeInRemaining = 0;
     this.fadeOutRemaining = 0;
@@ -362,6 +362,8 @@ export class WindowsAudioBridge {
     const packet = unpackAudioFrame(buffer);
     if (!packet) return;
     if (!acceptHostFrames && packet.flags === 1) return;
+    // Never play incoming peer audio back into Windows speakers while Windows is capturing loopback audio!
+    if (!acceptHostFrames && this.captureNode !== null) return;
 
     if (!this.playbackReady || (packet.sampleRate > 0 && packet.sampleRate !== this.playbackSampleRate)) {
       await this.ensurePlaybackReady(packet.sampleRate || 48000);

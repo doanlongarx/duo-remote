@@ -223,6 +223,9 @@ export class DuoHubServer {
   private pendingPeerVideoSockets = new Map<string, WebSocket>();
   private pendingPeerAudioSockets = new Map<string, WebSocket>();
   private activePeerId: string | null = null;
+  private activeAudioSourcePeerId: string | null = null;
+  private lastLocalAudioTxMs = 0;
+  private lastVolumeLogMs = 0;
   private usbSessionHostRole: 'none' | 'self' | 'peer' = 'none';
   private usbSessionHostName: string = '';
   private discoveredDevices = new Map<string, DiscoveredDevice>();
@@ -1652,7 +1655,7 @@ export class DuoHubServer {
 
     audioWs.on('message', (data, isBinary) => {
       if (!isBinary) return;
-      this.forwardPeerAudioToLocal(data);
+      this.forwardPeerAudioToLocal(cloudPeerId, data);
     });
   }
 
@@ -1836,6 +1839,9 @@ export class DuoHubServer {
       } catch {
         // ignore
       }
+    }
+    if (this.activeAudioSourcePeerId === peerId) {
+      this.activeAudioSourcePeerId = null;
     }
     if (this.peers.size === 0) {
       this.usbSessionHostRole = 'none';
@@ -2024,7 +2030,11 @@ export class DuoHubServer {
                       ? stepWindowsMasterVolume(act)
                       : setWindowsMasterVolume(Number(msg.level ?? 80));
               void op.then((st) => {
-                duoLogger.info('audio', `Windows Master Volume -> ${st.level}%${st.muted ? ' (MUTED)' : ''}`, { ok: st.ok });
+                const now = Date.now();
+                if (act === 'mute' || now - this.lastVolumeLogMs > 500) {
+                  this.lastVolumeLogMs = now;
+                  duoLogger.info('audio', `Windows Master Volume -> ${st.level}%${st.muted ? ' (MUTED)' : ''}`, { ok: st.ok });
+                }
                 const payload = {
                   type: 'source_volume_state',
                   source: 'windows',
@@ -2292,10 +2302,14 @@ export class DuoHubServer {
                 ? stepWindowsMasterVolume(act)
                 : setWindowsMasterVolume(Number(msg.level ?? 80));
         void op.then((st) => {
-          duoLogger.info('audio', `Remote peer set Windows Master Volume -> ${st.level}%${st.muted ? ' (MUTED)' : ''}`, {
-            from: peer.info.deviceName,
-            ok: st.ok,
-          });
+          const now = Date.now();
+          if (act === 'mute' || now - this.lastVolumeLogMs > 500) {
+            this.lastVolumeLogMs = now;
+            duoLogger.info('audio', `Remote peer set Windows Master Volume -> ${st.level}%${st.muted ? ' (MUTED)' : ''}`, {
+              from: peer.info.deviceName,
+              ok: st.ok,
+            });
+          }
           const payload = {
             type: 'source_volume_state',
             source: 'windows',
@@ -2607,6 +2621,23 @@ export class DuoHubServer {
         return;
       }
 
+      case 'audio_bridge_start': {
+        if (String(msg.direction || '') === 'android_to_win') {
+          this.activeAudioSourcePeerId = peer.info.peerId;
+          duoLogger.info('audio', `Active incoming audio source locked to ${peer.info.deviceName} (${peer.info.peerId})`);
+        }
+        this.sendToLocal({ ...msg, fromPeerId: peer.info.peerId });
+        return;
+      }
+
+      case 'audio_bridge_stop': {
+        if (this.activeAudioSourcePeerId === peer.info.peerId) {
+          this.activeAudioSourcePeerId = null;
+        }
+        this.sendToLocal({ ...msg, fromPeerId: peer.info.peerId });
+        return;
+      }
+
       case 'role_swap_to_client': {
         duoLogger.info('network', `Role swap requested by ${peer.info.deviceName} (${peer.info.os}) — becoming secondary client`);
         void this.triggerBecomeSecondaryForPeer(peer, {
@@ -2642,9 +2673,18 @@ export class DuoHubServer {
     target.send(buf, { binary: true, compress: false });
   }
 
-  private forwardPeerAudioToLocal(data: unknown): void {
+  private forwardPeerAudioToLocal(peerId: string, data: unknown): void {
     const target = this.localAudio;
     if (!target || target.readyState !== WebSocket.OPEN) return;
+    // Prevent 5× multi-peer audio collision into the single AudioWorklet ring buffer!
+    const sourceFilter = this.activeAudioSourcePeerId || this.activePeerId;
+    if (sourceFilter && peerId !== sourceFilter && peerId !== 'cloud-peer') {
+      return;
+    }
+    // Prevent loopback feedback when Windows is actively broadcasting its own speaker audio!
+    if (Date.now() - this.lastLocalAudioTxMs < 1500) {
+      return;
+    }
     if (target.bufferedAmount > 384_000) {
       const now = Date.now();
       if (now - this.lastAudioDropWarnTs > 10_000) {
@@ -2746,6 +2786,7 @@ export class DuoHubServer {
       // Broadcast live 48kHz PCM audio to ALL audio-enabled peers simultaneously!
       ws.on('message', (data, isBinary) => {
         if (!isBinary) return;
+        this.lastLocalAudioTxMs = Date.now();
         for (const peer of this.peers.values()) {
           if (!peer.info.audioSyncEnabled) continue;
           const target = peer.audioWs;
@@ -2783,7 +2824,7 @@ export class DuoHubServer {
       }
       ws.on('message', (data, isBinary) => {
         if (!isBinary) return;
-        this.forwardPeerAudioToLocal(data);
+        this.forwardPeerAudioToLocal(peerId, data);
       });
       ws.on('close', () => {
         if (this.pendingPeerAudioSockets.get(peerId) === ws) {
@@ -2876,6 +2917,9 @@ export class DuoHubServer {
     this.peers.delete(peerId);
     if (this.activePeerId === peerId) {
       this.activePeerId = this.peers.keys().next().value || null;
+    }
+    if (this.activeAudioSourcePeerId === peerId) {
+      this.activeAudioSourcePeerId = null;
     }
     if (this.peers.size === 0) {
       this.usbSessionHostRole = 'none';
