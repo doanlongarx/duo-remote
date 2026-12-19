@@ -25,6 +25,7 @@ import com.duo.remote.media.AndroidMusicServer
 import com.duo.remote.media.DuoCaptureService
 import com.duo.remote.media.H264HardwareDecoder
 import com.duo.remote.media.LowLatencyAudioEngine
+import com.duo.remote.media.SampleAccurateAudioEngine
 import com.duo.remote.media.hires.DsdHiResPlayer
 import com.duo.remote.media.hires.StreamCacheManager
 import com.duo.remote.network.AndroidNetTelemetry
@@ -129,6 +130,9 @@ data class DuoUiState(
     val musicCacheProgress: Int = 0,
     val musicCachedMb: Float = 0f,
     val musicSyncDriftMs: Long = 0L,
+    val musicSyncErrorUs: Long = 0L,
+    val ptpRttUs: Long = 0L,
+    val musicClockSkewPpm: Int = 0,
     val musicSyncLagSkipped: Boolean = false,
     val musicSyncLagReason: String = "",
     val actingAsAudioSyncHost: Boolean = false,
@@ -184,6 +188,39 @@ class DuoClient(private val context: Context) {
     )
     val authManager = AuthManager(context)
     val audioEngine = LowLatencyAudioEngine()
+    val ptpClock = PtpClockEngine()
+    private var lastSampleStatsSendMs = 0L
+    val sampleSyncEngine: SampleAccurateAudioEngine by lazy {
+        SampleAccurateAudioEngine(
+            ptpClock = ptpClock,
+            onStats = { stats ->
+                val ptpStats = ptpClock.stats
+                _state.value = _state.value.copy(
+                    musicPositionMs = if (stats.active) stats.positionMs else _state.value.musicPositionMs,
+                    musicSyncDriftMs = stats.phaseErrorUs / 1000L,
+                    musicSyncErrorUs = stats.phaseErrorUs,
+                    ptpRttUs = ptpStats.rttUs,
+                    musicClockSkewPpm = stats.skewPpm
+                )
+                val nowMs = System.currentTimeMillis()
+                if (stats.active && _state.value.connected && nowMs - lastSampleStatsSendMs >= 1200L) {
+                    lastSampleStatsSendMs = nowMs
+                    sendControl(
+                        JSONObject()
+                            .put("type", "music_sync_sample_stats")
+                            .put("phaseErrorUs", stats.phaseErrorUs)
+                            .put("skewPpm", stats.skewPpm)
+                            .put("ptpRttUs", ptpStats.rttUs)
+                            .put("dacLatencyMs", stats.dacLatencyMs)
+                    )
+                }
+            },
+            onTrackCompleted = {
+                _state.value = _state.value.copy(musicPlaying = false)
+                updateSyncWifiLock(false)
+            }
+        )
+    }
     val androidMusicServer = AndroidMusicServer(context)
     val streamCache = StreamCacheManager(context, fileHttp, maxMb = 1024)
     val dsdPlayer = DsdHiResPlayer()
@@ -943,6 +980,12 @@ class DuoClient(private val context: Context) {
         disconnect()
         val gen = ++sessionGeneration
         if (allowNetMesh) netMesh.startProxy() else netMesh.stopProxy()
+        if (allowNetMesh && hostLabel != "127.0.0.1" && hostLabel != "localhost" && !hostLabel.contains("://")) {
+            ptpClock.startClient(hostLabel, DuoProtocol.PTP_PORT)
+        } else {
+            val winLan = discovery.hosts.value.firstOrNull { it.os == "windows" && it.online && it.ip.isNotBlank() }?.ip
+            if (!winLan.isNullOrBlank()) ptpClock.startClient(winLan, DuoProtocol.PTP_PORT)
+        }
         val tel = netMesh.inspectHardwareLinks()
 
         _state.value = _state.value.copy(
@@ -1131,12 +1174,27 @@ class DuoClient(private val context: Context) {
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                     if (webSocket !== audioWs) return
+                    val raw = bytes.toByteArray()
+                    if (raw.size > 32 &&
+                        raw[0] == 0x44.toByte() && raw[1] == 0x55.toByte() &&
+                        raw[2] == 0x4F.toByte() && raw[3] == 0x53.toByte()
+                    ) {
+                        val syncPkt = DuoProtocol.unpackSyncAudioFrame(raw) ?: return
+                        sampleSyncEngine.pushSyncPcmPacket(
+                            syncPkt.trackGen,
+                            syncPkt.sampleRate,
+                            syncPkt.channels,
+                            syncPkt.frameIndex,
+                            syncPkt.pcmBytes
+                        )
+                        return
+                    }
                     val st = _state.value
                     val expectingAudio =
                         st.liveAudioDirection == "win_to_android" ||
                             (st.streamActive && st.streamDirection == "win_to_android")
                     if (!expectingAudio) return
-                    val pkt = DuoProtocol.unpackAudioFrame(bytes.toByteArray()) ?: return
+                    val pkt = DuoProtocol.unpackAudioFrame(raw) ?: return
                     audioEngine.writeIncomingAudio(pkt)
                 }
 
@@ -1483,6 +1541,8 @@ class DuoClient(private val context: Context) {
         DuoCaptureService.instance?.stopStreaming()
         decoder.reset()
         audioEngine.stopPlayback()
+        sampleSyncEngine.stopAll()
+        ptpClock.stopClient()
         netMesh.stopProxy()
         val oldControl = controlWs
         val oldVideo = videoWs
@@ -2097,6 +2157,30 @@ class DuoClient(private val context: Context) {
         }
     }
 
+    fun playTrackSyncedFromUi(track: TrackInfo) {
+        val st = _state.value
+        if (st.connected && st.remoteOs == "windows") {
+            val sp = if (track.source == "android" && !track.streamPath.startsWith("/api/android-music/stream/and-")) {
+                "/api/android-music/stream/$stablePeerId/${track.id}"
+            } else {
+                track.streamPath
+            }
+            _state.value = st.copy(currentTrack = track)
+            sendControl(
+                JSONObject()
+                    .put("type", "music_sync_play")
+                    .put("trackId", track.id)
+                    .put("source", track.source)
+                    .put("streamPath", sp)
+                    .put("positionMs", 0)
+                    .put("qualityMode", "bit_perfect")
+                    .put("volume", st.musicVolume.toDouble())
+            )
+            return
+        }
+        playTrackOnAndroid(track)
+    }
+
     fun playTrackOnAndroid(
         track: TrackInfo,
         startPositionMs: Int = 0,
@@ -2402,6 +2486,7 @@ class DuoClient(private val context: Context) {
 
     private fun promoteToStandbyAudioSyncHost(track: TrackInfo) {
         if (_state.value.actingAsAudioSyncHost) return
+        ptpClock.startStandbyServer(DuoProtocol.PTP_PORT)
         currentAudioSyncHostPeerId = stablePeerId
         _state.value = _state.value.copy(
             actingAsAudioSyncHost = true,
@@ -2437,6 +2522,7 @@ class DuoClient(private val context: Context) {
     }
 
     private fun stopStandbyAudioSyncHost(reason: String) {
+        ptpClock.stopStandbyServer()
         standbyBeaconJob?.cancel()
         standbyBeaconJob = null
         if (_state.value.actingAsAudioSyncHost) {
@@ -2668,6 +2754,7 @@ class DuoClient(private val context: Context) {
         val v = vol.coerceIn(0f, 1f)
         _state.value = _state.value.copy(musicVolume = v)
         dsdPlayer.setVolume(v)
+        sampleSyncEngine.setVolume(v)
         runCatching { mediaPlayer?.setVolume(v, v) }
         audioEngine.setVolume(v)
     }
@@ -2766,7 +2853,7 @@ class DuoClient(private val context: Context) {
         val cur = _state.value.currentTrack
         val idx = if (cur != null) all.indexOfFirst { it.id == cur.id && it.source == cur.source } else -1
         val next = all[(idx + delta + all.size) % all.size]
-        playTrackOnAndroid(next)
+        playTrackSyncedFromUi(next)
     }
 
     // Bidirectional File Transfer
@@ -3035,6 +3122,15 @@ class DuoClient(private val context: Context) {
                 val t0 = json.optLong("t0", 0L)
                 val serverNow = json.optLong("serverNow", 0L)
                 val now = System.currentTimeMillis()
+                val t1Us = json.optLong("t1Us", 0L)
+                val t2Us = json.optLong("t2Us", 0L)
+                val t3Us = json.optLong("t3Us", 0L)
+                if (t1Us > 0L && t2Us > 0L && t3Us > 0L && !ptpClock.stats.locked) {
+                    val t4Us = ptpClock.localMonoUs()
+                    val rttUs = (t4Us - t1Us) - (t3Us - t2Us)
+                    val offsetUs = ((t2Us - t1Us) + (t3Us - t4Us)) / 2L
+                    ptpClock.recordWsEstimate(t4Us, offsetUs, rttUs)
+                }
                 if (t0 > 0L && serverNow > 0L) {
                     val rtt = (now - t0).coerceAtLeast(1L)
                     val offset = serverNow - (t0 + rtt / 2L)
@@ -3397,6 +3493,54 @@ class DuoClient(private val context: Context) {
                 setMusicVolume(json.optDouble("volume", _state.value.musicVolume.toDouble()).toFloat())
                 prepareTrackForBarrier(track, json.optInt("positionMs", 0))
             }
+            "music_sync_pcm_start" -> {
+                scheduledSyncPlayJob?.cancel()
+                runCatching { mediaPlayer?.pause() }
+                dsdPlayer.stop()
+                lagSkippedLocal = false
+                val trackGen = json.optInt("trackGen", 1)
+                val sr = json.optInt("sampleRate", 48000)
+                val startFrame = json.optLong("startFrame", 0L)
+                val totalFrames = json.optLong("totalFrames", 0L)
+                val originHostUs = json.optLong("syncOriginHostUs", 0L)
+                val durMs = json.optInt("durationMs", 0)
+                val vol = json.optDouble("volume", _state.value.musicVolume.toDouble()).toFloat()
+                val track = TrackInfo(
+                    id = json.optString("trackId"),
+                    title = json.optString("title", "Hi-Res Stream"),
+                    artist = json.optString("artist", "DUO Studio"),
+                    album = "",
+                    ext = json.optString("ext", ".flac"),
+                    size = 0L,
+                    durationMs = durMs.toLong(),
+                    source = json.optString("source", "windows"),
+                    streamPath = "",
+                    sampleRateHz = sr,
+                    bitDepth = 16,
+                    isLossless = true,
+                    isDsd = false,
+                    formatBadge = json.optString("formatBadge", "${sr / 1000} kHz PTP Sync")
+                )
+                updateSyncWifiLock(true)
+                setMusicVolume(vol)
+                _state.value = _state.value.copy(
+                    currentTrack = track,
+                    musicPlaying = true,
+                    musicDurationMs = durMs,
+                    musicPositionMs = ((startFrame * 1000L) / sr.coerceAtLeast(1)).toInt(),
+                    musicSyncLagSkipped = false,
+                    musicSyncLagReason = "",
+                    ptpRttUs = ptpClock.stats.rttUs
+                )
+                sampleSyncEngine.configureSession(trackGen, sr, startFrame, totalFrames, originHostUs, vol)
+                syncBackgroundRuntime(_state.value, _transfers.value)
+            }
+            "music_sync_pcm_pause" -> {
+                val trackGen = json.optInt("trackGen", -1)
+                sampleSyncEngine.pauseSession(trackGen)
+                _state.value = _state.value.copy(musicPlaying = false)
+                updateSyncWifiLock(false)
+            }
             "music_sync_go" -> {
                 val tid = json.optString("trackId")
                 val posMs = json.optInt("positionMs", 0)
@@ -3607,6 +3751,7 @@ class DuoClient(private val context: Context) {
             "music_control" -> {
                 when (json.optString("action")) {
                     "pause" -> {
+                        sampleSyncEngine.pauseSession(-1)
                         if (usingDsdPlayer) dsdPlayer.pause() else runCatching { mediaPlayer?.pause() }
                         _state.value = _state.value.copy(musicPlaying = false)
                         updateSyncWifiLock(false)
@@ -3639,12 +3784,22 @@ class DuoClient(private val context: Context) {
         pingJob = scope.launch {
             // Fast 5-packet Min-RTT initial burst -> locks LAN clock offset to ±1-2ms in 300ms!
             repeat(5) {
-                sendControl(JSONObject().put("type", "clock_sync_req").put("t0", System.currentTimeMillis()))
+                sendControl(
+                    JSONObject()
+                        .put("type", "clock_sync_req")
+                        .put("t0", System.currentTimeMillis())
+                        .put("t1Us", ptpClock.localMonoUs())
+                )
                 delay(65)
             }
             var tick = 0
             while (isActive && _state.value.connected) {
-                sendControl(JSONObject().put("type", "clock_sync_req").put("t0", System.currentTimeMillis()))
+                sendControl(
+                    JSONObject()
+                        .put("type", "clock_sync_req")
+                        .put("t0", System.currentTimeMillis())
+                        .put("t1Us", ptpClock.localMonoUs())
+                )
                 if (tick % 3 == 0) {
                     val tel = netMesh.inspectHardwareLinks()
                     _state.value = _state.value.copy(

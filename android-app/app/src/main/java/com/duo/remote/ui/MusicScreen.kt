@@ -218,7 +218,11 @@ fun MusicScreen(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = "Cache: ${String.format("%.1f", state.musicCachedMb)} MB · Sync Drift: ${state.musicSyncDriftMs}ms · RTT ${state.rttMs}ms",
+                                    text = if (state.ptpRttUs > 0L) {
+                                        "Cache: ${String.format("%.1f", state.musicCachedMb)} MB · Sync: ${if (state.musicSyncErrorUs >= 0) "+" else ""}${state.musicSyncErrorUs}µs · ${state.musicClockSkewPpm}ppm"
+                                    } else {
+                                        "Cache: ${String.format("%.1f", state.musicCachedMb)} MB · Sync Drift: ${state.musicSyncDriftMs}ms · RTT ${state.rttMs}ms"
+                                    },
                                     fontSize = 10.sp,
                                     color = DuoColors.Accent,
                                     maxLines = 1
@@ -275,6 +279,14 @@ fun MusicScreen(
                                     inactiveTrackColor = DuoColors.Hairline
                                 )
                             )
+                            if (state.musicPlaying || state.ptpRttUs > 0L) {
+                                Text(
+                                    text = "PTP Sync · ${(if (state.musicSyncErrorUs >= 0) "+" else "")}${state.musicSyncErrorUs}µs · ${if (state.musicClockSkewPpm >= 0) "+" else ""}${state.musicClockSkewPpm}ppm · RTT ${state.ptpRttUs}µs",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = DuoColors.Accent
+                                )
+                            }
                         }
 
                         if (state.actingAsAudioSyncHost) {
@@ -459,7 +471,7 @@ fun MusicScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (active) DuoColors.InkPrimary else Color.Transparent)
-                                        .duoInteractive(RoundedCornerShape(12.dp)) { client.playTrackOnAndroid(track) }
+                                        .duoInteractive(RoundedCornerShape(12.dp)) { client.playTrackSyncedFromUi(track) }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically

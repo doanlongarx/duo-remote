@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { WindowsAudioBridge } from './codecs/audioBridge';
 import { alignEven } from './codecs/h264Utils';
+import { SyncMusicEngine, SyncMusicTelemetry } from './codecs/syncMusicEngine';
 import { RemoteHostClient, RemotePcSession } from './codecs/remotePcClient';
 import { PwaScreenStreamer } from './codecs/pwaStreamer';
 import { AndroidVideoReceiver, WindowsScreenSender } from './codecs/videoStreamer';
@@ -316,6 +317,7 @@ export const App: React.FC = () => {
   const [peerVolumes, setPeerVolumes] = useState<PeerVolumeMap>({});
   const [syncAllVolumes, setSyncAllVolumes] = useState(false);
   const [fileReceivedToast, setFileReceivedToast] = useState<string | null>(null);
+  const [musicSyncTelemetry, setMusicSyncTelemetry] = useState<SyncMusicTelemetry | null>(null);
   const fileToastTimerRef = useRef<number | null>(null);
   const syncPlaybackOriginRef = useRef<{ trackId: string; startPosMs: number; startServerMs: number } | null>(null);
 
@@ -366,6 +368,7 @@ export const App: React.FC = () => {
   const captureQueueLockRef = useRef<Promise<void>>(Promise.resolve());
   const videoReceiverRef = useRef<AndroidVideoReceiver | null>(null);
   const audioBridgeRef = useRef<WindowsAudioBridge | null>(null);
+  const syncMusicEngineRef = useRef<SyncMusicEngine | null>(null);
   const remotePcClientRef = useRef<RemoteHostClient | null>(null);
   const remoteClientSenderRef = useRef<WindowsScreenSender | null>(null);
   const pendingProjectRef = useRef<{ mode: ProjectMode; dir: StreamDirection; pos: ExtendedPosition } | null>(null);
@@ -383,6 +386,10 @@ export const App: React.FC = () => {
   const outputTargetRef = useRef(outputTarget);
   const currentTrackRef = useRef(currentTrack);
   const isPlayingRef = useRef(isPlaying);
+  const windowsTracksRef = useRef(windowsTracks);
+  const androidTracksRef = useRef(androidTracks);
+  const playTrackRef = useRef<(track: MusicTrack, targetOverride?: AudioOutputTarget) => Promise<void>>(async () => {});
+  const skipTrackRef = useRef<(delta: number) => void>(() => {});
   const projectDirectionRef = useRef(projectDirection);
   const projectPositionRef = useRef(projectPosition);
   const applyProjectModeRef = useRef<
@@ -397,6 +404,8 @@ export const App: React.FC = () => {
   outputTargetRef.current = outputTarget;
   currentTrackRef.current = currentTrack;
   isPlayingRef.current = isPlaying;
+  windowsTracksRef.current = windowsTracks;
+  androidTracksRef.current = androidTracks;
   projectDirectionRef.current = projectDirection;
   projectPositionRef.current = projectPosition;
 
@@ -1159,6 +1168,35 @@ export const App: React.FC = () => {
               }
               break;
 
+            case 'remote_music_play': {
+              const tid = String(msg.trackId || '');
+              const src = (msg.source as 'windows' | 'android') || 'windows';
+              const spath = msg.streamPath ? String(msg.streamPath) : undefined;
+              const match =
+                windowsTracksRef.current.find((x) => x.id === tid) ||
+                androidTracksRef.current.find((x) => (spath && x.streamPath === spath) || x.id === tid) ||
+                ({
+                  id: tid,
+                  title: 'Hi-Res Stream',
+                  artist: 'DUO Studio',
+                  album: '',
+                  ext: '.mp3',
+                  mime: 'audio/mpeg',
+                  size: 0,
+                  durationMs: 0,
+                  sampleRateHz: 48000,
+                  bitDepth: 16,
+                  channels: 2,
+                  isLossless: false,
+                  isDsd: false,
+                  formatBadge: '48 kHz Sync',
+                  source: src,
+                  streamPath: spath || (src === 'android' ? `/api/android-music/stream/${tid}` : `/api/music/stream/${tid}`),
+                } as MusicTrack);
+              void playTrackRef.current(match);
+              break;
+            }
+
             case 'audio_sync_handoff': {
               const tid = String(msg.trackId || '');
               const posMs = Number(msg.positionMs || 0);
@@ -1607,10 +1645,11 @@ export const App: React.FC = () => {
       }
       const el = audioElRef.current;
       const track = currentTrackRef.current;
-      // High-frequency 750ms sync beacon (Hires-DAC PLL lock) for BOTH 'both' AND multi-peer 'android' mode!
+      // Legacy 750ms sync beacon only when fallback MediaPlayer path is used (SyncMusicEngine uses PTP+DUOS sample lock)
       if (
         track &&
         isPlayingRef.current &&
+        !syncMusicEngineRef.current?.hasLoadedTrack(track.id) &&
         (outputTargetRef.current === 'both' || outputTargetRef.current === 'android')
       ) {
         let posMs = 0;
@@ -1655,6 +1694,8 @@ export const App: React.FC = () => {
       remoteClient.disconnect();
       bridge.stopCapture();
       bridge.stopPlayback();
+      syncMusicEngineRef.current?.dispose();
+      syncMusicEngineRef.current = null;
       controlWsRef.current?.close();
       videoWsRef.current?.close();
       audioWsRef.current?.close();
@@ -1712,6 +1753,42 @@ export const App: React.FC = () => {
       const rawPath = track.isDsd && track.pcmStreamPath ? track.pcmStreamPath : track.streamPath;
       const localUrl = rawPath.startsWith('http://') || rawPath.startsWith('https://') ? rawPath : `${HUB_HTTP}${rawPath}`;
 
+      // Pause legacy <audio> first & engage Sample-Accurate Sub-Millisecond Sync Engine (AudioWorklet + DUOS PTP PCM)!
+      if (el) el.pause();
+      if (!syncMusicEngineRef.current) {
+        syncMusicEngineRef.current = new SyncMusicEngine();
+      }
+      const playLocal = target === 'windows' || target === 'both';
+      const broadcastRemote = target === 'android' || target === 'both';
+      const usedSampleSync = await syncMusicEngineRef.current.playTrack({
+        url: localUrl,
+        trackId: track.id,
+        title: track.title,
+        artist: track.artist,
+        source: track.source,
+        ext: track.ext,
+        formatBadge: track.formatBadge,
+        startPositionMs: 0,
+        playLocal,
+        broadcastRemote,
+        volume,
+        sendAudioBinary,
+        sendControl,
+        onProgress: (tel) => {
+          setPositionSec(tel.positionSec);
+          if (tel.durationSec > 0) setDurationSec(tel.durationSec);
+          setMusicSyncTelemetry(tel);
+        },
+        onEnded: () => skipTrackRef.current(1),
+      });
+
+      if (usedSampleSync) {
+        if (!broadcastRemote) {
+          sendControl({ type: 'music_control', action: 'pause', broadcast: true });
+        }
+        return;
+      }
+
       if (target === 'android' || target === 'both') {
         // Pre-load local audio element and wait for canplay (max 1000ms) so Windows starts advancing on beat 1!
         if (target === 'both' && el) {
@@ -1768,6 +1845,12 @@ export const App: React.FC = () => {
     if (!currentTrack) return;
     const next = !isPlaying;
     setIsPlaying(next);
+    const sse = syncMusicEngineRef.current;
+    if (sse && sse.hasLoadedTrack(currentTrack.id)) {
+      if (next) sse.resume();
+      else sse.pause();
+      return;
+    }
     const el = audioElRef.current;
     if (outputTarget === 'windows' || outputTarget === 'both') {
       if (el) {
@@ -1808,9 +1891,15 @@ export const App: React.FC = () => {
     const nextIdx = (idx + delta + allTracks.length) % allTracks.length;
     void playTrack(allTracks[nextIdx]);
   };
+  playTrackRef.current = playTrack;
+  skipTrackRef.current = skipTrack;
 
   const handleSeek = (sec: number) => {
     setPositionSec(sec);
+    if (currentTrack && syncMusicEngineRef.current?.hasLoadedTrack(currentTrack.id)) {
+      syncMusicEngineRef.current.seekTo(sec);
+      return;
+    }
     if (currentTrack) {
       syncPlaybackOriginRef.current = {
         trackId: currentTrack.id,
@@ -1834,6 +1923,7 @@ export const App: React.FC = () => {
 
   const handleVolumeChange = (v: number) => {
     setVolume(v);
+    syncMusicEngineRef.current?.setVolume(v);
     if (audioElRef.current) audioElRef.current.volume = v;
     audioBridgeRef.current?.setPlaybackVolume(v);
     sendControl({ type: 'music_control', action: 'volume', volume: v, broadcast: true });
@@ -1910,6 +2000,13 @@ export const App: React.FC = () => {
   const handleOutputChange = (target: AudioOutputTarget) => {
     setOutputTarget(target);
     outputTargetRef.current = target;
+    if (currentTrack && syncMusicEngineRef.current?.hasLoadedTrack(currentTrack.id)) {
+      syncMusicEngineRef.current.setOutputRouting(
+        target === 'windows' || target === 'both',
+        target === 'android' || target === 'both'
+      );
+      return;
+    }
     if (currentTrack && isPlaying) {
       void playTrack(currentTrack, target);
     }
@@ -3159,6 +3256,7 @@ export const App: React.FC = () => {
                 qualityMode={qualityMode}
                 liveBridgeDirection={liveBridgeDirection}
                 audioLevel={audioLevel}
+                syncTelemetry={musicSyncTelemetry}
                 onPlayTrack={(t) => void playTrack(t)}
                 onTogglePlay={togglePlay}
                 onNext={() => skipTrack(1)}

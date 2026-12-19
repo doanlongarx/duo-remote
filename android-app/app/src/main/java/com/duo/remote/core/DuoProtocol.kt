@@ -11,9 +11,11 @@ object DuoProtocol {
     const val ANDROID_HUB_PORT = 19843  // Android-to-Android Hub port (keeps :19840 free for USB adb reverse!)
     const val ANDROID_MEDIA_PORT = 19841
     const val DISCOVERY_PORT = 19842
+    const val PTP_PORT = 19844          // IEEE-1588 PTPv2-style UDP microsecond clock sync
 
     const val VIDEO_MAGIC = 0x44554F56 // "DUOV"
-    const val AUDIO_MAGIC = 0x44554F41 // "DUOA"
+    const val AUDIO_MAGIC = 0x44554F41 // "DUOA" (live desktop audio)
+    const val SYNC_AUDIO_MAGIC = 0x44554F53 // "DUOS" (sample-accurate multi-room music PCM)
 
     const val VIDEO_FLAG_KEYFRAME = 0x01
     const val VIDEO_FLAG_CONFIG = 0x02
@@ -34,6 +36,15 @@ object DuoProtocol {
         val channels: Int,
         val sampleRate: Int,
         val timestampUs: Long,
+        val pcmBytes: ByteArray
+    )
+
+    data class SyncAudioPacket(
+        val trackGen: Int,
+        val sampleRate: Int,
+        val channels: Int,
+        val frameIndex: Long,
+        val targetHostUs: Long,
         val pcmBytes: ByteArray
     )
 
@@ -101,6 +112,40 @@ object DuoProtocol {
         val timestampUs = bb.long
         val pcmBytes = data.copyOfRange(16, data.size)
         return AudioPacket(flags, channels, sampleRate, timestampUs, pcmBytes)
+    }
+
+    fun packSyncAudioFrame(
+        trackGen: Int,
+        sampleRate: Int,
+        channels: Int,
+        frameIndex: Long,
+        targetHostUs: Long,
+        pcmBytes: ByteArray,
+        length: Int = pcmBytes.size
+    ): ByteArray {
+        val out = ByteArray(32 + length)
+        val bb = ByteBuffer.wrap(out).order(ByteOrder.BIG_ENDIAN)
+        bb.putInt(SYNC_AUDIO_MAGIC)
+        bb.putInt(trackGen)
+        bb.putInt(sampleRate)
+        bb.putInt(channels)
+        bb.putLong(frameIndex)
+        bb.putLong(targetHostUs)
+        System.arraycopy(pcmBytes, 0, out, 32, length)
+        return out
+    }
+
+    fun unpackSyncAudioFrame(data: ByteArray): SyncAudioPacket? {
+        if (data.size <= 32) return null
+        val bb = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
+        if (bb.int != SYNC_AUDIO_MAGIC) return null
+        val trackGen = bb.int
+        val sampleRate = bb.int
+        val channels = bb.int
+        val frameIndex = bb.long
+        val targetHostUs = bb.long
+        val pcmBytes = data.copyOfRange(32, data.size)
+        return SyncAudioPacket(trackGen, sampleRate, channels, frameIndex, targetHostUs, pcmBytes)
     }
 
     fun alignEven(value: Int, minVal: Int = 320, maxVal: Int = 3840): Int {

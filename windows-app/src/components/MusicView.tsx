@@ -16,6 +16,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { DuoStrings } from '../i18n';
+import { SyncMusicTelemetry } from '../codecs/syncMusicEngine';
 import { AudioOutputTarget, AudioQualityMode, MusicTrack, PeerInfo } from '../types';
 import { DeviceVolumePanel, PeerVolumeMap } from './DeviceVolumePanel';
 
@@ -40,6 +41,7 @@ interface MusicViewProps {
   qualityMode: AudioQualityMode;
   liveBridgeDirection: 'off' | 'win_to_android' | 'android_to_win';
   audioLevel: number;
+  syncTelemetry?: SyncMusicTelemetry | null;
   onPlayTrack: (track: MusicTrack) => void;
   onTogglePlay: () => void;
   onNext: () => void;
@@ -91,6 +93,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
   qualityMode,
   liveBridgeDirection,
   audioLevel,
+  syncTelemetry,
   onPlayTrack,
   onTogglePlay,
   onNext,
@@ -274,6 +277,22 @@ export const MusicView: React.FC<MusicViewProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
                 <HardDriveDownload size={14} color="var(--accent)" />
                 <span>{t.multiRoomSync} ({syncedPeersCount})</span>
+                {syncTelemetry?.active && (
+                  <span
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 10.5,
+                      color: Math.abs(syncTelemetry.phaseErrorUs) < 1000 ? 'var(--accent)' : 'var(--ink-secondary)',
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      border: '1px solid var(--border-hairline)',
+                    }}
+                  >
+                    PTP {syncTelemetry.phaseErrorUs >= 0 ? '+' : ''}
+                    {syncTelemetry.phaseErrorUs}µs · {syncTelemetry.skewPpm >= 0 ? '+' : ''}
+                    {syncTelemetry.skewPpm}ppm
+                  </span>
+                )}
               </div>
               <button
                 className="btn-pill btn-light"
@@ -331,11 +350,13 @@ export const MusicView: React.FC<MusicViewProps> = ({
                         {!p.audioSyncLagSkipped && pct >= 100 && <CheckCircle2 size={12} />}
                         {p.audioSyncLagSkipped
                           ? 'Quá lag · Bỏ qua'
-                          : currentTrack
-                            ? pct >= 100
-                              ? t.cachedSynced
-                              : `Cache ${pct}%`
-                            : 'Ready'}
+                          : typeof p.audioSyncErrorUs === 'number' && Math.abs(p.audioSyncErrorUs) > 0
+                            ? `${p.audioSyncErrorUs >= 0 ? '+' : ''}${p.audioSyncErrorUs}µs · ${p.audioSyncSkewPpm || 0}ppm`
+                            : currentTrack
+                              ? pct >= 100
+                                ? t.cachedSynced
+                                : `Cache ${pct}%`
+                              : 'Ready'}
                       </span>
                     </div>
                   );

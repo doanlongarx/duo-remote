@@ -135,6 +135,7 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:setStartupEnabled', enabled),
 
   // Multi-Room Hi-Res Pre-Cache & Synchronized Playback
+  getHostMonoUs: (): number => ipcRenderer.sendSync('duo:getHostMonoUsSync') as number,
   precacheMusic: (trackIds: string[]): Promise<boolean> => ipcRenderer.invoke('duo:precacheMusic', trackIds),
   syncPlayMusic: (opts: {
     trackId: string;

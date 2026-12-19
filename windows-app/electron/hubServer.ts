@@ -43,6 +43,7 @@ import { UsbAttachEvent, UsbHotplugMonitor } from './usbMonitor';
 import { WifiDirectApSnapshot, WindowsWifiSoftAp } from './wifiSoftAp';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshMode, MeshSnapshot } from './netMesh';
+import { getHostMonoUs, PtpClockServer } from './ptpClockServer';
 import {
   getDisplayOrientation,
   getScreenBounds,
@@ -88,6 +89,9 @@ export interface PeerInfo {
   audioSyncLagSkipped?: boolean;
   audioSyncLagReason?: string;
   audioSyncDriftMs?: number;
+  audioSyncErrorUs?: number;
+  audioSyncSkewPpm?: number;
+  audioSyncPtpRttUs?: number;
   volumeLevel?: number;
   volumeMuted?: boolean;
   cachedTracks: Record<string, number>; // trackId -> 0..100
@@ -210,6 +214,7 @@ export class DuoHubServer {
   private udpSocket: dgram.Socket | null = null;
   private beaconTimer: NodeJS.Timeout | null = null;
   private mdnsServer: DuoMdnsServer;
+  private ptpClockServer: PtpClockServer = new PtpClockServer();
   private softAp: WindowsWifiSoftAp;
   private usbMonitor: UsbHotplugMonitor;
 
@@ -717,6 +722,7 @@ export class DuoHubServer {
         duoLogger.info('system', `DUO Hub started on :${HUB_PORT}`, { primaryIp: ifaces[0]?.ip || '127.0.0.1' });
         this.startDiscoveryBeacon();
         this.mdnsServer.start();
+        this.ptpClockServer.start();
         this.usbMonitor.start();
         resolve();
       });
@@ -731,6 +737,7 @@ export class DuoHubServer {
       // ignore
     }
     this.mdnsServer.stop();
+    this.ptpClockServer.stop();
     this.usbMonitor.stop();
     void this.softAp.stop();
     try {
@@ -2139,15 +2146,27 @@ export class DuoHubServer {
           }
 
           if (type === 'music_sync_play') {
-            void this.broadcastMusicSyncPlay({
-              trackId: String(msg.trackId || ''),
-              source: (msg.source as 'windows' | 'android') || 'windows',
-              streamPath: msg.streamPath ? String(msg.streamPath) : undefined,
-              positionMs: Number(msg.positionMs || 0),
-              qualityMode: String(msg.qualityMode || 'bit_perfect'),
-              leadTimeMs: Number(msg.leadTimeMs || 700),
-              volume: typeof msg.volume === 'number' ? msg.volume : 0.85,
-            });
+            if (Array.from(this.localControls).some((c) => c.readyState === WebSocket.OPEN)) {
+              this.sendToLocal({
+                type: 'remote_music_play',
+                trackId: String(msg.trackId || ''),
+                source: (msg.source as 'windows' | 'android') || 'windows',
+                streamPath: msg.streamPath ? String(msg.streamPath) : undefined,
+                positionMs: Number(msg.positionMs || 0),
+                qualityMode: String(msg.qualityMode || 'bit_perfect'),
+                volume: typeof msg.volume === 'number' ? msg.volume : 0.85,
+              });
+            } else {
+              void this.broadcastMusicSyncPlay({
+                trackId: String(msg.trackId || ''),
+                source: (msg.source as 'windows' | 'android') || 'windows',
+                streamPath: msg.streamPath ? String(msg.streamPath) : undefined,
+                positionMs: Number(msg.positionMs || 0),
+                qualityMode: String(msg.qualityMode || 'bit_perfect'),
+                leadTimeMs: Number(msg.leadTimeMs || 700),
+                volume: typeof msg.volume === 'number' ? msg.volume : 0.85,
+              });
+            }
             return;
           }
 
@@ -2267,7 +2286,17 @@ export class DuoHubServer {
       // Precision NTP-style clock sync (<0.1ms jitter) for multi-room Hi-Res audio synchronization!
       case 'clock_sync_req':
         if (replyWs.readyState === WebSocket.OPEN) {
-          replyWs.send(JSON.stringify({ type: 'clock_sync_res', t0: msg.t0, serverNow: Date.now() }));
+          const t2Us = getHostMonoUs();
+          replyWs.send(
+            JSON.stringify({
+              type: 'clock_sync_res',
+              t0: msg.t0,
+              t1Us: msg.t1Us || 0,
+              t2Us,
+              t3Us: getHostMonoUs(),
+              serverNow: Date.now(),
+            })
+          );
         }
         return;
 
@@ -2398,6 +2427,18 @@ export class DuoHubServer {
         peer.info.audioSyncLagSkipped = false;
         peer.info.audioSyncLagReason = '';
         peer.info.audioSyncDriftMs = 0;
+        this.emitPeersState();
+        return;
+      }
+
+      case 'music_sync_sample_stats': {
+        const errUs = Math.round(Number(msg.phaseErrorUs || 0));
+        const skew = Math.round(Number(msg.skewPpm || 0));
+        const ptpRtt = Math.round(Number(msg.ptpRttUs || 0));
+        peer.info.audioSyncErrorUs = errUs;
+        peer.info.audioSyncSkewPpm = skew;
+        peer.info.audioSyncPtpRttUs = ptpRtt;
+        peer.info.audioSyncDriftMs = Math.round(errUs / 1000);
         this.emitPeersState();
         return;
       }
@@ -2940,15 +2981,18 @@ export class DuoHubServer {
       ws.on('message', (data, isBinary) => {
         if (!isBinary) return;
         this.lastLocalAudioTxMs = Date.now();
+        const buf = Buffer.isBuffer(data) ? data : null;
+        const isSyncPcm = Boolean(buf && buf.length >= 4 && buf.readUInt32BE(0) === 0x44554f53);
+        const maxBacklog = isSyncPcm ? 960_000 : 384_000;
         for (const peer of this.peers.values()) {
           if (!peer.info.audioSyncEnabled) continue;
           const target = peer.audioWs;
           if (!target || target.readyState !== WebSocket.OPEN) continue;
-          if (target.bufferedAmount > 384_000) {
+          if (target.bufferedAmount > maxBacklog) {
             const now = Date.now();
             if (now - this.lastAudioDropWarnTs > 10_000) {
               this.lastAudioDropWarnTs = now;
-              duoLogger.warn('audio', `Audio packet dropped for ${peer.info.deviceName} (WS backlog > 384KB)`, {
+              duoLogger.warn('audio', `Audio packet dropped for ${peer.info.deviceName} (WS backlog > ${Math.round(maxBacklog / 1024)}KB)`, {
                 buffered: target.bufferedAmount,
               });
             }

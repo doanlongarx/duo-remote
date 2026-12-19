@@ -144,6 +144,9 @@ export interface PeerInfo {
   audioSyncLagSkipped?: boolean;
   audioSyncLagReason?: string;
   audioSyncDriftMs?: number;
+  audioSyncErrorUs?: number;
+  audioSyncSkewPpm?: number;
+  audioSyncPtpRttUs?: number;
   volumeLevel?: number;
   volumeMuted?: boolean;
   cachedTracks: Record<string, number>;
@@ -539,6 +542,7 @@ export interface DuoBridgeApi {
   getStartupEnabled: () => Promise<{ enabled: boolean; ok: boolean }>;
   setStartupEnabled: (enabled: boolean) => Promise<{ enabled: boolean; ok: boolean; error?: string }>;
 
+  getHostMonoUs: () => number;
   precacheMusic: (trackIds: string[]) => Promise<boolean>;
   syncPlayMusic: (opts: {
     trackId: string;

@@ -23,6 +23,7 @@ import {
 } from './installerPush';
 import { AntigravityBridgeConfig, DuoLogExporter } from './logExporter';
 import { getWindowsBatteryStatus, runWindowsNetworkSpeedTest } from './networkSpeed';
+import { getHostMonoUs } from './ptpClockServer';
 import { DuoRelayClient } from './relayClient';
 import { checkOnlineUpdate, downloadUpdateAsset } from './updater';
 import {
@@ -542,6 +543,9 @@ function registerIpcHandlers(): void {
   });
 
   // Multi-Room Hi-Res Audio Pre-Cache & Synchronized Play
+  ipcMain.on('duo:getHostMonoUsSync', (ev) => {
+    ev.returnValue = getHostMonoUs();
+  });
   ipcMain.handle('duo:precacheMusic', (_ev, trackIds: string[]) => {
     hubServer?.broadcastMusicPrecache(trackIds);
     return true;
@@ -1104,8 +1108,8 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v6.4.4] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v6.4.4 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v6.5.0] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v6.5.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
@@ -1115,8 +1119,8 @@ app.whenReady().then(async () => {
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v6.4.4] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v6.4.4 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v6.5.0] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v6.5.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);

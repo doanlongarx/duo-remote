@@ -1,5 +1,6 @@
 export const VIDEO_MAGIC = 0x44554f56; // "DUOV"
 export const AUDIO_MAGIC = 0x44554f41; // "DUOA"
+export const SYNC_AUDIO_MAGIC = 0x44554f53; // "DUOS" (sample-accurate multi-room PCM)
 
 export const VIDEO_FLAG_KEYFRAME = 0x01;
 export const VIDEO_FLAG_CONFIG = 0x02;
@@ -89,6 +90,26 @@ export function unpackAudioFrame(buffer: ArrayBuffer): DecodedAudioPacket | null
     timestampUs: Number(view.getBigInt64(8, false)),
     pcmBytes: new Uint8Array(buffer, 16),
   };
+}
+
+export function packSyncAudioFrame(
+  trackGen: number,
+  sampleRate: number,
+  channels: number,
+  frameIndex: number,
+  targetHostUs: number,
+  pcm16: Int16Array
+): ArrayBuffer {
+  const out = new ArrayBuffer(32 + pcm16.byteLength);
+  const view = new DataView(out);
+  view.setUint32(0, SYNC_AUDIO_MAGIC, false);
+  view.setUint32(4, trackGen >>> 0, false);
+  view.setUint32(8, sampleRate >>> 0, false);
+  view.setUint32(12, channels >>> 0, false);
+  view.setBigInt64(16, BigInt(Math.max(0, Math.round(frameIndex))), false);
+  view.setBigInt64(24, BigInt(Math.max(0, Math.round(targetHostUs))), false);
+  new Uint8Array(out, 32).set(new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength));
+  return out;
 }
 
 export interface AnnexBNal {
