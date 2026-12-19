@@ -179,7 +179,8 @@ fun ConnectScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(DuoColors.InkPrimary)
+                        .background(DuoColors.HeroCard)
+                        .border(1.dp, if (DuoColors.isDark) DuoColors.Hairline else Color.Transparent, RoundedCornerShape(22.dp))
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
@@ -262,7 +263,7 @@ fun ConnectScreen(
                                 .then(if (state.connected) Modifier.focusRequester(contentEntryFocus) else Modifier)
                                 .duoFocusRing(CircleShape),
                             shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = DuoColors.InkPrimary)
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF0A0A0A))
                         ) {
                             Text(
                                 if (state.remoteOs == "android") "Android" else strings.controlPc,
@@ -452,7 +453,7 @@ fun ConnectScreen(
                                         text = modeBadge,
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (node.mode == "source_only" && !node.isPrimary) DuoColors.InkSecondary else Color.White
+                                        color = if (node.mode == "source_only" && !node.isPrimary) DuoColors.InkSecondary else DuoColors.Surface
                                     )
                                 }
                             }
@@ -546,7 +547,7 @@ fun ConnectScreen(
                                     Icon(
                                         if (host.os == "android") Icons.Default.Smartphone else Icons.Default.Computer,
                                         contentDescription = null,
-                                        tint = if (host.online) Color.White else DuoColors.InkMuted,
+                                        tint = if (host.online) DuoColors.Surface else DuoColors.InkMuted,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -606,7 +607,7 @@ fun ConnectScreen(
                                             text = strings.tapToConnect,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color.White
+                                            color = DuoColors.Surface
                                         )
                                     }
                                 }
@@ -803,7 +804,7 @@ fun ConnectScreen(
                                     label,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (active) Color.White else DuoColors.InkSecondary
+                                    color = if (active) DuoColors.Surface else DuoColors.InkSecondary
                                 )
                             }
                         }
@@ -852,7 +853,7 @@ fun ConnectScreen(
                                             .duoInteractive(CircleShape) { manualWakeOs = id }
                                             .padding(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
-                                        Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = if (act) Color.White else DuoColors.InkSecondary)
+                                        Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = if (act) DuoColors.Surface else DuoColors.InkSecondary)
                                     }
                                 }
                                 Button(
@@ -1017,7 +1018,7 @@ fun ConnectScreen(
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
                     ) {
-                        Text(strings.tapToConnect, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(strings.tapToConnect, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DuoColors.Surface)
                     }
 
                     // 2. Đánh thức

@@ -574,12 +574,19 @@ private fun DuoAndroidApp(
         val cap = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: 100
         mutableIntStateOf(cap)
     }
+    var hasBattery by remember {
+        val sticky = runCatching {
+            appCtx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        mutableStateOf(sticky?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) ?: false)
+    }
     var batteryCharging by remember { mutableStateOf(false) }
 
     DisposableEffect(appCtx) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent == null) return
+                hasBattery = intent.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)
                 val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                 val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
                 if (level >= 0) {
@@ -593,6 +600,7 @@ private fun DuoAndroidApp(
             appCtx.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         }.getOrNull()
         sticky?.let {
+            hasBattery = it.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)
             val level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
             if (level >= 0) batteryPct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
@@ -870,7 +878,8 @@ private fun DuoAndroidApp(
                             }
                         }
 
-                        // Local Device Battery % right after Connection Status at top-right
+                        // Local Device Battery % right after Connection Status at top-right (hidden on battery-less Android TVs)
+                        if (hasBattery) {
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -893,6 +902,7 @@ private fun DuoAndroidApp(
                                 color = if (batteryPct <= 20 && !batteryCharging) DuoColors.Accent else DuoColors.InkPrimary,
                                 maxLines = 1
                             )
+                        }
                         }
                     }
                 }
@@ -1178,7 +1188,7 @@ private fun DuoAndroidApp(
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
-                                    color = if (active) Color.White else DuoColors.InkSecondary
+                                    color = if (active) DuoColors.Surface else DuoColors.InkSecondary
                                 )
                             }
                         }
@@ -1276,7 +1286,7 @@ private fun DuoAndroidApp(
                                     text = label,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (selected) Color.White else DuoColors.InkPrimary,
+                                    color = if (selected) DuoColors.Surface else DuoColors.InkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1441,7 +1451,7 @@ private fun DuoAndroidApp(
                                                 text = opt.nativeLabel,
                                                 fontSize = 13.sp,
                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                color = if (selected) Color.White else DuoColors.InkPrimary
+                                                color = if (selected) DuoColors.Surface else DuoColors.InkPrimary
                                             )
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -2120,7 +2130,7 @@ private fun DuoAndroidApp(
                                 text = opt.nativeLabel,
                                 fontSize = 13.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) Color.White else DuoColors.InkPrimary
+                                color = if (selected) DuoColors.Surface else DuoColors.InkPrimary
                             )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

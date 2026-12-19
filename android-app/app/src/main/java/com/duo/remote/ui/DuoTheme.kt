@@ -65,6 +65,7 @@ object DuoColors {
     val Accent: Color get() = if (isDark) Color(0xFFEA6526) else Color(0xFFD95D24)
     val AccentSoft: Color get() = if (isDark) Color(0x2EEA6526) else Color(0x1FD95D24)
     val Hairline: Color get() = if (isDark) Color(0xFF2E2E35) else Color(0xFFE4E0D8)
+    val HeroCard: Color get() = if (isDark) Color(0xFF1E1E25) else Color(0xFF0A0A0A)
     val DarkStage = Color(0xFF0D0D0D)
 }
 
