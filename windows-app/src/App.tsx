@@ -1510,6 +1510,50 @@ export const App: React.FC = () => {
               else if (peerRef.current?.peerId === did) screenSenderRef.current?.setMinFps(minFps);
               break;
             }
+            case 'peer_orientation_changed': {
+              const pid = String(msg.peerId || '');
+              const newW = Number(msg.width || 0);
+              const newH = Number(msg.height || 0);
+              const slot = msg.slot as { slotIndex?: number; sourceId?: string; width?: number; height?: number } | null | undefined;
+              if (pid && newW > 0 && newH > 0) {
+                const ext = extendedSendersRef.current.get(pid);
+                if (ext && slot?.sourceId) {
+                  // Restart the dedicated Extend stream with the swapped WxH & freshly rotated virtual display!
+                  const pInfo =
+                    peersRef.current.find((p) => p.peerId === pid) ||
+                    ({
+                      peerId: pid,
+                      deviceName: String(msg.peerName || pid),
+                      os: 'android',
+                      screenWidth: newW,
+                      screenHeight: newH,
+                    } as PeerInfo);
+                  void startDedicatedExtendedStream(
+                    { ...pInfo, screenWidth: newW, screenHeight: newH },
+                    {
+                      slotIndex: slot.slotIndex || 2,
+                      sourceId: slot.sourceId,
+                      width: slot.width || newW,
+                      height: slot.height || newH,
+                    }
+                  );
+                } else if (peerRef.current?.peerId === pid && screenSenderRef.current) {
+                  // Primary Mirror/Extend fallback sender: swap WxH cleanly.
+                  void screenSenderRef.current.start(
+                    {
+                      width: alignEven(Math.min(2560, Math.max(320, newW)), 320, 3840),
+                      height: alignEven(Math.min(2560, Math.max(240, newH)), 240, 3840),
+                      fps: settingsRef.current.fps,
+                      bitrateMbps: settingsRef.current.bitrateMbps,
+                      includeAudio: settingsRef.current.includeAudio,
+                    },
+                    sendVideoBinary,
+                    setStreamStats
+                  );
+                }
+              }
+              break;
+            }
             case 'kvm_focus_state': {
               if (msg.kvm && typeof (msg.kvm as { focusedDeviceId?: unknown }).focusedDeviceId === 'string') {
                 setKvmFocusedDeviceId((msg.kvm as { focusedDeviceId: string }).focusedDeviceId);

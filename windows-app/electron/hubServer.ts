@@ -2517,14 +2517,16 @@ export class DuoHubServer {
                 position: slot.position || 'right',
                 onRestoreRequested: () => {},
               })
-              .then(() => {
+              .then((res) => {
                 void this.broadcastDisplayLayout();
                 this.sendToLocal({
                   type: 'peer_orientation_changed',
                   peerId: peer.info.peerId,
+                  peerName: peer.info.deviceName,
                   width: newW,
                   height: newH,
                   rotation: msg.rotation,
+                  slot: res.slot || null,
                 });
               })
               .catch(() => {});
