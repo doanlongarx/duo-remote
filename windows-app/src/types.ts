@@ -354,6 +354,70 @@ export interface InstallerSendProgress {
 export type AudioOutputTarget = 'windows' | 'android' | 'both';
 export type AudioQualityMode = 'bit_perfect' | 'hires_192' | 'studio_96' | 'cd_48';
 
+export interface SpatialCalibrationResult {
+  measuredAtMs: number;
+  stable: boolean;
+  measuredRmsDb: number;
+  snrDb: number;
+  residualMs: number;
+  spreadMs: number;
+  reason?: string;
+}
+
+export interface SpatialSpeakerConfig {
+  deviceId: string;
+  xMeters: number;
+  yMeters: number;
+  manualTrimDb: number;
+  micGainOffsetDb: number;
+  micDelayOffsetMs: number;
+  lastCalibration?: SpatialCalibrationResult;
+}
+
+export interface SpatialAudioConfig {
+  schemaVersion: 1;
+  mode: 'auto' | 'manual';
+  attenuationK: number;
+  masterGainDb: number;
+  gridCellMeters: number;
+  stabilitySpreadThresholdMs: number;
+  selectedMicDeviceId: string;
+  speakers: Record<string, SpatialSpeakerConfig>;
+}
+
+export interface SpatialAudioParamsPayload {
+  type: 'spatial_audio_params';
+  version: 1;
+  targetPeerId?: string;
+  deviceId: string;
+  distanceM: number;
+  finalGainDb: number;
+  linearGain: number;
+  totalDelayMs: number;
+  acousticDelayMs: number;
+  micDelayOffsetMs: number;
+  gainRampMs: number;
+  bypassLimiter: boolean;
+  calibrationCleanMode: boolean;
+}
+
+export interface SpatialCalibrationSweepPayload {
+  type: 'spatial_calibration_sweep';
+  version: 1;
+  testId: string;
+  targetPeerId?: string;
+  deviceId: string;
+  scheduledStartHostUs: number;
+  durationMs: number;
+  fStartHz: number;
+  fEndHz: number;
+  levelDb: number;
+  acousticDelayMs: number;
+  bypassNormalization: boolean;
+  bypassMasterGain: boolean;
+  bypassLimiter: boolean;
+}
+
 export interface LogIntegrationsStatus {
   antigravity: {
     connected: boolean;
@@ -760,6 +824,8 @@ export interface DuoBridgeApi {
   addMusicFolder: () => Promise<{ tracks: MusicTrack[]; folders: string[] }>;
   addMusicFiles: () => Promise<{ tracks: MusicTrack[]; folders: string[] }>;
   rescanMusic: () => Promise<{ tracks: MusicTrack[]; folders: string[] }>;
+  getSpatialAudioConfig?: () => Promise<SpatialAudioConfig | null>;
+  saveSpatialAudioConfig?: (cfg: SpatialAudioConfig) => Promise<{ ok: boolean }>;
   minimizeWindow: () => Promise<void>;
   toggleMaximizeWindow: () => Promise<void>;
   closeWindow: () => Promise<void>;

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowDownLeft,
+  ArrowUp,
   ArrowUpRight,
   Bluetooth,
   Check,
@@ -42,6 +44,14 @@ interface FilesViewProps {
   onCopyFilesClipboard?: (filePaths: string[], mode: 'copy' | 'cut') => Promise<{ ok: boolean; count: number; error?: string }>;
   onDeleteTransfers?: (ids: string[]) => void;
   onClearTransfers?: () => void;
+}
+
+type FileSortKey = 'name' | 'date' | 'type' | 'size';
+
+function getFileExtType(name: string): string {
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0 || dot === name.length - 1) return '';
+  return name.slice(dot + 1).toLowerCase();
 }
 
 function formatBytes(bytes: number): string {
@@ -87,6 +97,45 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [showWaitingBtFiles, setShowWaitingBtFiles] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; item: FileTransferItem } | null>(null);
   const [statusNote, setStatusNote] = useState('');
+  const [sortBy, setSortBy] = useState<FileSortKey>('date');
+  const [sortAsc, setSortAsc] = useState(false);
+
+  const sortedTransfers = useMemo(() => {
+    const arr = [...transfers];
+    const dir = sortAsc ? 1 : -1;
+    arr.sort((a, b) => {
+      let cmp = 0;
+      switch (sortBy) {
+        case 'name':
+          cmp = (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' });
+          break;
+        case 'type':
+          cmp = getFileExtType(a.name || '').localeCompare(getFileExtType(b.name || ''), undefined, { sensitivity: 'base' });
+          break;
+        case 'size':
+          cmp = (a.size || 0) - (b.size || 0);
+          break;
+        case 'date':
+        default:
+          cmp = (a.createdAt || 0) - (b.createdAt || 0);
+          break;
+      }
+      if (cmp === 0) {
+        return (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' });
+      }
+      return cmp * dir;
+    });
+    return arr;
+  }, [transfers, sortBy, sortAsc]);
+
+  const handleSortClick = (key: FileSortKey) => {
+    if (sortBy === key) {
+      setSortAsc((prev) => !prev);
+    } else {
+      setSortBy(key);
+      setSortAsc(key === 'name' || key === 'type');
+    }
+  };
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const holdTimerRef = useRef<number | null>(null);
@@ -199,7 +248,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
     const anchor = slideAnchorIdx >= 0 ? slideAnchorIdx : targetIdx;
     const lo = Math.min(anchor, targetIdx);
     const hi = Math.max(anchor, targetIdx);
-    const range = transfers.slice(lo, hi + 1).map((x) => x.id);
+    const range = sortedTransfers.slice(lo, hi + 1).map((x) => x.id);
     setSelectedIds((prev) => new Set([...prev, ...range]));
   };
 
@@ -607,6 +656,32 @@ export const FilesView: React.FC<FilesViewProps> = ({
             </span>
           </div>
 
+          {transfers.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+              <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 600 }}>Sắp xếp:</span>
+              {([
+                { key: 'name', label: 'Name' },
+                { key: 'date', label: 'Date modified' },
+                { key: 'type', label: 'Type' },
+                { key: 'size', label: 'Size' },
+              ] as Array<{ key: FileSortKey; label: string }>).map((opt) => {
+                const active = sortBy === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    className={`btn-pill ${active ? 'btn-accent' : 'btn-light'}`}
+                    style={{ height: 24, padding: '0 9px', fontSize: 10.5, gap: 4 }}
+                    onClick={() => handleSortClick(opt.key)}
+                  >
+                    <span>{opt.label}</span>
+                    {active && (sortAsc ? <ArrowUp size={10} /> : <ArrowDown size={10} />)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {selectionMode && transfers.length > 0 && (
             <div
               style={{
@@ -682,7 +757,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
               {t.noTransfersYet}
             </div>
           ) : (
-            transfers.map((item, idx) => {
+            sortedTransfers.map((item, idx) => {
               const pct = item.size > 0 ? Math.min(100, Math.round((item.transferred / item.size) * 100)) : 0;
               const isChecked = selectedIds.has(item.id);
               const isSelected = isChecked || selectedId === item.id;
@@ -741,7 +816,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                     }
                     if (e.key === 'ArrowDown') {
                       e.preventDefault();
-                      const next = Math.min(transfers.length - 1, idx + 1);
+                      const next = Math.min(sortedTransfers.length - 1, idx + 1);
                       if (selectionMode && (slideSelectArmed || e.shiftKey)) sweepToIndex(next);
                       focusTransferAt(next);
                     } else if (e.key === 'ArrowUp') {

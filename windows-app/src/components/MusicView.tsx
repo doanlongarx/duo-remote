@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   Disc3,
   FolderPlus,
@@ -10,10 +12,12 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Search,
   SkipBack,
   SkipForward,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { DuoStrings } from '../i18n';
 import { SyncMusicTelemetry } from '../codecs/syncMusicEngine';
@@ -63,6 +67,15 @@ interface MusicViewProps {
   onAddMusicFolder: () => void;
   onAddMusicFiles: () => void;
   onRescanMusic: () => void;
+}
+
+type MusicSortKey = 'quality' | 'name' | 'size' | 'album';
+
+function musicQualityScore(t: MusicTrack): number {
+  const sr = t.sampleRateHz || 44100;
+  const bd = t.bitDepth || 16;
+  const tier = t.isDsd ? 3 : t.isLossless ? 2 : 1;
+  return tier * 100_000_000 + sr * bd;
 }
 
 function fmtTime(sec: number): string {
@@ -118,19 +131,58 @@ export const MusicView: React.FC<MusicViewProps> = ({
 }) => {
   const [tab, setTab] = useState<'windows' | 'android'>('windows');
   const [query, setQuery] = useState('');
+  const [sortBy, setSortBy] = useState<MusicSortKey>('quality');
+  const [sortAsc, setSortAsc] = useState(false);
 
   const list = tab === 'windows' ? windowsTracks : androidTracks;
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.artist.toLowerCase().includes(q) ||
-        t.album.toLowerCase().includes(q) ||
-        (t.formatBadge || '').toLowerCase().includes(q)
-    );
-  }, [list, query]);
+    const matched = !q
+      ? [...list]
+      : list.filter(
+          (item) =>
+            item.title.toLowerCase().includes(q) ||
+            item.artist.toLowerCase().includes(q) ||
+            item.album.toLowerCase().includes(q) ||
+            (item.formatBadge || '').toLowerCase().includes(q) ||
+            (item.ext || '').toLowerCase().includes(q)
+        );
+    const dir = sortAsc ? 1 : -1;
+    matched.sort((a, b) => {
+      let cmp = 0;
+      switch (sortBy) {
+        case 'quality':
+          cmp = musicQualityScore(a) - musicQualityScore(b);
+          if (cmp === 0) cmp = a.size - b.size;
+          break;
+        case 'size':
+          cmp = a.size - b.size;
+          break;
+        case 'album':
+          cmp = (a.album || '').localeCompare(b.album || '', undefined, { sensitivity: 'base' });
+          break;
+        case 'name':
+        default:
+          cmp = (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' });
+          break;
+      }
+      if (cmp === 0) {
+        return (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' });
+      }
+      return cmp * dir;
+    });
+    return matched;
+  }, [list, query, sortBy, sortAsc]);
+
+  const handleSortClick = (key: MusicSortKey) => {
+    if (sortBy === key) {
+      setSortAsc((prev) => !prev);
+    } else {
+      setSortBy(key);
+      // Quality & Size default descending (highest first); Name & Album default ascending (A→Z)
+      setSortAsc(key === 'name' || key === 'album');
+    }
+  };
 
   const pulseScale = 1 + Math.min(0.12, audioLevel * 0.16);
   const syncedPeersCount = peers.filter((p) => p.audioSyncEnabled).length;
@@ -466,13 +518,65 @@ export const MusicView: React.FC<MusicViewProps> = ({
             </div>
           </div>
 
-          <input
-            className="minimal-input"
-            style={{ width: '100%' }}
-            placeholder={t.filterTracksPlaceholder}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+              <Search
+                size={13}
+                color="var(--ink-muted)"
+                style={{ position: 'absolute', left: 11, pointerEvents: 'none' }}
+              />
+              <input
+                className="minimal-input"
+                style={{ width: '100%', paddingLeft: 32, paddingRight: query ? 30 : 12 }}
+                placeholder={t.filterTracksPlaceholder || 'Tìm bài hát, nghệ sĩ, album, định dạng...'}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  title="Xóa tìm kiếm"
+                  style={{
+                    position: 'absolute',
+                    right: 8,
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--ink-muted)',
+                    cursor: 'pointer',
+                    padding: 2,
+                    display: 'inline-flex',
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontWeight: 600 }}>Sắp xếp:</span>
+              {([
+                { key: 'quality', label: 'Chất lượng' },
+                { key: 'name', label: 'Name' },
+                { key: 'size', label: 'Size' },
+                { key: 'album', label: 'Album' },
+              ] as Array<{ key: MusicSortKey; label: string }>).map((opt) => {
+                const active = sortBy === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    className={`btn-pill ${active ? 'btn-accent' : 'btn-light'}`}
+                    style={{ height: 24, padding: '0 9px', fontSize: 10.5, gap: 4 }}
+                    onClick={() => handleSortClick(opt.key)}
+                  >
+                    <span>{opt.label}</span>
+                    {active && (sortAsc ? <ArrowUp size={10} /> : <ArrowDown size={10} />)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="track-list">
             {filtered.length === 0 ? (

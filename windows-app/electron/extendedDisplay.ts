@@ -1914,8 +1914,17 @@ export class ExtendedDisplayManager {
     }
 
     // === SECOND SCREEN ONLY (starts streaming safely FIRST, blanks Primary ONLY after user confirms!) ===
+    this.disablePrimaryBlankCurtain();
+    const otherActiveExtends = Array.from(this.slots.values()).filter(
+      (s) => s.peerId !== opts.peerId && s.mode === 'extend'
+    );
+    if (otherActiveExtends.length === 0 && this.lastNativeTopology === 'external') {
+      await applyWindowsDisplayTopology('internal');
+      this.lastNativeTopology = 'internal';
+      await new Promise((res) => setTimeout(res, 250));
+    }
     const displays = await this.getOsDisplays();
-    const primary = displays[0];
+    const primary = displays.find((d) => d.isPrimary) || displays[0];
     const slot: VirtualDisplaySlot = {
       slotIndex,
       peerId: opts.peerId,
@@ -1955,6 +1964,23 @@ export class ExtendedDisplayManager {
     onRestoreRequested: () => void;
   }): Promise<{ ok: boolean; curtainActive: boolean; nativeTopologyApplied: boolean; excludedFromCapture: boolean }> {
     const customName = this.getAlias(opts.peerId, opts.peerName);
+    // CRITICAL: Prefer WDA_EXCLUDEFROMCAPTURE privacy curtain instead of SetDisplayConfig(SDC_TOPOLOGY_EXTERNAL).
+    // Turning off the primary monitor natively with MttVDD installed kills the exact \\.\DISPLAY1 surface
+    // that WindowsScreenSender is capturing and shifts the desktop to an unstreamed virtual display!
+    const curtain = await this.enablePrimaryBlankCurtain(customName, opts.onRestoreRequested);
+    if (curtain.active && curtain.excludedFromCapture) {
+      duoLogger.info(
+        'project',
+        `Second Screen Only curtain active for ${customName} (primary kept alive for live capture, excludedFromCapture=true)`
+      );
+      return {
+        ok: true,
+        curtainActive: true,
+        nativeTopologyApplied: false,
+        excludedFromCapture: true,
+      };
+    }
+
     const status = await this.getVddStatus();
     if (status.driverInstalled || status.osDisplayCount >= 2) {
       const topoRes = await applyWindowsDisplayTopology('external');
@@ -1976,12 +2002,11 @@ export class ExtendedDisplayManager {
       }
     }
 
-    const curtain = await this.enablePrimaryBlankCurtain(customName, opts.onRestoreRequested);
     return {
-      ok: true,
-      curtainActive: curtain.active,
+      ok: false,
+      curtainActive: false,
       nativeTopologyApplied: false,
-      excludedFromCapture: curtain.excludedFromCapture,
+      excludedFromCapture: false,
     };
   }
 

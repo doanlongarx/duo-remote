@@ -2304,7 +2304,11 @@ export const App: React.FC = () => {
           await window.duo.selectDisplay(res.slot.sourceId);
         }
         setSection('display');
+        // Force fresh capture restart so switching between modes always sends immediate SPS/PPS + keyframe
+        // to the newly attached peer SurfaceView (prevents black/stuck decoder on second_only).
+        lastWinStartTsRef.current = 0;
         await startWindowsToAndroid();
+        screenSenderRef.current?.requestKeyframe();
         if (mode === 'second_only') {
           setPendingSecondOnlyConfirm({
             peerId: targetPeer.peerId,

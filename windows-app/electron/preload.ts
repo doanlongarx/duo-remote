@@ -161,6 +161,9 @@ contextBridge.exposeInMainWorld('duo', {
   // Multi-Room Hi-Res Pre-Cache & Synchronized Playback
   getHostMonoUs: (): number => ipcRenderer.sendSync('duo:getHostMonoUsSync') as number,
   precacheMusic: (trackIds: string[]): Promise<boolean> => ipcRenderer.invoke('duo:precacheMusic', trackIds),
+  getSpatialAudioConfig: (): Promise<unknown> => ipcRenderer.invoke('duo:getSpatialAudioConfig'),
+  saveSpatialAudioConfig: (cfg: Record<string, unknown>): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('duo:saveSpatialAudioConfig', cfg),
   syncPlayMusic: (opts: {
     trackId: string;
     source: 'windows' | 'android';

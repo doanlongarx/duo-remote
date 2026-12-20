@@ -153,6 +153,7 @@ let mainWindow: BrowserWindow | null = null;
 let floatingControlWindow: BrowserWindow | null = null;
 let appTray: Tray | null = null;
 let isQuitting = false;
+let closePromptOpen = false;
 let authStore: WindowsAuthStore | null = null;
 let hubServer: DuoHubServer | null = null;
 let bondingSwitcher: BondingModeSwitcher | null = null;
@@ -233,10 +234,39 @@ async function createWindow(): Promise<void> {
   }
 
   mainWindow.on('close', (ev) => {
-    if (!isQuitting && (hubServer?.getPeers().length || 0) > 0) {
-      ev.preventDefault();
-      mainWindow?.hide();
-    }
+    if (isQuitting || !mainWindow) return;
+    ev.preventDefault();
+    if (closePromptOpen) return;
+    closePromptOpen = true;
+    const peerCount = hubServer?.getPeers().length || 0;
+    const detailText =
+      peerCount > 0
+        ? `Hiện có ${peerCount} thiết bị đang kết nối. Chọn "Chạy ẩn" để thu nhỏ xuống khay hệ thống và giữ kết nối KVM / Truyền âm thanh / Tệp tin hoạt động bình thường.`
+        : 'Chọn "Chạy ẩn" để thu nhỏ DUO xuống khay hệ thống (sẵn sàng kết nối ngay), hoặc chọn "Thoát hẳn" để tắt hoàn toàn ứng dụng.';
+    void dialog
+      .showMessageBox(mainWindow, {
+        type: 'question',
+        title: 'Đóng DUO',
+        message: 'Bạn muốn chạy ẩn dưới nền hay thoát hẳn DUO?',
+        detail: detailText,
+        buttons: ['Chạy ẩn', 'Thoát hẳn', 'Hủy'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+      })
+      .then((res) => {
+        closePromptOpen = false;
+        if (res.response === 0) {
+          mainWindow?.hide();
+          duoLogger.info('system', 'DUO minimized to system tray (background mode)');
+        } else if (res.response === 1) {
+          isQuitting = true;
+          app.quit();
+        }
+      })
+      .catch(() => {
+        closePromptOpen = false;
+      });
   });
 
   mainWindow.on('closed', () => {
@@ -384,6 +414,27 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:wakeHostDisplay', () => wakeWindowsDisplay());
 
   ipcMain.handle('duo:getExtendedSlots', () => extendedDisplays?.getSlots() || []);
+  ipcMain.handle('duo:getSpatialAudioConfig', () => {
+    try {
+      const cfgPath = path.join(app.getPath('userData'), 'spatial-audio-config.json');
+      if (!fs.existsSync(cfgPath)) return null;
+      const raw = fs.readFileSync(cfgPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle('duo:saveSpatialAudioConfig', (_ev, cfg: Record<string, unknown>) => {
+    try {
+      const cfgPath = path.join(app.getPath('userData'), 'spatial-audio-config.json');
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+      return { ok: true };
+    } catch (err) {
+      duoLogger.warn('audio', `Failed to save spatial audio config: ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false };
+    }
+  });
   ipcMain.handle('duo:enqueueDisplayCaptureSource', (_ev, sourceId: string) => {
     if (sourceId) captureSourceQueue.push(sourceId);
     return true;
@@ -915,6 +966,9 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('duo:selectDisplay', (_ev, displayId: string) => {
+    // Clear any stale queued Extend monitor sourceId so Duplicate / Second Screen Only
+    // always captures the explicitly selected primary monitor instead of an old virtual display.
+    captureSourceQueue.length = 0;
     selectedDisplaySourceId = displayId;
     return true;
   });

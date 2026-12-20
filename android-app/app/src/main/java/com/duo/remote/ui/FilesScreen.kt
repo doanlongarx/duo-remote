@@ -80,6 +80,11 @@ private data class DuoFileTarget(
     val os: String
 )
 
+private fun getFileExtType(name: String): String {
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0 && dot < name.length - 1) name.substring(dot + 1).lowercase() else ""
+}
+
 private fun formatFileBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
     if (bytes < 1024 * 1024) return String.format("%.1f KB", bytes / 1024.0)
@@ -117,6 +122,18 @@ fun FilesScreen(
     var slideAnchorIdx by remember { mutableIntStateOf(-1) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTargetIps by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var sortBy by remember { mutableStateOf("date") } // name | date | type | size
+    var sortAsc by remember { mutableStateOf(false) }
+
+    val sortedTransfers = remember(transfers, sortBy, sortAsc) {
+        val cmp = when (sortBy) {
+            "name" -> compareBy<TransferRecord> { it.name.lowercase() }
+            "type" -> compareBy<TransferRecord>({ getFileExtType(it.name) }, { it.name.lowercase() })
+            "size" -> compareBy<TransferRecord>({ it.size }, { it.name.lowercase() })
+            else -> compareBy<TransferRecord>({ it.modifiedAt }, { it.name.lowercase() })
+        }
+        if (sortAsc) transfers.sortedWith(cmp) else transfers.sortedWith(cmp.reversed())
+    }
 
     val duoTargets = remember(state.connected, state.hostIp, state.hostPort, state.hostName, state.remoteOs, discoveredHosts) {
         val map = LinkedHashMap<String, DuoFileTarget>()
@@ -151,10 +168,10 @@ fun FilesScreen(
     }
 
     val applySweepSelection = { targetIdx: Int ->
-        val anchor = slideAnchorIdx.coerceIn(0, transfers.lastIndex.coerceAtLeast(0))
+        val anchor = slideAnchorIdx.coerceIn(0, sortedTransfers.lastIndex.coerceAtLeast(0))
         val lo = minOf(anchor, targetIdx)
         val hi = maxOf(anchor, targetIdx)
-        val rangeIds = (lo..hi).mapNotNull { transfers.getOrNull(it)?.id }
+        val rangeIds = (lo..hi).mapNotNull { sortedTransfers.getOrNull(it)?.id }
         selectedIds = selectedIds + rangeIds
         selectionNote = "Đã quét chọn ${selectedIds.size} tệp (↑/↓ để trượt thêm · OK chốt)"
     }
@@ -565,6 +582,56 @@ fun FilesScreen(
                         Text("${transfers.size}", fontSize = 11.5.sp, color = DuoColors.InkMuted)
                     }
 
+                    // Sort pills: Name, Date modified, Type, Size
+                    if (transfers.isNotEmpty()) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "name" to "Name",
+                                "date" to "Date modified",
+                                "type" to "Type",
+                                "size" to "Size"
+                            ).forEach { (key, label) ->
+                                val active = sortBy == key
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (active) DuoColors.Accent else DuoColors.Canvas)
+                                        .border(1.dp, if (active) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                                        .duoInteractive(CircleShape) {
+                                            if (sortBy == key) {
+                                                sortAsc = !sortAsc
+                                            } else {
+                                                sortBy = key
+                                                sortAsc = (key == "name" || key == "type")
+                                            }
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) Color.White else DuoColors.InkSecondary
+                                    )
+                                    if (active) {
+                                        Icon(
+                                            if (sortAsc) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(10.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Multi-Select / Delete Toolbar (shown on Hold-OK or when files exist & selectionMode active)
                     if (selectionMode && transfers.isNotEmpty()) {
                         FlowRow(
@@ -646,7 +713,7 @@ fun FilesScreen(
                         }
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            itemsIndexed(transfers, key = { _, item -> item.id }) { idx, item ->
+                            itemsIndexed(sortedTransfers, key = { _, item -> item.id }) { idx, item ->
                                 val frac = if (item.size > 0L) (item.transferred.toFloat() / item.size.toFloat()).coerceIn(0f, 1f) else 0f
                                 val rowFr = rowFocusRequesters.getOrPut(item.id) { FocusRequester() }
                                 val isChecked = item.id in selectedIds
@@ -664,11 +731,11 @@ fun FilesScreen(
                                                     true
                                                 }
                                                 Key.DirectionDown -> {
-                                                    val next = (idx + 1).coerceAtMost(transfers.lastIndex)
+                                                    val next = (idx + 1).coerceAtMost(sortedTransfers.lastIndex)
                                                     if (next != idx) {
                                                         if (slideSelectArmed) applySweepSelection(next)
                                                         uiScope.launch {
-                                                            runCatching { rowFocusRequesters[transfers[next].id]?.requestFocus() }
+                                                            runCatching { rowFocusRequesters[sortedTransfers[next].id]?.requestFocus() }
                                                         }
                                                         true
                                                     } else false
@@ -678,7 +745,7 @@ fun FilesScreen(
                                                         val prev = idx - 1
                                                         if (slideSelectArmed) applySweepSelection(prev)
                                                         uiScope.launch {
-                                                            runCatching { rowFocusRequesters[transfers[prev].id]?.requestFocus() }
+                                                            runCatching { rowFocusRequesters[sortedTransfers[prev].id]?.requestFocus() }
                                                         }
                                                         true
                                                     } else {

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,10 +22,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.VolumeOff
@@ -43,6 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,6 +61,18 @@ import com.duo.remote.core.DuoClient
 import com.duo.remote.core.DuoUiState
 import com.duo.remote.core.TrackInfo
 
+private fun musicQualityScore(t: TrackInfo): Long {
+    val sr = if (t.sampleRateHz > 0) t.sampleRateHz.toLong() else 44100L
+    val bd = if (t.bitDepth > 0) t.bitDepth.toLong() else 16L
+    val tier = when {
+        t.isDsd -> 3L
+        t.isLossless -> 2L
+        else -> 1L
+    }
+    return tier * 100_000_000L + sr * bd
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MusicScreen(
     strings: DuoAndroidStrings,
@@ -62,7 +83,31 @@ fun MusicScreen(
     onRunInBackground: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf("windows") }
-    val tracks = if (selectedTab == "windows") windowsTracks else androidTracks
+    var searchQuery by remember { mutableStateOf("") }
+    var sortBy by remember { mutableStateOf("quality") } // quality | name | size | album
+    var sortAsc by remember { mutableStateOf(false) }
+    val rawTracks = if (selectedTab == "windows") windowsTracks else androidTracks
+    val tracks = remember(rawTracks, searchQuery, sortBy, sortAsc) {
+        val q = searchQuery.trim().lowercase()
+        val matched = if (q.isEmpty()) {
+            rawTracks
+        } else {
+            rawTracks.filter {
+                it.title.lowercase().contains(q) ||
+                    it.artist.lowercase().contains(q) ||
+                    it.album.lowercase().contains(q) ||
+                    it.formatBadge.lowercase().contains(q) ||
+                    it.ext.lowercase().contains(q)
+            }
+        }
+        val cmp = when (sortBy) {
+            "quality" -> compareBy<TrackInfo>({ musicQualityScore(it) }, { it.size }, { it.title.lowercase() })
+            "size" -> compareBy<TrackInfo>({ it.size }, { it.title.lowercase() })
+            "album" -> compareBy<TrackInfo>({ it.album.lowercase() }, { it.title.lowercase() })
+            else -> compareBy<TrackInfo> { it.title.lowercase() }
+        }
+        if (sortAsc) matched.sortedWith(cmp) else matched.sortedWith(cmp.reversed())
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val metrics = computeLayoutMetrics(maxWidth, maxHeight)
@@ -451,6 +496,97 @@ fun MusicScreen(
                     ) {
                         LibraryTab("Windows (${windowsTracks.size})", selectedTab == "windows") { selectedTab = "windows" }
                         LibraryTab("Android (${androidTracks.size})", selectedTab == "android") { selectedTab = "android" }
+                    }
+
+                    // Search bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = DuoColors.InkMuted, modifier = Modifier.size(16.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    "Tìm bài hát, nghệ sĩ, album, định dạng...",
+                                    fontSize = 12.sp,
+                                    color = DuoColors.InkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = DuoColors.InkPrimary, fontSize = 12.sp),
+                                cursorBrush = SolidColor(DuoColors.Accent),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .duoInteractive(CircleShape) { searchQuery = "" }
+                                    .padding(2.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Xóa tìm kiếm", tint = DuoColors.InkMuted, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+
+                    // Sort pills: Chất lượng, Name, Size, Album
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "quality" to "Chất lượng",
+                            "name" to "Name",
+                            "size" to "Size",
+                            "album" to "Album"
+                        ).forEach { (key, label) ->
+                            val active = sortBy == key
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (active) DuoColors.Accent else DuoColors.Canvas)
+                                    .border(1.dp, if (active) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) {
+                                        if (sortBy == key) {
+                                            sortAsc = !sortAsc
+                                        } else {
+                                            sortBy = key
+                                            sortAsc = (key == "name" || key == "album")
+                                        }
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    label,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) Color.White else DuoColors.InkSecondary
+                                )
+                                if (active) {
+                                    Icon(
+                                        if (sortAsc) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (tracks.isEmpty()) {

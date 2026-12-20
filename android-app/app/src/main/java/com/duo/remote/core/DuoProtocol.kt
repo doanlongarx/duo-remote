@@ -201,7 +201,8 @@ data class TransferRecord(
     val status: String,    // "queued" | "transferring" | "done" | "error"
     val speedBps: Long = 0,
     val error: String? = null,
-    val localUri: String = ""
+    val localUri: String = "",
+    val modifiedAt: Long = System.currentTimeMillis()
 )
 
 data class TrackInfo(
