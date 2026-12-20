@@ -103,6 +103,11 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
     return () => ro.disconnect();
   }, []);
 
+  useEffect(() => {
+    onRefreshMics?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const gridCellMeters = config.gridCellMeters || DEFAULT_GRID_CELL_M;
 
   const viewport = useMemo(

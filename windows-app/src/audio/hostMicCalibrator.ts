@@ -76,16 +76,29 @@ class DuoMicCaptureProcessor extends AudioWorkletProcessor {
 registerProcessor('duo-mic-capture', DuoMicCaptureProcessor);
 `;
 
+const VIRTUAL_MIC_RE = /virtual|audiorelay|vb-audio|cable output|voicemeeter|stereo mix/i;
+
+export function isVirtualMicLabel(label: string): boolean {
+  return VIRTUAL_MIC_RE.test(label || '');
+}
+
 export async function listHostMicrophones(): Promise<MicDeviceOption[]> {
   if (!navigator.mediaDevices?.enumerateDevices) return [];
   try {
     const all = await navigator.mediaDevices.enumerateDevices();
-    return all
+    const mapped = all
       .filter((d) => d.kind === 'audioinput')
       .map((d, idx) => ({
         deviceId: d.deviceId || 'default',
         label: d.label || `Microphone ${idx + 1}`,
       }));
+    // Sort real physical microphones ahead of virtual/loopback mics (e.g. Virtual Mic for AudioRelay)
+    return mapped.sort((a, b) => {
+      const av = isVirtualMicLabel(a.label) ? 1 : 0;
+      const bv = isVirtualMicLabel(b.label) ? 1 : 0;
+      if (av !== bv) return av - bv;
+      return a.label.localeCompare(b.label);
+    });
   } catch {
     return [];
   }
@@ -128,10 +141,20 @@ export async function runHostMicCalibration(opts: {
   let sampleRate = 48000;
 
   try {
+    // Resolve preferred real physical mic if user left selection at 'default'
+    let effectiveDeviceId = selectedMicDeviceId && selectedMicDeviceId !== 'default' ? selectedMicDeviceId : undefined;
+    if (!effectiveDeviceId) {
+      const mics = await listHostMicrophones();
+      const firstReal = mics.find((m) => m.deviceId !== 'default' && m.deviceId !== 'communications' && !isVirtualMicLabel(m.label));
+      if (firstReal) {
+        effectiveDeviceId = firstReal.deviceId;
+      }
+    }
+
     // 1. Open single raw mic stream with ALL OS processing disabled
     stream = await navigator.mediaDevices.getUserMedia({
       audio: {
-        deviceId: selectedMicDeviceId && selectedMicDeviceId !== 'default' ? { exact: selectedMicDeviceId } : undefined,
+        deviceId: effectiveDeviceId ? { exact: effectiveDeviceId } : undefined,
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
@@ -203,6 +226,15 @@ export async function runHostMicCalibration(opts: {
       noiseFloorDb: Math.round(noiseFloorDb * 100) / 100,
       speakerCount: speakers.length,
     });
+
+    if (noiseFloorDb <= -115) {
+      return {
+        ok: false,
+        error: `Micro "${micLabel}" đang im lặng hoàn toàn (${noiseFloorDb.toFixed(1)} dBFS). Vui lòng chọn đúng micro thật (ví dụ: Microphone Realtek) và kiểm tra không bị mute.`,
+        noiseFloorDb,
+        results: [],
+      };
+    }
 
     if (noiseFloorDb > -25) {
       return {
