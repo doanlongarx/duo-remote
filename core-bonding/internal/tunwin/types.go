@@ -137,7 +137,9 @@ func (rm *RouteManager) ApplySplitRoutes(cfg ApplyConfig) (RouteBackupState, err
 		return RouteBackupState{}, fmt.Errorf("snapshot original routes: %w", err)
 	}
 	var origDefaults []RouteEntry
+	existingKeys := make(map[string]bool, len(existing))
 	for _, r := range existing {
+		existingKeys[routeKey(r)] = true
 		if r.Prefix == "0.0.0.0/0" {
 			r.Kind = "original_default"
 			origDefaults = append(origDefaults, r)
@@ -179,11 +181,21 @@ func (rm *RouteManager) ApplySplitRoutes(cfg ApplyConfig) (RouteBackupState, err
 		}
 	}
 
+	// Only add routes that DO NOT already exist in the OS routing table!
+	// CRITICAL: Never add/record a pre-existing native subnet route (e.g. 10.88.179.0/24 On-link)
+	// in AppliedRoutes, otherwise RestoreOriginalRoutes would delete Windows' own LAN route!
 	seen := make(map[string]bool)
+	tryRecord := func(r RouteEntry) {
+		if existingKeys[routeKey(r)] {
+			return
+		}
+		state.AppliedRoutes = append(state.AppliedRoutes, r)
+	}
+
 	if hasLocalPrefix && cfg.OriginalDefaultIfIndex > 0 {
 		cidr := localPrefix.String()
 		seen[cidr] = true
-		state.AppliedRoutes = append(state.AppliedRoutes, RouteEntry{
+		tryRecord(RouteEntry{
 			Prefix:  cidr,
 			NextHop: "0.0.0.0", // Strictly On-link!
 			IfIndex: cfg.OriginalDefaultIfIndex,
@@ -197,7 +209,7 @@ func (rm *RouteManager) ApplySplitRoutes(cfg ApplyConfig) (RouteBackupState, err
 			return
 		}
 		seen[cidr] = true
-		state.AppliedRoutes = append(state.AppliedRoutes, RouteEntry{
+		tryRecord(RouteEntry{
 			Prefix:  cidr,
 			NextHop: cfg.OriginalDefaultGateway,
 			IfIndex: cfg.OriginalDefaultIfIndex,
@@ -282,6 +294,10 @@ func (rm *RouteManager) ApplySplitRoutes(cfg ApplyConfig) (RouteBackupState, err
 	}
 
 	return state, nil
+}
+
+func routeKey(r RouteEntry) string {
+	return fmt.Sprintf("%s|%s|%d", r.Prefix, r.NextHop, r.IfIndex)
 }
 
 // RestoreOriginalRoutes removes 0.0.0.0/1, 128.0.0.0/1, and all bypass routes recorded in stateFilePath,

@@ -95,3 +95,52 @@ func TestSlash21OnLinkSubnetBypassSkipsSelfAndLocalPeers(t *testing.T) {
 		t.Fatal("missing 128.0.0.0/1 split route")
 	}
 }
+
+func TestRestoreNeverDeletesPreExistingNativeSubnetRoute(t *testing.T) {
+	backend := &memRouteBackend{
+		routes: []RouteEntry{
+			{Prefix: "0.0.0.0/0", NextHop: "10.88.179.191", IfIndex: 5, Metric: 35},
+			{Prefix: "10.88.179.0/24", NextHop: "0.0.0.0", IfIndex: 5, Metric: 291}, // Native DHCP On-link!
+		},
+	}
+	rm := NewRouteManager(backend)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+
+	_, err := rm.ApplySplitRoutes(ApplyConfig{
+		StateFilePath:          statePath,
+		EnginePID:              4321,
+		TunAdapterName:         "DUO-Bonding",
+		TunIfIndex:             55,
+		TunIPv4:                "10.250.0.1",
+		OriginalDefaultIfIndex: 5,
+		OriginalDefaultGateway: "10.88.179.191",
+		OriginalLocalIP:        "10.88.179.81",
+		OriginalSubnet:         "10.88.179.81/24",
+		WorkerIPs:              []string{"10.88.179.12"},
+	})
+	if err != nil {
+		t.Fatalf("ApplySplitRoutes: %v", err)
+	}
+
+	// RestoreOriginalRoutes (Emergency Off / Watchdog Fail-Open) MUST preserve native 10.88.179.0/24!
+	if _, err := rm.RestoreOriginalRoutes(statePath); err != nil {
+		t.Fatalf("RestoreOriginalRoutes: %v", err)
+	}
+
+	var hasDefault, hasNativeSubnet, hasSlash1 bool
+	for _, r := range backend.routes {
+		if r.Prefix == "0.0.0.0/0" {
+			hasDefault = true
+		}
+		if r.Prefix == "10.88.179.0/24" && r.NextHop == "0.0.0.0" {
+			hasNativeSubnet = true
+		}
+		if r.Prefix == "0.0.0.0/1" || r.Prefix == "128.0.0.0/1" {
+			hasSlash1 = true
+		}
+	}
+	if !hasDefault || !hasNativeSubnet || hasSlash1 {
+		t.Fatalf("unexpected routes after restore: default=%v nativeSubnet=%v slash1=%v routes=%+v",
+			hasDefault, hasNativeSubnet, hasSlash1, backend.routes)
+	}
+}
