@@ -105,6 +105,7 @@ import com.duo.remote.core.AppUpdateInfo
 import com.duo.remote.core.AppUpdater
 import com.duo.remote.core.DUO_LANG_OPTIONS
 import com.duo.remote.core.DiscoveredHost
+import com.duo.remote.core.DuoBackgroundService
 import com.duo.remote.core.DuoClient
 import com.duo.remote.core.DuoClientHolder
 import com.duo.remote.core.DuoLogExporter
@@ -186,6 +187,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         hideSystemStatusBars()
+        // Keep CPU & Wi-Fi awake via foreground service while DUO is open (continues running even when screen turns off).
+        DuoBackgroundService.syncState(
+            applicationContext,
+            true,
+            "DUO đang chạy nền (Chống tự ngủ · hoạt động khi tắt màn hình)"
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { window.decorView.isForceDarkAllowed = false }
         }

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerSaveBlocker, session, shell, Tray } from 'electron';
 import { execFile } from 'child_process';
 import fs from 'fs';
 import http from 'http';
@@ -50,6 +50,30 @@ app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport,Medi
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+let keepAwakeBlockerId: number | null = null;
+
+function startSystemKeepAwake() {
+  try {
+    if (keepAwakeBlockerId !== null && powerSaveBlocker.isStarted(keepAwakeBlockerId)) return;
+    // prevent-app-suspension prevents Windows auto-sleep while still allowing the user to turn off the monitor.
+    keepAwakeBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    duoLogger.info('system', `Keep-awake active (powerSaveBlocker prevent-app-suspension, id=${keepAwakeBlockerId})`);
+  } catch (err) {
+    duoLogger.warn('system', `Failed to start powerSaveBlocker: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function stopSystemKeepAwake() {
+  try {
+    if (keepAwakeBlockerId !== null && powerSaveBlocker.isStarted(keepAwakeBlockerId)) {
+      powerSaveBlocker.stop(keepAwakeBlockerId);
+    }
+  } catch {
+    // ignore
+  }
+  keepAwakeBlockerId = null;
+}
 
 // Prevent duplicate DUO instances from conflicting on port 19840 (EADDRINUSE).
 // If the user opens DUO again while it is already running, focus the existing window instead.
@@ -1213,6 +1237,7 @@ function registerIpcHandlers(): void {
 
 if (gotSingleInstanceLock) {
 app.whenReady().then(async () => {
+  startSystemKeepAwake();
   authStore = new WindowsAuthStore(app.getPath('userData'));
   hubServer = new DuoHubServer(undefined, authStore);
   logExporter = new DuoLogExporter(app.getPath('userData'), authStore);
@@ -1360,6 +1385,7 @@ app.on('before-quit', () => {
 });
 
 app.on('will-quit', () => {
+  stopSystemKeepAwake();
   try {
     appTray?.destroy();
     appTray = null;
@@ -1370,6 +1396,7 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
+  stopSystemKeepAwake();
   try {
     bondingSwitcher?.emergencyOff();
   } catch {

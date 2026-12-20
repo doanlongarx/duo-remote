@@ -160,6 +160,11 @@ class DuoBackgroundService : Service() {
             return START_NOT_STICKY
         }
 
+        // Re-ensure WakeLock + WifiLock stay held whenever service receives a start command.
+        if (wakeLock?.isHeld != true || wifiLock?.isHeld != true) {
+            acquireLocks()
+        }
+
         val summary = intent?.getStringExtra(EXTRA_SUMMARY)
             ?.takeIf { it.isNotBlank() }
             ?: lastSummary
@@ -285,9 +290,11 @@ class DuoBackgroundService : Service() {
     private fun acquireLocks() {
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            // Hold PARTIAL_WAKE_LOCK with no expiration while DUO service is running so CPU stays awake
+            // even after the user turns off the screen. Released cleanly in onDestroy().
             wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DUO:BackgroundLink")?.apply {
                 setReferenceCounted(false)
-                acquire(6 * 60 * 60 * 1000L)
+                acquire()
             }
         }
         runCatching {
