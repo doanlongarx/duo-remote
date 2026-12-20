@@ -55,6 +55,11 @@ class SampleAccurateAudioEngine(
     @Volatile private var syncOriginHostUs = 0L
     @Volatile private var isPlaying = false
     @Volatile private var volume = 0.85f
+    @Volatile private var spatialTargetGain = 1.0f
+    @Volatile private var spatialCurGain = 1.0f
+    @Volatile private var spatialRampCoef = 0.0006f
+    @Volatile private var spatialDelayUs = 0L
+    @Volatile private var bypassLimiter = false
     @Volatile private var highestWrittenFrame = -1L
 
     private var audioTrack: AudioTrack? = null
@@ -144,6 +149,57 @@ class SampleAccurateAudioEngine(
         val v = vol.coerceIn(0f, 1f)
         volume = v
         runCatching { audioTrack?.setVolume(v) }
+    }
+
+    /**
+     * Applies per-speaker spatial audio parameters pushed by Host (or local Android Host):
+     * smooth gain ramp (20-50 ms), acoustic + mic delay offset, and soft-clip limiter control.
+     */
+    fun setSpatialParams(
+        linearGain: Float,
+        totalDelayMs: Double,
+        gainRampMs: Int = 35,
+        bypassLimiterFlag: Boolean = false
+    ) {
+        val sr = sampleRate.coerceAtLeast(22050)
+        val clampedRampMs = gainRampMs.coerceIn(20, 50)
+        val rampSamples = (sr * clampedRampMs) / 1000.0
+        spatialTargetGain = linearGain.coerceIn(0f, 8f)
+        spatialRampCoef = (1.0 - kotlin.math.exp(-4.6 / rampSamples.coerceAtLeast(1.0))).toFloat()
+        spatialDelayUs = (totalDelayMs.coerceAtLeast(0.0) * 1000.0).toLong()
+        bypassLimiter = bypassLimiterFlag
+    }
+
+    /**
+     * Schedules a mono calibration sine sweep through the exact same PTP-synced AudioTrack timeline.
+     */
+    fun playScheduledSweep(
+        samples: FloatArray,
+        sr: Int,
+        scheduledStartHostUs: Long,
+        bypassLimiterFlag: Boolean = true
+    ) {
+        val cleanSr = sr.coerceIn(22050, 192000)
+        val sweepGen = 999_001 + ((System.nanoTime() and 0x7FFF).toInt())
+        synchronized(lock) {
+            activeGen = sweepGen
+            sampleRate = cleanSr
+            startFrame = 0L
+            totalFrames = samples.size.toLong()
+            syncOriginHostUs = scheduledStartHostUs
+            bypassLimiter = bypassLimiterFlag
+            spatialTargetGain = 1.0f
+            spatialCurGain = 1.0f
+            highestWrittenFrame = (samples.size - 1).toLong()
+            for (i in samples.indices) {
+                val slot = i % MAX_FRAMES
+                ringL[slot] = samples[i]
+                ringR[slot] = samples[i]
+                ringStamp[slot] = i.toLong()
+            }
+            isPlaying = true
+        }
+        ensureRenderLoop(cleanSr)
     }
 
     fun isSessionActive(): Boolean = threadRunning && activeGen > 0
@@ -304,8 +360,9 @@ class SampleAccurateAudioEngine(
 
                 val blockUs = (BLOCK_FRAMES * 1_000_000.0) / sr.toDouble()
                 val blockEndHostUs = nextOutHostUs + blockUs.toLong()
+                val effectiveOriginUs = snapOriginUs + spatialDelayUs
 
-                if (!snapPlaying || snapGen <= 0 || blockEndHostUs <= snapOriginUs) {
+                if (!snapPlaying || snapGen <= 0 || blockEndHostUs <= effectiveOriginUs) {
                     // Silent warm keep-alive (smooth exponential decay prevents clicks on pause)
                     for (i in 0 until BLOCK_FRAMES) {
                         lastL *= 0.88f
@@ -317,9 +374,9 @@ class SampleAccurateAudioEngine(
                     }
                 } else {
                     var startOut = 0
-                    if (nextOutHostUs < snapOriginUs) {
+                    if (nextOutHostUs < effectiveOriginUs) {
                         // Sub-sample alignment onto exact Beat-1 inside this 5ms block
-                        val waitUs = (snapOriginUs - nextOutHostUs).toDouble()
+                        val waitUs = (effectiveOriginUs - nextOutHostUs).toDouble()
                         val waitFrames = (waitUs * sr.toDouble()) / 1_000_000.0
                         val pad = floor(waitFrames).toInt().coerceIn(0, BLOCK_FRAMES)
                         for (i in 0 until pad) {
@@ -336,7 +393,7 @@ class SampleAccurateAudioEngine(
                     } else {
                         val desiredFrame =
                             snapStartFrame.toDouble() +
-                                ((nextOutHostUs - snapOriginUs).toDouble() * sr.toDouble()) / 1_000_000.0
+                                ((nextOutHostUs - effectiveOriginUs).toDouble() * sr.toDouble()) / 1_000_000.0
                         if (!cursorInit) {
                             readCursor = desiredFrame
                             cursorInit = true
@@ -399,8 +456,15 @@ class SampleAccurateAudioEngine(
                             }
                             lastL = l
                             lastR = r
-                            outShorts[i * 2] = (l * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
-                            outShorts[i * 2 + 1] = (r * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
+                            spatialCurGain += (spatialTargetGain - spatialCurGain) * spatialRampCoef
+                            var oL = (l * spatialCurGain).toDouble()
+                            var oR = (r * spatialCurGain).toDouble()
+                            if (!bypassLimiter) {
+                                oL = SpatialAudioEngine.softLimitSample(oL)
+                                oR = SpatialAudioEngine.softLimitSample(oR)
+                            }
+                            outShorts[i * 2] = (oL * 32767.0).roundToInt().coerceIn(-32767, 32767).toShort()
+                            outShorts[i * 2 + 1] = (oR * 32767.0).roundToInt().coerceIn(-32767, 32767).toShort()
                             readCursor += ratio
                         }
                         if (completedNow) {

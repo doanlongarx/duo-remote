@@ -2091,6 +2091,28 @@ export class DuoHubServer {
             return;
           }
 
+          // Versioned Spatial Audio parameters (Host -> Client, safely ignored by older clients)
+          if (type === 'spatial_audio_params' || type === 'spatial_calibration_sweep') {
+            const targetId = msg.targetPeerId ? String(msg.targetPeerId) : '';
+            if (type === 'spatial_audio_params') {
+              duoLogger.info('audio', 'Spatial audio applied', {
+                deviceId: String(msg.deviceId || targetId),
+                distanceM: Number(msg.distanceM ?? 0),
+                finalGainDb: Number(msg.finalGainDb ?? 0),
+                totalDelayMs: Number(msg.totalDelayMs ?? 0),
+                acousticDelayMs: Number(msg.acousticDelayMs ?? 0),
+                micDelayOffsetMs: Number(msg.micDelayOffsetMs ?? 0),
+                version: Number(msg.version ?? 1),
+              });
+            }
+            if (targetId && this.peers.has(targetId)) {
+              this.sendToSpecificPeer(this.peers.get(targetId)!, msg);
+            } else if (!targetId) {
+              this.broadcastToPeers(msg, false);
+            }
+            return;
+          }
+
           // Sync Windows-style Project Mode state (PC/Android only, Duplicate, Extend, Second screen only)
           if (type === 'project_mode_state') {
             const targetId = msg.targetPeerId ? String(msg.targetPeerId) : this.activePeerId;

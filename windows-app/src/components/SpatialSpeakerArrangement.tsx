@@ -1,0 +1,762 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Headphones,
+  Laptop,
+  Mic,
+  Minus,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+  Smartphone,
+  Speaker,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  ComputedSpeakerParams,
+  DEFAULT_ATTENUATION_K,
+  DEFAULT_GRID_CELL_M,
+  MAX_DISTANCE_M,
+  MIN_DISTANCE_M,
+  clamp,
+  computeSpatialParams,
+  ensureSpeakerConfig,
+  metersToPixels,
+  pixelsToMeters,
+  setSpeakerDistance,
+  snapMeters,
+} from '../audio/spatialAudioEngine';
+import { SpatialAudioConfig, SpatialSpeakerConfig } from '../types';
+
+export interface SpatialSpeakerDevice {
+  deviceId: string;
+  name: string;
+  os: 'windows' | 'android';
+  isHost: boolean;
+  baseSyncDelayMs: number;
+  active: boolean;
+}
+
+export interface SpatialCalibrationUiState {
+  running: boolean;
+  mode: 'calibrate' | 'verify' | null;
+  progressText: string;
+  errorText: string;
+  noiseFloorDb?: number;
+  mics: Array<{ deviceId: string; label: string }>;
+  summaryRows: Array<{
+    deviceId: string;
+    name: string;
+    stable: boolean;
+    measuredRmsDb: number;
+    snrDb: number;
+    residualMs: number;
+    spreadMs: number;
+    gainOffsetDb?: number;
+    delayOffsetMs?: number;
+    warning?: string;
+  }>;
+}
+
+interface SpatialSpeakerArrangementProps {
+  devices: SpatialSpeakerDevice[];
+  config: SpatialAudioConfig;
+  onChangeConfig: (next: SpatialAudioConfig, options?: { delayImmediate?: boolean }) => void;
+  onResetLayout: () => void;
+  onResetMicCalibration: () => void;
+  onRefreshMics?: () => void;
+  onRunCalibration?: () => void;
+  onRunVerification?: () => void;
+  calibrationState?: SpatialCalibrationUiState;
+}
+
+const BASE_CELL_PX = 42;
+
+export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps> = ({
+  devices,
+  config,
+  onChangeConfig,
+  onResetLayout,
+  onResetMicCalibration,
+  onRefreshMics,
+  onRunCalibration,
+  onRunVerification,
+  calibrationState,
+}) => {
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const [canvasSize, setCanvasSize] = useState({ width: 680, height: 340 });
+  const [zoom, setZoom] = useState(1.0);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [editingDistId, setEditingDistId] = useState<string | null>(null);
+  const [distInput, setDistInput] = useState('');
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect;
+      if (r && r.width > 120 && r.height > 120) {
+        setCanvasSize({ width: r.width, height: r.height });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const gridCellMeters = config.gridCellMeters || DEFAULT_GRID_CELL_M;
+
+  const viewport = useMemo(
+    () => ({
+      widthPx: canvasSize.width,
+      heightPx: canvasSize.height,
+      gridCellMeters,
+      baseCellPx: BASE_CELL_PX,
+      zoom,
+    }),
+    [canvasSize, gridCellMeters, zoom]
+  );
+
+  const resolvedSpeakers = useMemo(() => {
+    let clientIdx = 0;
+    return devices.map((d) => {
+      const sp = ensureSpeakerConfig(config, d.deviceId, d.isHost, d.isHost ? -1 : clientIdx++);
+      return { device: d, cfg: sp };
+    });
+  }, [devices, config]);
+
+  const computedList = useMemo<ComputedSpeakerParams[]>(() => {
+    return computeSpatialParams(
+      resolvedSpeakers.map((item) => ({
+        deviceId: item.device.deviceId,
+        xMeters: item.cfg.xMeters,
+        yMeters: item.cfg.yMeters,
+        manualTrimDb: item.cfg.manualTrimDb,
+        micGainOffsetDb: item.cfg.micGainOffsetDb,
+        micDelayOffsetMs: item.cfg.micDelayOffsetMs,
+        baseSyncDelayMs: item.device.baseSyncDelayMs,
+      })),
+      {
+        mode: config.mode,
+        attenuationK: config.attenuationK || DEFAULT_ATTENUATION_K,
+        masterGainDb: config.masterGainDb || 0,
+      }
+    );
+  }, [resolvedSpeakers, config.mode, config.attenuationK, config.masterGainDb]);
+
+  const computedById = useMemo(() => {
+    const map = new Map<string, ComputedSpeakerParams>();
+    for (const c of computedList) map.set(c.deviceId, c);
+    return map;
+  }, [computedList]);
+
+  const updateSpeaker = (
+    deviceId: string,
+    patch: Partial<SpatialSpeakerConfig>,
+    delayImmediate = false
+  ) => {
+    const found = resolvedSpeakers.find((r) => r.device.deviceId === deviceId);
+    if (!found) return;
+    const nextSpeaker: SpatialSpeakerConfig = {
+      ...found.cfg,
+      ...patch,
+      deviceId,
+    };
+    onChangeConfig(
+      {
+        ...config,
+        speakers: {
+          ...config.speakers,
+          [deviceId]: nextSpeaker,
+        },
+      },
+      { delayImmediate }
+    );
+  };
+
+  const handlePointerDownSpeaker = (ev: React.PointerEvent, deviceId: string) => {
+    if ((ev.target as HTMLElement).closest('button,input,select')) return;
+    ev.stopPropagation();
+    (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+    setDraggingId(deviceId);
+  };
+
+  const handlePointerMoveSpeaker = (ev: React.PointerEvent, deviceId: string) => {
+    if (draggingId !== deviceId || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const px = ev.clientX - rect.left;
+    const py = ev.clientY - rect.top;
+    const pos = pixelsToMeters(px, py, viewport, true);
+    updateSpeaker(deviceId, { xMeters: pos.xMeters, yMeters: pos.yMeters }, false);
+  };
+
+  const handlePointerUpSpeaker = (ev: React.PointerEvent, deviceId: string) => {
+    if (draggingId !== deviceId || !canvasRef.current) return;
+    try {
+      (ev.currentTarget as HTMLElement).releasePointerCapture(ev.pointerId);
+    } catch {
+      // ignore
+    }
+    setDraggingId(null);
+    const rect = canvasRef.current.getBoundingClientRect();
+    const px = ev.clientX - rect.left;
+    const py = ev.clientY - rect.top;
+    const pos = pixelsToMeters(px, py, viewport, true);
+    updateSpeaker(deviceId, { xMeters: pos.xMeters, yMeters: pos.yMeters }, true);
+  };
+
+  const commitDistanceEdit = (deviceId: string, cfg: SpatialSpeakerConfig) => {
+    const num = Number(distInput.replace(',', '.'));
+    setEditingDistId(null);
+    if (!Number.isFinite(num)) return;
+    const nextPos = setSpeakerDistance(cfg.xMeters, cfg.yMeters, clamp(num, MIN_DISTANCE_M, MAX_DISTANCE_M));
+    updateSpeaker(deviceId, nextPos, true);
+  };
+
+  const listenerPx = metersToPixels(0, 0, viewport);
+  const cellPx = Math.max(16, Math.round(BASE_CELL_PX * zoom));
+
+  return (
+    <div
+      className="bridge-card"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        padding: 14,
+        borderRadius: 18,
+      }}
+    >
+      {/* Header Row */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 700 }}>
+            <Speaker size={14} color="var(--accent)" />
+            <span>BỐ TRÍ LOA KHÔNG GIAN 2D ({devices.length})</span>
+          </div>
+          <div style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+            Mô hình 2D phẳng (1 ô = {gridCellMeters} m, snap 0.1 m, phạm vi 0.1–10.0 m) — chưa tính độ cao
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <div className="segmented" style={{ transform: 'scale(0.92)' }}>
+            <button
+              className={config.mode === 'auto' ? 'active' : ''}
+              onClick={() => onChangeConfig({ ...config, mode: 'auto' }, { delayImmediate: true })}
+            >
+              Tự động theo vị trí
+            </button>
+            <button
+              className={config.mode === 'manual' ? 'active' : ''}
+              onClick={() => onChangeConfig({ ...config, mode: 'manual' }, { delayImmediate: true })}
+            >
+              Tinh chỉnh tay
+            </button>
+          </div>
+          <button
+            type="button"
+            className="btn-pill btn-light"
+            style={{ height: 28, padding: '0 8px' }}
+            onClick={() => setZoom((z) => clamp(Math.round((z - 0.15) * 100) / 100, 0.5, 2.0))}
+            title="Thu nhỏ"
+          >
+            <ZoomOut size={12} />
+          </button>
+          <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', minWidth: 38, textAlign: 'center' }}>
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            className="btn-pill btn-light"
+            style={{ height: 28, padding: '0 8px' }}
+            onClick={() => setZoom((z) => clamp(Math.round((z + 0.15) * 100) / 100, 0.5, 2.0))}
+            title="Phóng to"
+          >
+            <ZoomIn size={12} />
+          </button>
+          <button
+            type="button"
+            className="btn-pill btn-light"
+            style={{ height: 28, padding: '0 10px', fontSize: 11 }}
+            onClick={onResetLayout}
+            title="Đặt lại vị trí & trim"
+          >
+            <RotateCcw size={11} />
+            <span>Reset vị trí & trim</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Master Gain & k Attenuation Sliders */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '1fr 1fr',
+          gap: 10,
+          padding: '8px 10px',
+          borderRadius: 12,
+          background: 'var(--bg-canvas)',
+          border: '1px solid var(--border-hairline)',
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}>
+            <span>Master Gain / Makeup</span>
+            <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent)' }}>
+              {config.masterGainDb >= 0 ? '+' : ''}
+              {config.masterGainDb.toFixed(1)} dB
+            </span>
+          </div>
+          <input
+            type="range"
+            className="duo-slider"
+            min={-12}
+            max={12}
+            step={0.5}
+            value={config.masterGainDb}
+            onChange={(e) => onChangeConfig({ ...config, masterGainDb: Number(e.target.value) }, { delayImmediate: false })}
+          />
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}>
+            <span>Hệ số suy giảm khoảng cách (k)</span>
+            <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent)' }}>
+              {(config.attenuationK || DEFAULT_ATTENUATION_K).toFixed(2)}
+            </span>
+          </div>
+          <input
+            type="range"
+            className="duo-slider"
+            min={0.5}
+            max={1.0}
+            step={0.05}
+            value={config.attenuationK || DEFAULT_ATTENUATION_K}
+            onChange={(e) =>
+              onChangeConfig({ ...config, attenuationK: Number(e.target.value) }, { delayImmediate: false })
+            }
+          />
+        </div>
+      </div>
+
+      {/* Dotted 2D Spatial Grid Canvas — matches DisplayArrangementPanel 100% */}
+      <div
+        ref={canvasRef}
+        className="duo-arrangement-canvas"
+        style={{
+          position: 'relative',
+          height: 320,
+          borderRadius: 18,
+          background: '#F6F4F0',
+          backgroundImage: `radial-gradient(rgba(11,11,11,0.10) 1px, transparent 1px), linear-gradient(to right, rgba(11,11,11,0.035) 1px, transparent 1px), linear-gradient(to bottom, rgba(11,11,11,0.035) 1px, transparent 1px)`,
+          backgroundSize: `${Math.max(14, Math.round(cellPx / 2))}px ${Math.max(14, Math.round(cellPx / 2))}px, ${cellPx}px ${cellPx}px, ${cellPx}px ${cellPx}px`,
+          backgroundPosition: 'center center',
+          border: '1px solid #E4E0D8',
+          overflow: 'hidden',
+          userSelect: 'none',
+          touchAction: 'none',
+        }}
+      >
+        {/* SVG rays connecting (0,0) listener to each speaker */}
+        <svg
+          width={canvasSize.width}
+          height={canvasSize.height}
+          style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+        >
+          {/* Reference circle for 1.0 m */}
+          <circle
+            cx={listenerPx.px}
+            cy={listenerPx.py}
+            r={(BASE_CELL_PX * zoom) / gridCellMeters}
+            fill="none"
+            stroke="rgba(217,93,36,0.18)"
+            strokeDasharray="4 4"
+            strokeWidth={1}
+          />
+          {resolvedSpeakers.map(({ device, cfg }) => {
+            const p = metersToPixels(cfg.xMeters, cfg.yMeters, viewport);
+            return (
+              <line
+                key={device.deviceId}
+                x1={listenerPx.px}
+                y1={listenerPx.py}
+                x2={p.px}
+                y2={p.py}
+                stroke={draggingId === device.deviceId ? '#D95D24' : 'rgba(11,11,11,0.32)'}
+                strokeWidth={draggingId === device.deviceId ? 2 : 1.3}
+                strokeDasharray="4 3"
+              />
+            );
+          })}
+        </svg>
+
+        {/* Distance pills along rays (clickable to enter exact 0.1m value) */}
+        {resolvedSpeakers.map(({ device, cfg }) => {
+          const p = metersToPixels(cfg.xMeters, cfg.yMeters, viewport);
+          const comp = computedById.get(device.deviceId);
+          const midX = (listenerPx.px + p.px) * 0.5;
+          const midY = (listenerPx.py + p.py) * 0.5;
+          const isEditing = editingDistId === device.deviceId;
+          return (
+            <div
+              key={`dist-${device.deviceId}`}
+              style={{
+                position: 'absolute',
+                left: midX,
+                top: midY,
+                transform: 'translate(-50%, -50%)',
+                zIndex: 8,
+              }}
+            >
+              {isEditing ? (
+                <input
+                  autoFocus
+                  type="number"
+                  min={MIN_DISTANCE_M}
+                  max={MAX_DISTANCE_M}
+                  step={0.1}
+                  value={distInput}
+                  onChange={(e) => setDistInput(e.target.value)}
+                  onBlur={() => commitDistanceEdit(device.deviceId, cfg)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commitDistanceEdit(device.deviceId, cfg);
+                    if (e.key === 'Escape') setEditingDistId(null);
+                  }}
+                  style={{
+                    width: 62,
+                    height: 22,
+                    borderRadius: 999,
+                    border: '1.5px solid #D95D24',
+                    background: '#FFFFFF',
+                    color: '#0B0B0B',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    fontFamily: 'var(--font-mono)',
+                    textAlign: 'center',
+                    outline: 'none',
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingDistId(device.deviceId);
+                    setDistInput((comp?.distanceM ?? 1.0).toFixed(1));
+                  }}
+                  title="Bấm để nhập khoảng cách (0.1–10.0 m)"
+                  style={{
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    border: '1px solid #D95D24',
+                    background: '#FFFFFF',
+                    color: '#D95D24',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    fontFamily: 'var(--font-mono)',
+                    cursor: 'pointer',
+                    boxShadow: '0 2px 6px rgba(0,0,0,0.08)',
+                  }}
+                >
+                  {(comp?.distanceM ?? 1.0).toFixed(1)} m
+                </button>
+              )}
+            </div>
+          );
+        })}
+
+        {/* Fixed Listener Node at (0, 0) */}
+        <div
+          style={{
+            position: 'absolute',
+            left: listenerPx.px,
+            top: listenerPx.py,
+            transform: 'translate(-50%, -50%)',
+            width: 54,
+            height: 54,
+            borderRadius: '50%',
+            background: '#0B0B0B',
+            color: '#FFFFFF',
+            border: '2px solid #D95D24',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            boxShadow: '0 6px 18px rgba(0,0,0,0.22)',
+            zIndex: 6,
+            pointerEvents: 'none',
+          }}
+        >
+          {/* Forward facing triangle (+Y front) */}
+          <div
+            style={{
+              position: 'absolute',
+              top: -8,
+              width: 0,
+              height: 0,
+              borderLeft: '6px solid transparent',
+              borderRight: '6px solid transparent',
+              borderBottom: '8px solid #D95D24',
+            }}
+          />
+          <Headphones size={18} color="#FFFFFF" />
+          <span style={{ fontSize: 8.5, fontWeight: 700, letterSpacing: 0.4, marginTop: 1 }}>0,0</span>
+        </div>
+
+        {/* Draggable Speaker Cards */}
+        {resolvedSpeakers.map(({ device, cfg }) => {
+          const p = metersToPixels(cfg.xMeters, cfg.yMeters, viewport);
+          const comp = computedById.get(device.deviceId);
+          const isDragging = draggingId === device.deviceId;
+          const clampedLeft = clamp(p.px, 74, Math.max(74, canvasSize.width - 74));
+          const clampedTop = clamp(p.py, 52, Math.max(52, canvasSize.height - 52));
+          return (
+            <div
+              key={device.deviceId}
+              onPointerDown={(e) => handlePointerDownSpeaker(e, device.deviceId)}
+              onPointerMove={(e) => handlePointerMoveSpeaker(e, device.deviceId)}
+              onPointerUp={(e) => handlePointerUpSpeaker(e, device.deviceId)}
+              onPointerCancel={(e) => handlePointerUpSpeaker(e, device.deviceId)}
+              style={{
+                position: 'absolute',
+                left: clampedLeft,
+                top: clampedTop,
+                transform: 'translate(-50%, -50%)',
+                width: 142,
+                padding: '7px 9px',
+                borderRadius: 12,
+                background: device.isHost ? '#151517' : '#FFFFFF',
+                color: device.isHost ? '#FFFFFF' : '#0B0B0B',
+                border: `1.5px solid ${isDragging ? '#D95D24' : device.isHost ? '#D95D24' : '#D5D0C5'}`,
+                boxShadow: isDragging
+                  ? '0 14px 28px rgba(217,93,36,0.28)'
+                  : '0 6px 16px rgba(0,0,0,0.12)',
+                cursor: isDragging ? 'grabbing' : 'grab',
+                zIndex: isDragging ? 20 : 10,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+                fontSize: 10,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                {device.os === 'windows' ? (
+                  <Laptop size={11} color="#D95D24" />
+                ) : (
+                  <Smartphone size={11} color="#D95D24" />
+                )}
+                <span
+                  style={{
+                    fontWeight: 700,
+                    fontSize: 11,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    flex: 1,
+                  }}
+                >
+                  {device.name}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 9.5,
+                  opacity: 0.9,
+                }}
+              >
+                <span>{(comp?.distanceM ?? 1.0).toFixed(1)} m</span>
+                <span style={{ color: '#D95D24', fontWeight: 700 }}>
+                  {(comp?.finalGainDb ?? 0) >= 0 ? '+' : ''}
+                  {(comp?.finalGainDb ?? 0).toFixed(1)} dB ({comp?.gainPercent ?? 100}%)
+                </span>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 9.5,
+                  opacity: 0.85,
+                }}
+              >
+                <span>Delay {(comp?.acousticDelayMs ?? 0).toFixed(1)} ms</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSpeaker(device.deviceId, { manualTrimDb: snapMeters(cfg.manualTrimDb - 0.5) }, true)
+                    }
+                    title="Giảm trim 0.5 dB"
+                    style={{
+                      width: 16,
+                      height: 16,
+                      borderRadius: 4,
+                      border: '1px solid rgba(128,128,128,0.35)',
+                      background: 'transparent',
+                      color: 'inherit',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    <Minus size={9} />
+                  </button>
+                  <span style={{ minWidth: 28, textAlign: 'center', fontWeight: 700 }}>
+                    {cfg.manualTrimDb >= 0 ? '+' : ''}
+                    {cfg.manualTrimDb.toFixed(1)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSpeaker(device.deviceId, { manualTrimDb: snapMeters(cfg.manualTrimDb + 0.5) }, true)
+                    }
+                    title="Tăng trim 0.5 dB"
+                    style={{
+                      width: 16,
+                      height: 16,
+                      borderRadius: 4,
+                      border: '1px solid rgba(128,128,128,0.35)',
+                      background: 'transparent',
+                      color: 'inherit',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    <Plus size={9} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Host Microphone Auto-Calibration Toolbar (Step 3) */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+          padding: '10px 12px',
+          borderRadius: 12,
+          background: 'var(--bg-canvas)',
+          border: '1px solid var(--border-hairline)',
+        }}
+      >
+        <div style={{ fontSize: 11, color: 'var(--ink-secondary)', lineHeight: 1.4 }}>
+          <strong style={{ color: 'var(--accent)' }}>Hướng dẫn:</strong> Đặt micro (hoặc điện thoại/laptop làm Host)
+          đúng tại vị trí người nghe; giữ yên lặng vài giây.
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <Mic size={13} color="var(--accent)" />
+          <select
+            className="minimal-select"
+            style={{ height: 30, fontSize: 11, flex: 1, minWidth: 160 }}
+            value={config.selectedMicDeviceId || 'default'}
+            onFocus={() => onRefreshMics?.()}
+            onChange={(e) => onChangeConfig({ ...config, selectedMicDeviceId: e.target.value }, { delayImmediate: false })}
+          >
+            <option value="default">Micro hệ thống (Mặc định)</option>
+            {(calibrationState?.mics || []).map((m) => (
+              <option key={m.deviceId} value={m.deviceId}>
+                {m.label || `Mic ${m.deviceId.slice(0, 6)}`}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className="btn-pill btn-accent"
+            style={{ height: 30, padding: '0 12px', fontSize: 11, fontWeight: 700 }}
+            disabled={Boolean(calibrationState?.running) || devices.length === 0}
+            onClick={onRunCalibration}
+          >
+            <Mic size={12} />
+            <span>{calibrationState?.running && calibrationState.mode === 'calibrate' ? 'Đang đo...' : 'Đo & Cân bằng bằng Micro Host'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-pill btn-dark"
+            style={{ height: 30, padding: '0 11px', fontSize: 11, fontWeight: 600 }}
+            disabled={Boolean(calibrationState?.running) || devices.length === 0}
+            onClick={onRunVerification}
+          >
+            <ShieldCheck size={12} />
+            <span>{calibrationState?.running && calibrationState.mode === 'verify' ? 'Đang xác nhận...' : 'Đo xác nhận'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-pill btn-light"
+            style={{ height: 30, padding: '0 10px', fontSize: 11 }}
+            disabled={Boolean(calibrationState?.running)}
+            onClick={onResetMicCalibration}
+          >
+            <span>Reset hiệu chỉnh Micro</span>
+          </button>
+        </div>
+
+        {calibrationState?.progressText && (
+          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--accent)' }}>{calibrationState.progressText}</div>
+        )}
+        {calibrationState?.errorText && (
+          <div
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              color: '#DC2626',
+              padding: '6px 9px',
+              borderRadius: 8,
+              background: 'rgba(220,38,38,0.08)',
+              border: '1px solid rgba(220,38,38,0.35)',
+            }}
+          >
+            {calibrationState.errorText}
+          </div>
+        )}
+
+        {calibrationState && calibrationState.summaryRows.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2 }}>
+            {calibrationState.summaryRows.map((row) => (
+              <div
+                key={row.deviceId}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '5px 8px',
+                  borderRadius: 8,
+                  background: 'var(--bg-surface)',
+                  border: `1px solid ${row.stable && !row.warning ? 'var(--border-hairline)' : 'rgba(220,38,38,0.45)'}`,
+                  fontSize: 10.5,
+                  fontFamily: 'var(--font-mono)',
+                }}
+              >
+                <span style={{ fontWeight: 700, fontFamily: 'inherit' }}>{row.name}</span>
+                <span>
+                  RMS {row.measuredRmsDb.toFixed(1)} dB · SNR {row.snrDb.toFixed(1)} dB · residual{' '}
+                  {row.residualMs >= 0 ? '+' : ''}
+                  {row.residualMs.toFixed(2)} ms
+                  {row.warning ? ` · ⚠ ${row.warning}` : row.stable ? ' · ✓ Ổn định' : ' · Không ổn định'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

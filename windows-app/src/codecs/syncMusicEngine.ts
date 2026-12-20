@@ -45,6 +45,11 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
 
     this.targetGain = 0.85;
     this.curGain = 0.85;
+    this.spatialGain = 1.0;
+    this.curSpatialGain = 1.0;
+    this.spatialRampCoef = 0.0006; // ~35ms @ 48kHz
+    this.spatialDelayUs = 0;
+    this.bypassLimiter = false;
     this.fadeSamples = 0;
     this.fadeOutActive = false;
     this.lastOutL = 0;
@@ -55,6 +60,24 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
       if (!m || !m.type) return;
       if (m.type === 'gain') {
         this.targetGain = Math.max(0, Math.min(1, Number(m.gain) || 0));
+        return;
+      }
+      if (m.type === 'spatial') {
+        if (typeof m.linearGain === 'number' && Number.isFinite(m.linearGain)) {
+          this.spatialGain = Math.max(0, Math.min(8, m.linearGain));
+        }
+        if (typeof m.gainRampMs === 'number' && Number.isFinite(m.gainRampMs)) {
+          const rampMs = Math.max(20, Math.min(50, m.gainRampMs));
+          const rampSamples = Math.max(1, (this.sampleRate * rampMs) / 1000);
+          // 1 - exp(-4.6 / N) reaches ~99% within N samples
+          this.spatialRampCoef = 1 - Math.exp(-4.6 / rampSamples);
+        }
+        if (typeof m.totalDelayMs === 'number' && Number.isFinite(m.totalDelayMs)) {
+          this.spatialDelayUs = Math.round(Math.max(0, m.totalDelayMs) * 1000);
+        }
+        if (typeof m.bypassLimiter === 'boolean') {
+          this.bypassLimiter = m.bypassLimiter;
+        }
         return;
       }
       if (m.type === 'clock') {
@@ -181,7 +204,9 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
     const speakerSample0HostUs = this.anchorDacHostUs + renderTimeOffsetUs + this.pipelineLatencyUs;
     const blockEndHostUs = speakerSample0HostUs + (n * 1000000.0) / this.sampleRate;
 
-    if (blockEndHostUs <= this.syncOriginHostUs) {
+    const effectiveOriginHostUs = this.syncOriginHostUs + this.spatialDelayUs;
+
+    if (blockEndHostUs <= effectiveOriginHostUs) {
       // Beat 1 hasn't arrived yet -> output digital silence
       outL.fill(0);
       if (outR) outR.fill(0);
@@ -189,9 +214,9 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
     }
 
     let startOutIdx = 0;
-    if (speakerSample0HostUs < this.syncOriginHostUs) {
+    if (speakerSample0HostUs < effectiveOriginHostUs) {
       // Beat 1 starts cleanly inside this 128-sample quantum -> sub-sample fractional alignment!
-      const waitUs = this.syncOriginHostUs - speakerSample0HostUs;
+      const waitUs = effectiveOriginHostUs - speakerSample0HostUs;
       const waitFrames = (waitUs * this.sampleRate) / 1000000.0;
       const pad = Math.min(n, Math.floor(waitFrames));
       for (let i = 0; i < pad; i++) {
@@ -206,7 +231,7 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
       startOutIdx = pad;
     } else {
       const desiredFrame =
-        this.startFrame + ((speakerSample0HostUs - this.syncOriginHostUs) * this.sampleRate) / 1000000.0;
+        this.startFrame + ((speakerSample0HostUs - effectiveOriginHostUs) * this.sampleRate) / 1000000.0;
       if (!this.cursorInitialized) {
         this.readCursor = desiredFrame;
         this.cursorInitialized = true;
@@ -235,6 +260,7 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
     let ended = false;
     for (let i = startOutIdx; i < n; i++) {
       this.curGain += (this.targetGain - this.curGain) * 0.01;
+      this.curSpatialGain += (this.spatialGain - this.curSpatialGain) * this.spatialRampCoef;
       if (this.readCursor >= this.totalFrames) {
         outL[i] = 0;
         if (outR) outR[i] = 0;
@@ -251,8 +277,19 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
       }
       this.lastOutL = l;
       this.lastOutR = r;
-      outL[i] = l * this.curGain;
-      if (outR) outR[i] = r * this.curGain;
+      let oL = l * this.curGain * this.curSpatialGain;
+      let oR = r * this.curGain * this.curSpatialGain;
+      if (!this.bypassLimiter) {
+        const th = 0.90;
+        const ceil = 0.966;
+        const room = ceil - th;
+        const axL = Math.abs(oL);
+        if (axL > th) oL = (oL < 0 ? -1 : 1) * (th + room * Math.tanh((axL - th) / room));
+        const axR = Math.abs(oR);
+        if (axR > th) oR = (oR < 0 ? -1 : 1) * (th + room * Math.tanh((axR - th) / room));
+      }
+      outL[i] = oL;
+      if (outR) outR[i] = oR;
       this.readCursor += this.resampleRatio;
     }
 
@@ -713,6 +750,69 @@ export class SyncMusicEngine {
     const clamped = Math.max(0, Math.min(1, v));
     if (this.activeOpts) this.activeOpts.volume = clamped;
     this.workletNode?.port.postMessage({ type: 'gain', gain: clamped });
+  }
+
+  private lastSpatialParams: { linearGain: number; totalDelayMs: number; gainRampMs: number; bypassLimiter: boolean } = {
+    linearGain: 1.0,
+    totalDelayMs: 0,
+    gainRampMs: 35,
+    bypassLimiter: false,
+  };
+
+  public setSpatialParams(opts: {
+    linearGain?: number;
+    totalDelayMs?: number;
+    gainRampMs?: number;
+    bypassLimiter?: boolean;
+  }): void {
+    if (typeof opts.linearGain === 'number' && Number.isFinite(opts.linearGain)) {
+      this.lastSpatialParams.linearGain = Math.max(0, Math.min(8, opts.linearGain));
+    }
+    if (typeof opts.totalDelayMs === 'number' && Number.isFinite(opts.totalDelayMs)) {
+      this.lastSpatialParams.totalDelayMs = Math.max(0, opts.totalDelayMs);
+    }
+    if (typeof opts.gainRampMs === 'number' && Number.isFinite(opts.gainRampMs)) {
+      this.lastSpatialParams.gainRampMs = Math.max(20, Math.min(50, opts.gainRampMs));
+    }
+    if (typeof opts.bypassLimiter === 'boolean') {
+      this.lastSpatialParams.bypassLimiter = opts.bypassLimiter;
+    }
+    this.workletNode?.port.postMessage({
+      type: 'spatial',
+      ...this.lastSpatialParams,
+    });
+  }
+
+  public getAudioContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  /**
+   * Schedules a calibration sine sweep through the exact same AudioContext / monotonic timeline.
+   */
+  public async playScheduledSweep(opts: {
+    samples: Float32Array;
+    sampleRate: number;
+    scheduledStartHostUs: number;
+    bypassLimiter?: boolean;
+  }): Promise<void> {
+    await this.ensureContext();
+    if (!this.ctx) return;
+    const buf = this.ctx.createBuffer(1, opts.samples.length, opts.sampleRate);
+    buf.getChannelData(0).set(opts.samples);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    if (!opts.bypassLimiter) {
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0.96;
+      src.connect(gain);
+      gain.connect(this.ctx.destination);
+    } else {
+      src.connect(this.ctx.destination);
+    }
+    const nowHostUs = this.hostNowUs();
+    const waitSec = Math.max(0.01, (opts.scheduledStartHostUs - nowHostUs) / 1_000_000);
+    src.start(this.ctx.currentTime + waitSec);
   }
 
   public setOutputRouting(playLocal: boolean, broadcastRemote: boolean): void {
