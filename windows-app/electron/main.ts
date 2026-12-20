@@ -523,6 +523,25 @@ function registerIpcHandlers(): void {
       bondingSwitcher = new BondingModeSwitcher(hubServer.netMesh, bondingBridge, {
         onStartCoreEngine: async () => {
           bondingBridge.initTrustStore(hubServer!.bondingPairing.getTrustFilePath());
+          hubServer!.bondingPairing.setOnPeerApproved((peer) => {
+            bondingBridge.syncApprovedPeerToCore(
+              peer.peerId,
+              peer.deviceName,
+              peer.os,
+              peer.method,
+              peer.secretHex
+            );
+          });
+          // Sync any already-paired peers immediately into Go TrustStore before accepting :19846 tunnels.
+          for (const peer of hubServer!.bondingPairing.listPeersWithSecrets()) {
+            bondingBridge.syncApprovedPeerToCore(
+              peer.peerId,
+              peer.deviceName,
+              peer.os,
+              peer.method,
+              peer.secretHex
+            );
+          }
           const hostTunnel = bondingBridge.startHostTunnel('0.0.0.0:19846');
           if (!hostTunnel.ok) {
             return { ok: false, error: hostTunnel.error };
@@ -535,15 +554,14 @@ function registerIpcHandlers(): void {
                 'Host Tunnel :19846 đã bật, nhưng chưa có quyền Administrator (UAC) để mở Wintun /1 routes — giữ Direct Mode.',
             };
           }
-          const workerIps = hubServer!
+          const onlineWorkerIps = hubServer!
             .getHostInfo()
-            .discoveredDevices.map((d) => d.ip)
-            .filter(Boolean);
+            .discoveredDevices.filter((d) => d.online && d.ip)
+            .map((d) => d.ip);
           const tunRes = bondingBridge.startWindowsHostTun({
             adapterName: 'DUO-Bonding',
             mtu: 1380,
-            workerIps,
-            controlEndpoints: [hubServer!.getHostInfo().primaryIp].filter(Boolean),
+            workerIps: onlineWorkerIps,
           });
           if (!tunRes.ok) {
             return { ok: true, wintunActive: false, error: tunRes.error };
@@ -561,9 +579,16 @@ function registerIpcHandlers(): void {
     }
     return bondingSwitcher;
   };
-  ipcMain.handle('duo:resolveBondingPair', (_ev, requestId: string, approved: boolean) =>
-    hubServer?.bondingPairing.resolveConsent(requestId, approved) || { ok: false }
-  );
+  ipcMain.handle('duo:resolveBondingPair', (_ev, requestId: string, approved: boolean) => {
+    const out = hubServer?.bondingPairing.resolveConsent(requestId, approved) || { ok: false };
+    if (approved && hubServer && out.ok) {
+      const peer = hubServer.bondingPairing.listPeersWithSecrets().find((p) => p.peerId === (out as { peer?: { peerId: string } }).peer?.peerId);
+      if (peer) {
+        bondingBridge.syncApprovedPeerToCore(peer.peerId, peer.deviceName, peer.os, peer.method, peer.secretHex);
+      }
+    }
+    return out;
+  });
   ipcMain.handle('duo:createBondingPairQr', async () => {
     if (!hubServer) return null;
     const info = hubServer.getHostInfo();

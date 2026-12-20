@@ -66,8 +66,8 @@ object AdaptiveBondingBridge {
 
     fun getPacketEngineStatsJson(): String = Bonding.getPacketEngineStatsJson()
 
-    fun startWorkerTunnelWithOptionsJson(optsJson: String): String =
-        Bonding.startWorkerTunnelWithOptionsJson(optsJson, isEnabled())
+    fun startWorkerTunnelWithOptionsJson(optsJson: String, runtimeEnabled: Boolean = isEnabled()): String =
+        Bonding.startWorkerTunnelWithOptionsJson(optsJson, runtimeEnabled)
 
     fun listHostLocalPathsJson(): String = Bonding.listHostLocalPathsJson()
 

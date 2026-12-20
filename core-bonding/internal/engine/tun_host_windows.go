@@ -87,6 +87,8 @@ func (c *Controller) StartWindowsHostTun(opts WindowsHostTunOptions, allowWhenFl
 		TunIPv4:                "10.250.0.1",
 		OriginalDefaultIfIndex: primary.Index,
 		OriginalDefaultGateway: primary.Gateway,
+		OriginalLocalIP:        primary.IPv4,
+		OriginalSubnet:         primary.Subnet,
 		WorkerIPs:              opts.WorkerIPs,
 		ControlEndpoints:       opts.ControlEndpoints,
 		VPSIPs:                 opts.VPSIPs,

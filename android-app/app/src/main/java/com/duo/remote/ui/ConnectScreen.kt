@@ -964,7 +964,12 @@ fun ConnectScreen(
                 }
             }
 
-            AdaptiveBondingCard()
+            AdaptiveBondingCard(
+                suggestedHostIp = state.hostIp.ifBlank { discoveredHosts.firstOrNull()?.ip ?: "" },
+                suggestedHostName = state.hostName.ifBlank { discoveredHosts.firstOrNull()?.name ?: "Host" },
+                suggestedHostPort = if (state.hostPort > 0) state.hostPort else 19840,
+                localPeerId = localPeerId
+            )
 
             // 4. COLLAPSIBLE ADVANCED CONNECTIONS (Manual IP / Wi-Fi Direct P2P / Global 9-Digit WAN ID)
             Column(

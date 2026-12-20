@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -49,6 +50,8 @@ type ApplyConfig struct {
 	TunIPv4                string
 	OriginalDefaultIfIndex int
 	OriginalDefaultGateway string
+	OriginalLocalIP        string   // Host's own IPv4 on primary NIC (NEVER route /32 via gateway!)
+	OriginalSubnet         string   // Host's actual CIDR, e.g. "10.77.23.71/21" -> masked "10.77.16.0/21" On-link!
 	WorkerIPs              []string
 	ControlEndpoints       []string
 	VPSIPs                 []string
@@ -156,8 +159,40 @@ func (rm *RouteManager) ApplySplitRoutes(cfg ApplyConfig) (RouteBackupState, err
 	}
 
 	// Build bypass routes FIRST so LAN/USB/Worker/Control/VPS never lose connectivity for even 1ms.
+	// CRITICAL: Parse the Host's REAL interface subnet (e.g. 10.77.23.71/21 -> 10.77.16.0/21)
+	// and keep it strictly On-link (NextHop="0.0.0.0", metric=3) so LAN peers like 10.77.16.138
+	// NEVER detour through the router gateway or Wintun!
+	var localPrefix netip.Prefix
+	hasLocalPrefix := false
+	if cfg.OriginalSubnet != "" {
+		if pfx, err := netip.ParsePrefix(cfg.OriginalSubnet); err == nil && pfx.Addr().Is4() {
+			localPrefix = pfx.Masked()
+			hasLocalPrefix = true
+		}
+	}
+	var hostSelfIP netip.Addr
+	hasHostSelfIP := false
+	if cfg.OriginalLocalIP != "" {
+		if a, err := netip.ParseAddr(cfg.OriginalLocalIP); err == nil && a.Is4() {
+			hostSelfIP = a
+			hasHostSelfIP = true
+		}
+	}
+
 	seen := make(map[string]bool)
-	addBypass := func(cidr, kind string) {
+	if hasLocalPrefix && cfg.OriginalDefaultIfIndex > 0 {
+		cidr := localPrefix.String()
+		seen[cidr] = true
+		state.AppliedRoutes = append(state.AppliedRoutes, RouteEntry{
+			Prefix:  cidr,
+			NextHop: "0.0.0.0", // Strictly On-link!
+			IfIndex: cfg.OriginalDefaultIfIndex,
+			Metric:  3,
+			Kind:    "bypass_lan_onlink",
+		})
+	}
+
+	addGatewayBypassCIDR := func(cidr, kind string) {
 		if cidr == "" || seen[cidr] || cfg.OriginalDefaultIfIndex <= 0 {
 			return
 		}
@@ -171,26 +206,38 @@ func (rm *RouteManager) ApplySplitRoutes(cfg ApplyConfig) (RouteBackupState, err
 		})
 	}
 
+	addHostBypassIP := func(rawIP, kind string) {
+		if rawIP == "" || cfg.OriginalDefaultIfIndex <= 0 {
+			return
+		}
+		addr, err := netip.ParseAddr(rawIP)
+		if err != nil || !addr.Is4() {
+			return
+		}
+		// NEVER route Host's OWN IP or peers already inside Host's On-link subnet (/21, /24, etc.) via gateway!
+		if hasHostSelfIP && addr == hostSelfIP {
+			return
+		}
+		if hasLocalPrefix && localPrefix.Contains(addr) {
+			return
+		}
+		addGatewayBypassCIDR(addr.String()+"/32", kind)
+	}
+
 	for _, cidr := range DefaultLANBypassCIDRs() {
-		addBypass(cidr, "bypass_lan")
+		addGatewayBypassCIDR(cidr, "bypass_lan")
 	}
 	for _, cidr := range cfg.ExtraBypassCIDRs {
-		addBypass(cidr, "bypass_lan")
+		addGatewayBypassCIDR(cidr, "bypass_lan")
 	}
 	for _, ip := range cfg.WorkerIPs {
-		if ip != "" {
-			addBypass(ip+"/32", "bypass_worker")
-		}
+		addHostBypassIP(ip, "bypass_worker")
 	}
 	for _, ip := range cfg.ControlEndpoints {
-		if ip != "" {
-			addBypass(ip+"/32", "bypass_control")
-		}
+		addHostBypassIP(ip, "bypass_control")
 	}
 	for _, ip := range cfg.VPSIPs {
-		if ip != "" {
-			addBypass(ip+"/32", "bypass_vps")
-		}
+		addHostBypassIP(ip, "bypass_vps")
 	}
 
 	// Install ONLY the two /1 split-default routes on Wintun (NEVER alter 0.0.0.0/0!).

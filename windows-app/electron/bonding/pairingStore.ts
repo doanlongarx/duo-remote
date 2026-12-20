@@ -56,12 +56,26 @@ export class BondingPairingStore {
   private pendingConsents = new Map<string, PendingConsentEntry>();
   private pendingQrs = new Map<string, PendingQrEntry>();
   private onPromptChanged?: (prompt: BondingPairPrompt | null) => void;
+  private onPeerApproved?: (peer: BondingPairedPeer) => void;
 
-  constructor(dataDir: string, onPromptChanged?: (prompt: BondingPairPrompt | null) => void) {
+  constructor(
+    dataDir: string,
+    onPromptChanged?: (prompt: BondingPairPrompt | null) => void,
+    onPeerApproved?: (peer: BondingPairedPeer) => void
+  ) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.filePath = path.join(dataDir, 'bonding-trust.json');
     this.onPromptChanged = onPromptChanged;
+    this.onPeerApproved = onPeerApproved;
     this.load();
+  }
+
+  public setOnPeerApproved(cb: (peer: BondingPairedPeer) => void): void {
+    this.onPeerApproved = cb;
+  }
+
+  public listPeersWithSecrets(): BondingPairedPeer[] {
+    return Array.from(this.peers.values());
   }
 
   public getTrustFilePath(): string {
@@ -102,6 +116,7 @@ export class BondingPairingStore {
     };
     this.peers.set(rec.peerId, rec);
     this.save();
+    this.onPeerApproved?.(rec);
     return rec;
   }
 
