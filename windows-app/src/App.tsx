@@ -2633,6 +2633,11 @@ export const App: React.FC = () => {
   const handleRunSpatialCalibration = useCallback(
     async (mode: 'calibrate' | 'verify') => {
       if (spatialDevices.length === 0) return;
+      // CRITICAL: Ensure SyncMusicEngine exists BEFORE opening the mic so anchorHostUs
+      // and every scheduled tTriggerHostUs share ONE identical monotonic clock epoch!
+      if (!syncMusicEngineRef.current) {
+        syncMusicEngineRef.current = new SyncMusicEngine();
+      }
       const wasPlaying = isPlaying;
       setSpatialCalState((prev) => ({
         ...prev,
@@ -2688,6 +2693,7 @@ export const App: React.FC = () => {
           },
           sendClientSweep: (payload) => sendControl(payload),
           onProgress: (text) => setSpatialCalState((prev) => ({ ...prev, progressText: text })),
+          onLog: (message, data) => void window.duo?.addLog?.('info', 'audio', message, data),
           pausePlayback: () => {
             if (wasPlaying) syncMusicEngineRef.current?.pause();
           },

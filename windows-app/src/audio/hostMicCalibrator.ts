@@ -42,6 +42,7 @@ export interface HostMicCalibrationCallbacks {
     bypassLimiter: boolean;
   }) => void;
   onProgress: (text: string) => void;
+  onLog?: (message: string, data?: Record<string, unknown>) => void;
   pausePlayback: () => void;
   restoreAfterCalibration: () => void;
 }
@@ -194,6 +195,14 @@ export async function runHostMicCalibration(opts: {
     const noiseSamples = Math.min(totalSamples, Math.round(sampleRate * DEFAULT_NOISE_DURATION_SEC));
     const mergedNoise = sliceSessionBuffer(chunks, 0, noiseSamples);
     const noiseFloorDb = computeFilteredRmsDb(mergedNoise, sampleRate);
+    const micLabel = stream.getAudioTracks()[0]?.label || selectedMicDeviceId || 'default';
+    callbacks.onLog?.('Mic calibration started', {
+      mode,
+      micLabel,
+      sampleRate,
+      noiseFloorDb: Math.round(noiseFloorDb * 100) / 100,
+      speakerCount: speakers.length,
+    });
 
     if (noiseFloorDb > -25) {
       return {
@@ -330,6 +339,26 @@ export async function runHostMicCalibration(opts: {
     });
 
     const results = computeCalibrationOffsets(speakerInputs, opts.refDeviceId);
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i];
+      const inp = speakerInputs[i];
+      callbacks.onLog?.('Mic calibration speaker result', {
+        mode,
+        deviceId: r.deviceId,
+        validRepeats: inp.analysis.validCount,
+        totalBufferSamples: fullBuffer.length,
+        noiseFloorDb: Math.round(noiseFloorDb * 100) / 100,
+        measuredRmsDb: r.measuredRmsDb,
+        snrDb: r.snrDb,
+        medianTMicMs: inp.analysis.medianTMicMs,
+        spreadMs: r.spreadMs,
+        residualMs: r.residualMs,
+        micGainOffsetDb: r.micGainOffsetDb,
+        appliedMicDelayOffsetMs: r.appliedMicDelayOffsetMs,
+        stable: r.stable,
+        reason: r.reason || '',
+      });
+    }
     return { ok: true, noiseFloorDb: Math.round(noiseFloorDb * 100) / 100, results };
   } catch (err) {
     return {
