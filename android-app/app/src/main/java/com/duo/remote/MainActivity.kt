@@ -221,6 +221,19 @@ class MainActivity : ComponentActivity() {
             onWakeScreenRequested = {
                 runOnUiThread { wakeActivityWindow() }
             }
+            onKvmActiveChanged = { kvmOn ->
+                runOnUiThread {
+                    if (kvmOn) {
+                        // Hide DUO smoothly into background while keeping it healthy & visible in Recents
+                        // (setExcludeFromRecents(true) caused EMUI/HarmonyOS on MNA-AL00 to freeze/vanish DUO!).
+                        setTaskLockedInRecents(false)
+                        moveTaskToBack(true)
+                    } else {
+                        // Host turned off/disconnected KVM -> automatically bring DUO back to foreground!
+                        bringDuoToForeground()
+                    }
+                }
+            }
         }
         DuoAccessibilityService.onForwardForegroundDpad = { keyCode ->
             runCatching {
@@ -295,15 +308,32 @@ class MainActivity : ComponentActivity() {
                             folderPickerLauncher.launch(null)
                         },
                         onRunInBackground = {
-                            setTaskLockedInRecents(true)
+                            setTaskLockedInRecents(false)
                             moveTaskToBack(true)
                         },
-                        onSetRecentsLock = { locked ->
-                            setTaskLockedInRecents(locked)
+                        onSetRecentsLock = { _ ->
+                            // Never exclude DUO from Recents on Android 12+ / Huawei EMUI (causes process freeze/vanish).
+                            setTaskLockedInRecents(false)
                         }
                     )
                 }
             }
+        }
+    }
+
+    private fun bringDuoToForeground() {
+        runCatching {
+            val intent = Intent(applicationContext, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+            applicationContext.startActivity(intent)
+        }.onFailure {
+            // Fallback for Android 12+ background activity start restriction
+            runCatching { com.duo.remote.core.DuoBackgroundService.triggerWakeScreenNotification(applicationContext) }
         }
     }
 
@@ -664,12 +694,8 @@ private fun DuoAndroidApp(
             isDisplayFullscreen = false
         }
 
-        if (state.projectMode == "kvm" && prevProjectMode != "kvm") {
-            onSetRecentsLock(true)
-            onRunInBackground()
-        } else if (state.projectMode != "kvm" && prevProjectMode == "kvm") {
-            onSetRecentsLock(false)
-        }
+        // KVM background hide/restore is driven directly by DuoClient.onKvmActiveChanged so
+        // restore works immediately even when Compose is paused in the background.
         prevProjectMode = state.projectMode
     }
 

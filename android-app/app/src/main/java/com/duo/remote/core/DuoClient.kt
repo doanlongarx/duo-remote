@@ -667,6 +667,7 @@ class DuoClient(private val context: Context) {
     var onOpenAccessibilityRequested: (() -> Unit)? = null
     var onScreenBlankChanged: ((Boolean) -> Unit)? = null
     var onWakeScreenRequested: (() -> Unit)? = null
+    var onKvmActiveChanged: ((Boolean) -> Unit)? = null
 
     val decoder = H264HardwareDecoder(
         onStats = { w, h, fps, mbps ->
@@ -1089,12 +1090,17 @@ class DuoClient(private val context: Context) {
                     } else {
                         DuoLogger.error("network", "WebSocket connection failed: $detail", hostLabel)
                     }
+                    val wasKvm = _state.value.projectMode == "kvm"
                     _state.value = _state.value.copy(
                         connected = false,
                         connecting = false,
                         streamActive = false,
+                        projectMode = if (wasKvm) "source_only" else _state.value.projectMode,
                         errorMsg = if (wasConnected) null else detail
                     )
+                    if (wasKvm) {
+                        onKvmActiveChanged?.invoke(false)
+                    }
                     if (wasConnected && transportLabel != "Global WAN" && hostLabel.isNotBlank()) {
                         val targetIp = hostLabel
                         val targetPort = port
@@ -1110,7 +1116,16 @@ class DuoClient(private val context: Context) {
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     if (webSocket !== controlWs) return
                     DuoLogger.info("network", "Connection closed ($code)", reason)
-                    _state.value = _state.value.copy(connected = false, connecting = false, streamActive = false)
+                    val wasKvm = _state.value.projectMode == "kvm"
+                    _state.value = _state.value.copy(
+                        connected = false,
+                        connecting = false,
+                        streamActive = false,
+                        projectMode = if (wasKvm) "source_only" else _state.value.projectMode
+                    )
+                    if (wasKvm) {
+                        onKvmActiveChanged?.invoke(false)
+                    }
                 }
             }
         )
@@ -3275,6 +3290,7 @@ class DuoClient(private val context: Context) {
                         context.startActivity(intent)
                     }
                 }
+                val prevMode = _state.value.projectMode
                 _state.value = _state.value.copy(
                     projectMode = m,
                     projectDirection = d,
@@ -3282,6 +3298,11 @@ class DuoClient(private val context: Context) {
                     streamActive = if (receiveHost) true else if (m in listOf("source_only", "kvm")) false else _state.value.streamActive,
                     streamDirection = if (receiveHost) "win_to_android" else _state.value.streamDirection
                 )
+                if (m == "kvm" && prevMode != "kvm") {
+                    onKvmActiveChanged?.invoke(true)
+                } else if (m != "kvm" && prevMode == "kvm") {
+                    onKvmActiveChanged?.invoke(false)
+                }
                 if ((m == "source_only" || m == "kvm") && d == "win_to_android") {
                     stopAllStreams(notifyHost = false)
                     if (m == "kvm") {
