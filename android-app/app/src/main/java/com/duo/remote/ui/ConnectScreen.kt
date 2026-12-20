@@ -964,13 +964,20 @@ fun ConnectScreen(
                 }
             }
 
-            val preferredWinHost = discoveredHosts.firstOrNull { it.os == "windows" && it.online }
+            val onlineWinHost = discoveredHosts.firstOrNull { it.os == "windows" && it.online }
+            val preferredWinHost = onlineWinHost
                 ?: discoveredHosts.firstOrNull { it.os == "windows" }
                 ?: discoveredHosts.firstOrNull()
+            val bondingHostIp = onlineWinHost?.ip?.takeIf { it.isNotBlank() }
+                ?: state.hostIp.ifBlank { preferredWinHost?.ip ?: "" }
+            val bondingHostName = onlineWinHost?.name?.takeIf { it.isNotBlank() }
+                ?: state.hostName.ifBlank { preferredWinHost?.name ?: "Host" }
+            val bondingHostPort = onlineWinHost?.port?.takeIf { it > 0 }
+                ?: (if (state.hostPort > 0) state.hostPort else (preferredWinHost?.port?.takeIf { it > 0 } ?: 19840))
             AdaptiveBondingCard(
-                suggestedHostIp = state.hostIp.ifBlank { preferredWinHost?.ip ?: "" },
-                suggestedHostName = state.hostName.ifBlank { preferredWinHost?.name ?: "Host" },
-                suggestedHostPort = if (state.hostPort > 0) state.hostPort else (preferredWinHost?.port?.takeIf { it > 0 } ?: 19840),
+                suggestedHostIp = bondingHostIp,
+                suggestedHostName = bondingHostName,
+                suggestedHostPort = bondingHostPort,
                 localPeerId = localPeerId
             )
 

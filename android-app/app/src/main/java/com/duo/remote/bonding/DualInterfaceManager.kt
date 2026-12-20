@@ -11,6 +11,7 @@ import bonding.SocketBinder
 import com.duo.remote.core.DuoLogger
 import org.json.JSONObject
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
@@ -69,8 +70,21 @@ class DualInterfaceManager(context: Context) : SocketBinder {
     var lastSelfTest: DualNicSelfTestResult? = null
         private set
 
-    fun getWifiNetwork(): Network? = wifiNetRef.get()
+    fun getWifiNetwork(): Network? = wifiNetRef.get() ?: findActiveWifiNetwork()
     fun getCellularNetwork(): Network? = cellularNetRef.get()
+
+    /**
+     * Looks up a currently active TRANSPORT_WIFI network even before acquireDualNetworks() finishes,
+     * so 1-tap pairing requests to LAN Host IPs never accidentally route over Cellular CGNAT.
+     */
+    fun findActiveWifiNetwork(): Network? {
+        return runCatching {
+            cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            }
+        }.getOrNull()
+    }
 
     /**
      * Requests BOTH TRANSPORT_WIFI and TRANSPORT_CELLULAR simultaneously.
@@ -198,15 +212,31 @@ class DualInterfaceManager(context: Context) : SocketBinder {
         var cellProbeErr = ""
         val cellNet = cellularNetRef.get()
         if (hasCell && cellNet != null) {
-            val probeSock = Socket()
-            try {
-                cellNet.bindSocket(probeSock)
-                probeSock.connect(InetSocketAddress("1.1.1.1", 443), 2500)
-                cellProbeOk = true
-            } catch (t: Throwable) {
-                cellProbeErr = t.message ?: t.javaClass.simpleName
-            } finally {
-                runCatching { probeSock.close() }
+            // Retry briefly to absorb Huawei EMUI / Xiaomi rmnet route activation delay right after onAvailable.
+            // Use explicit IPv4 InetAddress + cellNet.socketFactory so we avoid dual-stack `::` ENETUNREACH glitches.
+            val probeTargets = listOf(
+                InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)),
+                InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))
+            )
+            for (attempt in 0 until 2) {
+                for (addr in probeTargets) {
+                    val probeSock = runCatching { cellNet.socketFactory.createSocket() }.getOrElse { Socket() }
+                    try {
+                        cellNet.bindSocket(probeSock)
+                        probeSock.connect(InetSocketAddress(addr, 443), 2500)
+                        cellProbeOk = true
+                        cellProbeErr = ""
+                        break
+                    } catch (t: Throwable) {
+                        cellProbeErr = t.message ?: t.javaClass.simpleName
+                    } finally {
+                        runCatching { probeSock.close() }
+                    }
+                }
+                if (cellProbeOk) break
+                if (attempt == 0) {
+                    runCatching { Thread.sleep(450L) }
+                }
             }
         }
 

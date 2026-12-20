@@ -78,11 +78,13 @@ fun AdaptiveBondingCard(
         scope.launch {
             try {
                 val workerId = localPeerId.ifBlank { "and-${Build.MODEL.lowercase().replace(" ", "-")}" }
+                val wifiNet = dualNic.getWifiNetwork()
                 val pairRes = pairingStore.requestOneTapPairing(
                     hostIp = cleanIp,
                     hubPort = suggestedHostPort,
                     workerPeerId = workerId,
-                    hostNameHint = suggestedHostName
+                    hostNameHint = suggestedHostName,
+                    wifiNetwork = wifiNet
                 )
                 if (!pairRes.ok || pairRes.record == null) {
                     statusNote = "Ghép mạng thất bại: ${pairRes.error ?: "Host từ chối/timeout"}"

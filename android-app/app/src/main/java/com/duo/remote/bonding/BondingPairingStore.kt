@@ -1,6 +1,7 @@
 package com.duo.remote.bonding
 
 import android.content.Context
+import android.net.Network
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -76,13 +77,21 @@ class BondingPairingStore(context: Context) {
 
     /**
      * Worker requests 1-tap "Cho phép ghép mạng" consent on the discovered Host.
+     * When wifiNetwork is provided, binds the OkHttp request strictly onto TRANSPORT_WIFI so
+     * LAN Host IPs (192.168.x.x / 10.x.x.x) never leak out over 4G/5G CGNAT.
      */
     suspend fun requestOneTapPairing(
         hostIp: String,
         hubPort: Int,
         workerPeerId: String,
-        hostNameHint: String = "Host"
+        hostNameHint: String = "Host",
+        wifiNetwork: Network? = null
     ): PairingActionResult = withContext(Dispatchers.IO) {
+        val client = if (wifiNetwork != null) {
+            http.newBuilder().socketFactory(wifiNetwork.socketFactory).build()
+        } else {
+            http
+        }
         runCatching {
             val body = JSONObject()
                 .put("peerId", workerPeerId)
@@ -93,7 +102,7 @@ class BondingPairingStore(context: Context) {
                 .url("http://$hostIp:$hubPort/api/bonding/pair/request")
                 .post(body.toRequestBody("application/json".toMediaType()))
                 .build()
-            http.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 val text = resp.body?.string() ?: "{}"
                 val obj = JSONObject(text)
                 if (!resp.isSuccessful || !obj.optBoolean("approved", false)) {
