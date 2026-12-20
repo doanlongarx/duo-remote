@@ -788,7 +788,9 @@ export class SyncMusicEngine {
   }
 
   /**
-   * Schedules a calibration sine sweep through the exact same AudioContext / monotonic timeline.
+   * Schedules a calibration sine sweep through the EXACT SAME DuoSyncMusicProcessor AudioWorklet
+   * used by real music playback so getOutputTimestamp() WASAPI latency compensation matches
+   * Android's SampleAccurateAudioEngine timeline (eliminating the ~136 ms raw BufferSource offset).
    */
   public async playScheduledSweep(opts: {
     samples: Float32Array;
@@ -796,23 +798,46 @@ export class SyncMusicEngine {
     scheduledStartHostUs: number;
     bypassLimiter?: boolean;
   }): Promise<void> {
+    this.calibratePerfClock();
     await this.ensureContext();
-    if (!this.ctx) return;
-    const buf = this.ctx.createBuffer(1, opts.samples.length, opts.sampleRate);
-    buf.getChannelData(0).set(opts.samples);
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    if (!opts.bypassLimiter) {
-      const gain = this.ctx.createGain();
-      gain.gain.value = 0.96;
-      src.connect(gain);
-      gain.connect(this.ctx.destination);
-    } else {
-      src.connect(this.ctx.destination);
+    if (!this.ctx || !this.workletNode) return;
+    if (this.smoothAnchorOffsetUs === null) {
+      this.pushClockSample();
+      await new Promise((r) => setTimeout(r, 120));
     }
-    const nowHostUs = this.hostNowUs();
-    const waitSec = Math.max(0.01, (opts.scheduledStartHostUs - nowHostUs) / 1_000_000);
-    src.start(this.ctx.currentTime + waitSec);
+    this.pushClockSample();
+
+    const sweepGen = ++this.trackGen;
+    const totalFrames = opts.samples.length;
+    const chunkFrames = 48000;
+
+    this.workletNode.port.postMessage({ type: 'gain', gain: 1.0 });
+    this.workletNode.port.postMessage({
+      type: 'spatial',
+      linearGain: 1.0,
+      totalDelayMs: 0,
+      gainRampMs: 20,
+      bypassLimiter: Boolean(opts.bypassLimiter),
+    });
+    this.workletNode.port.postMessage({
+      type: 'start',
+      trackGen: sweepGen,
+      sampleRate: opts.sampleRate || 48000,
+      syncOriginHostUs: opts.scheduledStartHostUs,
+      startFrame: 0,
+      totalFrames,
+      playLocal: true,
+    });
+
+    for (let offset = 0, cIdx = 0; offset < totalFrames; offset += chunkFrames, cIdx++) {
+      const end = Math.min(totalFrames, offset + chunkFrames);
+      const sliceL = opts.samples.slice(offset, end);
+      const sliceR = opts.samples.slice(offset, end);
+      this.workletNode.port.postMessage(
+        { type: 'chunk', trackGen: sweepGen, chunkIdx: cIdx, l: sliceL.buffer, r: sliceR.buffer },
+        [sliceL.buffer, sliceR.buffer]
+      );
+    }
   }
 
   public setOutputRouting(playLocal: boolean, broadcastRemote: boolean): void {
