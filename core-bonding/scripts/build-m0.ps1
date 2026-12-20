@@ -13,7 +13,8 @@ if (Test-Path "D:\DevTools\jdk-21") {
 Set-Location $root
 
 Write-Output "=== 1. Go Unit Tests ==="
-go test -v ./...
+go test -v -count=1 ./...
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "=== 2. Build Windows DLL (c-shared) & Watchdog Stub ==="
 $winOut = Join-Path $root "dist\windows"
@@ -23,11 +24,14 @@ $env:GOOS = "windows"
 $env:GOARCH = "amd64"
 $env:CC = "D:\DevTools\llvm-mingw\bin\gcc.exe"
 go build -buildmode=c-shared -o (Join-Path $winOut "duo_bonding.dll") ./cmd/winffi
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $env:CGO_ENABLED = "0"
 go build -o (Join-Path $winOut "duo-watchdog.exe") ./cmd/watchdog
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "=== 3. Build Android AAR via gomobile (arm64, arm, API 26) ==="
 $andLibs = Join-Path $repoRoot "android-app\app\libs"
 New-Item -ItemType Directory -Force $andLibs | Out-Null
 gomobile bind -v "-target=android/arm64,android/arm" -androidapi 26 -o (Join-Path $andLibs "duo_bonding.aar") ./mobile
-Write-Output "=== Milestone 0 Core Build Complete ==="
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Output "=== Core Build Complete ==="

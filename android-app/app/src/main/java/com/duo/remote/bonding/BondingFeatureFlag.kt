@@ -3,9 +3,9 @@ package com.duo.remote.bonding
 import bonding.Bonding
 
 /**
- * Milestone 0 skeleton bridge & feature flag for DUO Adaptive Bonding on Android.
- * Strictly OFF by default; contains NO VpnService, NO routing changes, and NO
- * interaction with legacy NetMeshEngine.
+ * Milestone 1 bridge & feature flag for DUO Adaptive Bonding on Android.
+ * Strictly OFF by default (`DUO_ADAPTIVE_BONDING_ENABLED = false`); contains NO VpnService,
+ * NO routing changes, and NO interaction with legacy NetMeshEngine.
  */
 object BondingFeatureFlag {
     const val FLAG_NAME: String = "DUO_ADAPTIVE_BONDING_ENABLED"
@@ -35,6 +35,22 @@ object AdaptiveBondingBridge {
             statusJson = Bonding.getStatusJson()
         )
     }
+
+    fun initTrustStore(filePath: String): String = Bonding.initTrustStore(filePath)
+
+    fun parseQrUri(uri: String): String = Bonding.parseQRURI(uri)
+
+    fun createQrFallback(hostIp: String, port: Int, hostId: String, hostName: String, ttlSec: Int = 180): String =
+        Bonding.createQRFallback(hostIp, port.toLong(), hostId, hostName, ttlSec.toLong())
+
+    fun startWorkerTunnel(
+        hostAddr: String,
+        workerId: String,
+        deviceName: String,
+        secretHex: String
+    ): String = Bonding.startWorkerTunnel(hostAddr, workerId, deviceName, "android", secretHex, isEnabled())
+
+    fun stopWorkerTunnel() = Bonding.stopWorkerTunnel()
 
     fun emergencyOffNoop(): Int = Bonding.emergencyOff().toInt()
 }

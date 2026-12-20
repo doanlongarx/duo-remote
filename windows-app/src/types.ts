@@ -88,6 +88,24 @@ export interface MeshNodeInfo {
 export type MeshMode = 'bond_to_host' | 'off' | 'balanced' | 'auto';
 export type PowerAction = 'shutdown' | 'restart' | 'cancel_timer';
 
+export interface BondingPairPrompt {
+  requestId: string;
+  peerId: string;
+  deviceName: string;
+  os: 'android' | 'windows';
+  remoteIp: string;
+  requestedAtMs: number;
+}
+
+export interface BondingPairQrSnapshot {
+  uri: string;
+  qrDataUrl: string;
+  tokenId: string;
+  hostIp: string;
+  bondingPort: number;
+  expiresAt: number;
+}
+
 export interface MeshSnapshot {
   enabled: boolean;
   mode: MeshMode;
@@ -534,6 +552,9 @@ export interface DuoBridgeApi {
   setMeshEnabled: (enabled: boolean) => Promise<MeshSnapshot | null>;
   setMeshMode: (mode: MeshMode) => Promise<MeshSnapshot | null>;
   setPrimaryMeshNode: (nodeId: string) => Promise<MeshSnapshot | null>;
+  resolveBondingPair?: (requestId: string, approved: boolean) => Promise<{ ok: boolean }>;
+  createBondingPairQr?: () => Promise<BondingPairQrSnapshot | null>;
+  listBondingPairedPeers?: () => Promise<Array<{ peerId: string; deviceName: string; os: string; pairedAtMs: number; method: string }>>;
   sendPowerCommand: (opts: {
     targetPeerId: string;
     action: PowerAction;

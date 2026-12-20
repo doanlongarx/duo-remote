@@ -511,6 +511,17 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('duo:setPrimaryMeshNode', (_ev, nodeId: string) => hubServer?.netMesh.setPrimaryNode(nodeId) || null);
 
+  // DUO Adaptive Bonding Milestone 1 Pairing Consent & QR Fallback (isolated from legacy DuoNetMesh)
+  ipcMain.handle('duo:resolveBondingPair', (_ev, requestId: string, approved: boolean) =>
+    hubServer?.bondingPairing.resolveConsent(requestId, approved) || { ok: false }
+  );
+  ipcMain.handle('duo:createBondingPairQr', async () => {
+    if (!hubServer) return null;
+    const info = hubServer.getHostInfo();
+    return hubServer.bondingPairing.createQrFallback(info.primaryIp, info.deviceId || 'windows-host');
+  });
+  ipcMain.handle('duo:listBondingPairedPeers', () => hubServer?.bondingPairing.listPeersRedacted() || []);
+
   // Remote Power Controls (Shutdown / Restart / Timed / Cancel Timer)
   ipcMain.handle(
     'duo:sendPowerCommand',

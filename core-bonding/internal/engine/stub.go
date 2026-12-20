@@ -44,7 +44,8 @@ func StatusJSON() string {
 	return string(b)
 }
 
-// EmergencyOff is a Milestone 0 no-op stub returning 0 (OK).
+// EmergencyOff immediately shuts down any active Milestone 1 Host/Worker tunnels and returns 0.
 func EmergencyOff() int32 {
+	defaultController.ShutdownAll()
 	return 0
 }

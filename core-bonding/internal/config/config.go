@@ -13,7 +13,7 @@ const (
 	DefaultAdaptiveBondingEnabled = false
 
 	// CoreVersion tracks the core-bonding engine milestone version.
-	CoreVersion = "0.1.0-m0"
+	CoreVersion = "0.2.0-m1"
 
 	// Default tunable parameters for future milestones (unused in Milestone 0).
 	DefaultGoodputCapPct    = 0.90
