@@ -617,6 +617,33 @@ function registerIpcHandlers(): void {
     if (!sw) return { ok: false, error: 'HubServer chưa khởi tạo' };
     return sw.setEnabled(Boolean(enabled));
   });
+  ipcMain.handle(
+    'duo:setVPSTrueBondingMode',
+    async (
+      _ev,
+      opts: { enabled: boolean; vpsAddr?: string; pskHex?: string; workerNextHops?: string[] }
+    ) => {
+      const next = Boolean(opts?.enabled);
+      process.env.DUO_TRUE_BONDING_VPS_ENABLED = next ? 'true' : 'false';
+      if (!next) {
+        return bondingBridge.stopVPSTrueBonding();
+      }
+      if (!opts?.vpsAddr?.trim() || !opts?.pskHex?.trim()) {
+        process.env.DUO_TRUE_BONDING_VPS_ENABLED = 'false';
+        return { ok: false, error: 'Vui lòng nhập VPS IP:Port và PSK 256-bit (64 ký tự hex).' };
+      }
+      const res = bondingBridge.startVPSTrueBonding({
+        vpsAddr: opts.vpsAddr.trim(),
+        pskHex: opts.pskHex.trim(),
+        workerNextHops: opts.workerNextHops || [],
+      });
+      if (!res.ok) {
+        process.env.DUO_TRUE_BONDING_VPS_ENABLED = 'false';
+      }
+      return res;
+    }
+  );
+  ipcMain.handle('duo:getVPSBondingStatus', () => bondingBridge.getVPSStatus());
 
   // Remote Power Controls (Shutdown / Restart / Timed / Cancel Timer)
   ipcMain.handle(

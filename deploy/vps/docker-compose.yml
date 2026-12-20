@@ -1,0 +1,24 @@
+# Backup container deployment for duo-vps-relay (Ubuntu/Debian systemd is preferred).
+# Place the Linux static binary `duo-vps-relay` and `config.json` in this directory first.
+services:
+  duo-vps-relay:
+    image: debian:bookworm-slim
+    container_name: duo-vps-relay
+    restart: unless-stopped
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+    environment:
+      - DUO_TRUE_BONDING_VPS_ENABLED=true
+    volumes:
+      - ./duo-vps-relay:/usr/local/bin/duo-vps-relay:ro
+      - ./config.json:/etc/duo-vps-relay/config.json:ro
+    command:
+      - /bin/sh
+      - -c
+      - "apt-get update -qq && apt-get install -y -qq iproute2 iptables >/dev/null && exec /usr/local/bin/duo-vps-relay --serve --config /etc/duo-vps-relay/config.json --tun-name duo-vps0"

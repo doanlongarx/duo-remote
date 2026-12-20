@@ -21,6 +21,7 @@ import (
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/socks"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/tunnel"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/tunwin"
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/vpsrelay"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/watchdog"
 )
 
@@ -75,6 +76,18 @@ type Controller struct {
 	winRouteMgr       *tunwin.RouteManager
 	winRouteStatePath string
 	winHeartbeatPath  string
+
+	// Phase 2 True Bonding via VPS state (strictly OFF unless DUO_TRUE_BONDING_VPS_ENABLED=true)
+	vpsMu              sync.Mutex
+	vpsClient          *vpsrelay.HostClient
+	vpsFallback        *vpsrelay.FallbackMonitor
+	vpsCancel          context.CancelFunc
+	vpsAddr            string
+	vpsHostIP          string
+	vpsPSKHex          string
+	vpsWorkerForwarder *vpsrelay.WorkerRawUDPForwarder
+	vpsWorkerLANAddr   string
+	vpsWorkerTarget    string
 }
 
 var defaultController = newController()
@@ -645,8 +658,11 @@ func (c *Controller) StopWorkerTunnel() {
 	}
 }
 
-// ShutdownAll immediately tears down TUN, restores /1 routes, and closes any Host/Worker tunnel (Emergency Off).
+// ShutdownAll immediately tears down Phase 2 VPS, TUN, restores /1 + /32 VPS routes,
+// and closes any Host/Worker tunnel (Emergency Off).
 func (c *Controller) ShutdownAll() {
+	c.ForceVPSEmergencyOff()
+	c.StopWorkerVPSForwarder()
 	c.StopHostTun()
 	_ = c.StopHostTunnel()
 	c.StopWorkerTunnel()

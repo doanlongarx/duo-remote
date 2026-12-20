@@ -139,6 +139,13 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:bondingEmergencyOff'),
   setAdaptiveBondingMode: (enabled: boolean): Promise<unknown> =>
     ipcRenderer.invoke('duo:setAdaptiveBondingMode', enabled),
+  setVPSTrueBondingMode: (opts: {
+    enabled: boolean;
+    vpsAddr?: string;
+    pskHex?: string;
+    workerNextHops?: string[];
+  }): Promise<unknown> => ipcRenderer.invoke('duo:setVPSTrueBondingMode', opts),
+  getVPSBondingStatus: (): Promise<unknown> => ipcRenderer.invoke('duo:getVPSBondingStatus'),
 
   // Remote Power Controls & OS Startup
   sendPowerCommand: (opts: {

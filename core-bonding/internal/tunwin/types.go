@@ -341,3 +341,111 @@ func (rm *RouteManager) RestoreOriginalRoutes(stateFilePath string) (removedCoun
 	_ = SaveState(stateFilePath, st)
 	return removedCount, nil
 }
+
+// AddDynamicBypassIP installs an additional /32 gateway bypass route (e.g. VPS_IP/32 when enabling
+// Phase 2 True Bonding while Wintun is already active) and persists it atomically into stateFilePath
+// BEFORE mutating the OS routing table so Emergency Off and duo-watchdog.exe always clean it up.
+// Never duplicates pre-existing OS routes or Host self-IP routes.
+func (rm *RouteManager) AddDynamicBypassIP(stateFilePath, rawIP, kind string) (bool, error) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+
+	if rm.backend == nil {
+		return false, errors.New("nil RouteBackend")
+	}
+	addr, err := netip.ParseAddr(rawIP)
+	if err != nil || !addr.Is4() {
+		return false, fmt.Errorf("invalid IPv4 bypass address %q", rawIP)
+	}
+	st, err := LoadState(stateFilePath)
+	if err != nil {
+		return false, fmt.Errorf("load active route state: %w", err)
+	}
+	if !st.Active || st.OriginalDefaultIfIndex <= 0 {
+		return false, errors.New("no active Wintun route state")
+	}
+
+	prefix := addr.String() + "/32"
+	entry := RouteEntry{
+		Prefix:  prefix,
+		NextHop: st.OriginalDefaultGateway,
+		IfIndex: st.OriginalDefaultIfIndex,
+		Metric:  4,
+		Kind:    kind,
+	}
+	key := routeKey(entry)
+
+	for _, existing := range st.AppliedRoutes {
+		if routeKey(existing) == key {
+			return false, nil
+		}
+	}
+	if osRoutes, lErr := rm.backend.ListRoutes(); lErr == nil {
+		for _, r := range osRoutes {
+			if routeKey(r) == key {
+				return false, nil
+			}
+		}
+	}
+
+	// Insert BEFORE the trailing /1 split routes so RestoreOriginalRoutes deletes /1 first, then /32.
+	inserted := make([]RouteEntry, 0, len(st.AppliedRoutes)+1)
+	added := false
+	for _, r := range st.AppliedRoutes {
+		if !added && r.Kind == "split_default" {
+			inserted = append(inserted, entry)
+			added = true
+		}
+		inserted = append(inserted, r)
+	}
+	if !added {
+		inserted = append(inserted, entry)
+	}
+	st.AppliedRoutes = inserted
+	st.UpdatedAtMs = time.Now().UnixMilli()
+
+	// Persist state BEFORE mutating OS route table (Watchdog Fail-Open guarantee).
+	if err := SaveState(stateFilePath, st); err != nil {
+		return false, fmt.Errorf("persist updated bypass state: %w", err)
+	}
+	if err := rm.backend.AddRoute(entry); err != nil {
+		return false, fmt.Errorf("add dynamic bypass route %s: %w", prefix, err)
+	}
+	return true, nil
+}
+
+// RemoveDynamicBypassIP removes a previously added dynamic /32 bypass route (e.g. VPS_IP/32)
+// and updates stateFilePath atomically without touching /1 split routes or native OS routes.
+func (rm *RouteManager) RemoveDynamicBypassIP(stateFilePath, rawIP string) (bool, error) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+
+	if rm.backend == nil {
+		return false, errors.New("nil RouteBackend")
+	}
+	addr, err := netip.ParseAddr(rawIP)
+	if err != nil || !addr.Is4() {
+		return false, nil
+	}
+	st, err := LoadState(stateFilePath)
+	if err != nil {
+		return false, nil
+	}
+	targetPrefix := addr.String() + "/32"
+	kept := make([]RouteEntry, 0, len(st.AppliedRoutes))
+	removed := false
+	for _, r := range st.AppliedRoutes {
+		if r.Prefix == targetPrefix && r.Kind == "bypass_vps" {
+			_ = rm.backend.DeleteRoute(r)
+			removed = true
+			continue
+		}
+		kept = append(kept, r)
+	}
+	if removed {
+		st.AppliedRoutes = kept
+		st.UpdatedAtMs = time.Now().UnixMilli()
+		_ = SaveState(stateFilePath, st)
+	}
+	return removed, nil
+}

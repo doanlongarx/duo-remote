@@ -215,6 +215,56 @@ func GetPacketEngineStatsJson() string {
 	return engine.DefaultController().GetPacketEngineStatsJSON()
 }
 
+// IsVPSEnabledDefault returns the compile-time Phase 2 feature flag default (false).
+func IsVPSEnabledDefault() bool {
+	return config.DefaultTrueBondingVPSEnabled
+}
+
+// StartVPSTrueBondingJson starts Phase 2 True Bonding via VPS on Android Host (guarded by featureEnabled).
+func StartVPSTrueBondingJson(optsJson string, featureEnabled bool) string {
+	if !featureEnabled {
+		return wrapJson(false, nil, nil)
+	}
+	var opts engine.VPSTrueBondingOptions
+	if err := json.Unmarshal([]byte(optsJson), &opts); err != nil {
+		return wrapJson(false, nil, err)
+	}
+	opts.AllowWhenFlagOff = true
+	st, err := engine.DefaultController().StartVPSTrueBonding(opts)
+	return wrapJson(err == nil, st, err)
+}
+
+// StopVPSTrueBonding stops Phase 2 VPS True Bonding cleanly.
+func StopVPSTrueBonding() string {
+	engine.DefaultController().StopVPSTrueBonding()
+	return wrapJson(true, engine.DefaultController().GetVPSStatus(), nil)
+}
+
+// GetVPSStatusJson returns live Phase 2 VPS & Worker Forwarder telemetry JSON.
+func GetVPSStatusJson() string {
+	return engine.DefaultController().GetVPSStatusJSON()
+}
+
+// StartWorkerVPSForwarderJson starts the Zero-Trust Raw UDP Forwarder on Android Worker
+// (binds WAN via TRANSPORT_CELLULAR, LAN via TRANSPORT_WIFI; never decrypts payload).
+func StartWorkerVPSForwarderJson(optsJson string, featureEnabled bool) string {
+	if !featureEnabled {
+		return wrapJson(false, nil, nil)
+	}
+	var opts engine.WorkerVPSForwarderOptions
+	if err := json.Unmarshal([]byte(optsJson), &opts); err != nil {
+		return wrapJson(false, nil, err)
+	}
+	opts.AllowWhenFlagOff = true
+	lanAddr, err := engine.DefaultController().StartWorkerVPSForwarder(opts)
+	return wrapJson(err == nil, map[string]string{"lanAddr": lanAddr}, err)
+}
+
+// StopWorkerVPSForwarder stops the Android Worker Zero-Trust Raw UDP Forwarder.
+func StopWorkerVPSForwarder() {
+	engine.DefaultController().StopWorkerVPSForwarder()
+}
+
 // EmergencyOff immediately stops all active bonding tunnels and returns 0.
 func EmergencyOff() int {
 	return int(engine.EmergencyOff())

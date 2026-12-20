@@ -144,3 +144,72 @@ func TestRestoreNeverDeletesPreExistingNativeSubnetRoute(t *testing.T) {
 			hasDefault, hasNativeSubnet, hasSlash1, backend.routes)
 	}
 }
+
+func TestDynamicVPSBypassRouteAndEmergencyOffCleanup(t *testing.T) {
+	backend := &memRouteBackend{
+		routes: []RouteEntry{
+			{Prefix: "0.0.0.0/0", NextHop: "10.88.179.191", IfIndex: 5, Metric: 35},
+			{Prefix: "10.88.179.0/24", NextHop: "0.0.0.0", IfIndex: 5, Metric: 291}, // Native DHCP On-link!
+		},
+	}
+	rm := NewRouteManager(backend)
+	statePath := filepath.Join(t.TempDir(), "route-backup.json")
+
+	// Phase 1: Wintun active with /1 split routes.
+	_, err := rm.ApplySplitRoutes(ApplyConfig{
+		StateFilePath:          statePath,
+		EnginePID:              9999,
+		TunAdapterName:         "DUO-Bonding",
+		TunIfIndex:             55,
+		TunIPv4:                "10.250.0.1",
+		OriginalDefaultIfIndex: 5,
+		OriginalDefaultGateway: "10.88.179.191",
+		OriginalLocalIP:        "10.88.179.81",
+		OriginalSubnet:         "10.88.179.81/24",
+	})
+	if err != nil {
+		t.Fatalf("ApplySplitRoutes: %v", err)
+	}
+
+	// Phase 2: Dynamically enable VPS -> adds 203.0.113.55/32 via physical gateway & persists to statePath.
+	added, err := rm.AddDynamicBypassIP(statePath, "203.0.113.55", "bypass_vps")
+	if err != nil || !added {
+		t.Fatalf("AddDynamicBypassIP failed: added=%v err=%v", added, err)
+	}
+
+	var hasVPSRoute bool
+	for _, r := range backend.routes {
+		if r.Prefix == "203.0.113.55/32" && r.NextHop == "10.88.179.191" && r.IfIndex == 5 {
+			hasVPSRoute = true
+		}
+	}
+	if !hasVPSRoute {
+		t.Fatalf("expected 203.0.113.55/32 bypass route via gateway 10.88.179.191, routes=%+v", backend.routes)
+	}
+
+	// Emergency Off / Watchdog Fail-Open MUST remove BOTH /1 routes AND 203.0.113.55/32,
+	// while preserving original 0.0.0.0/0 AND native DHCP 10.88.179.0/24!
+	if _, err := rm.RestoreOriginalRoutes(statePath); err != nil {
+		t.Fatalf("RestoreOriginalRoutes: %v", err)
+	}
+
+	var hasDefault, hasNativeSubnet, hasSlash1, hasStaleVPS bool
+	for _, r := range backend.routes {
+		switch r.Prefix {
+		case "0.0.0.0/0":
+			hasDefault = true
+		case "10.88.179.0/24":
+			if r.NextHop == "0.0.0.0" {
+				hasNativeSubnet = true
+			}
+		case "0.0.0.0/1", "128.0.0.0/1":
+			hasSlash1 = true
+		case "203.0.113.55/32":
+			hasStaleVPS = true
+		}
+	}
+	if !hasDefault || !hasNativeSubnet || hasSlash1 || hasStaleVPS {
+		t.Fatalf("unexpected routes after Emergency Off: default=%v nativeSubnet=%v slash1=%v staleVPS=%v routes=%+v",
+			hasDefault, hasNativeSubnet, hasSlash1, hasStaleVPS, backend.routes)
+	}
+}

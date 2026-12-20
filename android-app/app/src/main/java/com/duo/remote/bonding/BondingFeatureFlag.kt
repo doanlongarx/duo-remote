@@ -71,6 +71,20 @@ object AdaptiveBondingBridge {
 
     fun getPacketEngineStatsJson(): String = Bonding.getPacketEngineStatsJson()
 
+    fun isVPSEnabledDefault(): Boolean = Bonding.isVPSEnabledDefault()
+
+    fun startVPSTrueBondingJson(optsJson: String, runtimeEnabled: Boolean = isVPSTrueBondingEnabled()): String =
+        Bonding.startVPSTrueBondingJson(optsJson, runtimeEnabled)
+
+    fun stopVPSTrueBonding(): String = Bonding.stopVPSTrueBonding()
+
+    fun getVPSStatusJson(): String = Bonding.getVPSStatusJson()
+
+    fun startWorkerVPSForwarderJson(optsJson: String, runtimeEnabled: Boolean = isVPSTrueBondingEnabled()): String =
+        Bonding.startWorkerVPSForwarderJson(optsJson, runtimeEnabled)
+
+    fun stopWorkerVPSForwarder() = Bonding.stopWorkerVPSForwarder()
+
     fun startWorkerTunnelWithOptionsJson(optsJson: String, runtimeEnabled: Boolean = isEnabled()): String =
         Bonding.startWorkerTunnelWithOptionsJson(optsJson, runtimeEnabled)
 
