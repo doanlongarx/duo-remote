@@ -172,6 +172,19 @@ export function dbToLinear(db: number): number {
 }
 
 /**
+ * Computes optimal hardware volume percentage (45%-92%) for each speaker during
+ * Host Mic Calibration based on its user-placed distance from the listener:
+ * nearest speaker (d = dRef) -> 50% (clean headroom), farther speakers scale up smoothly
+ * so distant phones/tablets reliably achieve SNR >= 15 dB.
+ */
+export function computeCalibrationHardwareVolumePct(distanceM: number, dRefM: number): number {
+  const safeD = Math.max(MIN_DISTANCE_M, distanceM);
+  const safeRef = Math.max(MIN_DISTANCE_M, dRefM);
+  const pct = Math.round(50 + 35 * Math.log10(safeD / safeRef));
+  return clamp(pct, 45, 92);
+}
+
+/**
  * Smooth soft-clip limiter preventing clipping above -0.3 dBFS (~0.966).
  */
 export function softLimitSample(x: number): number {

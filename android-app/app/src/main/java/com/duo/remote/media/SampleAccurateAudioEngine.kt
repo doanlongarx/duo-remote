@@ -187,6 +187,8 @@ class SampleAccurateAudioEngine(
             startFrame = 0L
             totalFrames = samples.size.toLong()
             syncOriginHostUs = scheduledStartHostUs
+            // Host already embeds acousticDelayMs inside scheduledStartHostUs; zero spatialDelayUs to avoid double delay!
+            spatialDelayUs = 0L
             bypassLimiter = bypassLimiterFlag
             spatialTargetGain = 1.0f
             spatialCurGain = 1.0f

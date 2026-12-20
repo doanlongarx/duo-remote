@@ -125,6 +125,8 @@ export async function runHostMicCalibration(opts: {
   const { speakers, selectedMicDeviceId, mode, callbacks } = opts;
   const spreadThresholdMs = opts.stabilitySpreadThresholdMs ?? DEFAULT_STABILITY_SPREAD_MS;
   const repeatsPerSpeaker = mode === 'verify' ? 1 : 3;
+  // Use -14 dBFS base RMS (+6 dB headroom boost vs -20 dBFS) for reliable SNR on distant mobile speakers
+  const sweepBaseDbfs = -14;
 
   if (!navigator.mediaDevices?.getUserMedia) {
     return { ok: false, error: 'Trình duyệt/Electron không hỗ trợ Micro (getUserMedia).', noiseFloorDb: -120, results: [] };
@@ -252,7 +254,7 @@ export async function runHostMicCalibration(opts: {
       DEFAULT_SWEEP_DURATION_SEC,
       DEFAULT_SWEEP_F_START_HZ,
       DEFAULT_SWEEP_F_END_HZ,
-      DEFAULT_SWEEP_LEVEL_DBFS,
+      sweepBaseDbfs,
       0
     );
 
@@ -277,7 +279,7 @@ export async function runHostMicCalibration(opts: {
           DEFAULT_SWEEP_DURATION_SEC,
           DEFAULT_SWEEP_F_START_HZ,
           DEFAULT_SWEEP_F_END_HZ,
-          DEFAULT_SWEEP_LEVEL_DBFS,
+          sweepBaseDbfs,
           extraDb
         );
 
@@ -304,7 +306,7 @@ export async function runHostMicCalibration(opts: {
             durationMs: Math.round(DEFAULT_SWEEP_DURATION_SEC * 1000),
             fStartHz: DEFAULT_SWEEP_F_START_HZ,
             fEndHz: DEFAULT_SWEEP_F_END_HZ,
-            levelDb: DEFAULT_SWEEP_LEVEL_DBFS + extraDb,
+            levelDb: sweepBaseDbfs + extraDb,
             acousticDelayMs: appliedDelayMs,
             bypassNormalization: mode === 'calibrate',
             bypassMasterGain: mode === 'calibrate',

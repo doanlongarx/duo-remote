@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   clampDistanceMeters,
+  computeCalibrationHardwareVolumePct,
   computeSpatialParams,
   distanceFromCoords,
   metersToPixels,
@@ -227,5 +228,13 @@ describe('SpatialAudioEngine & MicCalibrationDsp (shared matrix)', () => {
     assert.equal(s1.bypassLimiter, true);
     assert.equal(s1.ceilingShiftDb, 0);
     approx(s1.finalGainDb, -20.0, 0.01, 'clean mode ignores trim/master/mic offset');
+  });
+
+  it('9. Distance-based hardware calibration volume staging scales near->50% and far->up to 92%', () => {
+    assert.equal(computeCalibrationHardwareVolumePct(0.2, 0.2), 50);
+    assert.equal(computeCalibrationHardwareVolumePct(1.0, 0.2), 74);
+    assert.equal(computeCalibrationHardwareVolumePct(1.1, 0.2), 76);
+    assert.equal(computeCalibrationHardwareVolumePct(1.4, 0.2), 80);
+    assert.equal(computeCalibrationHardwareVolumePct(10.0, 0.1), 92, 'clamped to 92%');
   });
 });

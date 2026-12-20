@@ -5,6 +5,7 @@ import { SyncMusicEngine, SyncMusicTelemetry } from './codecs/syncMusicEngine';
 import {
   DEFAULT_GAIN_RAMP_MS,
   SpatialDelayDebouncer,
+  computeCalibrationHardwareVolumePct,
   computeSpatialParams,
   defaultSpatialAudioConfig,
   ensureSpeakerConfig,
@@ -2665,8 +2666,72 @@ export const App: React.FC = () => {
         attenuationK: spatialConfig.attenuationK,
         masterGainDb: spatialConfig.masterGainDb,
         calibrationCleanMode: mode === 'calibrate',
-        calibrationBaseLevelDb: -20,
+        calibrationBaseLevelDb: -14,
       });
+
+      // Stage hardware volume for every speaker proportional to its user-placed distance
+      // so near speakers never clip and distant speakers always achieve clean SNR >= 15 dB.
+      const savedHostVol = sourceWinVolume;
+      const savedHostMuted = sourceWinMuted;
+      const savedPeerVols: Array<{ peerId: string; level: number; muted: boolean }> = [];
+      const dRefM = Math.min(...computed.map((c) => c.distanceM));
+      const stagedLog: Record<string, number> = {};
+
+      for (let i = 0; i < spatialDevices.length; i++) {
+        const d = spatialDevices[i];
+        const targetPct = computeCalibrationHardwareVolumePct(computed[i].distanceM, dRefM);
+        stagedLog[d.deviceId] = targetPct;
+        if (d.isHost) {
+          void window.duo?.setSystemMute?.(false);
+          void window.duo?.setSystemVolume?.(targetPct);
+        } else {
+          const pv = peerVolumes[d.deviceId] || { level: 70, muted: false };
+          savedPeerVols.push({ peerId: d.deviceId, level: pv.level, muted: pv.muted });
+          sendControl({
+            type: 'source_volume',
+            target: 'android',
+            targetPeerId: d.deviceId,
+            action: 'mute',
+            muted: false,
+          });
+          sendControl({
+            type: 'source_volume',
+            target: 'android',
+            targetPeerId: d.deviceId,
+            action: 'set',
+            level: targetPct,
+          });
+        }
+      }
+      void window.duo?.addLog?.('info', 'audio', 'Mic calibration hardware gain staged', {
+        mode,
+        dRefM,
+        stagedVolumesPct: stagedLog,
+      });
+      await new Promise((res) => setTimeout(res, 300));
+
+      const restoreHardwareVolumes = () => {
+        void window.duo?.setSystemVolume?.(savedHostVol);
+        void window.duo?.setSystemMute?.(savedHostMuted);
+        for (const pv of savedPeerVols) {
+          sendControl({
+            type: 'source_volume',
+            target: 'android',
+            targetPeerId: pv.peerId,
+            action: 'set',
+            level: pv.level,
+          });
+          if (pv.muted) {
+            sendControl({
+              type: 'source_volume',
+              target: 'android',
+              targetPeerId: pv.peerId,
+              action: 'mute',
+              muted: true,
+            });
+          }
+        }
+      };
 
       const res = await runHostMicCalibration({
         speakers: spatialDevices.map((d, idx) => ({
@@ -2698,6 +2763,7 @@ export const App: React.FC = () => {
             if (wasPlaying) syncMusicEngineRef.current?.pause();
           },
           restoreAfterCalibration: () => {
+            restoreHardwareVolumes();
             if (wasPlaying) syncMusicEngineRef.current?.resume();
           },
         },
