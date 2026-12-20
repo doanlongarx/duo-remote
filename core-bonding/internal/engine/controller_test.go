@@ -118,3 +118,43 @@ func TestHostLocalPathAndWorkerDedupIntegration(t *testing.T) {
 	}
 	t.Fatal("timed out waiting for workers to register in scheduler")
 }
+
+func TestUpdateAndroidLocalInterfacesJSONPopulatesLocalPathsAndDedup(t *testing.T) {
+	c := newController()
+	defer c.ShutdownAll()
+
+	androidJSON := `[
+		{"name":"wlan0","ipv4":"192.168.43.22","subnet":"192.168.43.22/24","gateway":"192.168.43.1","transport":"wifi","isUp":true,"linkSpeedBps":16500000}
+	]`
+	if err := c.UpdateAndroidLocalInterfacesJSON(androidJSON); err != nil {
+		t.Fatalf("UpdateAndroidLocalInterfacesJSON: %v", err)
+	}
+
+	var paths []map[string]any
+	if err := json.Unmarshal([]byte(c.ListHostLocalPathsJSON()), &paths); err != nil {
+		t.Fatalf("parse ListHostLocalPathsJSON: %v", err)
+	}
+	if len(paths) != 1 || paths[0]["ipv4"] != "192.168.43.22" || paths[0]["gateway"] != "192.168.43.1" {
+		t.Fatalf("expected Android wlan0 local path, got %+v", paths)
+	}
+
+	// Verify Host WAN defaultGateway seeded from Android snapshot is used by WAN Deduplication
+	decSameWifi := c.EvaluateWorkerDedup(dedup.HostWANInfo{}, dedup.WorkerWANInfo{
+		WorkerID:       "same-gw-wifi",
+		WANTransport:   "wifi",
+		DefaultGateway: "192.168.43.1",
+		SelfTestOK:     true,
+	})
+	if decSameWifi.Accepted || decSameWifi.Code != dedup.CodeRejectedSameWiFiLANWAN {
+		t.Fatalf("expected Wi-Fi worker sharing Android Host gateway 192.168.43.1 to be rejected, got %+v", decSameWifi)
+	}
+
+	// Verify Scheduler registered local:wifi:wlan0 as active Local Path
+	var schedSnap struct {
+		Paths []scheduler.PathMetrics `json:"paths"`
+	}
+	_ = json.Unmarshal([]byte(c.GetSchedulerSnapshotJSON()), &schedSnap)
+	if len(schedSnap.Paths) != 1 || schedSnap.Paths[0].PathID != "local:wifi:wlan0" || !schedSnap.Paths[0].Active {
+		t.Fatalf("expected active local:wifi:wlan0 in Scheduler, got %+v", schedSnap.Paths)
+	}
+}

@@ -68,3 +68,38 @@ func TestInterfaceManagerHotPlugDoesNotDisruptExistingPaths(t *testing.T) {
 		t.Fatalf("Wi-Fi should remain intact after USB unplug: %+v", snap)
 	}
 }
+
+func TestExternalAndroidSnapshotOverridesEmptyOSInterfaces(t *testing.T) {
+	mgr := NewInterfaceManager(0)
+	var added []InterfaceInfo
+	mgr.SetCallbacks(ChangeCallbacks{
+		OnAdded: func(i InterfaceInfo) { added = append(added, i) },
+	})
+
+	// Simulate Android 11+ (API 30+) ConnectivityManager.getLinkProperties() snapshot
+	// including a virtual tun0 entry that must be filtered out automatically.
+	ext := []InterfaceInfo{
+		{Name: "wlan0", IPv4: "192.168.43.22", Subnet: "192.168.43.22/24", Gateway: "192.168.43.1", Transport: TransportWiFi, IsUp: true},
+		{Name: "rmnet_data0", IPv4: "10.82.14.9", Subnet: "10.82.14.9/30", Gateway: "10.82.14.10", Transport: TransportCellular, IsUp: true},
+		{Name: "tun0", IPv4: "10.250.0.1", Subnet: "10.250.0.1/24", Transport: TransportOther, IsUp: true},
+	}
+	mgr.SetExternalSnapshot(ext)
+
+	// Refresh() MUST return the external Android snapshot (never wiping it even if net.Interfaces() fails/empty)
+	list, err := mgr.Refresh()
+	if err != nil {
+		t.Fatalf("Refresh with external Android snapshot failed: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 physical Android interfaces (wlan0 + rmnet_data0, excluding tun0), got %+v", list)
+	}
+	if list[0].Name != "wlan0" || list[0].IPv4 != "192.168.43.22" || list[0].Gateway != "192.168.43.1" {
+		t.Fatalf("unexpected primary Wi-Fi entry: %+v", list[0])
+	}
+	if list[1].Name != "rmnet_data0" || list[1].Transport != TransportCellular {
+		t.Fatalf("unexpected Cellular entry: %+v", list[1])
+	}
+	if len(added) != 2 {
+		t.Fatalf("expected 2 OnAdded events from SetExternalSnapshot, got %d", len(added))
+	}
+}

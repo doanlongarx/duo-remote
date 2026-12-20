@@ -17,12 +17,16 @@ type ChangeCallbacks struct {
 
 // InterfaceManager dynamically discovers physical Host/Worker interfaces (Wi-Fi, LAN, USB Tethering)
 // and emits non-disruptive plug/unplug diffs so Local Paths sit as peers alongside Workers.
+// On Android 11+ (API 30+), where SELinux blocks Go net.Interfaces(), Kotlin pushes live
+// ConnectivityManager.getLinkProperties() snapshots via SetExternalSnapshot().
 type InterfaceManager struct {
-	mu       sync.RWMutex
-	current  map[string]InterfaceInfo // keyed by PathID()
-	cb       ChangeCallbacks
-	interval time.Duration
-	cancel   context.CancelFunc
+	mu           sync.RWMutex
+	current      map[string]InterfaceInfo // keyed by PathID()
+	externalSnap []InterfaceInfo
+	useExternal  bool
+	cb           ChangeCallbacks
+	interval     time.Duration
+	cancel       context.CancelFunc
 }
 
 // NewInterfaceManager constructs an InterfaceManager with the given polling interval (default 1.5s).
@@ -79,11 +83,75 @@ func (m *InterfaceManager) Stop() {
 	}
 }
 
+// SetExternalSnapshot accepts OS-native interface snapshots (e.g. Android ConnectivityManager
+// LinkProperties + NetworkCapabilities on API 30+ where SELinux restricts Go net.Interfaces()).
+// Automatically classifies missing transports, filters virtual/TUN adapters, and triggers
+// the exact same non-disruptive hot-plug callbacks as OS discovery.
+func (m *InterfaceManager) SetExternalSnapshot(raw []InterfaceInfo) (added []InterfaceInfo, removed []InterfaceInfo) {
+	filtered := make([]InterfaceInfo, 0, len(raw))
+	for i, item := range raw {
+		if item.IPv4 == "" || item.IsVirtual {
+			continue
+		}
+		if item.Index <= 0 {
+			item.Index = i + 1
+		}
+		if item.Transport == "" || item.Transport == TransportOther {
+			kind, isVirt := ClassifyTransport(item.Name, net.FlagUp)
+			if isVirt {
+				continue
+			}
+			if kind != TransportOther {
+				item.Transport = kind
+			} else if item.Transport == "" {
+				item.Transport = TransportOther
+			}
+		} else {
+			// Still filter obvious virtual adapter names (tun0, wintun, etc.)
+			if _, isVirt := ClassifyTransport(item.Name, net.FlagUp); isVirt {
+				continue
+			}
+		}
+		if item.LinkSpeedBps <= 0 {
+			item.LinkSpeedBps = DefaultLinkSpeedBps(item.Transport)
+		}
+		item.IsUp = true
+		item.IsVirtual = false
+		filtered = append(filtered, item)
+	}
+	sortInterfaces(filtered)
+
+	m.mu.Lock()
+	m.externalSnap = append([]InterfaceInfo(nil), filtered...)
+	m.useExternal = true
+	m.mu.Unlock()
+
+	return m.ApplySnapshot(filtered)
+}
+
 // Refresh inspects OS interfaces, updates Local Path inventory, and emits only actual add/remove diffs.
+// When an external Android ConnectivityManager snapshot is active (or OS net.Interfaces() returns empty/error),
+// the external snapshot is used as the authoritative Local Path & WAN Deduplication source.
 func (m *InterfaceManager) Refresh() ([]InterfaceInfo, error) {
+	m.mu.RLock()
+	useExt := m.useExternal
+	extCopy := append([]InterfaceInfo(nil), m.externalSnap...)
+	m.mu.RUnlock()
+
+	if useExt {
+		m.ApplySnapshot(extCopy)
+		return m.Snapshot(), nil
+	}
+
 	snap, err := DiscoverPhysicalInterfaces()
-	if err != nil {
-		return nil, err
+	if err != nil || len(snap) == 0 {
+		if len(extCopy) > 0 {
+			m.ApplySnapshot(extCopy)
+			return m.Snapshot(), nil
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	m.ApplySnapshot(snap)
 	return snap, nil

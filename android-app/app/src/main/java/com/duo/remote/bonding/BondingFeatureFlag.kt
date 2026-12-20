@@ -71,6 +71,9 @@ object AdaptiveBondingBridge {
 
     fun listHostLocalPathsJson(): String = Bonding.listHostLocalPathsJson()
 
+    fun updateAndroidLocalInterfacesJson(ifacesJson: String): String =
+        Bonding.updateAndroidLocalInterfacesJson(ifacesJson)
+
     fun getSchedulerSnapshotJson(): String = Bonding.getSchedulerSnapshotJson()
 
     fun setSchedulerConfig(goodputCapPct: Double = 0.90, bloatThresholdMs: Double = 18.0) =

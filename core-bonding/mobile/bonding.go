@@ -160,6 +160,13 @@ func ListHostLocalPathsJson() string {
 	return engine.DefaultController().ListHostLocalPathsJSON()
 }
 
+// UpdateAndroidLocalInterfacesJson pushes live ConnectivityManager LinkProperties interfaces
+// from Android Kotlin into Go InterfaceManager & Scheduler (bypasses Android 11+ SELinux netlink block).
+func UpdateAndroidLocalInterfacesJson(ifacesJson string) string {
+	err := engine.DefaultController().UpdateAndroidLocalInterfacesJSON(ifacesJson)
+	return wrapJson(err == nil, nil, err)
+}
+
 // GetSchedulerSnapshotJson returns current 2-layer scheduler paths, dynamic weights & guard config.
 func GetSchedulerSnapshotJson() string {
 	return engine.DefaultController().GetSchedulerSnapshotJSON()

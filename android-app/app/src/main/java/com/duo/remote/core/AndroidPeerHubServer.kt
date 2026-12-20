@@ -160,6 +160,7 @@ class AndroidPeerHubServer(
     fun start() {
         if (running) return
         running = true
+        runCatching { com.duo.remote.bonding.AndroidInterfaceMonitor.start(context) }
         executor.execute {
             try {
                 val ss = ServerSocket().apply {
@@ -1268,6 +1269,8 @@ class AndroidPeerHubServer(
             }
 
             if (method == "GET" && path == "/api/bonding/telemetry") {
+                com.duo.remote.bonding.AndroidInterfaceMonitor.start(context)
+                com.duo.remote.bonding.AndroidInterfaceMonitor.syncNow(context)
                 val stub = com.duo.remote.bonding.AdaptiveBondingBridge.probeStub()
                 val thermal = com.duo.remote.bonding.ThermalGuard(context).sample()
                 val capStore = com.duo.remote.bonding.CellularDataCapStore(context)

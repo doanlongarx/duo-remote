@@ -189,19 +189,39 @@ func (c *Controller) RefreshHostInterfaces() ([]netif.InterfaceInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Seed primary Host gateway if not explicitly set.
+	c.syncHostWANFromLocalPaths(list)
+	return list, nil
+}
+
+// UpdateAndroidLocalInterfacesJSON ingests live interface + gateway snapshots collected from
+// Android ConnectivityManager.getLinkProperties() / NetworkCapabilities (required on Android 11+
+// API 30+ where SELinux restricts Go net.Interfaces()), updating Local Paths and Host WAN Dedup.
+func (c *Controller) UpdateAndroidLocalInterfacesJSON(ifacesJSON string) error {
+	var list []netif.InterfaceInfo
+	if err := json.Unmarshal([]byte(ifacesJSON), &list); err != nil {
+		return err
+	}
+	c.ifMgr.SetExternalSnapshot(list)
+	c.syncHostWANFromLocalPaths(c.ifMgr.Snapshot())
+	return nil
+}
+
+func (c *Controller) syncHostWANFromLocalPaths(list []netif.InterfaceInfo) {
 	c.mu.Lock()
-	if c.hostWAN.DefaultGateway == "" && len(list) > 0 {
-		for _, ifc := range list {
-			if ifc.Gateway != "" {
-				c.hostWAN.DefaultGateway = ifc.Gateway
-				c.hostWAN.Transport = string(ifc.Transport)
-				break
-			}
+	defer c.mu.Unlock()
+	if len(list) == 0 {
+		return
+	}
+	for _, ifc := range list {
+		if ifc.Gateway != "" {
+			c.hostWAN.DefaultGateway = ifc.Gateway
+			c.hostWAN.Transport = string(ifc.Transport)
+			return
 		}
 	}
-	c.mu.Unlock()
-	return list, nil
+	if c.hostWAN.Transport == "" {
+		c.hostWAN.Transport = string(list[0].Transport)
+	}
 }
 
 // ListHostLocalPathsJSON returns currently discovered physical Host Local Paths as JSON.

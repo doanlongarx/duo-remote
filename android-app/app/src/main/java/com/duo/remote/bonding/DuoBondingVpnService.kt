@@ -59,6 +59,7 @@ class DuoBondingVpnService : VpnService(), HostSocketProtector {
         }
 
         promoteForeground("DUO Adaptive Bonding Host đang hoạt động")
+        AndroidInterfaceMonitor.start(this)
         registerUnderlyingNetworkTracker()
 
         val mtu = intent?.getIntExtra(EXTRA_MTU, DEFAULT_MTU)?.coerceIn(1350, 1400) ?: DEFAULT_MTU
