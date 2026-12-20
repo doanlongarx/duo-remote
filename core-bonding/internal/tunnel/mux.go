@@ -18,6 +18,7 @@ const (
 	FrameControl     byte = 0x04
 	FramePing        byte = 0x05
 	FramePong        byte = 0x06
+	FrameStreamFin   byte = 0x07
 
 	maxMuxChunk = 32 * 1024
 )
@@ -180,6 +181,18 @@ func (s *MuxSession) readLoop() {
 				st.pushData(data)
 			}
 
+		case FrameStreamFin:
+			if len(payload) < 4 {
+				continue
+			}
+			id := binary.BigEndian.Uint32(payload[0:4])
+			s.mu.Lock()
+			st := s.streams[id]
+			s.mu.Unlock()
+			if st != nil {
+				st.closeRemote()
+			}
+
 		case FrameStreamClose:
 			if len(payload) < 4 {
 				continue
@@ -219,7 +232,9 @@ type MuxStream struct {
 	readBuf    []byte
 	remoteEOF  bool
 	localClose bool
+	writeClose bool
 	closeOnce  sync.Once
+	finOnce    sync.Once
 }
 
 func newMuxStream(sess *MuxSession, id uint32) *MuxStream {
@@ -271,7 +286,7 @@ func (st *MuxStream) Read(p []byte) (int, error) {
 
 func (st *MuxStream) Write(p []byte) (int, error) {
 	st.readMu.Lock()
-	closed := st.localClose
+	closed := st.localClose || st.writeClose
 	st.readMu.Unlock()
 	if closed {
 		return 0, ErrStreamClosed
@@ -293,6 +308,21 @@ func (st *MuxStream) Write(p []byte) (int, error) {
 		p = p[len(chunk):]
 	}
 	return written, nil
+}
+
+// CloseWrite sends TCP-style half-close FIN so remote reads see io.EOF while preserving inbound reads.
+func (st *MuxStream) CloseWrite() error {
+	var err error
+	st.finOnce.Do(func() {
+		st.readMu.Lock()
+		st.writeClose = true
+		st.readMu.Unlock()
+
+		var payload [4]byte
+		binary.BigEndian.PutUint32(payload[:], st.id)
+		err = st.session.transport.WriteFrame(FrameStreamFin, payload[:])
+	})
+	return err
 }
 
 func (st *MuxStream) Close() error {

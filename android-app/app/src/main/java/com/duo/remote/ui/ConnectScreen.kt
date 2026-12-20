@@ -1,5 +1,6 @@
 package com.duo.remote.ui
 
+import com.duo.remote.bonding.AdaptiveBondingCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -962,6 +963,8 @@ fun ConnectScreen(
                     )
                 }
             }
+
+            AdaptiveBondingCard()
 
             // 4. COLLAPSIBLE ADVANCED CONNECTIONS (Manual IP / Wi-Fi Direct P2P / Global 9-Digit WAN ID)
             Column(

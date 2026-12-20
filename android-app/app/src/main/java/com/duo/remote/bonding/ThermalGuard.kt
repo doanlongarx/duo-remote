@@ -38,11 +38,13 @@ class ThermalGuard(context: Context) {
         val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) ?: 300
         val tempC = tempTenths / 10.0f
 
-        val isSevere = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && status >= PowerManager.THERMAL_STATUS_SEVERE) ||
-            tempC >= 43.0f
+        // Cross-check batteryTempC with ThermalHAL status so OEM HAL quirks (e.g. Xiaomi M2105K81AC
+        // reporting CPU thermal status=3 while battery is cool at ~27.8°C) do not falsely throttle idle devices.
+        val isSevere = tempC >= 43.0f ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && status >= PowerManager.THERMAL_STATUS_SEVERE && tempC >= 36.0f)
         val isModerate = !isSevere && (
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && status == PowerManager.THERMAL_STATUS_MODERATE) ||
-                tempC >= 40.0f
+            tempC >= 40.0f ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && status == PowerManager.THERMAL_STATUS_MODERATE && tempC >= 36.0f)
             )
 
         val snap = when {

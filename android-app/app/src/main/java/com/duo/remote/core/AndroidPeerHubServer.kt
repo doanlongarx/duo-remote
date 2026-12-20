@@ -1267,6 +1267,40 @@ class AndroidPeerHubServer(
                 return
             }
 
+            if (method == "GET" && path == "/api/bonding/telemetry") {
+                val stub = com.duo.remote.bonding.AdaptiveBondingBridge.probeStub()
+                val thermal = com.duo.remote.bonding.ThermalGuard(context).sample()
+                val capStore = com.duo.remote.bonding.CellularDataCapStore(context)
+                val body = JSONObject().apply {
+                    put("ok", true)
+                    put("model", Build.MODEL ?: "")
+                    put("manufacturer", Build.MANUFACTURER ?: "")
+                    put("sdkInt", Build.VERSION.SDK_INT)
+                    put("flagEnabled", stub.enabled)
+                    put("coreVersion", stub.coreVersion)
+                    put("batteryOptimizationIgnored", com.duo.remote.bonding.BondingWorkerService.isIgnoringBatteryOptimizations(context))
+                    put("thermalStatus", thermal.thermalStatus)
+                    put("batteryTempC", thermal.batteryTempC.toDouble())
+                    put("thermalCapPct", thermal.capPct)
+                    put("thermalReason", thermal.reason)
+                    put("cellularDataCapMb", capStore.capMb)
+                    put("cellularUsedBytes", capStore.usedBytes)
+                    put("localPaths", JSONArray(com.duo.remote.bonding.AdaptiveBondingBridge.listHostLocalPathsJson()))
+                    put("lastSelfTest", capStore.lastSelfTestJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject.NULL)
+                }.toString().toByteArray(Charsets.UTF_8)
+                writeJsonResponse(out, 200, body)
+                return
+            }
+
+            if (method == "GET" && path == "/api/bonding/selftest") {
+                val dual = com.duo.remote.bonding.DualInterfaceManager(context)
+                val res = dual.runDualInterfaceSelfTest(4000L)
+                dual.releaseDualNetworks()
+                com.duo.remote.bonding.CellularDataCapStore(context).lastSelfTestJson = res.toJson().toString()
+                writeJsonResponse(out, 200, res.toJson().toString().toByteArray(Charsets.UTF_8))
+                return
+            }
+
             if (method == "GET" && path == "/api/displays/layout") {
                 val arr = JSONArray()
                 multiDisplayManager.buildDisplayLayout().forEach { arr.put(it.toJson()) }

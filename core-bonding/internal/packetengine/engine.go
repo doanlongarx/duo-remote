@@ -453,8 +453,11 @@ func (e *Engine) pipeBidirectional(a, b io.ReadWriteCloser, pathID string) {
 	}()
 	n := e.copyPooled(a, b)
 	total.Add(n)
-	_ = b.Close()
+	if cw, ok := a.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
 	wg.Wait()
+	_ = b.Close()
 
 	moved := total.Load()
 	if moved > 0 {

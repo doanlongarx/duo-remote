@@ -204,13 +204,16 @@ func (s *Server) handleConnect(ctx context.Context, stream io.ReadWriteCloser, a
 	go func() {
 		defer wg.Done()
 		_, _ = io.Copy(upstream, stream)
-		if tc, ok := upstream.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		if cw, ok := upstream.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
 		}
 	}()
 	_, _ = io.Copy(stream, upstream)
-	_ = upstream.Close()
+	if cw, ok := stream.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
 	wg.Wait()
+	_ = upstream.Close()
 	return nil
 }
 
