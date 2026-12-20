@@ -192,19 +192,28 @@ fun SpatialSpeakerArrangement(
                         .clip(CircleShape)
                         .background(DuoColors.Canvas)
                         .border(1.dp, DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) { zoom = (zoom - 0.15f).coerceIn(0.5f, 2.0f) },
+                        .duoInteractive(CircleShape) { zoom = (zoom - 0.15f).coerceIn(0.25f, 3.0f) },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.ZoomOut, contentDescription = null, modifier = Modifier.size(14.dp))
                 }
-                Text("${(zoom * 100).roundToInt()}%", fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) { zoom = 1.0f }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    Text("${(zoom * 100).roundToInt()}%", fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
                 Box(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
                         .background(DuoColors.Canvas)
                         .border(1.dp, DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) { zoom = (zoom + 0.15f).coerceIn(0.5f, 2.0f) },
+                        .duoInteractive(CircleShape) { zoom = (zoom + 0.15f).coerceIn(0.25f, 3.0f) },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.ZoomIn, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -279,6 +288,45 @@ fun SpatialSpeakerArrangement(
             )
         }
 
+        // Zoom slider (25% - 300%) + Auto-fit button
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(DuoColors.Canvas)
+                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Zoom", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            Slider(
+                value = zoom,
+                onValueChange = { zoom = it.coerceIn(0.25f, 3.0f) },
+                valueRange = 0.25f..3.0f,
+                modifier = Modifier.weight(1f).height(24.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = DuoColors.Accent,
+                    activeTrackColor = DuoColors.Accent,
+                    inactiveTrackColor = DuoColors.Hairline
+                )
+            )
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(DuoColors.Surface)
+                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                    .duoInteractive(CircleShape) {
+                        val maxAbs = resolved.maxOfOrNull { maxOf(kotlin.math.abs(it.second.xMeters), kotlin.math.abs(it.second.yMeters)) } ?: 1.0
+                        val fitZoom = ((110.0 / maxAbs.coerceAtLeast(0.8)) * config.gridCellMeters / 40.0).toFloat()
+                        zoom = fitZoom.coerceIn(0.25f, 3.0f)
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("Vừa khung", fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+            }
+        }
+
         // Dotted 2D Spatial Grid Canvas (mirrors DisplayArrangementCard 100%)
         BoxWithConstraints(
             modifier = Modifier
@@ -316,13 +364,18 @@ fun SpatialSpeakerArrangement(
                     }
                     x += dotStep
                 }
-                val r1m = ((baseCellPx * zoom) / config.gridCellMeters.coerceAtLeast(0.1)).toFloat()
-                drawCircle(
-                    color = Color(0x33D95D24),
-                    radius = r1m,
-                    center = Offset(centerX.toFloat(), centerY.toFloat()),
-                    style = Stroke(width = 1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
-                )
+                listOf(0.5, 1.0, 2.0, 3.0, 5.0).forEach { rM ->
+                    val rPx = ((rM * baseCellPx * zoom) / config.gridCellMeters.coerceAtLeast(0.1)).toFloat()
+                    if (rPx in 22f..maxOf(size.width, size.height)) {
+                        val major = rM == 1.0 || rM == 2.0 || rM == 5.0
+                        drawCircle(
+                            color = if (major) Color(0x40D95D24) else Color(0x1F0B0B0B),
+                            radius = rPx,
+                            center = Offset(centerX.toFloat(), centerY.toFloat()),
+                            style = Stroke(width = if (major) 1.6f else 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
+                        )
+                    }
+                }
                 resolved.forEach { (_, sp) ->
                     val (sx, sy) = SpatialAudioEngine.metersToPixels(sp.xMeters, sp.yMeters, view)
                     drawLine(

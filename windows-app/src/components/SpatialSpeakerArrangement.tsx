@@ -212,8 +212,30 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
     updateSpeaker(deviceId, nextPos, true);
   };
 
+  const handleAutoFitZoom = () => {
+    if (resolvedSpeakers.length === 0) {
+      setZoom(1.0);
+      return;
+    }
+    const maxAbsX = Math.max(0.8, ...resolvedSpeakers.map((s) => Math.abs(s.cfg.xMeters)));
+    const maxAbsY = Math.max(0.8, ...resolvedSpeakers.map((s) => Math.abs(s.cfg.yMeters)));
+    const availHalfW = Math.max(80, canvasSize.width * 0.5 - 88);
+    const availHalfH = Math.max(80, canvasSize.height * 0.5 - 56);
+    const fitPxPerMeter = Math.min(availHalfW / maxAbsX, availHalfH / maxAbsY);
+    const targetZoom = (fitPxPerMeter * gridCellMeters) / BASE_CELL_PX;
+    setZoom(clamp(Math.round(targetZoom * 100) / 100, 0.25, 3.0));
+  };
+
+  const handleWheelZoom = (ev: React.WheelEvent<HTMLDivElement>) => {
+    ev.preventDefault();
+    const step = ev.deltaY < 0 ? 0.1 : -0.1;
+    setZoom((z) => clamp(Math.round((z + step) * 100) / 100, 0.25, 3.0));
+  };
+
   const listenerPx = metersToPixels(0, 0, viewport);
-  const cellPx = Math.max(16, Math.round(BASE_CELL_PX * zoom));
+  const cellPx = Math.max(12, Math.round(BASE_CELL_PX * zoom));
+  const pxPerMeter = (BASE_CELL_PX * zoom) / gridCellMeters;
+  const scaleRingsM = [0.5, 1, 2, 3, 5, 10];
 
   return (
     <div
@@ -260,22 +282,48 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
             type="button"
             className="btn-pill btn-light"
             style={{ height: 28, padding: '0 8px' }}
-            onClick={() => setZoom((z) => clamp(Math.round((z - 0.15) * 100) / 100, 0.5, 2.0))}
+            onClick={() => setZoom((z) => clamp(Math.round((z - 0.15) * 100) / 100, 0.25, 3.0))}
             title="Thu nhỏ"
           >
             <ZoomOut size={12} />
           </button>
-          <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', minWidth: 38, textAlign: 'center' }}>
+          <input
+            type="range"
+            className="duo-slider"
+            min={0.25}
+            max={3.0}
+            step={0.05}
+            value={zoom}
+            onChange={(e) => setZoom(clamp(Number(e.target.value), 0.25, 3.0))}
+            style={{ width: 68 }}
+            title="Kéo để zoom tỉ lệ (25% – 300%)"
+          />
+          <button
+            type="button"
+            className="btn-pill btn-light"
+            style={{ height: 28, padding: '0 7px', fontSize: 10.5, fontFamily: 'var(--font-mono)', minWidth: 44 }}
+            onClick={() => setZoom(1.0)}
+            title="Đặt lại 100%"
+          >
             {Math.round(zoom * 100)}%
-          </span>
+          </button>
           <button
             type="button"
             className="btn-pill btn-light"
             style={{ height: 28, padding: '0 8px' }}
-            onClick={() => setZoom((z) => clamp(Math.round((z + 0.15) * 100) / 100, 0.5, 2.0))}
+            onClick={() => setZoom((z) => clamp(Math.round((z + 0.15) * 100) / 100, 0.25, 3.0))}
             title="Phóng to"
           >
             <ZoomIn size={12} />
+          </button>
+          <button
+            type="button"
+            className="btn-pill btn-light"
+            style={{ height: 28, padding: '0 9px', fontSize: 10.5, fontWeight: 600 }}
+            onClick={handleAutoFitZoom}
+            title="Tự động thu phóng để thấy toàn bộ loa"
+          >
+            <span>Vừa khung</span>
           </button>
           <button
             type="button"
@@ -346,6 +394,7 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
       <div
         ref={canvasRef}
         className="duo-arrangement-canvas"
+        onWheel={handleWheelZoom}
         style={{
           position: 'relative',
           flex: 1,
@@ -353,7 +402,7 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
           borderRadius: 18,
           background: '#F6F4F0',
           backgroundImage: `radial-gradient(rgba(11,11,11,0.10) 1px, transparent 1px), linear-gradient(to right, rgba(11,11,11,0.035) 1px, transparent 1px), linear-gradient(to bottom, rgba(11,11,11,0.035) 1px, transparent 1px)`,
-          backgroundSize: `${Math.max(14, Math.round(cellPx / 2))}px ${Math.max(14, Math.round(cellPx / 2))}px, ${cellPx}px ${cellPx}px, ${cellPx}px ${cellPx}px`,
+          backgroundSize: `${Math.max(10, Math.round(cellPx / 2))}px ${Math.max(10, Math.round(cellPx / 2))}px, ${cellPx}px ${cellPx}px, ${cellPx}px ${cellPx}px`,
           backgroundPosition: 'center center',
           border: '1px solid #E4E0D8',
           overflow: 'hidden',
@@ -361,22 +410,40 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
           touchAction: 'none',
         }}
       >
-        {/* SVG rays connecting (0,0) listener to each speaker */}
+        {/* SVG concentric distance scale rings & rays connecting (0,0) listener to each speaker */}
         <svg
           width={canvasSize.width}
           height={canvasSize.height}
           style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
         >
-          {/* Reference circle for 1.0 m */}
-          <circle
-            cx={listenerPx.px}
-            cy={listenerPx.py}
-            r={(BASE_CELL_PX * zoom) / gridCellMeters}
-            fill="none"
-            stroke="rgba(217,93,36,0.18)"
-            strokeDasharray="4 4"
-            strokeWidth={1}
-          />
+          {scaleRingsM.map((rM) => {
+            const rPx = rM * pxPerMeter;
+            if (rPx < 22 || rPx > Math.max(canvasSize.width, canvasSize.height)) return null;
+            const isMajor = rM === 1 || rM === 2 || rM === 5;
+            return (
+              <g key={`ring-${rM}`}>
+                <circle
+                  cx={listenerPx.px}
+                  cy={listenerPx.py}
+                  r={rPx}
+                  fill="none"
+                  stroke={isMajor ? 'rgba(217,93,36,0.24)' : 'rgba(11,11,11,0.10)'}
+                  strokeDasharray={isMajor ? '5 4' : '3 5'}
+                  strokeWidth={isMajor ? 1.2 : 1}
+                />
+                <text
+                  x={listenerPx.px + rPx + 4}
+                  y={listenerPx.py + 3}
+                  fill={isMajor ? 'rgba(217,93,36,0.85)' : 'rgba(11,11,11,0.45)'}
+                  fontSize="9.5"
+                  fontFamily="monospace"
+                  fontWeight={isMajor ? 700 : 500}
+                >
+                  {rM}m
+                </text>
+              </g>
+            );
+          })}
           {resolvedSpeakers.map(({ device, cfg }) => {
             const p = metersToPixels(cfg.xMeters, cfg.yMeters, viewport);
             return (
