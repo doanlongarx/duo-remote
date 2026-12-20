@@ -458,6 +458,7 @@ class DuoClient(private val context: Context) {
 
     private var identifyDismissJob: Job? = null
     private var kvmCursorHideJob: Job? = null
+    private var lastKvmWakeMs: Long = 0L
     private var learnDpadTimeoutJob: Job? = null
     private var keymap3sDismissJob: Job? = null
     private var lastA11yAlertMs: Long = 0L
@@ -3306,7 +3307,10 @@ class DuoClient(private val context: Context) {
                 if ((m == "source_only" || m == "kvm") && d == "win_to_android") {
                     stopAllStreams(notifyHost = false)
                     if (m == "kvm") {
-                        wakeAndroidScreen()
+                        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        if (pm?.isInteractive == false) {
+                            wakeAndroidScreen()
+                        }
                     } else {
                         kvmCursorHideJob?.cancel()
                         _kvmCursor.value = null
@@ -3328,7 +3332,15 @@ class DuoClient(private val context: Context) {
                 val shape = json.optString("shape", "crosshair")
                 kvmCursorHideJob?.cancel()
                 if (visible) {
-                    wakeAndroidScreen()
+                    // CRITICAL FIX: NEVER spam FULL_WAKE_LOCK + FullScreenIntent + startActivity on every
+                    // kvm_cursor packet (60-120Hz)! That froze Android UI and caused severe KVM lag.
+                    // Only wake once (throttled 3s) if the screen is actually OFF (!isInteractive).
+                    val nowWake = System.currentTimeMillis()
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    if (pm?.isInteractive == false && nowWake - lastKvmWakeMs > 3000L) {
+                        lastKvmWakeMs = nowWake
+                        wakeAndroidScreen()
+                    }
                     DuoAccessibilityService.instance?.updateKvmCursor(true, nx, ny, scale, shape)
                     // Avoid double-cursor ghosting: only render Compose fallback overlay when native overlay is NOT attached
                     if (!DuoAccessibilityService.isOverlayAttached) {
