@@ -73,4 +73,5 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.github.tdlibx:td:1.8.56")
     implementation(files("libs/duo_bonding.aar"))
+    testImplementation("junit:junit:4.13.2")
 }
