@@ -224,6 +224,9 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
         gap: 10,
         padding: 14,
         borderRadius: 18,
+        flex: 1,
+        minHeight: 0,
+        height: '100%',
       }}
     >
       {/* Header Row */}
@@ -345,7 +348,8 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
         className="duo-arrangement-canvas"
         style={{
           position: 'relative',
-          height: 320,
+          flex: 1,
+          minHeight: 360,
           borderRadius: 18,
           background: '#F6F4F0',
           backgroundImage: `radial-gradient(rgba(11,11,11,0.10) 1px, transparent 1px), linear-gradient(to right, rgba(11,11,11,0.035) 1px, transparent 1px), linear-gradient(to bottom, rgba(11,11,11,0.035) 1px, transparent 1px)`,

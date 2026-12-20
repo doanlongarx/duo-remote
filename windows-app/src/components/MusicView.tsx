@@ -233,49 +233,42 @@ export const MusicView: React.FC<MusicViewProps> = ({
             <span className="rule" />
             <span className="total">04</span>
           </div>
-          <select
-            className="minimal-select"
-            style={{ height: 30, fontSize: 11.5 }}
-            value={qualityMode}
-            onChange={(e) => onQualityModeChange(e.target.value as AudioQualityMode)}
-            title="Hi-Res Stream Resolution"
-          >
-            <option value="bit_perfect">Quality: Bit-Perfect (DSD / FLAC / Lossless)</option>
-            <option value="hires_192">Quality: Hi-Res 24-bit / 192 kHz</option>
-            <option value="studio_96">Quality: Studio 24-bit / 96 kHz</option>
-            <option value="cd_48">Quality: CD 16-bit / 48 kHz</option>
-          </select>
-        </div>
-      </div>
-
-      <div className="music-layout">
-        {/* Left: Overlapping Circular Deck + Multi-Room Pre-Cache Sync + Live System Audio Bridge */}
-        <div className="music-deck-col" style={{ overflow: 'auto' }}>
-          {spatialConfig && onChangeSpatialConfig && onResetSpatialLayout && onResetSpatialMicCalibration && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {spatialConfig && onChangeSpatialConfig && onResetSpatialLayout && onResetSpatialMicCalibration && (
               <button
                 type="button"
                 className={`btn-pill ${showSpatial ? 'btn-accent' : 'btn-light'}`}
-                style={{ alignSelf: 'flex-start', height: 28, padding: '0 12px', fontSize: 11.5, fontWeight: 700 }}
+                style={{ height: 30, padding: '0 12px', fontSize: 11.5, fontWeight: 700 }}
                 onClick={() => setShowSpatial((v) => !v)}
               >
                 <span>{showSpatial ? 'Thu gọn Bố trí loa 2D & Micro' : 'Mở Bố trí loa 2D & Micro Host'}</span>
               </button>
-              {showSpatial && (
-                <SpatialSpeakerArrangement
-                  devices={spatialDevices || []}
-                  config={spatialConfig}
-                  onChangeConfig={onChangeSpatialConfig}
-                  onResetLayout={onResetSpatialLayout}
-                  onResetMicCalibration={onResetSpatialMicCalibration}
-                  onRefreshMics={onRefreshMics}
-                  onRunCalibration={onRunSpatialCalibration}
-                  onRunVerification={onRunSpatialVerification}
-                  calibrationState={spatialCalibrationState}
-                />
-              )}
-            </div>
-          )}
+            )}
+            <select
+              className="minimal-select"
+              style={{ height: 30, fontSize: 11.5 }}
+              value={qualityMode}
+              onChange={(e) => onQualityModeChange(e.target.value as AudioQualityMode)}
+              title="Hi-Res Stream Resolution"
+            >
+              <option value="bit_perfect">Quality: Bit-Perfect (DSD / FLAC / Lossless)</option>
+              <option value="hires_192">Quality: Hi-Res 24-bit / 192 kHz</option>
+              <option value="studio_96">Quality: Studio 24-bit / 96 kHz</option>
+              <option value="cd_48">Quality: CD 16-bit / 48 kHz</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div
+        className={`music-layout${
+          showSpatial && spatialConfig && onChangeSpatialConfig && onResetSpatialLayout && onResetSpatialMicCalibration
+            ? ' spatial-expanded'
+            : ''
+        }`}
+      >
+        {/* Left: Overlapping Circular Deck + Multi-Room Pre-Cache Sync + Live System Audio Bridge */}
+        <div className="music-deck-col" style={{ overflow: 'auto' }}>
           <div className="music-circles-deck" style={{ height: 266 }}>
             <div className="vinyl-circle-dark" style={{ width: 210, height: 210, padding: 24 }}>
               <div className="vinyl-ring" style={{ transform: `scale(${pulseScale})` }} />
@@ -527,6 +520,23 @@ export const MusicView: React.FC<MusicViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Center (largest panel): Collapsible 2D Spatial Speaker Arrangement & Host Mic Calibration */}
+        {showSpatial && spatialConfig && onChangeSpatialConfig && onResetSpatialLayout && onResetSpatialMicCalibration && (
+          <div className="music-spatial-col">
+            <SpatialSpeakerArrangement
+              devices={spatialDevices || []}
+              config={spatialConfig}
+              onChangeConfig={onChangeSpatialConfig}
+              onResetLayout={onResetSpatialLayout}
+              onResetMicCalibration={onResetSpatialMicCalibration}
+              onRefreshMics={onRefreshMics}
+              onRunCalibration={onRunSpatialCalibration}
+              onRunVerification={onRunSpatialVerification}
+              calibrationState={spatialCalibrationState}
+            />
+          </div>
+        )}
 
         {/* Right: Unified Hi-Res Music Library (DSD, FLAC, WAV, ALAC, AIFF, MP3, ...) */}
         <div className="library-card">

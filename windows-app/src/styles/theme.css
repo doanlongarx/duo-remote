@@ -658,7 +658,8 @@ select {
   }
   .hub-layout,
   .files-layout,
-  .music-layout {
+  .music-layout,
+  .music-layout.spatial-expanded {
     grid-template-columns: 1fr;
     gap: 20px;
   }
@@ -825,6 +826,25 @@ select {
   grid-template-columns: 430px 1fr;
   gap: 28px;
   min-height: 0;
+}
+
+.music-layout.spatial-expanded {
+  grid-template-columns: minmax(300px, 340px) minmax(420px, 1fr) minmax(300px, 340px);
+  gap: 18px;
+}
+
+.music-spatial-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+
+@media (max-width: 1120px) {
+  .music-layout.spatial-expanded {
+    grid-template-columns: 1fr;
+  }
 }
 
 .music-deck-col {

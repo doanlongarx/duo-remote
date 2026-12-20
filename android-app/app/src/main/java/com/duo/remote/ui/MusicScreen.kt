@@ -106,7 +106,7 @@ fun MusicScreen(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var spatialConfig by remember { mutableStateOf(SpatialAudioStore.load(ctx)) }
-    var showSpatialCard by remember { mutableStateOf(false) }
+    var showSpatialCard by remember { mutableStateOf(true) }
     var spatialDelayJob by remember { mutableStateOf<Job?>(null) }
     var spatialCalState by remember { mutableStateOf(SpatialCalibrationUiState()) }
 
@@ -353,11 +353,8 @@ fun MusicScreen(
                         fontSizeSp = metrics.headlineSizeSp
                     )
                 }
-                EditorialIndexRule("04", "04")
-            }
-
-            val controlsColumn: @Composable (Modifier) -> Unit = { mod ->
-                Column(modifier = mod.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialIndexRule("04", "04")
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -373,29 +370,37 @@ fun MusicScreen(
                             color = if (showSpatialCard) Color.White else DuoColors.InkPrimary
                         )
                     }
-                    if (showSpatialCard) {
-                        SpatialSpeakerArrangement(
-                            devices = spatialDevices,
-                            config = spatialConfig,
-                            onChangeConfig = { next, immediate -> applySpatialConfig(next, immediate) },
-                            onResetLayout = {
-                                applySpatialConfig(
-                                    spatialConfig.copy(masterGainDb = 0.0, attenuationK = SpatialAudioEngine.DEFAULT_ATTENUATION_K, speakers = emptyMap()),
-                                    delayImmediate = true
-                                )
-                            },
-                            onResetMicCalibration = {
-                                val cleared = spatialConfig.speakers.mapValues { (_, sp) ->
-                                    sp.copy(micGainOffsetDb = 0.0, micDelayOffsetMs = 0.0, lastCalibration = null)
-                                }
-                                spatialCalState = SpatialCalibrationUiState()
-                                applySpatialConfig(spatialConfig.copy(speakers = cleared), delayImmediate = true)
-                            },
-                            onRunCalibration = { runCalibration("calibrate") },
-                            onRunVerification = { runCalibration("verify") },
-                            calibrationState = spatialCalState
-                        )
-                    }
+                }
+            }
+
+            val spatialPanel: @Composable (Modifier) -> Unit = { mod ->
+                Column(modifier = mod.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SpatialSpeakerArrangement(
+                        devices = spatialDevices,
+                        config = spatialConfig,
+                        onChangeConfig = { next, immediate -> applySpatialConfig(next, immediate) },
+                        onResetLayout = {
+                            applySpatialConfig(
+                                spatialConfig.copy(masterGainDb = 0.0, attenuationK = SpatialAudioEngine.DEFAULT_ATTENUATION_K, speakers = emptyMap()),
+                                delayImmediate = true
+                            )
+                        },
+                        onResetMicCalibration = {
+                            val cleared = spatialConfig.speakers.mapValues { (_, sp) ->
+                                sp.copy(micGainOffsetDb = 0.0, micDelayOffsetMs = 0.0, lastCalibration = null)
+                            }
+                            spatialCalState = SpatialCalibrationUiState()
+                            applySpatialConfig(spatialConfig.copy(speakers = cleared), delayImmediate = true)
+                        },
+                        onRunCalibration = { runCalibration("calibrate") },
+                        onRunVerification = { runCalibration("verify") },
+                        calibrationState = spatialCalState
+                    )
+                }
+            }
+
+            val controlsColumn: @Composable (Modifier) -> Unit = { mod ->
+                Column(modifier = mod.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     // Live 48kHz System Audio Bridge Card
                     Column(
                         modifier = Modifier
@@ -914,12 +919,21 @@ fun MusicScreen(
             if (metrics.isWide) {
                 Row(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    controlsColumn(Modifier.weight(0.95f).fillMaxHeight())
-                    libraryColumn(Modifier.weight(1.15f).fillMaxHeight())
+                    if (showSpatialCard) {
+                        controlsColumn(Modifier.weight(0.85f).fillMaxHeight())
+                        spatialPanel(Modifier.weight(1.65f).fillMaxHeight())
+                        libraryColumn(Modifier.weight(0.88f).fillMaxHeight())
+                    } else {
+                        controlsColumn(Modifier.weight(0.95f).fillMaxHeight())
+                        libraryColumn(Modifier.weight(1.15f).fillMaxHeight())
+                    }
                 }
             } else {
+                if (showSpatialCard) {
+                    spatialPanel(Modifier.fillMaxWidth())
+                }
                 controlsColumn(Modifier.fillMaxWidth())
                 libraryColumn(Modifier.weight(1f).fillMaxWidth())
             }
