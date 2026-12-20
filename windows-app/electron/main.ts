@@ -188,7 +188,10 @@ async function createWindow(): Promise<void> {
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-      const requestedId = (!request.audioRequested ? captureSourceQueue.shift() : undefined) || selectedDisplaySourceId;
+      // CRITICAL: ALWAYS dequeue the requested Extend monitor sourceId even when audioRequested=true!
+      // Previously skipping captureSourceQueue when audioRequested=true caused ALL Extend monitors
+      // to capture primary DISPLAY1 (landscape) and stretch it into portrait tablets!
+      const requestedId = captureSourceQueue.shift() || selectedDisplaySourceId;
       const chosen =
         (requestedId && sources.find((s) => s.id === requestedId)) ||
         sources.find((s) => s.id.startsWith('screen:')) ||
@@ -197,6 +200,10 @@ async function createWindow(): Promise<void> {
         callback({});
         return;
       }
+      duoLogger.info(
+        'video',
+        `DisplayMedia selected ${chosen.name} (${chosen.id}) display_id=${chosen.display_id || '-'} requested=${requestedId || 'none'} audio=${Boolean(request.audioRequested)}`
+      );
       if (request.audioRequested) {
         callback({ video: chosen, audio: 'loopback' });
       } else {

@@ -418,7 +418,7 @@ export class WindowsScreenSender {
     framerate: number,
     bitrate: number
   ): Promise<VideoEncoderConfig> {
-    const highRes = width > 1920 || height > 1080;
+    const highRes = Math.max(width, height) > 1920 || Math.min(width, height) > 1088;
     const baseCandidates: VideoEncoderConfig[] = [
       ...(highRes
         ? [
