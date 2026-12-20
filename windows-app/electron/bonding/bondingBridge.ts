@@ -4,7 +4,10 @@ import koffi from 'koffi';
 import {
   DUO_ADAPTIVE_BONDING_ENABLED_DEFAULT,
   DUO_ADAPTIVE_BONDING_FLAG_NAME,
+  DUO_TRUE_BONDING_VPS_ENABLED_DEFAULT,
+  DUO_TRUE_BONDING_VPS_FLAG_NAME,
   isAdaptiveBondingEnabled,
+  isTrueBondingVPSEnabled,
 } from './featureFlag';
 
 export interface AdaptiveBondingStubStatus {
@@ -324,6 +327,69 @@ export class AdaptiveBondingBridge {
       return { ok: true, data: JSON.parse(String(fn() || '{}')) as Record<string, unknown> };
     } catch {
       return { ok: false, error: 'Invalid packet engine stats JSON' };
+    }
+  }
+
+  public startVPSTrueBonding(opts: {
+    vpsAddr: string;
+    pskHex: string;
+    workerNextHops?: string[];
+  }): BondingCallResult<Record<string, unknown>> {
+    if (!isTrueBondingVPSEnabled()) {
+      return { ok: false, error: `${DUO_TRUE_BONDING_VPS_FLAG_NAME} is false` };
+    }
+    if (!this.ensureLoaded() || !this.lib || !this.ownedStrType) {
+      return { ok: false, error: 'duo_bonding.dll not available' };
+    }
+    const fn = this.lib.func('DuoBonding_StartVPSTrueBondingJson', this.ownedStrType, ['str']);
+    return this.parseJson<Record<string, unknown>>(
+      fn(JSON.stringify({ ...opts, allowWhenFlagOff: true }))
+    );
+  }
+
+  public stopVPSTrueBonding(): BondingCallResult<Record<string, unknown>> {
+    if (!this.lib || !this.ownedStrType) {
+      return {
+        ok: true,
+        data: {
+          flagName: DUO_TRUE_BONDING_VPS_FLAG_NAME,
+          defaultEnabled: DUO_TRUE_BONDING_VPS_ENABLED_DEFAULT,
+          enabled: false,
+          mode: 'Direct',
+          reason: 'disabled',
+        },
+      };
+    }
+    const fn = this.lib.func('DuoBonding_StopVPSTrueBonding', this.ownedStrType, []);
+    return this.parseJson<Record<string, unknown>>(fn());
+  }
+
+  public getVPSStatus(forceLoadForTest = false): BondingCallResult<Record<string, unknown>> {
+    if (!isTrueBondingVPSEnabled() && !forceLoadForTest && !this.lib) {
+      return {
+        ok: true,
+        data: {
+          flagName: DUO_TRUE_BONDING_VPS_FLAG_NAME,
+          defaultEnabled: DUO_TRUE_BONDING_VPS_ENABLED_DEFAULT,
+          enabled: false,
+          mode: 'Direct',
+          reason: 'disabled',
+          vpsHealthy: false,
+          avgRttMs: 0,
+          lossRate: 0,
+          reorderHoldMs: 10,
+          reorderSkipped: 0,
+        },
+      };
+    }
+    if (!this.ensureLoaded() || !this.lib || !this.ownedStrType) {
+      return { ok: false, error: 'duo_bonding.dll not available' };
+    }
+    const fn = this.lib.func('DuoBonding_GetVPSStatusJson', this.ownedStrType, []);
+    try {
+      return { ok: true, data: JSON.parse(String(fn() || '{}')) as Record<string, unknown> };
+    } catch {
+      return { ok: false, error: 'Invalid VPS status JSON' };
     }
   }
 

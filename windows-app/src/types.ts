@@ -571,6 +571,13 @@ export interface DuoBridgeApi {
     message?: string;
     error?: string;
   }>;
+  setVPSTrueBondingMode?: (opts: {
+    enabled: boolean;
+    vpsAddr?: string;
+    pskHex?: string;
+    workerNextHops?: string[];
+  }) => Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }>;
+  getVPSBondingStatus?: () => Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }>;
   sendPowerCommand: (opts: {
     targetPeerId: string;
     action: PowerAction;

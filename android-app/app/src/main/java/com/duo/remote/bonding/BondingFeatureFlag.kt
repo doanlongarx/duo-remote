@@ -12,6 +12,9 @@ import bonding.SocketBinder
 object BondingFeatureFlag {
     const val FLAG_NAME: String = "DUO_ADAPTIVE_BONDING_ENABLED"
     const val DUO_ADAPTIVE_BONDING_ENABLED: Boolean = false
+
+    const val VPS_FLAG_NAME: String = "DUO_TRUE_BONDING_VPS_ENABLED"
+    const val DUO_TRUE_BONDING_VPS_ENABLED: Boolean = false
 }
 
 data class AdaptiveBondingStubInfo(
@@ -24,6 +27,8 @@ data class AdaptiveBondingStubInfo(
 
 object AdaptiveBondingBridge {
     fun isEnabled(): Boolean = BondingFeatureFlag.DUO_ADAPTIVE_BONDING_ENABLED
+
+    fun isVPSTrueBondingEnabled(): Boolean = BondingFeatureFlag.DUO_TRUE_BONDING_VPS_ENABLED
 
     /**
      * Safe read-only probe verifying that duo_bonding.aar (gomobile) links and runs cleanly.
@@ -65,6 +70,20 @@ object AdaptiveBondingBridge {
     fun stopAndroidHostTun() = Bonding.stopAndroidHostTun()
 
     fun getPacketEngineStatsJson(): String = Bonding.getPacketEngineStatsJson()
+
+    fun isVPSEnabledDefault(): Boolean = Bonding.isVPSEnabledDefault()
+
+    fun startVPSTrueBondingJson(optsJson: String, runtimeEnabled: Boolean = isVPSTrueBondingEnabled()): String =
+        Bonding.startVPSTrueBondingJson(optsJson, runtimeEnabled)
+
+    fun stopVPSTrueBonding(): String = Bonding.stopVPSTrueBonding()
+
+    fun getVPSStatusJson(): String = Bonding.getVPSStatusJson()
+
+    fun startWorkerVPSForwarderJson(optsJson: String, runtimeEnabled: Boolean = isVPSTrueBondingEnabled()): String =
+        Bonding.startWorkerVPSForwarderJson(optsJson, runtimeEnabled)
+
+    fun stopWorkerVPSForwarder() = Bonding.stopWorkerVPSForwarder()
 
     fun startWorkerTunnelWithOptionsJson(optsJson: String, runtimeEnabled: Boolean = isEnabled()): String =
         Bonding.startWorkerTunnelWithOptionsJson(optsJson, runtimeEnabled)

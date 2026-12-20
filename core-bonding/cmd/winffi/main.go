@@ -218,6 +218,51 @@ func DuoBonding_GetPacketEngineStatsJson() *C.char {
 	return C.CString(engine.DefaultController().GetPacketEngineStatsJSON())
 }
 
+//export DuoBonding_IsVPSEnabledDefault
+func DuoBonding_IsVPSEnabledDefault() C.int {
+	if config.DefaultTrueBondingVPSEnabled {
+		return 1
+	}
+	return 0
+}
+
+//export DuoBonding_StartVPSTrueBondingJson
+func DuoBonding_StartVPSTrueBondingJson(optsJsonPtr *C.char) *C.char {
+	var opts engine.VPSTrueBondingOptions
+	if err := json.Unmarshal([]byte(C.GoString(optsJsonPtr)), &opts); err != nil {
+		return jsonResult(false, nil, err)
+	}
+	st, err := engine.DefaultController().StartVPSTrueBonding(opts)
+	return jsonResult(err == nil, st, err)
+}
+
+//export DuoBonding_StopVPSTrueBonding
+func DuoBonding_StopVPSTrueBonding() *C.char {
+	engine.DefaultController().StopVPSTrueBonding()
+	return jsonResult(true, engine.DefaultController().GetVPSStatus(), nil)
+}
+
+//export DuoBonding_GetVPSStatusJson
+func DuoBonding_GetVPSStatusJson() *C.char {
+	return C.CString(engine.DefaultController().GetVPSStatusJSON())
+}
+
+//export DuoBonding_StartWorkerVPSForwarderJson
+func DuoBonding_StartWorkerVPSForwarderJson(optsJsonPtr *C.char) *C.char {
+	var opts engine.WorkerVPSForwarderOptions
+	if err := json.Unmarshal([]byte(C.GoString(optsJsonPtr)), &opts); err != nil {
+		return jsonResult(false, nil, err)
+	}
+	lanAddr, err := engine.DefaultController().StartWorkerVPSForwarder(opts)
+	return jsonResult(err == nil, map[string]string{"lanAddr": lanAddr}, err)
+}
+
+//export DuoBonding_StopWorkerVPSForwarder
+func DuoBonding_StopWorkerVPSForwarder() *C.char {
+	engine.DefaultController().StopWorkerVPSForwarder()
+	return jsonResult(true, nil, nil)
+}
+
 //export DuoBonding_EmergencyOff
 func DuoBonding_EmergencyOff() C.int {
 	return C.int(engine.EmergencyOff())

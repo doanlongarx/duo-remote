@@ -1,0 +1,22 @@
+[Unit]
+Description=DUO True Bonding VPS Relay (Encrypted Multi-Path UDP Tunnel)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Environment="DUO_TRUE_BONDING_VPS_ENABLED=true"
+ExecStart=/usr/local/bin/duo-vps-relay --serve --config /etc/duo-vps-relay/config.json --tun-name duo-vps0
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/etc/duo-vps-relay /proc/sys/net/ipv4
+
+[Install]
+WantedBy=multi-user.target

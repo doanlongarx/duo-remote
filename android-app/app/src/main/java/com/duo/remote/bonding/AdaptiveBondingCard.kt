@@ -54,6 +54,12 @@ fun AdaptiveBondingCard(
     var statusNote by remember { mutableStateOf<String?>(null) }
     var targetHostIp by remember(suggestedHostIp) { mutableStateOf(suggestedHostIp.ifBlank { "" }) }
 
+    // Phase 2: True Bonding via VPS (DUO_TRUE_BONDING_VPS_ENABLED = false by default)
+    var vpsPhase2Enabled by remember { mutableStateOf(AdaptiveBondingBridge.isVPSTrueBondingEnabled()) }
+    var vpsEndpoint by remember { mutableStateOf("") }
+    var vpsForwarderLanAddr by remember { mutableStateOf<String?>(null) }
+    var vpsForwarderNote by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(expanded) {
         if (expanded) {
             val snap = thermalGuard.sample()
@@ -201,11 +207,15 @@ fun AdaptiveBondingCard(
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFFD92D20))
                         .clickable {
+                            AdaptiveBondingBridge.stopWorkerVPSForwarder()
+                            AdaptiveBondingBridge.stopVPSTrueBonding()
                             BondingModeSwitcher.emergencyOff(context)
                             AdaptiveBondingBridge.setSocketBinder(null)
                             dualNic.releaseDualNetworks()
                             onRequestModeSwitch?.invoke(false)
                             bondingEnabled = false
+                            vpsPhase2Enabled = false
+                            vpsForwarderLanAddr = null
                             statusNote = "EMERGENCY OFF: Direct Mode"
                         }
                         .padding(horizontal = 8.dp, vertical = 5.dp)
@@ -318,6 +328,102 @@ fun AdaptiveBondingCard(
             }
             statusNote?.let {
                 Text(text = it, fontSize = 10.5.sp, color = DuoColors.Accent, fontWeight = FontWeight.SemiBold)
+            }
+
+            // Phase 2: True Bonding VPS — Worker Zero-Trust Raw UDP Forwarder (OFF by default)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "True Bonding VPS (Giai đoạn 2)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DuoColors.InkPrimary
+                        )
+                        Text(
+                            text = if (vpsPhase2Enabled && vpsForwarderLanAddr != null)
+                                "Zero-Trust UDP Forwarder: $vpsForwarderLanAddr → $vpsEndpoint"
+                            else
+                                "Worker Zero-Trust Raw UDP Forwarder (Flag OFF mặc định)",
+                            fontSize = 9.5.sp,
+                            color = DuoColors.InkMuted
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (vpsPhase2Enabled) DuoColors.Accent else DuoColors.Hairline)
+                            .clickable {
+                                if (vpsPhase2Enabled) {
+                                    AdaptiveBondingBridge.stopWorkerVPSForwarder()
+                                    vpsPhase2Enabled = false
+                                    vpsForwarderLanAddr = null
+                                    vpsForwarderNote = "Đã tắt Zero-Trust UDP Forwarder."
+                                } else {
+                                    val cleanVps = vpsEndpoint.trim()
+                                    if (cleanVps.isBlank()) {
+                                        vpsForwarderNote = "Nhập VPS IP:Port (vd 1.2.3.4:19850) trước khi bật."
+                                    } else {
+                                        scope.launch {
+                                            val raw = withContext(Dispatchers.IO) {
+                                                AdaptiveBondingBridge.setSocketBinder(dualNic)
+                                                val opts = JSONObject().apply {
+                                                    put("vpsAddr", cleanVps)
+                                                    put("allowedHostIp", targetHostIp.trim())
+                                                    put("lanListenAddr", "0.0.0.0:0")
+                                                }
+                                                AdaptiveBondingBridge.startWorkerVPSForwarderJson(
+                                                    opts.toString(),
+                                                    runtimeEnabled = true
+                                                )
+                                            }
+                                            val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                                            if (parsed?.optBoolean("ok", false) == true) {
+                                                val lanAddr = parsed.optJSONObject("data")?.optString("lanAddr")
+                                                vpsPhase2Enabled = true
+                                                vpsForwarderLanAddr = lanAddr
+                                                vpsForwarderNote = "Đang chuyển tiếp UDP mã hóa (Zero-Trust, không giải mã) qua 4G/5G tới $cleanVps."
+                                            } else {
+                                                vpsPhase2Enabled = false
+                                                vpsForwarderNote = "Lỗi bật Forwarder: ${parsed?.optString("error") ?: raw}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (vpsPhase2Enabled) "VPS ON" else "VPS OFF",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (vpsPhase2Enabled) Color.White else DuoColors.InkPrimary
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = vpsEndpoint,
+                    onValueChange = { vpsEndpoint = it },
+                    singleLine = true,
+                    label = { Text("VPS IP:Port (vd 1.2.3.4:19850)", fontSize = 10.5.sp) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                vpsForwarderNote?.let {
+                    Text(text = it, fontSize = 10.sp, color = DuoColors.Accent)
+                }
             }
         }
     }

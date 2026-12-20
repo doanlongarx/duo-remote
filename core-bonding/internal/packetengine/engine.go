@@ -85,6 +85,9 @@ type Engine struct {
 	linkEP        *channel.Endpoint
 	dns           *DNSResolver
 	failFastCh    chan []byte
+	vpsHookMu     sync.RWMutex
+	vpsSendFn     func(rawIPv4 []byte) bool
+	vpsDownlinkCh chan []byte
 	ctx           context.Context
 	cancel        context.CancelFunc
 	closeOnce     sync.Once
@@ -157,10 +160,11 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 		localMSS:   localMSS,
 		workerMSS:  workerMSS,
 		stack:      s,
-		linkEP:     linkEP,
-		failFastCh: make(chan []byte, 64),
-		ctx:        ctx,
-		cancel:     cancel,
+		linkEP:        linkEP,
+		failFastCh:    make(chan []byte, 64),
+		vpsDownlinkCh: make(chan []byte, 1024),
+		ctx:           ctx,
+		cancel:        cancel,
 		dns: &DNSResolver{
 			FallbackUpstream: cfg.UpstreamDNS,
 			Timeout:          3 * time.Second,
@@ -176,6 +180,27 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpFwd.HandlePacket)
 
 	return e, nil
+}
+
+// SetVPSSendFunc atomically activates (fn != nil) or deactivates (fn == nil) Phase 2 VPS
+// per-packet striping inside the active Packet Engine without tearing down Wintun / VpnService.
+func (e *Engine) SetVPSSendFunc(fn func(rawIPv4 []byte) bool) {
+	e.vpsHookMu.Lock()
+	e.vpsSendFn = fn
+	e.vpsHookMu.Unlock()
+}
+
+// InjectVPSDownlink pushes a decrypted, reordered IPv4 packet from duo-vps-relay back to TUN.
+func (e *Engine) InjectVPSDownlink(rawIPv4 []byte) {
+	if len(rawIPv4) < 20 {
+		return
+	}
+	cp := make([]byte, len(rawIPv4))
+	copy(cp, rawIPv4)
+	select {
+	case e.vpsDownlinkCh <- cp:
+	default:
+	}
 }
 
 // InjectPacket accepts one raw IP packet read from Wintun or Android VpnService TUN fd.
@@ -203,6 +228,23 @@ func (e *Engine) InjectPacket(raw []byte) {
 	// Copy packet so caller can safely reuse its TUN read buffer; clamp SYN MSS to conservative ceiling.
 	pktCopy := make([]byte, len(raw))
 	copy(pktCopy, raw)
+
+	// Phase 2 VPS True Bonding fast-path (when active & healthy): forward non-LAN IPv4 straight to VPS striping.
+	e.vpsHookMu.RLock()
+	vpsFn := e.vpsSendFn
+	e.vpsHookMu.RUnlock()
+	if vpsFn != nil {
+		dstIP := netip.AddrFrom4([4]byte{pktCopy[16], pktCopy[17], pktCopy[18], pktCopy[19]})
+		if !socks.IsBlockedAddr(dstIP) {
+			if ClampIPv4TCPMSS(pktCopy, ComputeLegMSS(1340, 1340, true)) {
+				e.tcpClampedSYN.Add(1)
+			}
+			if vpsFn(pktCopy) {
+				return
+			}
+		}
+	}
+
 	// Clamp SYN MSS to min(localMSS, workerMSS) on TUN ingress if Worker paths exist; else localMSS.
 	ingressMSS := e.localMSS
 	if e.hasActiveWorkerPath() && e.workerMSS < ingressMSS {
@@ -219,16 +261,18 @@ func (e *Engine) InjectPacket(raw []byte) {
 	pktBuf.DecRef()
 }
 
-// ReadPacket blocks until the next outbound IP packet (from gVisor or IPv6 fail-fast) is ready for TUN.
+// ReadPacket blocks until the next outbound IP packet (from gVisor, VPS downlink, or IPv6 fail-fast) is ready for TUN.
 func (e *Engine) ReadPacket(ctx context.Context) ([]byte, error) {
-	// Prioritize immediate IPv6 fail-fast replies if queued.
+	// Prioritize immediate IPv6 fail-fast or VPS downlink replies if queued.
 	select {
 	case ff := <-e.failFastCh:
 		return ff, nil
+	case dl := <-e.vpsDownlinkCh:
+		return dl, nil
 	default:
 	}
 
-	// Pump gVisor link endpoint and failFastCh concurrently.
+	// Pump gVisor link endpoint, VPS downlink, and failFastCh concurrently.
 	type readRes struct {
 		data []byte
 		err  error
@@ -255,6 +299,9 @@ func (e *Engine) ReadPacket(ctx context.Context) ([]byte, error) {
 	case ff := <-e.failFastCh:
 		cancelRead()
 		return ff, nil
+	case dl := <-e.vpsDownlinkCh:
+		cancelRead()
+		return dl, nil
 	case r := <-gvisorCh:
 		if r.err != nil {
 			return nil, r.err

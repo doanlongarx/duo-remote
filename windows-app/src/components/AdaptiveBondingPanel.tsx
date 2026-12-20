@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Activity, AlertTriangle, ChevronDown, ChevronUp, Power, ShieldAlert, ShieldCheck, Wifi } from 'lucide-react';
+import { Activity, AlertTriangle, ChevronDown, ChevronUp, Cloud, Power, ShieldAlert, ShieldCheck, Wifi } from 'lucide-react';
 
 interface PathTelemetryItem {
   pathId: string;
@@ -29,6 +29,25 @@ interface LocalPathItem {
 }
 
 const WARNING_KEY = 'duo_bonding_carrier_warning_accepted_v1';
+const VPS_ADDR_KEY = 'duo_bonding_vps_addr_v2';
+const VPS_PSK_KEY = 'duo_bonding_vps_psk_v2';
+
+interface VPSStatusSnapshot {
+  enabled?: boolean;
+  mode?: 'Phase2_VPS' | 'Phase1_FlowBalance' | 'Direct' | string;
+  reason?: string;
+  vpsAddr?: string;
+  sessionId?: number;
+  vpsHealthy?: boolean;
+  avgRttMs?: number;
+  lossRate?: number;
+  fallbackCount?: number;
+  recoveryCount?: number;
+  reorderHoldMs?: number;
+  reorderInOrder?: number;
+  reorderReordered?: number;
+  reorderSkipped?: number;
+}
 
 /**
  * Compact Adaptive Bonding (gVisor + Wintun + Scheduler + Emergency Off) control panel
@@ -47,13 +66,23 @@ export const AdaptiveBondingPanel: React.FC = () => {
   const [goodputCapPct, setGoodputCapPct] = useState<number>(90);
   const [packetStats, setPacketStats] = useState<Record<string, unknown> | null>(null);
 
+  // Phase 2 True Bonding via VPS state (strictly OFF by default: DUO_TRUE_BONDING_VPS_ENABLED=false)
+  const [vpsEnabled, setVpsEnabled] = useState(false);
+  const [vpsBusy, setVpsBusy] = useState(false);
+  const [vpsAddr, setVpsAddr] = useState<string>(() => localStorage.getItem(VPS_ADDR_KEY) || '');
+  const [vpsPskHex, setVpsPskHex] = useState<string>(() => localStorage.getItem(VPS_PSK_KEY) || '');
+  const [vpsQuickImport, setVpsQuickImport] = useState<string>('');
+  const [vpsStatus, setVpsStatus] = useState<VPSStatusSnapshot | null>(null);
+  const [vpsNote, setVpsNote] = useState<string>('');
+
   const refreshTelemetry = useCallback(async () => {
     try {
-      const [adm, locals, sched, pkt] = await Promise.all([
+      const [adm, locals, sched, pkt, vps] = await Promise.all([
         window.duo.getBondingAdminStatus?.() ?? Promise.resolve(null),
         window.duo.getBondingLocalPaths?.() ?? Promise.resolve([]),
         window.duo.getBondingScheduler?.() ?? Promise.resolve(null),
         window.duo.getBondingPacketStats?.() ?? Promise.resolve(null),
+        window.duo.getVPSBondingStatus?.() ?? Promise.resolve(null),
       ]);
       if (adm) setAdminStatus(adm);
       if (Array.isArray(locals)) setLocalPaths(locals);
@@ -64,17 +93,96 @@ export const AdaptiveBondingPanel: React.FC = () => {
         if (gc?.GoodputCapPct) setGoodputCapPct(Math.round(gc.GoodputCapPct * 100));
       }
       if (pkt?.ok && pkt.data) setPacketStats(pkt.data);
+      if (vps?.ok && vps.data) {
+        const snap = vps.data as VPSStatusSnapshot;
+        setVpsStatus(snap);
+        setVpsEnabled(Boolean(snap.enabled));
+      }
     } catch {
       // non-fatal telemetry poll error
     }
   }, []);
 
   useEffect(() => {
-    if (!expanded && !enabled) return;
+    if (!expanded && !enabled && !vpsEnabled) return;
     void refreshTelemetry();
     const id = setInterval(() => void refreshTelemetry(), 2000);
     return () => clearInterval(id);
-  }, [expanded, enabled, refreshTelemetry]);
+  }, [expanded, enabled, vpsEnabled, refreshTelemetry]);
+
+  const handleImportVpsConfig = (raw: string) => {
+    setVpsQuickImport(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    // Support `duo-vps://IP:19850?psk=<64hex>` or JSON config `{ listenAddr/vpsAddr, pskHex }`
+    if (trimmed.startsWith('duo-vps://')) {
+      try {
+        const u = new URL(trimmed);
+        const addr = `${u.hostname}:${u.port || '19850'}`;
+        const psk = u.searchParams.get('psk') || '';
+        if (addr) {
+          setVpsAddr(addr);
+          localStorage.setItem(VPS_ADDR_KEY, addr);
+        }
+        if (psk) {
+          setVpsPskHex(psk);
+          localStorage.setItem(VPS_PSK_KEY, psk);
+        }
+        setVpsNote(`Đã nhập nhanh cấu hình VPS: ${addr}`);
+        return;
+      } catch {
+        // ignore invalid URI while typing
+      }
+    }
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const obj = JSON.parse(trimmed) as { vpsAddr?: string; listenAddr?: string; pskHex?: string };
+        if (obj.vpsAddr || obj.listenAddr) {
+          const a = obj.vpsAddr || obj.listenAddr || '';
+          setVpsAddr(a);
+          localStorage.setItem(VPS_ADDR_KEY, a);
+        }
+        if (obj.pskHex) {
+          setVpsPskHex(obj.pskHex);
+          localStorage.setItem(VPS_PSK_KEY, obj.pskHex);
+        }
+        setVpsNote('Đã nhập cấu hình VPS từ JSON.');
+      } catch {
+        // ignore invalid JSON while typing
+      }
+    }
+  };
+
+  const handleToggleVPS = async () => {
+    if (vpsBusy) return;
+    const next = !vpsEnabled;
+    setVpsBusy(true);
+    setVpsNote('');
+    try {
+      localStorage.setItem(VPS_ADDR_KEY, vpsAddr.trim());
+      localStorage.setItem(VPS_PSK_KEY, vpsPskHex.trim());
+      const res = await window.duo.setVPSTrueBondingMode?.({
+        enabled: next,
+        vpsAddr: vpsAddr.trim(),
+        pskHex: vpsPskHex.trim(),
+      });
+      if (res?.ok) {
+        setVpsEnabled(next);
+        if (res.data) setVpsStatus(res.data as VPSStatusSnapshot);
+        setVpsNote(
+          next
+            ? 'Đã bật True Bonding qua VPS (route bypass /32 + Fallback tự động đang hoạt động).'
+            : 'Đã tắt True Bonding qua VPS — giữ nguyên Giai đoạn 1 / Direct Mode.'
+        );
+      } else {
+        setVpsEnabled(false);
+        setVpsNote(res?.error || 'Không thể kết nối duo-vps-relay.');
+      }
+      await refreshTelemetry();
+    } finally {
+      setVpsBusy(false);
+    }
+  };
 
   const applyToggle = async (next: boolean) => {
     setBusy(true);
@@ -116,10 +224,12 @@ export const AdaptiveBondingPanel: React.FC = () => {
   const handleEmergencyOff = async () => {
     setBusy(true);
     try {
+      await window.duo.setVPSTrueBondingMode?.({ enabled: false });
       await window.duo.bondingEmergencyOff?.();
       await window.duo.setAdaptiveBondingMode?.(false);
       setEnabled(false);
-      setStatusMessage('EMERGENCY OFF: Đã ngắt toàn bộ tunnel, gỡ route ảo và trả về Direct Mode ngay lập tức.');
+      setVpsEnabled(false);
+      setStatusMessage('EMERGENCY OFF: Đã ngắt toàn bộ tunnel (GĐ1 + VPS), gỡ route /1 & /32 VPS và trả về Direct Mode ngay lập tức.');
       await refreshTelemetry();
     } finally {
       setBusy(false);
@@ -334,6 +444,127 @@ export const AdaptiveBondingPanel: React.FC = () => {
               )}
             </div>
           )}
+
+          {/* Phase 2: True Bonding via VPS (DUO_TRUE_BONDING_VPS_ENABLED = false by default) */}
+          <div
+            style={{
+              marginTop: 4,
+              paddingTop: 10,
+              borderTop: '1px dashed var(--border-hairline)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Cloud size={13} color="var(--accent)" />
+                <strong>True Bonding qua VPS (Giai đoạn 2 · Single-stream TCP)</strong>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 10.5,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    fontWeight: 700,
+                    background:
+                      vpsStatus?.mode === 'Phase2_VPS'
+                        ? 'rgba(18,183,106,0.15)'
+                        : vpsStatus?.mode === 'Phase1_FlowBalance'
+                          ? 'rgba(247,144,9,0.16)'
+                          : 'var(--bg-surface)',
+                    color:
+                      vpsStatus?.mode === 'Phase2_VPS'
+                        ? '#12B76A'
+                        : vpsStatus?.mode === 'Phase1_FlowBalance'
+                          ? '#F79009'
+                          : 'var(--ink-muted)',
+                    border: '1px solid var(--border-hairline)',
+                  }}
+                >
+                  {vpsStatus?.mode === 'Phase2_VPS'
+                    ? 'Phase2_VPS'
+                    : vpsStatus?.mode === 'Phase1_FlowBalance'
+                      ? 'Fallback → Phase1'
+                      : 'Direct'}
+                </span>
+                <button
+                  type="button"
+                  disabled={vpsBusy}
+                  className={`btn-pill ${vpsEnabled ? 'btn-accent' : 'btn-light'}`}
+                  style={{ height: 26, padding: '0 10px', fontSize: 11, fontWeight: 700 }}
+                  onClick={() => void handleToggleVPS()}
+                  title="Cờ DUO_TRUE_BONDING_VPS_ENABLED (mặc định OFF)"
+                >
+                  VPS Bonding: {vpsEnabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.5fr', gap: 6 }}>
+              <input
+                type="text"
+                value={vpsAddr}
+                onChange={(e) => setVpsAddr(e.target.value)}
+                placeholder="VPS IP:Port (vd 1.2.3.4:19850)"
+                style={{
+                  padding: '6px 9px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border-hairline)',
+                  background: 'var(--bg-surface)',
+                  color: 'var(--ink-primary)',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 11,
+                }}
+              />
+              <input
+                type="password"
+                value={vpsPskHex}
+                onChange={(e) => setVpsPskHex(e.target.value)}
+                placeholder="PSK 256-bit (64 hex từ duo-vps-relay --gen-key)"
+                style={{
+                  padding: '6px 9px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border-hairline)',
+                  background: 'var(--bg-surface)',
+                  color: 'var(--ink-primary)',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 11,
+                }}
+              />
+            </div>
+
+            <input
+              type="text"
+              value={vpsQuickImport}
+              onChange={(e) => handleImportVpsConfig(e.target.value)}
+              placeholder="Dán nhanh duo-vps://IP:19850?psk=... hoặc JSON cấu hình từ install-vps.sh"
+              style={{
+                padding: '5px 9px',
+                borderRadius: 8,
+                border: '1px dashed var(--border-hairline)',
+                background: 'var(--bg-surface)',
+                color: 'var(--ink-secondary)',
+                fontFamily: 'var(--font-mono)',
+                fontSize: 10.5,
+              }}
+            />
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--ink-muted)' }}>
+              <span>VPS RTT: {(vpsStatus?.avgRttMs ?? 0).toFixed(1)} ms</span>
+              <span>Reorder T_hold: {(vpsStatus?.reorderHoldMs ?? 10).toFixed(0)} ms</span>
+              <span>Skipped: {vpsStatus?.reorderSkipped ?? 0}</span>
+              <span>Fallback: {vpsStatus?.fallbackCount ?? 0} · Recovery: {vpsStatus?.recoveryCount ?? 0}</span>
+            </div>
+
+            {vpsNote && (
+              <div style={{ fontSize: 11, color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
+                {vpsNote}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

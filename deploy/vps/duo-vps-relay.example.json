@@ -1,0 +1,10 @@
+{
+  "listenAddr": "0.0.0.0:19850",
+  "pskHex": "REPLACE_WITH_OUTPUT_OF_duo-vps-relay_--gen-key",
+  "tunCidr": "10.251.0.1/24",
+  "mtu": 1340,
+  "maxClients": 8,
+  "fecEnabled": false,
+  "reorderMinMs": 10,
+  "reorderMaxMs": 30
+}
