@@ -43,6 +43,15 @@
       {
         "from": "build/icon.png",
         "to": "icon.png"
+      },
+      {
+        "from": "../core-bonding/dist/windows",
+        "to": "bonding",
+        "filter": [
+          "duo_bonding.dll",
+          "duo-watchdog.exe",
+          "wintun.dll"
+        ]
       }
     ],
     "win": {

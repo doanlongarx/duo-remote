@@ -24,9 +24,39 @@ export interface BondingCallResult<T = unknown> {
 }
 
 /**
- * Milestone 1 FFI bridge to core-bonding (duo_bonding.dll).
- * Strictly dormant while DUO_ADAPTIVE_BONDING_ENABLED=false; contains NO Wintun,
- * NO routing mutations, and NO interaction with legacy DuoNetMesh.
+ * Resolves a DUO Adaptive Bonding runtime binary (`duo_bonding.dll`, `duo-watchdog.exe`, `wintun.dll`).
+ * When packaged (`app.isPackaged === true`), strictly prioritizes `process.resourcesPath/bonding/<file>`.
+ */
+export function resolveBundledBondingFile(fileName: string): string | null {
+  let isPackaged = false;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const electron = require('electron');
+    isPackaged = Boolean(electron && electron.app && electron.app.isPackaged);
+  } catch {
+    isPackaged = false;
+  }
+
+  const packagedPath = process.resourcesPath
+    ? path.join(process.resourcesPath, 'bonding', fileName)
+    : '';
+  const buildPath = path.resolve(__dirname, '..', '..', 'build', 'bonding', fileName);
+  const devDistPath = path.resolve(__dirname, '..', '..', '..', 'core-bonding', 'dist', 'windows', fileName);
+
+  const candidates = isPackaged
+    ? [packagedPath, buildPath, devDistPath]
+    : [devDistPath, buildPath, packagedPath];
+
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+/**
+ * Milestone 1-4 FFI bridge to core-bonding (duo_bonding.dll).
+ * Strictly dormant while DUO_ADAPTIVE_BONDING_ENABLED=false; contains NO Wintun
+ * or routing mutations until explicitly started with Administrator elevation.
  */
 export class AdaptiveBondingBridge {
   private lib: ReturnType<typeof koffi.load> | null = null;
@@ -34,15 +64,15 @@ export class AdaptiveBondingBridge {
   private ownedStrType: ReturnType<typeof koffi.disposable> | null = null;
 
   public resolveDllPath(): string | null {
-    const candidates = [
-      path.resolve(__dirname, '..', '..', 'build', 'bonding', 'duo_bonding.dll'),
-      path.resolve(process.resourcesPath || '', 'bonding', 'duo_bonding.dll'),
-      path.resolve(__dirname, '..', '..', '..', 'core-bonding', 'dist', 'windows', 'duo_bonding.dll'),
-    ];
-    for (const c of candidates) {
-      if (c && fs.existsSync(c)) return c;
-    }
-    return null;
+    return resolveBundledBondingFile('duo_bonding.dll');
+  }
+
+  public resolveWintunPath(): string | null {
+    return resolveBundledBondingFile('wintun.dll');
+  }
+
+  public resolveWatchdogPath(): string | null {
+    return resolveBundledBondingFile('duo-watchdog.exe');
   }
 
   private ensureLoaded(): boolean {
@@ -268,8 +298,12 @@ export class AdaptiveBondingBridge {
     if (!this.ensureLoaded() || !this.lib || !this.ownedStrType) {
       return { ok: false, error: 'duo_bonding.dll not available' };
     }
+    const payload = {
+      ...opts,
+      wintunDllPath: opts.wintunDllPath || this.resolveWintunPath() || undefined,
+    };
     const fn = this.lib.func('DuoBonding_StartWindowsHostTunJson', this.ownedStrType, ['str']);
-    return this.parseJson<Record<string, unknown>>(fn(JSON.stringify(opts)));
+    return this.parseJson<Record<string, unknown>>(fn(JSON.stringify(payload)));
   }
 
   public stopHostTun(): BondingCallResult {

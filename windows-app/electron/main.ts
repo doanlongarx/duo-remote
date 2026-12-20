@@ -131,6 +131,7 @@ let appTray: Tray | null = null;
 let isQuitting = false;
 let authStore: WindowsAuthStore | null = null;
 let hubServer: DuoHubServer | null = null;
+let bondingSwitcher: BondingModeSwitcher | null = null;
 let logExporter: DuoLogExporter | null = null;
 let relayClient: DuoRelayClient | null = null;
 let extendedDisplays: ExtendedDisplayManager | null = null;
@@ -517,10 +518,46 @@ function registerIpcHandlers(): void {
   // DUO Adaptive Bonding Milestone 1-3 Pairing, Local Paths, Scheduler, Mode Switcher & Emergency Off
   const hostInterfaceManager = new HostInterfaceManager();
   const bondingBridge = new AdaptiveBondingBridge();
-  let bondingSwitcher: BondingModeSwitcher | null = null;
   const getBondingSwitcher = () => {
     if (!bondingSwitcher && hubServer) {
-      bondingSwitcher = new BondingModeSwitcher(hubServer.netMesh, bondingBridge);
+      bondingSwitcher = new BondingModeSwitcher(hubServer.netMesh, bondingBridge, {
+        onStartCoreEngine: async () => {
+          bondingBridge.initTrustStore(hubServer!.bondingPairing.getTrustFilePath());
+          const hostTunnel = bondingBridge.startHostTunnel('0.0.0.0:19846');
+          if (!hostTunnel.ok) {
+            return { ok: false, error: hostTunnel.error };
+          }
+          if (!bondingBridge.isWindowsAdmin(true)) {
+            return {
+              ok: true,
+              wintunActive: false,
+              message:
+                'Host Tunnel :19846 đã bật, nhưng chưa có quyền Administrator (UAC) để mở Wintun /1 routes — giữ Direct Mode.',
+            };
+          }
+          const workerIps = hubServer!
+            .getHostInfo()
+            .discoveredDevices.map((d) => d.ip)
+            .filter(Boolean);
+          const tunRes = bondingBridge.startWindowsHostTun({
+            adapterName: 'DUO-Bonding',
+            mtu: 1380,
+            workerIps,
+            controlEndpoints: [hubServer!.getHostInfo().primaryIp].filter(Boolean),
+          });
+          if (!tunRes.ok) {
+            return { ok: true, wintunActive: false, error: tunRes.error };
+          }
+          const data = (tunRes.data || {}) as { statePath?: string; hbPath?: string };
+          return {
+            ok: true,
+            wintunActive: true,
+            statePath: data.statePath,
+            hbPath: data.hbPath,
+            message: 'Đã bật Wintun (0.0.0.0/1 + 128.0.0.0/1) & duo-watchdog.exe Fail-Open.',
+          };
+        },
+      });
     }
     return bondingSwitcher;
   };
@@ -1281,6 +1318,11 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
+  try {
+    bondingSwitcher?.emergencyOff();
+  } catch {
+    // ignore
+  }
   extendedDisplays?.closeAll();
   stopWindowsVolumeHelper();
   relayClient?.stop();

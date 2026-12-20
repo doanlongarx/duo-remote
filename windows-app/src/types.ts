@@ -561,7 +561,16 @@ export interface DuoBridgeApi {
   getBondingAdminStatus?: () => Promise<{ isAdmin: boolean; message: string }>;
   getBondingPacketStats?: () => Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }>;
   bondingEmergencyOff?: () => Promise<{ ok: boolean; code: number }>;
-  setAdaptiveBondingMode?: (enabled: boolean) => Promise<{ ok: boolean; adaptiveBondingEnabled?: boolean; port19843Free?: boolean; port19845Free?: boolean; error?: string }>;
+  setAdaptiveBondingMode?: (enabled: boolean) => Promise<{
+    ok: boolean;
+    adaptiveBondingEnabled?: boolean;
+    port19843Free?: boolean;
+    port19845Free?: boolean;
+    wintunActive?: boolean;
+    watchdogPid?: number | null;
+    message?: string;
+    error?: string;
+  }>;
   sendPowerCommand: (opts: {
     targetPeerId: string;
     action: PowerAction;

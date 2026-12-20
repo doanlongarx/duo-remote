@@ -85,7 +85,8 @@ export const AdaptiveBondingPanel: React.FC = () => {
         setEnabled(Boolean(res.adaptiveBondingEnabled));
         setStatusMessage(
           next
-            ? 'Đã bật Adaptive Bonding (đã nhả sạch port DuoNetMesh cũ :19843 / :19845).'
+            ? res.message ||
+                'Đã bật Adaptive Bonding (đã nhả sạch port DuoNetMesh cũ :19843 / :19845).'
             : 'Đã tắt Adaptive Bonding — khôi phục Direct Mode & DuoNetMesh cũ.'
         );
       } else {
