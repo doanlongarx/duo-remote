@@ -36,6 +36,7 @@ import {
   StreamDirection,
 } from '../types';
 import { MeshModeBar } from './MeshModeBar';
+import { AdaptiveBondingPanel } from './AdaptiveBondingPanel';
 import { PowerControlModal } from './PowerControlModal';
 
 interface HubViewProps {
@@ -849,6 +850,8 @@ export const HubView: React.FC<HubViewProps> = ({
             {showMoreOptions ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
         </div>
+
+        <AdaptiveBondingPanel />
 
         {/* Optional Collapsible Drawer for Manual PC-to-PC IP, QR, USB ADB & Global WAN Relay */}
         {showMoreOptions && (

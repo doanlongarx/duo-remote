@@ -123,6 +123,23 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:setMeshMode', mode),
   setPrimaryMeshNode: (nodeId: string): Promise<unknown> => ipcRenderer.invoke('duo:setPrimaryMeshNode', nodeId),
 
+  // DUO Adaptive Bonding Milestone 1 & 2 Pairing, Local Paths & Scheduler (flag OFF by default)
+  resolveBondingPair: (requestId: string, approved: boolean): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('duo:resolveBondingPair', requestId, approved),
+  createBondingPairQr: (): Promise<unknown> => ipcRenderer.invoke('duo:createBondingPairQr'),
+  listBondingPairedPeers: (): Promise<unknown[]> => ipcRenderer.invoke('duo:listBondingPairedPeers'),
+  getBondingLocalPaths: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getBondingLocalPaths'),
+  getBondingScheduler: (): Promise<unknown> => ipcRenderer.invoke('duo:getBondingScheduler'),
+  setBondingConfig: (goodputCapPct: number, bloatThresholdMs: number): Promise<unknown> =>
+    ipcRenderer.invoke('duo:setBondingConfig', goodputCapPct, bloatThresholdMs),
+  getBondingAdminStatus: (): Promise<{ isAdmin: boolean; message: string }> =>
+    ipcRenderer.invoke('duo:getBondingAdminStatus'),
+  getBondingPacketStats: (): Promise<unknown> => ipcRenderer.invoke('duo:getBondingPacketStats'),
+  bondingEmergencyOff: (): Promise<{ ok: boolean; code: number }> =>
+    ipcRenderer.invoke('duo:bondingEmergencyOff'),
+  setAdaptiveBondingMode: (enabled: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('duo:setAdaptiveBondingMode', enabled),
+
   // Remote Power Controls & OS Startup
   sendPowerCommand: (opts: {
     targetPeerId: string;

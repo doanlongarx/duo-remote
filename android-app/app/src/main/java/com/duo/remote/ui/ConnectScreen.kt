@@ -1,5 +1,6 @@
 package com.duo.remote.ui
 
+import com.duo.remote.bonding.AdaptiveBondingCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -962,6 +963,16 @@ fun ConnectScreen(
                     )
                 }
             }
+
+            val preferredWinHost = discoveredHosts.firstOrNull { it.os == "windows" && it.online }
+                ?: discoveredHosts.firstOrNull { it.os == "windows" }
+                ?: discoveredHosts.firstOrNull()
+            AdaptiveBondingCard(
+                suggestedHostIp = state.hostIp.ifBlank { preferredWinHost?.ip ?: "" },
+                suggestedHostName = state.hostName.ifBlank { preferredWinHost?.name ?: "Host" },
+                suggestedHostPort = if (state.hostPort > 0) state.hostPort else (preferredWinHost?.port?.takeIf { it > 0 } ?: 19840),
+                localPeerId = localPeerId
+            )
 
             // 4. COLLAPSIBLE ADVANCED CONNECTIONS (Manual IP / Wi-Fi Direct P2P / Global 9-Digit WAN ID)
             Column(

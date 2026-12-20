@@ -72,4 +72,5 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.github.tdlibx:td:1.8.56")
+    implementation(files("libs/duo_bonding.aar"))
 }

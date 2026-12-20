@@ -22,6 +22,9 @@ import {
   showWindowsInstallerNotification,
 } from './installerPush';
 import { AntigravityBridgeConfig, DuoLogExporter } from './logExporter';
+import { AdaptiveBondingBridge } from './bonding/bondingBridge';
+import { HostInterfaceManager } from './bonding/interfaceManager';
+import { BondingModeSwitcher } from './bonding/modeSwitcher';
 import { getWindowsBatteryStatus, runWindowsNetworkSpeedTest } from './networkSpeed';
 import { getHostMonoUs } from './ptpClockServer';
 import { DuoRelayClient } from './relayClient';
@@ -128,6 +131,7 @@ let appTray: Tray | null = null;
 let isQuitting = false;
 let authStore: WindowsAuthStore | null = null;
 let hubServer: DuoHubServer | null = null;
+let bondingSwitcher: BondingModeSwitcher | null = null;
 let logExporter: DuoLogExporter | null = null;
 let relayClient: DuoRelayClient | null = null;
 let extendedDisplays: ExtendedDisplayManager | null = null;
@@ -510,6 +514,109 @@ function registerIpcHandlers(): void {
     hubServer?.setMeshMode(mode) || null
   );
   ipcMain.handle('duo:setPrimaryMeshNode', (_ev, nodeId: string) => hubServer?.netMesh.setPrimaryNode(nodeId) || null);
+
+  // DUO Adaptive Bonding Milestone 1-3 Pairing, Local Paths, Scheduler, Mode Switcher & Emergency Off
+  const hostInterfaceManager = new HostInterfaceManager();
+  const bondingBridge = new AdaptiveBondingBridge();
+  const getBondingSwitcher = () => {
+    if (!bondingSwitcher && hubServer) {
+      bondingSwitcher = new BondingModeSwitcher(hubServer.netMesh, bondingBridge, {
+        onStartCoreEngine: async () => {
+          bondingBridge.initTrustStore(hubServer!.bondingPairing.getTrustFilePath());
+          hubServer!.bondingPairing.setOnPeerApproved((peer) => {
+            bondingBridge.syncApprovedPeerToCore(
+              peer.peerId,
+              peer.deviceName,
+              peer.os,
+              peer.method,
+              peer.secretHex
+            );
+          });
+          // Sync any already-paired peers immediately into Go TrustStore before accepting :19846 tunnels.
+          for (const peer of hubServer!.bondingPairing.listPeersWithSecrets()) {
+            bondingBridge.syncApprovedPeerToCore(
+              peer.peerId,
+              peer.deviceName,
+              peer.os,
+              peer.method,
+              peer.secretHex
+            );
+          }
+          const hostTunnel = bondingBridge.startHostTunnel('0.0.0.0:19846');
+          if (!hostTunnel.ok) {
+            return { ok: false, error: hostTunnel.error };
+          }
+          if (!bondingBridge.isWindowsAdmin(true)) {
+            return {
+              ok: true,
+              wintunActive: false,
+              message:
+                'Host Tunnel :19846 đã bật, nhưng chưa có quyền Administrator (UAC) để mở Wintun /1 routes — giữ Direct Mode.',
+            };
+          }
+          const onlineWorkerIps = hubServer!
+            .getHostInfo()
+            .discoveredDevices.filter((d) => d.online && d.ip)
+            .map((d) => d.ip);
+          const tunRes = bondingBridge.startWindowsHostTun({
+            adapterName: 'DUO-Bonding',
+            mtu: 1380,
+            workerIps: onlineWorkerIps,
+          });
+          if (!tunRes.ok) {
+            return { ok: true, wintunActive: false, error: tunRes.error };
+          }
+          const data = (tunRes.data || {}) as { statePath?: string; hbPath?: string };
+          return {
+            ok: true,
+            wintunActive: true,
+            statePath: data.statePath,
+            hbPath: data.hbPath,
+            message: 'Đã bật Wintun (0.0.0.0/1 + 128.0.0.0/1) & duo-watchdog.exe Fail-Open.',
+          };
+        },
+      });
+    }
+    return bondingSwitcher;
+  };
+  ipcMain.handle('duo:resolveBondingPair', (_ev, requestId: string, approved: boolean) => {
+    const out = hubServer?.bondingPairing.resolveConsent(requestId, approved) || { ok: false };
+    if (approved && hubServer && out.ok) {
+      const peer = hubServer.bondingPairing.listPeersWithSecrets().find((p) => p.peerId === (out as { peer?: { peerId: string } }).peer?.peerId);
+      if (peer) {
+        bondingBridge.syncApprovedPeerToCore(peer.peerId, peer.deviceName, peer.os, peer.method, peer.secretHex);
+      }
+    }
+    return out;
+  });
+  ipcMain.handle('duo:createBondingPairQr', async () => {
+    if (!hubServer) return null;
+    const info = hubServer.getHostInfo();
+    return hubServer.bondingPairing.createQrFallback(info.primaryIp, info.deviceId || 'windows-host');
+  });
+  ipcMain.handle('duo:listBondingPairedPeers', () => hubServer?.bondingPairing.listPeersRedacted() || []);
+  ipcMain.handle('duo:getBondingLocalPaths', () => hostInterfaceManager.refresh().current);
+  ipcMain.handle('duo:getBondingScheduler', () => bondingBridge.getSchedulerSnapshot());
+  ipcMain.handle('duo:setBondingConfig', (_ev, goodputCapPct: number, bloatThresholdMs: number) =>
+    bondingBridge.setSchedulerConfig(goodputCapPct, bloatThresholdMs)
+  );
+  ipcMain.handle('duo:getBondingAdminStatus', () => ({
+    isAdmin: bondingBridge.isWindowsAdmin(true),
+    message: bondingBridge.isWindowsAdmin(true)
+      ? 'Đã có quyền Administrator cho Wintun'
+      : 'Cần quyền Administrator (UAC) để bật chế độ Gộp mạng Wintun; giữ nguyên Direct Mode.',
+  }));
+  ipcMain.handle('duo:getBondingPacketStats', () => bondingBridge.getPacketEngineStats());
+  ipcMain.handle('duo:bondingEmergencyOff', async () => {
+    const sw = getBondingSwitcher();
+    if (sw) return sw.emergencyOff();
+    return { ok: bondingBridge.emergencyOff() === 0, code: 0 };
+  });
+  ipcMain.handle('duo:setAdaptiveBondingMode', async (_ev, enabled: boolean) => {
+    const sw = getBondingSwitcher();
+    if (!sw) return { ok: false, error: 'HubServer chưa khởi tạo' };
+    return sw.setEnabled(Boolean(enabled));
+  });
 
   // Remote Power Controls (Shutdown / Restart / Timed / Cancel Timer)
   ipcMain.handle(
@@ -1236,6 +1343,11 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
+  try {
+    bondingSwitcher?.emergencyOff();
+  } catch {
+    // ignore
+  }
   extendedDisplays?.closeAll();
   stopWindowsVolumeHelper();
   relayClient?.stop();

@@ -43,6 +43,8 @@ import { UsbAttachEvent, UsbHotplugMonitor } from './usbMonitor';
 import { WifiDirectApSnapshot, WindowsWifiSoftAp } from './wifiSoftAp';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshMode, MeshSnapshot } from './netMesh';
+import { BondingPairingStore } from './bonding/pairingStore';
+import { isAdaptiveBondingEnabled } from './bonding/featureFlag';
 import { getHostMonoUs, PtpClockServer } from './ptpClockServer';
 import {
   getDisplayOrientation,
@@ -253,6 +255,7 @@ export class DuoHubServer {
   public downloadsDir: string;
   public readonly dsdCacheDir: string;
   public readonly netMesh: DuoNetMesh;
+  public readonly bondingPairing: BondingPairingStore;
   private authStore?: WindowsAuthStore;
   private transfers = new Map<string, FileTransferRecord>();
   private androidTracks = new Map<string, MusicTrack[]>(); // peerId -> tracks
@@ -569,6 +572,11 @@ export class DuoHubServer {
       this.sendToLocal({ type: 'mesh_state', mesh: snap });
     });
 
+    const bondingDataDir = path.join(os.homedir(), '.duo-bonding');
+    this.bondingPairing = new BondingPairingStore(bondingDataDir, (prompt) => {
+      this.sendToLocal({ type: 'bonding_pair_prompt', prompt });
+    });
+
     this.kvm = new KvmController({
       sendToPeer: (peerId, msg) => {
         const p = this.peers.get(peerId);
@@ -705,7 +713,9 @@ export class DuoHubServer {
   }
 
   public async start(): Promise<void> {
-    await this.netMesh.start();
+    if (!isAdaptiveBondingEnabled()) {
+      await this.netMesh.start();
+    }
     const ifaces = getLocalNetworkInterfaces();
     this.netMesh.refreshWindowsNode(ifaces[0]?.ip || '127.0.0.1');
 
@@ -3679,6 +3689,69 @@ export class DuoHubServer {
           const snap = this.setMeshMode(mode);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, mode: snap.mode, mesh: snap }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/bonding/pair/request') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const peerId = String(body.peerId || '').trim();
+          const deviceName = String(body.deviceName || 'Remote Worker').trim();
+          const osName: 'android' | 'windows' = body.os === 'windows' ? 'windows' : 'android';
+          if (!peerId) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ approved: false, error: 'Missing peerId' }));
+            return;
+          }
+          const remoteIp = normalizeRemoteIp(req.socket.remoteAddress);
+          const decision = await this.bondingPairing.requestHostConsent({
+            peerId,
+            deviceName,
+            os: osName,
+            remoteIp,
+          });
+          res.writeHead(decision.approved ? 200 : 403, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ...decision,
+              hostId: this.authStore?.getDeviceId() || 'windows-host',
+              hostName: os.hostname(),
+            })
+          );
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ approved: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/bonding/pair/redeem-qr') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const tokenId = String(body.tokenId || '').trim();
+          const peerId = String(body.peerId || '').trim();
+          const deviceName = String(body.deviceName || 'Remote Worker').trim();
+          const osName: 'android' | 'windows' = body.os === 'windows' ? 'windows' : 'android';
+          if (!tokenId || !peerId) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Missing tokenId or peerId' }));
+            return;
+          }
+          const out = this.bondingPairing.redeemQr(tokenId, peerId, deviceName, osName);
+          res.writeHead(out.ok ? 200 : 403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(out));
         } catch (err) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' }));

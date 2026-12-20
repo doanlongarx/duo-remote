@@ -6,6 +6,7 @@ import { RemoteHostClient, RemotePcSession } from './codecs/remotePcClient';
 import { PwaScreenStreamer } from './codecs/pwaStreamer';
 import { AndroidVideoReceiver, WindowsScreenSender } from './codecs/videoStreamer';
 import { AuthView } from './components/AuthView';
+import { BondingPairModal } from './components/BondingPairModal';
 import { PeerVolumeMap } from './components/DeviceVolumePanel';
 import { DisplayView } from './components/DisplayView';
 import { FilesView } from './components/FilesView';
@@ -32,6 +33,8 @@ import {
   AudioOutputTarget,
   AudioQualityMode,
   AuthStateSnapshot,
+  BondingPairPrompt,
+  BondingPairQrSnapshot,
   DiscoveredAndroidDevice,
   DisplayNode,
   DisplaySource,
@@ -317,6 +320,8 @@ export const App: React.FC = () => {
   const [peerVolumes, setPeerVolumes] = useState<PeerVolumeMap>({});
   const [syncAllVolumes, setSyncAllVolumes] = useState(false);
   const [fileReceivedToast, setFileReceivedToast] = useState<string | null>(null);
+  const [bondingPairPrompt, setBondingPairPrompt] = useState<BondingPairPrompt | null>(null);
+  const [bondingPairQr, setBondingPairQr] = useState<BondingPairQrSnapshot | null>(null);
   const [musicSyncTelemetry, setMusicSyncTelemetry] = useState<SyncMusicTelemetry | null>(null);
   const fileToastTimerRef = useRef<number | null>(null);
   const syncPlaybackOriginRef = useRef<{ trackId: string; startPosMs: number; startServerMs: number } | null>(null);
@@ -1159,6 +1164,10 @@ export const App: React.FC = () => {
 
             case 'mesh_state':
               if (msg.mesh) setMesh(msg.mesh as MeshSnapshot);
+              break;
+
+            case 'bonding_pair_prompt':
+              setBondingPairPrompt((msg.prompt as BondingPairPrompt) || null);
               break;
 
             case 'log_entry':
@@ -2404,6 +2413,20 @@ export const App: React.FC = () => {
           }}
         />
       )}
+
+      <BondingPairModal
+        prompt={bondingPairPrompt}
+        qr={bondingPairQr}
+        onResolve={(reqId, approved) => {
+          setBondingPairPrompt(null);
+          void window.duo?.resolveBondingPair?.(reqId, approved);
+        }}
+        onGenerateQr={async () => {
+          const snap = await window.duo?.createBondingPairQr?.();
+          if (snap) setBondingPairQr(snap);
+        }}
+        onCloseQr={() => setBondingPairQr(null)}
+      />
 
       {showKeymapAutoToast && (
         <div
