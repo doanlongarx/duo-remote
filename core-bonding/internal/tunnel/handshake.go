@@ -27,9 +27,20 @@ var (
 
 // WorkerMetadata is sent by Worker in ClientHello.
 type WorkerMetadata struct {
-	DeviceName string `json:"deviceName"`
-	OS         string `json:"os"`
-	Version    string `json:"version"`
+	DeviceName     string  `json:"deviceName"`
+	DeviceModel    string  `json:"deviceModel,omitempty"`
+	OS             string  `json:"os"`
+	Version        string  `json:"version"`
+	WANTransport   string  `json:"wanTransport,omitempty"`   // "cellular" | "wifi" | "ethernet" | "usb_tethering"
+	PublicIP       string  `json:"publicIp,omitempty"`       // Worker WAN egress IP (for CGNAT-safe dedup)
+	DefaultGateway string  `json:"defaultGateway,omitempty"` // Worker WAN gateway
+	SelfTestOK     bool    `json:"selfTestOk"`               // Dual-NIC Wi-Fi + Cellular self-test result
+	SelfTestReason string  `json:"selfTestReason,omitempty"` // Model-specific reason if SelfTestOK=false
+	ThermalCapPct  float64 `json:"thermalCapPct,omitempty"`  // 1.0 normal, 0.50-0.60 thermal throttled
+	DataCapReached bool    `json:"dataCapReached,omitempty"` // Cellular Data Cap reached
+	LinkSpeedBps   float64 `json:"linkSpeedBps,omitempty"`   // Measured local Host<->Worker Link_i
+	WANSpeedBps    float64 `json:"wanSpeedBps,omitempty"`    // Initial probed WAN_i
+	InitialRTTMs   float64 `json:"initialRttMs,omitempty"`   // Initial probed RTT
 }
 
 // SecretLookup resolves the 32-byte pairingSecret for a given workerID on the Host.

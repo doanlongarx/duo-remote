@@ -5,31 +5,209 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"sync"
 	"time"
 
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/config"
 	duocrypto "github.com/doanlongarx/duo-remote/core-bonding/internal/crypto"
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/dedup"
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/netif"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/pairing"
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/scheduler"
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/socks"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/tunnel"
 )
 
-// Controller manages Milestone 1 Pairing TrustStore + Host/Worker multiplexed tunnels.
-// Strictly contains NO Wintun, NO VpnService, and NO routing table mutations.
+// WorkerTunnelOptions configures dual-interface binding & telemetry metadata for a Worker.
+type WorkerTunnelOptions struct {
+	HostAddr       string  `json:"hostAddr"`
+	WorkerID       string  `json:"workerId"`
+	DeviceName     string  `json:"deviceName"`
+	DeviceModel    string  `json:"deviceModel"`
+	OSName         string  `json:"osName"`
+	SecretHex      string  `json:"secretHex"`
+	HostIfIndex    int     `json:"hostIfIndex"`    // Windows: optional LAN/Wi-Fi ifIndex toward Host
+	WANIfIndex     int     `json:"wanIfIndex"`     // Windows: IP_UNICAST_IF index for independent WAN card
+	WANTransport   string  `json:"wanTransport"`   // "cellular" | "wifi" | "ethernet" | "usb_tethering"
+	PublicIP       string  `json:"publicIp"`       // Worker WAN public IP
+	DefaultGateway string  `json:"defaultGateway"` // Worker WAN gateway
+	SelfTestOK     bool    `json:"selfTestOk"`     // Dual-NIC self-test pass/fail
+	SelfTestReason string  `json:"selfTestReason"` // Diagnostic reason per model
+	ThermalCapPct  float64 `json:"thermalCapPct"`  // 1.0 normal, 0.50-0.60 thermal throttled
+	DataCapReached bool    `json:"dataCapReached"` // Cellular Data Cap flag
+}
+
+// Controller manages Pairing TrustStore, Host/Worker multiplexed tunnels,
+// Host Local Path InterfaceManager, CGNAT-safe WAN Deduplication, and 2-Layer Scheduler + Bufferbloat Guard.
+// Milestone 2 strictly contains NO Wintun, NO VpnService, and NO OS routing table mutations.
 type Controller struct {
 	mu           sync.Mutex
 	store        *pairing.TrustStore
 	hostServer   *tunnel.HostServer
 	workerClient *tunnel.WorkerClient
 	workerCancel context.CancelFunc
+	hostCancel   context.CancelFunc
 	role         string // "idle" | "host" | "worker"
+
+	// Milestone 2 components
+	ifMgr          *netif.InterfaceManager
+	sched          *scheduler.Scheduler
+	hostWAN        dedup.HostWANInfo
+	dedupDecisions map[string]dedup.Decision
+
+	// Android dual-interface socket binders (injected via gomobile)
+	wifiFdBinder     netif.FdBinder
+	cellularFdBinder netif.FdBinder
 }
 
-var defaultController = &Controller{role: "idle"}
+var defaultController = newController()
 
-// DefaultController returns the process-wide Milestone 1 engine controller.
+func newController() *Controller {
+	guard := scheduler.DefaultGuardConfig()
+	guard.GoodputCapPct = config.DefaultGoodputCapPct
+	guard.BloatThresholdMs = float64(config.DefaultBloatThresholdMs)
+	c := &Controller{
+		role:           "idle",
+		ifMgr:          netif.NewInterfaceManager(1500 * time.Millisecond),
+		sched:          scheduler.NewScheduler(guard, time.Duration(config.DefaultSchedulerIntervalMs)*time.Millisecond),
+		dedupDecisions: make(map[string]dedup.Decision),
+	}
+	c.ifMgr.SetCallbacks(netif.ChangeCallbacks{
+		OnAdded: func(info netif.InterfaceInfo) {
+			c.registerLocalPath(info)
+		},
+		OnRemoved: func(info netif.InterfaceInfo) {
+			c.sched.RemovePath(info.PathID())
+		},
+	})
+	return c
+}
+
+// DefaultController returns the process-wide engine controller.
 func DefaultController() *Controller {
 	return defaultController
+}
+
+// SetAndroidSocketBinders registers Android Network.bindSocket() callbacks:
+// wifiBinder binds the Worker->Host tunnel onto TRANSPORT_WIFI;
+// cellularBinder binds all SOCKS5 WAN sockets onto TRANSPORT_CELLULAR.
+func (c *Controller) SetAndroidSocketBinders(wifiBinder, cellularBinder netif.FdBinder) {
+	c.mu.Lock()
+	c.wifiFdBinder = wifiBinder
+	c.cellularFdBinder = cellularBinder
+	c.mu.Unlock()
+}
+
+// SetHostWANInfo updates Host's detected WAN Public IP / Gateway for CGNAT-safe deduplication.
+func (c *Controller) SetHostWANInfo(info dedup.HostWANInfo) {
+	c.mu.Lock()
+	c.hostWAN = info
+	c.mu.Unlock()
+}
+
+// RefreshHostInterfaces discovers active physical Host NICs (Wi-Fi, LAN, USB Tethering)
+// without disrupting any active connection and registers them as Local Paths in Scheduler.
+func (c *Controller) RefreshHostInterfaces() ([]netif.InterfaceInfo, error) {
+	list, err := c.ifMgr.Refresh()
+	if err != nil {
+		return nil, err
+	}
+	// Seed primary Host gateway if not explicitly set.
+	c.mu.Lock()
+	if c.hostWAN.DefaultGateway == "" && len(list) > 0 {
+		for _, ifc := range list {
+			if ifc.Gateway != "" {
+				c.hostWAN.DefaultGateway = ifc.Gateway
+				c.hostWAN.Transport = string(ifc.Transport)
+				break
+			}
+		}
+	}
+	c.mu.Unlock()
+	return list, nil
+}
+
+// ListHostLocalPathsJSON returns currently discovered physical Host Local Paths as JSON.
+func (c *Controller) ListHostLocalPathsJSON() string {
+	list, _ := c.RefreshHostInterfaces()
+	if list == nil {
+		list = []netif.InterfaceInfo{}
+	}
+	b, _ := json.Marshal(list)
+	return string(b)
+}
+
+func (c *Controller) registerLocalPath(info netif.InterfaceInfo) {
+	linkBps := info.LinkSpeedBps
+	if linkBps <= 0 {
+		linkBps = netif.DefaultLinkSpeedBps(info.Transport)
+	}
+	// Seed conservative initial WAN estimate until first probe/real traffic updates EWMA.
+	wanBps := linkBps * 0.5
+	if wanBps > 25_000_000 {
+		wanBps = 25_000_000
+	}
+	c.sched.UpsertPath(scheduler.PathMetrics{
+		PathID:          info.PathID(),
+		Kind:            scheduler.PathLocal,
+		DisplayName:     "Host " + info.Name,
+		Transport:       string(info.Transport),
+		Active:          info.IsUp,
+		WANBytesPerSec:  wanBps,
+		LinkBytesPerSec: linkBps,
+		PeakGoodputBps:  wanBps,
+		BaselineRTTMs:   12.0,
+		CurrentRTTMs:    12.0,
+		LossRate:        0.0,
+		ThermalCapPct:   1.0,
+	}, time.Now())
+}
+
+// EvaluateWorkerDedup evaluates a Worker against Host WAN identity using CGNAT-safe rules.
+func (c *Controller) EvaluateWorkerDedup(host dedup.HostWANInfo, worker dedup.WorkerWANInfo) dedup.Decision {
+	if host.DefaultGateway == "" && host.PublicIP == "" {
+		c.mu.Lock()
+		host = c.hostWAN
+		c.mu.Unlock()
+	}
+	dec := dedup.EvaluateWorker(host, worker)
+	c.mu.Lock()
+	c.dedupDecisions[worker.WorkerID] = dec
+	c.mu.Unlock()
+	return dec
+}
+
+// SetSchedulerConfig dynamically updates GoodputCapPct (default 0.90) and BloatThresholdMs (default 18ms).
+func (c *Controller) SetSchedulerConfig(goodputCapPct float64, bloatThresholdMs float64) {
+	c.sched.UpdateGuardConfig(goodputCapPct, bloatThresholdMs)
+}
+
+// UpdateWorkerThermalAndCap updates a Worker's thermal throttle cap (0.50-1.0) and Cellular Data Cap status.
+func (c *Controller) UpdateWorkerThermalAndCap(workerID string, thermalCapPct float64, dataCapReached bool) {
+	c.sched.SetThermalAndDataCap("worker:"+workerID, thermalCapPct, dataCapReached, time.Now())
+}
+
+// GetSchedulerSnapshotJSON returns live paths (Local Paths + Workers), dynamic weights, dedup decisions, and guard config.
+func (c *Controller) GetSchedulerSnapshotJSON() string {
+	c.mu.Lock()
+	decisions := make(map[string]dedup.Decision, len(c.dedupDecisions))
+	for k, v := range c.dedupDecisions {
+		decisions[k] = v
+	}
+	hostWAN := c.hostWAN
+	role := c.role
+	c.mu.Unlock()
+
+	payload := map[string]any{
+		"role":           role,
+		"hostWan":        hostWAN,
+		"guardConfig":    c.sched.GuardConfigSnapshot(),
+		"paths":          c.sched.Snapshot(),
+		"dedupDecisions": decisions,
+	}
+	b, _ := json.Marshal(payload)
+	return string(b)
 }
 
 func (c *Controller) ensureStoreLocked() (*pairing.TrustStore, error) {
@@ -105,6 +283,7 @@ func (c *Controller) RevokePeer(peerID string) error {
 			_ = ws.Mux.Close()
 		}
 	}
+	c.sched.RemovePath("worker:" + peerID)
 	return nil
 }
 
@@ -136,8 +315,8 @@ func (c *Controller) ListPairedPeersJSON() string {
 	return string(b)
 }
 
-// StartHostTunnel starts listening for inbound Worker->Host AEAD multiplexed tunnels.
-// Requires explicit enable (feature flag or explicit test flag).
+// StartHostTunnel starts listening for inbound Worker->Host AEAD multiplexed tunnels,
+// activates Host Local Path dynamic discovery, and wires WAN Deduplication + Scheduler.
 func (c *Controller) StartHostTunnel(listenAddr string, allowWhenFlagOff bool) (string, error) {
 	if !allowWhenFlagOff && !config.IsFlagEnabledFromEnv() {
 		return "", errors.New("DUO_ADAPTIVE_BONDING_ENABLED is false")
@@ -155,24 +334,100 @@ func (c *Controller) StartHostTunnel(listenAddr string, allowWhenFlagOff bool) (
 		listenAddr = "0.0.0.0:19846"
 	}
 	hs := tunnel.NewHostServer(st.GetSecret)
+	hs.SetCallbacks(
+		func(ws *tunnel.WorkerSession) {
+			c.onWorkerConnected(ws)
+		},
+		func(workerID string) {
+			c.sched.RemovePath("worker:" + workerID)
+		},
+	)
 	bound, err := hs.Start(listenAddr)
 	if err != nil {
 		return "", err
 	}
+
+	hostCtx, hostCancel := context.WithCancel(context.Background())
 	c.hostServer = hs
+	c.hostCancel = hostCancel
 	c.role = "host"
+
+	c.ifMgr.Start(hostCtx)
+	c.sched.Start(hostCtx)
 	return bound, nil
 }
 
-// StopHostTunnel stops the Host tunnel listener and closes active Worker sessions.
+func (c *Controller) onWorkerConnected(ws *tunnel.WorkerSession) {
+	meta := ws.Meta
+	// Default SelfTestOK=true for legacy/unspecified Milestone 1 tests unless explicitly failed.
+	selfTestOK := meta.SelfTestOK || (meta.SelfTestReason == "" && meta.WANTransport == "")
+	wanTransport := meta.WANTransport
+	if wanTransport == "" {
+		wanTransport = "cellular"
+	}
+
+	dec := c.EvaluateWorkerDedup(dedup.HostWANInfo{}, dedup.WorkerWANInfo{
+		WorkerID:       ws.WorkerID,
+		DeviceModel:    meta.DeviceModel,
+		WANTransport:   wanTransport,
+		PublicIP:       meta.PublicIP,
+		DefaultGateway: meta.DefaultGateway,
+		SelfTestOK:     selfTestOK,
+		SelfTestReason: meta.SelfTestReason,
+	})
+
+	wanBps := meta.WANSpeedBps
+	if wanBps <= 0 {
+		wanBps = 5_000_000 // Conservative 40 Mbps initial prior before live traffic EWMA
+	}
+	linkBps := meta.LinkSpeedBps
+	if linkBps <= 0 {
+		linkBps = 25_000_000 // Local Wi-Fi Host<->Worker link estimate
+	}
+	rttMs := meta.InitialRTTMs
+	if rttMs <= 0 {
+		rttMs = 30.0
+	}
+	thermal := meta.ThermalCapPct
+	if thermal <= 0 {
+		thermal = 1.0
+	}
+
+	c.sched.UpsertPath(scheduler.PathMetrics{
+		PathID:          "worker:" + ws.WorkerID,
+		Kind:            scheduler.PathWorker,
+		DisplayName:     meta.DeviceName,
+		Transport:       wanTransport,
+		Active:          dec.Accepted,
+		ExcludedReason:  func() string { if !dec.Accepted { return dec.Reason }; return "" }(),
+		WANBytesPerSec:  wanBps,
+		LinkBytesPerSec: linkBps,
+		PeakGoodputBps:  wanBps,
+		BaselineRTTMs:   rttMs,
+		CurrentRTTMs:    rttMs,
+		LossRate:        0.0,
+		ThermalCapPct:   thermal,
+		DataCapReached:  meta.DataCapReached,
+	}, time.Now())
+}
+
+// StopHostTunnel stops the Host tunnel listener, InterfaceManager, and Scheduler.
 func (c *Controller) StopHostTunnel() error {
 	c.mu.Lock()
 	hs := c.hostServer
+	hostCancel := c.hostCancel
 	c.hostServer = nil
+	c.hostCancel = nil
 	if c.role == "host" {
 		c.role = "idle"
 	}
 	c.mu.Unlock()
+
+	if hostCancel != nil {
+		hostCancel()
+	}
+	c.ifMgr.Stop()
+	c.sched.Stop()
 	if hs != nil {
 		return hs.Close()
 	}
@@ -196,22 +451,74 @@ func (c *Controller) ConnectedWorkersJSON() string {
 
 // StartWorkerTunnel dials Host outbound and serves in-tunnel anti-SSRF SOCKS5.
 func (c *Controller) StartWorkerTunnel(hostAddr, workerID, deviceName, osName, secretHex string, allowWhenFlagOff bool) error {
+	return c.StartWorkerTunnelWithOptions(WorkerTunnelOptions{
+		HostAddr:     hostAddr,
+		WorkerID:     workerID,
+		DeviceName:   deviceName,
+		OSName:       osName,
+		SecretHex:    secretHex,
+		WANTransport: "cellular",
+		SelfTestOK:   true,
+		ThermalCapPct: 1.0,
+	}, allowWhenFlagOff)
+}
+
+// StartWorkerTunnelWithOptions dials Host outbound (bound to Wi-Fi on Android or HostIfIndex on Windows)
+// and serves in-tunnel anti-SSRF SOCKS5 with every outbound Internet socket bound to Cellular (Android)
+// or WANIfIndex via IP_UNICAST_IF (Windows).
+func (c *Controller) StartWorkerTunnelWithOptions(opts WorkerTunnelOptions, allowWhenFlagOff bool) error {
 	if !allowWhenFlagOff && !config.IsFlagEnabledFromEnv() {
 		return errors.New("DUO_ADAPTIVE_BONDING_ENABLED is false")
 	}
-	secret, err := hex.DecodeString(secretHex)
+	secret, err := hex.DecodeString(opts.SecretHex)
 	if err != nil || len(secret) < duocrypto.SecretSize {
 		return duocrypto.ErrInvalidSecret
 	}
 	c.StopWorkerTunnel()
 
+	c.mu.Lock()
+	wifiBinder := c.wifiFdBinder
+	cellBinder := c.cellularFdBinder
+	c.mu.Unlock()
+
+	socksSrv := socks.NewServer()
+	// Bind SOCKS5 WAN egress to independent WAN NIC (Windows IP_UNICAST_IF or Android TRANSPORT_CELLULAR).
+	socksSrv.BindWAN(opts.WANIfIndex, cellBinder)
+
+	var dialHost func(ctx context.Context, addr string) (net.Conn, error)
+	if opts.HostIfIndex > 0 || wifiBinder != nil {
+		d := netif.NewBoundDialer(opts.HostIfIndex, wifiBinder, tunnel.HandshakeTimeout)
+		dialHost = func(ctx context.Context, addr string) (net.Conn, error) {
+			return d.DialContext(ctx, "tcp", addr)
+		}
+	}
+
+	thermal := opts.ThermalCapPct
+	if thermal <= 0 {
+		thermal = 1.0
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	wc := &tunnel.WorkerClient{
-		WorkerID:      workerID,
-		Meta:          tunnel.WorkerMetadata{DeviceName: deviceName, OS: osName, Version: config.CoreVersion},
+		WorkerID: opts.WorkerID,
+		Meta: tunnel.WorkerMetadata{
+			DeviceName:     opts.DeviceName,
+			DeviceModel:    opts.DeviceModel,
+			OS:             opts.OSName,
+			Version:        config.CoreVersion,
+			WANTransport:   opts.WANTransport,
+			PublicIP:       opts.PublicIP,
+			DefaultGateway: opts.DefaultGateway,
+			SelfTestOK:     opts.SelfTestOK,
+			SelfTestReason: opts.SelfTestReason,
+			ThermalCapPct:  thermal,
+			DataCapReached: opts.DataCapReached,
+		},
 		PairingSecret: secret,
+		SocksServer:   socksSrv,
+		DialHost:      dialHost,
 	}
-	if err := wc.Connect(ctx, hostAddr); err != nil {
+	if err := wc.Connect(ctx, opts.HostAddr); err != nil {
 		cancel()
 		return err
 	}
@@ -242,7 +549,7 @@ func (c *Controller) StopWorkerTunnel() {
 	}
 }
 
-// ShutdownAll immediately tears down any active Host or Worker tunnel.
+// ShutdownAll immediately tears down any active Host or Worker tunnel and schedulers.
 func (c *Controller) ShutdownAll() {
 	_ = c.StopHostTunnel()
 	c.StopWorkerTunnel()

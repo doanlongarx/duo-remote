@@ -555,6 +555,9 @@ export interface DuoBridgeApi {
   resolveBondingPair?: (requestId: string, approved: boolean) => Promise<{ ok: boolean }>;
   createBondingPairQr?: () => Promise<BondingPairQrSnapshot | null>;
   listBondingPairedPeers?: () => Promise<Array<{ peerId: string; deviceName: string; os: string; pairedAtMs: number; method: string }>>;
+  getBondingLocalPaths?: () => Promise<Array<{ pathId: string; name: string; ipv4: string; transport: string; isUp: boolean }>>;
+  getBondingScheduler?: () => Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }>;
+  setBondingConfig?: (goodputCapPct: number, bloatThresholdMs: number) => Promise<{ ok: boolean; error?: string }>;
   sendPowerCommand: (opts: {
     targetPeerId: string;
     action: PowerAction;

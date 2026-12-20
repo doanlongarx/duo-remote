@@ -143,6 +143,100 @@ export class AdaptiveBondingBridge {
     return this.parseJson(fn());
   }
 
+  public listHostLocalPaths(forceLoadForTest = false): BondingCallResult<unknown[]> {
+    if (!isAdaptiveBondingEnabled() && !forceLoadForTest) {
+      return { ok: false, error: 'DUO_ADAPTIVE_BONDING_ENABLED is false' };
+    }
+    if (!this.ensureLoaded() || !this.lib || !this.ownedStrType) {
+      return { ok: false, error: 'duo_bonding.dll not available' };
+    }
+    const fn = this.lib.func('DuoBonding_ListHostLocalPathsJson', this.ownedStrType, []);
+    try {
+      return { ok: true, data: JSON.parse(String(fn() || '[]')) as unknown[] };
+    } catch {
+      return { ok: false, error: 'Invalid local paths JSON' };
+    }
+  }
+
+  public getSchedulerSnapshot(forceLoadForTest = false): BondingCallResult<Record<string, unknown>> {
+    if (!isAdaptiveBondingEnabled() && !forceLoadForTest) {
+      return { ok: false, error: 'DUO_ADAPTIVE_BONDING_ENABLED is false' };
+    }
+    if (!this.ensureLoaded() || !this.lib || !this.ownedStrType) {
+      return { ok: false, error: 'duo_bonding.dll not available' };
+    }
+    const fn = this.lib.func('DuoBonding_GetSchedulerSnapshotJson', this.ownedStrType, []);
+    try {
+      return { ok: true, data: JSON.parse(String(fn() || '{}')) as Record<string, unknown> };
+    } catch {
+      return { ok: false, error: 'Invalid scheduler JSON' };
+    }
+  }
+
+  public setSchedulerConfig(goodputCapPct = 0.9, bloatThresholdMs = 18): BondingCallResult {
+    if (!isAdaptiveBondingEnabled()) {
+      return { ok: false, error: 'DUO_ADAPTIVE_BONDING_ENABLED is false' };
+    }
+    if (!this.ensureLoaded() || !this.lib || !this.ownedStrType) {
+      return { ok: false, error: 'duo_bonding.dll not available' };
+    }
+    const fn = this.lib.func('DuoBonding_SetSchedulerConfig', this.ownedStrType, ['double', 'double']);
+    return this.parseJson(fn(goodputCapPct, bloatThresholdMs));
+  }
+
+  public evaluateWorkerDedup(
+    hostWan: { publicIp: string; defaultGateway: string; transport: string },
+    workerWan: {
+      workerId: string;
+      deviceModel?: string;
+      wanTransport: string;
+      publicIp: string;
+      defaultGateway: string;
+      selfTestOk: boolean;
+      selfTestReason?: string;
+    },
+    forceLoadForTest = false
+  ): BondingCallResult<Record<string, unknown>> {
+    if (!isAdaptiveBondingEnabled() && !forceLoadForTest) {
+      return { ok: false, error: 'DUO_ADAPTIVE_BONDING_ENABLED is false' };
+    }
+    if (!this.ensureLoaded() || !this.lib || !this.ownedStrType) {
+      return { ok: false, error: 'duo_bonding.dll not available' };
+    }
+    const fn = this.lib.func('DuoBonding_EvaluateWorkerDedupJson', this.ownedStrType, ['str', 'str']);
+    return this.parseJson<Record<string, unknown>>(fn(JSON.stringify(hostWan), JSON.stringify(workerWan)));
+  }
+
+  public startWorkerTunnelWithWanIf(opts: {
+    hostAddr: string;
+    workerId: string;
+    deviceName: string;
+    secretHex: string;
+    hostIfIndex?: number;
+    wanIfIndex: number;
+    wanTransport: string;
+    publicIp?: string;
+    defaultGateway?: string;
+  }): BondingCallResult {
+    if (!isAdaptiveBondingEnabled()) {
+      return { ok: false, error: 'DUO_ADAPTIVE_BONDING_ENABLED is false' };
+    }
+    if (!this.ensureLoaded() || !this.lib || !this.ownedStrType) {
+      return { ok: false, error: 'duo_bonding.dll not available' };
+    }
+    const fn = this.lib.func('DuoBonding_StartWorkerTunnelOptionsJson', this.ownedStrType, ['str']);
+    return this.parseJson(
+      fn(
+        JSON.stringify({
+          ...opts,
+          osName: 'windows',
+          selfTestOk: true,
+          thermalCapPct: 1.0,
+        })
+      )
+    );
+  }
+
   public emergencyOff(): number {
     if (!this.lib) return 0;
     const fn = this.lib.func('DuoBonding_EmergencyOff', 'int', []);

@@ -84,6 +84,11 @@
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaPlayback" />
 
+        <service
+            android:name=".bonding.BondingWorkerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <receiver
             android:name=".core.BootReceiver"
             android:enabled="true"

@@ -123,11 +123,15 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:setMeshMode', mode),
   setPrimaryMeshNode: (nodeId: string): Promise<unknown> => ipcRenderer.invoke('duo:setPrimaryMeshNode', nodeId),
 
-  // DUO Adaptive Bonding Milestone 1 Pairing Consent & QR Fallback
+  // DUO Adaptive Bonding Milestone 1 & 2 Pairing, Local Paths & Scheduler (flag OFF by default)
   resolveBondingPair: (requestId: string, approved: boolean): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('duo:resolveBondingPair', requestId, approved),
   createBondingPairQr: (): Promise<unknown> => ipcRenderer.invoke('duo:createBondingPairQr'),
   listBondingPairedPeers: (): Promise<unknown[]> => ipcRenderer.invoke('duo:listBondingPairedPeers'),
+  getBondingLocalPaths: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getBondingLocalPaths'),
+  getBondingScheduler: (): Promise<unknown> => ipcRenderer.invoke('duo:getBondingScheduler'),
+  setBondingConfig: (goodputCapPct: number, bloatThresholdMs: number): Promise<unknown> =>
+    ipcRenderer.invoke('duo:setBondingConfig', goodputCapPct, bloatThresholdMs),
 
   // Remote Power Controls & OS Startup
   sendPowerCommand: (opts: {

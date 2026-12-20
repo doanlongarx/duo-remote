@@ -1,9 +1,10 @@
 package com.duo.remote.bonding
 
 import bonding.Bonding
+import bonding.SocketBinder
 
 /**
- * Milestone 1 bridge & feature flag for DUO Adaptive Bonding on Android.
+ * Milestone 1 & 2 bridge & feature flag for DUO Adaptive Bonding on Android.
  * Strictly OFF by default (`DUO_ADAPTIVE_BONDING_ENABLED = false`); contains NO VpnService,
  * NO routing changes, and NO interaction with legacy NetMeshEngine.
  */
@@ -51,6 +52,24 @@ object AdaptiveBondingBridge {
     ): String = Bonding.startWorkerTunnel(hostAddr, workerId, deviceName, "android", secretHex, isEnabled())
 
     fun stopWorkerTunnel() = Bonding.stopWorkerTunnel()
+
+    fun setSocketBinder(binder: SocketBinder?) = Bonding.setAndroidSocketBinder(binder)
+
+    fun startWorkerTunnelWithOptionsJson(optsJson: String): String =
+        Bonding.startWorkerTunnelWithOptionsJson(optsJson, isEnabled())
+
+    fun listHostLocalPathsJson(): String = Bonding.listHostLocalPathsJson()
+
+    fun getSchedulerSnapshotJson(): String = Bonding.getSchedulerSnapshotJson()
+
+    fun setSchedulerConfig(goodputCapPct: Double = 0.90, bloatThresholdMs: Double = 18.0) =
+        Bonding.setSchedulerConfig(goodputCapPct, bloatThresholdMs)
+
+    fun evaluateWorkerDedupJson(hostJson: String, workerJson: String): String =
+        Bonding.evaluateWorkerDedupJson(hostJson, workerJson)
+
+    fun updateWorkerThermalAndCap(workerId: String, thermalCapPct: Double, dataCapReached: Boolean) =
+        Bonding.updateWorkerThermalAndCap(workerId, thermalCapPct, dataCapReached)
 
     fun emergencyOffNoop(): Int = Bonding.emergencyOff().toInt()
 }

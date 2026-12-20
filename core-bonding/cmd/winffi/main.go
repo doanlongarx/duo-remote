@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/config"
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/dedup"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/engine"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/pairing"
 )
@@ -134,6 +135,52 @@ func DuoBonding_StartWorkerTunnel(hostAddrPtr, workerIdPtr, namePtr, osPtr, secr
 //export DuoBonding_StopWorkerTunnel
 func DuoBonding_StopWorkerTunnel() *C.char {
 	engine.DefaultController().StopWorkerTunnel()
+	return jsonResult(true, nil, nil)
+}
+
+//export DuoBonding_ListHostLocalPathsJson
+func DuoBonding_ListHostLocalPathsJson() *C.char {
+	return C.CString(engine.DefaultController().ListHostLocalPathsJSON())
+}
+
+//export DuoBonding_GetSchedulerSnapshotJson
+func DuoBonding_GetSchedulerSnapshotJson() *C.char {
+	return C.CString(engine.DefaultController().GetSchedulerSnapshotJSON())
+}
+
+//export DuoBonding_SetSchedulerConfig
+func DuoBonding_SetSchedulerConfig(goodputCapPct C.double, bloatThresholdMs C.double) *C.char {
+	engine.DefaultController().SetSchedulerConfig(float64(goodputCapPct), float64(bloatThresholdMs))
+	return jsonResult(true, nil, nil)
+}
+
+//export DuoBonding_EvaluateWorkerDedupJson
+func DuoBonding_EvaluateWorkerDedupJson(hostJsonPtr, workerJsonPtr *C.char) *C.char {
+	var host dedup.HostWANInfo
+	var worker dedup.WorkerWANInfo
+	if err := json.Unmarshal([]byte(C.GoString(hostJsonPtr)), &host); err != nil {
+		return jsonResult(false, nil, err)
+	}
+	if err := json.Unmarshal([]byte(C.GoString(workerJsonPtr)), &worker); err != nil {
+		return jsonResult(false, nil, err)
+	}
+	dec := engine.DefaultController().EvaluateWorkerDedup(host, worker)
+	return jsonResult(true, dec, nil)
+}
+
+//export DuoBonding_StartWorkerTunnelOptionsJson
+func DuoBonding_StartWorkerTunnelOptionsJson(optsJsonPtr *C.char) *C.char {
+	var opts engine.WorkerTunnelOptions
+	if err := json.Unmarshal([]byte(C.GoString(optsJsonPtr)), &opts); err != nil {
+		return jsonResult(false, nil, err)
+	}
+	err := engine.DefaultController().StartWorkerTunnelWithOptions(opts, false)
+	return jsonResult(err == nil, nil, err)
+}
+
+//export DuoBonding_UpdateWorkerThermalAndCap
+func DuoBonding_UpdateWorkerThermalAndCap(workerIdPtr *C.char, thermalCapPct C.double, dataCapReached C.int) *C.char {
+	engine.DefaultController().UpdateWorkerThermalAndCap(C.GoString(workerIdPtr), float64(thermalCapPct), dataCapReached != 0)
 	return jsonResult(true, nil, nil)
 }
 

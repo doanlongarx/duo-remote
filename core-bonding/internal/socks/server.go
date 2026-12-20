@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/netif"
 )
 
 const (
@@ -54,6 +56,18 @@ func NewServer() *Server {
 		Policy:      DefaultPolicy(),
 		DialTimeout: 10 * time.Second,
 	}
+}
+
+// BindWAN binds all outbound TCP CONNECT and UDP ASSOCIATE WAN sockets to a specific
+// physical interface (Windows IP_UNICAST_IF via ifIndex, or Android Cellular Network via fdBinder).
+func (s *Server) BindWAN(ifIndex int, fdBinder netif.FdBinder) {
+	if ifIndex <= 0 && fdBinder == nil {
+		return
+	}
+	dialer := netif.NewBoundDialer(ifIndex, fdBinder, s.DialTimeout)
+	lc := netif.NewBoundListenConfig(ifIndex, fdBinder)
+	s.DialContext = dialer.DialContext
+	s.ListenPacket = lc.ListenPacket
 }
 
 // ServeStream serves a single multiplexed tunnel stream using SOCKS5 framing.

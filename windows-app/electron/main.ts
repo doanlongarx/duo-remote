@@ -22,6 +22,8 @@ import {
   showWindowsInstallerNotification,
 } from './installerPush';
 import { AntigravityBridgeConfig, DuoLogExporter } from './logExporter';
+import { AdaptiveBondingBridge } from './bonding/bondingBridge';
+import { HostInterfaceManager } from './bonding/interfaceManager';
 import { getWindowsBatteryStatus, runWindowsNetworkSpeedTest } from './networkSpeed';
 import { getHostMonoUs } from './ptpClockServer';
 import { DuoRelayClient } from './relayClient';
@@ -511,7 +513,9 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('duo:setPrimaryMeshNode', (_ev, nodeId: string) => hubServer?.netMesh.setPrimaryNode(nodeId) || null);
 
-  // DUO Adaptive Bonding Milestone 1 Pairing Consent & QR Fallback (isolated from legacy DuoNetMesh)
+  // DUO Adaptive Bonding Milestone 1 & 2 Pairing, Local Paths & Scheduler (isolated from legacy DuoNetMesh)
+  const hostInterfaceManager = new HostInterfaceManager();
+  const bondingBridge = new AdaptiveBondingBridge();
   ipcMain.handle('duo:resolveBondingPair', (_ev, requestId: string, approved: boolean) =>
     hubServer?.bondingPairing.resolveConsent(requestId, approved) || { ok: false }
   );
@@ -521,6 +525,11 @@ function registerIpcHandlers(): void {
     return hubServer.bondingPairing.createQrFallback(info.primaryIp, info.deviceId || 'windows-host');
   });
   ipcMain.handle('duo:listBondingPairedPeers', () => hubServer?.bondingPairing.listPeersRedacted() || []);
+  ipcMain.handle('duo:getBondingLocalPaths', () => hostInterfaceManager.refresh().current);
+  ipcMain.handle('duo:getBondingScheduler', () => bondingBridge.getSchedulerSnapshot());
+  ipcMain.handle('duo:setBondingConfig', (_ev, goodputCapPct: number, bloatThresholdMs: number) =>
+    bondingBridge.setSchedulerConfig(goodputCapPct, bloatThresholdMs)
+  );
 
   // Remote Power Controls (Shutdown / Restart / Timed / Cancel Timer)
   ipcMain.handle(

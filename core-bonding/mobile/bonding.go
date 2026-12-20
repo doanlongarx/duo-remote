@@ -4,9 +4,30 @@ import (
 	"encoding/json"
 
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/config"
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/dedup"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/engine"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/pairing"
 )
+
+// SocketBinder is implemented in Android Kotlin using ConnectivityManager Network.bindSocket().
+// BindWifiFD binds Worker->Host tunnel sockets to TRANSPORT_WIFI.
+// BindCellularFD binds SOCKS5 outbound WAN sockets to TRANSPORT_CELLULAR.
+type SocketBinder interface {
+	BindWifiFD(fd int) error
+	BindCellularFD(fd int) error
+}
+
+// SetAndroidSocketBinder registers Android dual-interface socket binding callbacks into Go core.
+func SetAndroidSocketBinder(binder SocketBinder) {
+	if binder == nil {
+		engine.DefaultController().SetAndroidSocketBinders(nil, nil)
+		return
+	}
+	engine.DefaultController().SetAndroidSocketBinders(
+		func(fd int) error { return binder.BindWifiFD(fd) },
+		func(fd int) error { return binder.BindCellularFD(fd) },
+	)
+}
 
 func wrapJson(ok bool, data any, err error) string {
 	m := map[string]any{"ok": ok}
@@ -103,6 +124,53 @@ func StartWorkerTunnel(hostAddr, workerID, deviceName, osName, secretHex string,
 // StopWorkerTunnel disconnects the Worker tunnel cleanly.
 func StopWorkerTunnel() {
 	engine.DefaultController().StopWorkerTunnel()
+}
+
+// StartWorkerTunnelWithOptionsJson opens Worker->Host tunnel with dual-NIC metadata, self-test & thermal cap.
+func StartWorkerTunnelWithOptionsJson(optsJson string, featureEnabled bool) string {
+	if !featureEnabled {
+		return wrapJson(false, nil, nil)
+	}
+	var opts engine.WorkerTunnelOptions
+	if err := json.Unmarshal([]byte(optsJson), &opts); err != nil {
+		return wrapJson(false, nil, err)
+	}
+	err := engine.DefaultController().StartWorkerTunnelWithOptions(opts, true)
+	return wrapJson(err == nil, nil, err)
+}
+
+// ListHostLocalPathsJson returns physical local interfaces discovered on Android Host.
+func ListHostLocalPathsJson() string {
+	return engine.DefaultController().ListHostLocalPathsJSON()
+}
+
+// GetSchedulerSnapshotJson returns current 2-layer scheduler paths, dynamic weights & guard config.
+func GetSchedulerSnapshotJson() string {
+	return engine.DefaultController().GetSchedulerSnapshotJSON()
+}
+
+// SetSchedulerConfig updates GoodputCapPct (default 0.90) and BloatThresholdMs (default 18).
+func SetSchedulerConfig(goodputCapPct float64, bloatThresholdMs float64) {
+	engine.DefaultController().SetSchedulerConfig(goodputCapPct, bloatThresholdMs)
+}
+
+// EvaluateWorkerDedupJson runs CGNAT-safe WAN deduplication check.
+func EvaluateWorkerDedupJson(hostJson, workerJson string) string {
+	var host dedup.HostWANInfo
+	var worker dedup.WorkerWANInfo
+	if err := json.Unmarshal([]byte(hostJson), &host); err != nil {
+		return wrapJson(false, nil, err)
+	}
+	if err := json.Unmarshal([]byte(workerJson), &worker); err != nil {
+		return wrapJson(false, nil, err)
+	}
+	dec := engine.DefaultController().EvaluateWorkerDedup(host, worker)
+	return wrapJson(true, dec, nil)
+}
+
+// UpdateWorkerThermalAndCap updates a Worker's thermal throttle cap (0.50-1.0) and Cellular Data Cap state.
+func UpdateWorkerThermalAndCap(workerID string, thermalCapPct float64, dataCapReached bool) {
+	engine.DefaultController().UpdateWorkerThermalAndCap(workerID, thermalCapPct, dataCapReached)
 }
 
 // EmergencyOff immediately stops all active bonding tunnels and returns 0.
