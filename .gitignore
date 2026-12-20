@@ -1,8 +1,11 @@
 # Node / Electron
 node_modules/
+release/
+releases/
 windows-app/dist/
 windows-app/dist-electron/
 windows-app/release/
+windows-app/release*/
 *.exe
 !windows-app/build/vdd/nefconw.exe
 cloud-relay/data/
