@@ -49,6 +49,9 @@ type HostClient struct {
 	paths     map[uint16]*ClientPath
 	closed    bool
 
+	uplinkSched     *striping.StripingScheduler
+	downlinkReorder *striping.ReorderBuffer
+
 	keepaliveStop chan struct{}
 	keepaliveOnce sync.Once
 
@@ -72,6 +75,8 @@ func NewHostClient(opts HostClientOptions) (*HostClient, error) {
 		handshakeTimeout: timeout,
 		onDownlink:       opts.OnDownlink,
 		paths:            make(map[uint16]*ClientPath),
+		uplinkSched:      striping.NewStripingScheduler(striping.DefaultStripingSchedulerConfig()),
+		downlinkReorder:  striping.NewReorderBuffer(striping.DefaultReorderConfig()),
 		keepaliveStop:    make(chan struct{}),
 		kaWaiters:        make(map[uint16]chan time.Duration),
 	}, nil
@@ -214,6 +219,7 @@ func (c *HostClient) Connect(primaryPathID uint16, nextHopAddr string, localIfIn
 	c.mu.Unlock()
 
 	go c.pathReadLoop(cp)
+	go c.reorderFlushLoop()
 	return serverHello.SessionID, nil
 }
 
@@ -343,6 +349,74 @@ func (c *HostClient) SendPacket(pathID uint16, ipv4Packet []byte) (uint64, error
 	return seq, nil
 }
 
+// SetPathMetrics configures StripingScheduler telemetry for pathID and updates
+// the Downlink Adaptive Reordering Buffer window T_hold (10-30ms).
+func (c *HostClient) SetPathMetrics(m striping.StripingPathMetrics) {
+	c.uplinkSched.UpsertPath(m, time.Now())
+	if minRTT, maxRTT, maxJitter, ok := c.uplinkSched.RTTStats(); ok {
+		c.downlinkReorder.UpdateNetworkStats(minRTT, maxRTT, maxJitter)
+	}
+}
+
+// SendPacketStriped classifies ipv4Packet (Layer 1 lowest-RTT vs Layer 2 EDF + w_i + 90% TokenBucket),
+// paces smoothly if required, and sends it encrypted over the selected PathID.
+func (c *HostClient) SendPacketStriped(ipv4Packet []byte) (uint16, uint64, error) {
+	sel, ok := c.uplinkSched.SelectPath(ipv4Packet, time.Now())
+	if !ok {
+		return 0, 0, errors.New("vpsrelay: no active striping paths")
+	}
+	if sel.PaceWait > 0 {
+		wait := sel.PaceWait
+		if wait > 10*time.Millisecond {
+			wait = 10 * time.Millisecond
+		}
+		paceSleep(wait)
+	}
+	seq, err := c.SendPacket(sel.PathID, ipv4Packet)
+	return sel.PathID, seq, err
+}
+
+func paceSleep(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	deadline := time.Now().Add(d)
+	if d > 2*time.Millisecond {
+		time.Sleep(d - time.Millisecond)
+	}
+	for time.Now().Before(deadline) {
+		time.Sleep(250 * time.Microsecond)
+	}
+}
+
+// UplinkSchedulerSnapshot returns per-path striping telemetry.
+func (c *HostClient) UplinkSchedulerSnapshot() []striping.StripingPathMetrics {
+	return c.uplinkSched.Snapshot()
+}
+
+// DownlinkReorderStats returns the Host-side Adaptive Reordering Buffer telemetry.
+func (c *HostClient) DownlinkReorderStats() striping.ReorderStats {
+	return c.downlinkReorder.Stats()
+}
+
+func (c *HostClient) reorderFlushLoop() {
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.keepaliveStop:
+			return
+		case now := <-ticker.C:
+			flushed := c.downlinkReorder.FlushExpired(now)
+			if len(flushed) > 0 && c.onDownlink != nil {
+				for _, p := range flushed {
+					c.onDownlink(0, 0, p)
+				}
+			}
+		}
+	}
+}
+
 // SendRawSealedPacket transmits an already-sealed wire packet on pathID (helper for replay/tamper security tests).
 func (c *HostClient) SendRawSealedPacket(pathID uint16, raw []byte) error {
 	c.mu.RLock()
@@ -433,6 +507,15 @@ func (c *HostClient) pathReadLoop(cp *ClientPath) {
 				if d := time.Since(time.Unix(0, sentNs)); d >= 0 && d < 30*time.Second {
 					rtt = d
 					cp.LastRTTMs.Store(d.Microseconds())
+					c.uplinkSched.UpdatePathRTT(hdr.PathID, float64(d.Microseconds())/1000.0, time.Now())
+					if minRTT, maxRTT, maxJitter, ok := c.uplinkSched.RTTStats(); ok {
+						c.downlinkReorder.UpdateNetworkStats(minRTT, maxRTT, maxJitter)
+					}
+				}
+			}
+			if flushed := c.downlinkReorder.MarkNonData(hdr.GlobalSeq, time.Now()); len(flushed) > 0 && c.onDownlink != nil {
+				for _, p := range flushed {
+					c.onDownlink(hdr.PathID, hdr.GlobalSeq, p)
 				}
 			}
 			c.kaNotifyMu.Lock()
@@ -446,8 +529,13 @@ func (c *HostClient) pathReadLoop(cp *ClientPath) {
 			continue
 		}
 
-		if hdr.HasFlag(striping.FlagData) && c.onDownlink != nil {
-			c.onDownlink(hdr.PathID, hdr.GlobalSeq, plain)
+		if hdr.HasFlag(striping.FlagData) {
+			ready := c.downlinkReorder.Insert(hdr.GlobalSeq, plain, time.Now())
+			if c.onDownlink != nil {
+				for _, p := range ready {
+					c.onDownlink(hdr.PathID, hdr.GlobalSeq, p)
+				}
+			}
 		}
 	}
 }
@@ -471,5 +559,7 @@ func openBoundUDP(nextHopAddr string, localIfIndex int, fdBinder netif.FdBinder)
 		_ = pc.Close()
 		return nil, nil, errors.New("vpsrelay: packet conn is not *net.UDPConn")
 	}
+	_ = conn.SetReadBuffer(4 * 1024 * 1024)
+	_ = conn.SetWriteBuffer(4 * 1024 * 1024)
 	return conn, dst, nil
 }

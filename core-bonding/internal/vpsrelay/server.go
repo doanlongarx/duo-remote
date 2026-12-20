@@ -70,6 +70,8 @@ type sessionState struct {
 	createdAt     time.Time
 	lastSeen      time.Time
 	paths         map[uint16]*PathEndpoint
+	uplinkReorder *striping.ReorderBuffer
+	downlinkSched *striping.StripingScheduler
 }
 
 // Server is the M2.1 encrypted multi-path UDP relay server (`duo-vps-relay`).
@@ -90,6 +92,8 @@ type Server struct {
 	conn     *net.UDPConn
 	closed   bool
 	sessions map[uint64]*sessionState
+	stopCh   chan struct{}
+	stopOnce sync.Once
 
 	// Atomic telemetry counters
 	handshakesOK  atomic.Uint64
@@ -133,6 +137,7 @@ func NewServer(cfg striping.VPSRelayConfig, opts ServerOptions) (*Server, error)
 		limiter:       NewIPRateLimiter(opts.RateLimitBurst, opts.RateLimitPerSec),
 		packetHandler: opts.OnPacket,
 		sessions:      make(map[uint64]*sessionState),
+		stopCh:        make(chan struct{}),
 	}, nil
 }
 
@@ -146,6 +151,8 @@ func (s *Server) Start() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("vpsrelay: listen udp: %w", err)
 	}
+	_ = conn.SetReadBuffer(4 * 1024 * 1024)
+	_ = conn.SetWriteBuffer(4 * 1024 * 1024)
 
 	s.mu.Lock()
 	if s.closed {
@@ -157,6 +164,7 @@ func (s *Server) Start() (string, error) {
 	s.mu.Unlock()
 
 	go s.readLoop(conn)
+	go s.reorderFlushLoop()
 	return conn.LocalAddr().String(), nil
 }
 
@@ -172,6 +180,9 @@ func (s *Server) Addr() string {
 
 // Close shuts down the UDP listener and clears active sessions.
 func (s *Server) Close() error {
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+	})
 	s.mu.Lock()
 	s.closed = true
 	conn := s.conn
@@ -281,6 +292,113 @@ func (s *Server) SendDownlink(sessionID uint64, pathID uint16, ipv4Packet []byte
 	return nil
 }
 
+// SetDownlinkPathMetrics configures StripingScheduler telemetry for a session path and updates
+// the session's Uplink ReorderBuffer adaptive hold window T_hold (10-30ms).
+func (s *Server) SetDownlinkPathMetrics(sessionID uint64, m striping.StripingPathMetrics) error {
+	s.mu.RLock()
+	sess, ok := s.sessions[sessionID]
+	s.mu.RUnlock()
+	if !ok {
+		return errors.New("vpsrelay: unknown session")
+	}
+	now := time.Now()
+	sess.downlinkSched.UpsertPath(m, now)
+	if minRTT, maxRTT, maxJitter, ok := sess.downlinkSched.RTTStats(); ok {
+		sess.uplinkReorder.UpdateNetworkStats(minRTT, maxRTT, maxJitter)
+	}
+	return nil
+}
+
+// SendDownlinkStriped selects the optimal downlink path via StripingScheduler (Layer 1 lowest-RTT,
+// Layer 2 EDF + w_i + 90% DynamicTokenBucket), paces if required, and transmits the encrypted packet.
+func (s *Server) SendDownlinkStriped(sessionID uint64, ipv4Packet []byte) (uint16, error) {
+	s.mu.RLock()
+	sess, ok := s.sessions[sessionID]
+	s.mu.RUnlock()
+	if !ok {
+		return 0, errors.New("vpsrelay: unknown session")
+	}
+
+	sel, ok := sess.downlinkSched.SelectPath(ipv4Packet, time.Now())
+	if !ok {
+		// Fallback to any known path if metrics have not been populated yet.
+		sess.mu.RLock()
+		var fallbackID uint16
+		found := false
+		for pid := range sess.paths {
+			fallbackID = pid
+			found = true
+			break
+		}
+		sess.mu.RUnlock()
+		if !found {
+			return 0, errors.New("vpsrelay: no downlink paths registered")
+		}
+		return fallbackID, s.SendDownlink(sessionID, fallbackID, ipv4Packet)
+	}
+	if sel.PaceWait > 0 {
+		wait := sel.PaceWait
+		if wait > 10*time.Millisecond {
+			wait = 10 * time.Millisecond
+		}
+		paceSleep(wait)
+	}
+	return sel.PathID, s.SendDownlink(sessionID, sel.PathID, ipv4Packet)
+}
+
+// GetUplinkReorderStats returns the Adaptive Reordering Buffer telemetry for sessionID.
+func (s *Server) GetUplinkReorderStats(sessionID uint64) (striping.ReorderStats, bool) {
+	s.mu.RLock()
+	sess, ok := s.sessions[sessionID]
+	s.mu.RUnlock()
+	if !ok {
+		return striping.ReorderStats{}, false
+	}
+	return sess.uplinkReorder.Stats(), true
+}
+
+// GetDownlinkSchedulerSnapshot returns per-path striping telemetry for sessionID.
+func (s *Server) GetDownlinkSchedulerSnapshot(sessionID uint64) ([]striping.StripingPathMetrics, bool) {
+	s.mu.RLock()
+	sess, ok := s.sessions[sessionID]
+	s.mu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	return sess.downlinkSched.Snapshot(), true
+}
+
+func (s *Server) reorderFlushLoop() {
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case now := <-ticker.C:
+			s.mu.RLock()
+			if len(s.sessions) == 0 {
+				s.mu.RUnlock()
+				continue
+			}
+			list := make([]*sessionState, 0, len(s.sessions))
+			for _, sess := range s.sessions {
+				list = append(list, sess)
+			}
+			s.mu.RUnlock()
+
+			for _, sess := range list {
+				flushed := sess.uplinkReorder.FlushExpired(now)
+				if len(flushed) > 0 && s.packetHandler != nil {
+					for _, p := range flushed {
+						s.packetHandler(sess.id, 0, p)
+					}
+				}
+			}
+		}
+	}
+}
+
 func (s *Server) readLoop(conn *net.UDPConn) {
 	buf := make([]byte, 2048)
 	for {
@@ -353,6 +471,11 @@ func (s *Server) handleDatagram(conn *net.UDPConn, pkt []byte, remote *net.UDPAd
 
 	if decHdr.HasFlag(striping.FlagKeepalive) {
 		s.keepalivesRx.Add(1)
+		if flushed := sess.uplinkReorder.MarkNonData(decHdr.GlobalSeq, time.Now()); len(flushed) > 0 && s.packetHandler != nil {
+			for _, p := range flushed {
+				s.packetHandler(sess.id, decHdr.PathID, p)
+			}
+		}
 		// Echo keepalive payload back over the exact same path for RTT measurement.
 		reply, _, err := sess.cipher.SealPacket(striping.FlagKeepalive, decHdr.PathID, plain)
 		if err == nil {
@@ -370,11 +493,20 @@ func (s *Server) handleDatagram(conn *net.UDPConn, pkt []byte, remote *net.UDPAd
 			} else {
 				s.silentDropped.Add(1)
 			}
+			// Bridge the filtered seq so valid subsequent packets are never stalled waiting for it.
+			if flushed := sess.uplinkReorder.MarkNonData(decHdr.GlobalSeq, time.Now()); len(flushed) > 0 && s.packetHandler != nil {
+				for _, p := range flushed {
+					s.packetHandler(sess.id, decHdr.PathID, p)
+				}
+			}
 			return
 		}
 		s.dataRx.Add(1)
+		ready := sess.uplinkReorder.Insert(decHdr.GlobalSeq, plain, time.Now())
 		if s.packetHandler != nil {
-			s.packetHandler(sess.id, decHdr.PathID, plain)
+			for _, p := range ready {
+				s.packetHandler(sess.id, decHdr.PathID, p)
+			}
 		}
 		return
 	}
@@ -479,6 +611,14 @@ func (s *Server) handleClientHello(conn *net.UDPConn, pkt []byte, remote *net.UD
 		return
 	}
 
+	rcfg := striping.DefaultReorderConfig()
+	if s.cfg.ReorderMinMs > 0 {
+		rcfg.MinHold = time.Duration(s.cfg.ReorderMinMs) * time.Millisecond
+	}
+	if s.cfg.ReorderMaxMs >= s.cfg.ReorderMinMs && s.cfg.ReorderMaxMs > 0 {
+		rcfg.MaxHold = time.Duration(s.cfg.ReorderMaxMs) * time.Millisecond
+	}
+
 	s.sessions[sessionID] = &sessionState{
 		id:            sessionID,
 		authenticated: false,
@@ -489,6 +629,8 @@ func (s *Server) handleClientHello(conn *net.UDPConn, pkt []byte, remote *net.UD
 		createdAt:     now,
 		lastSeen:      now,
 		paths:         make(map[uint16]*PathEndpoint),
+		uplinkReorder: striping.NewReorderBuffer(rcfg),
+		downlinkSched: striping.NewStripingScheduler(striping.DefaultStripingSchedulerConfig()),
 	}
 	s.mu.Unlock()
 

@@ -102,6 +102,8 @@ func (f *WorkerRawUDPForwarder) Start() (string, error) {
 		_ = lanPC.Close()
 		return "", errors.New("vpsrelay: lan packet conn is not *net.UDPConn")
 	}
+	_ = lanConn.SetReadBuffer(4 * 1024 * 1024)
+	_ = lanConn.SetWriteBuffer(4 * 1024 * 1024)
 
 	wanConn, err := f.openWANConn(ctx)
 	if err != nil {
@@ -142,6 +144,8 @@ func (f *WorkerRawUDPForwarder) openWANConn(ctx context.Context) (*net.UDPConn, 
 		_ = wanPC.Close()
 		return nil, errors.New("vpsrelay: wan packet conn is not *net.UDPConn")
 	}
+	_ = wanConn.SetReadBuffer(4 * 1024 * 1024)
+	_ = wanConn.SetWriteBuffer(4 * 1024 * 1024)
 	return wanConn, nil
 }
 

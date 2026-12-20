@@ -19,7 +19,7 @@ const (
 	DefaultTrueBondingVPSEnabled = false
 
 	// CoreVersion tracks the core-bonding engine milestone version.
-	CoreVersion = "0.5.0-m2.1"
+	CoreVersion = "0.5.0-m2.2"
 
 	// Default tunable parameters for Adaptive Bonding (Phase 1).
 	DefaultGoodputCapPct       = 0.90

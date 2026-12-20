@@ -192,6 +192,35 @@ func (b *DynamicTokenBucket) WaitDuration(n int, now time.Time) time.Duration {
 	return time.Duration((deficit / b.rateBps) * float64(time.Second))
 }
 
+// Reserve deducts n bytes from the bucket (allowing temporary debt like rate.Limiter.Reserve)
+// and returns the exact wait duration needed to stay strictly within the configured rate ceiling
+// (e.g. 90% Bufferbloat Guard cap).
+func (b *DynamicTokenBucket) Reserve(n int, now time.Time) time.Duration {
+	if n <= 0 {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	b.refillLocked(now)
+	b.tokens -= float64(n)
+	if b.tokens >= 0 {
+		return 0
+	}
+	if b.rateBps <= 0 {
+		return 100 * time.Millisecond
+	}
+	wait := time.Duration(((-b.tokens) / b.rateBps) * float64(time.Second))
+	// Cap negative token debt so transient stalls never accumulate unbounded wait.
+	maxDebt := b.burstBytes
+	if -b.tokens > maxDebt {
+		b.tokens = -maxDebt
+	}
+	return wait
+}
+
 // State returns current effective rate cap (bytes/sec) and whether Bufferbloat Guard is active.
 func (b *DynamicTokenBucket) State() (rateBps float64, bloatActive bool) {
 	b.mu.Lock()
