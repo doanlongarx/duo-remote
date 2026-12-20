@@ -177,16 +177,52 @@ class H264HardwareDecoder(
             drainThread = Thread({
                 val info = MediaCodec.BufferInfo()
                 var firstFrameNotified = false
+                var reportedW = configuredWidth
+                var reportedH = configuredHeight
                 while (running) {
                     val active = codec ?: break
                     try {
                         var latestIdx = active.dequeueOutputBuffer(info, 8_000)
+                        if (latestIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            val fmt = active.outputFormat
+                            val rawW = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else reportedW
+                            val rawH = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else reportedH
+                            val cropW = if (fmt.containsKey("crop-left") && fmt.containsKey("crop-right")) {
+                                fmt.getInteger("crop-right") - fmt.getInteger("crop-left") + 1
+                            } else rawW
+                            val cropH = if (fmt.containsKey("crop-top") && fmt.containsKey("crop-bottom")) {
+                                fmt.getInteger("crop-bottom") - fmt.getInteger("crop-top") + 1
+                            } else rawH
+                            if (cropW > 0 && cropH > 0 && (cropW != reportedW || cropH != reportedH)) {
+                                reportedW = cropW
+                                reportedH = cropH
+                                configuredWidth = cropW
+                                configuredHeight = cropH
+                                onStats(cropW, cropH, maxOf(1, framesDecoded.get()), 0f)
+                            }
+                            continue
+                        }
                         if (latestIdx >= 0) {
                             // Zero-lag frame-skip: if MediaTek/Qualcomm decoder buffered multiple frames,
                             // discard older queued frames and render ONLY the freshest frame immediately!
                             while (true) {
                                 val nextIdx = active.dequeueOutputBuffer(info, 0)
-                                if (nextIdx >= 0) {
+                                if (nextIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                    val fmt = active.outputFormat
+                                    val cropW = if (fmt.containsKey("crop-left") && fmt.containsKey("crop-right")) {
+                                        fmt.getInteger("crop-right") - fmt.getInteger("crop-left") + 1
+                                    } else if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else reportedW
+                                    val cropH = if (fmt.containsKey("crop-top") && fmt.containsKey("crop-bottom")) {
+                                        fmt.getInteger("crop-bottom") - fmt.getInteger("crop-top") + 1
+                                    } else if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else reportedH
+                                    if (cropW > 0 && cropH > 0 && (cropW != reportedW || cropH != reportedH)) {
+                                        reportedW = cropW
+                                        reportedH = cropH
+                                        configuredWidth = cropW
+                                        configuredHeight = cropH
+                                        onStats(cropW, cropH, maxOf(1, framesDecoded.get()), 0f)
+                                    }
+                                } else if (nextIdx >= 0) {
                                     active.releaseOutputBuffer(latestIdx, false)
                                     latestIdx = nextIdx
                                     framesDecoded.incrementAndGet()

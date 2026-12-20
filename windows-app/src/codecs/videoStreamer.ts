@@ -153,8 +153,28 @@ export class WindowsScreenSender {
     }
 
     const trackSettings = videoTrack.getSettings();
-    const encW = alignEven(targetW || trackSettings.width || 1920, 320, 3840);
-    const encH = alignEven(targetH || trackSettings.height || 1080, 240, 3840);
+    const rawCapW = trackSettings.width || 0;
+    const rawCapH = trackSettings.height || 0;
+    let encW = alignEven(targetW || rawCapW || 1920, 320, 3840);
+    let encH = alignEven(targetH || rawCapH || 1080, 240, 3840);
+    // CRITICAL: Match VideoEncoder aspect ratio to the ACTUAL captured VideoTrack aspect ratio
+    // so Chromium WebCodecs never stretches landscape <-> portrait frames (e.g. Extend on portrait tablets)!
+    if (rawCapW > 0 && rawCapH > 0) {
+      const capAspect = rawCapW / rawCapH;
+      const encAspect = encW / encH;
+      if (Math.abs(capAspect - encAspect) / capAspect > 0.03) {
+        if (encW / capAspect <= encH) {
+          encH = alignEven(Math.round(encW / capAspect), 240, 3840);
+        } else {
+          encW = alignEven(Math.round(encH * capAspect), 320, 3840);
+        }
+        void window.duo?.addLog?.(
+          'info',
+          'video',
+          `Aspect-fit encoder ${targetW}x${targetH} -> ${encW}x${encH} (captured ${rawCapW}x${rawCapH})`
+        );
+      }
+    }
     this.currentWidth = encW;
     this.currentHeight = encH;
     this.nativeWidth = encW;
