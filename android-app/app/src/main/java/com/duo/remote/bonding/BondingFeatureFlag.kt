@@ -12,6 +12,9 @@ import bonding.SocketBinder
 object BondingFeatureFlag {
     const val FLAG_NAME: String = "DUO_ADAPTIVE_BONDING_ENABLED"
     const val DUO_ADAPTIVE_BONDING_ENABLED: Boolean = false
+
+    const val VPS_FLAG_NAME: String = "DUO_TRUE_BONDING_VPS_ENABLED"
+    const val DUO_TRUE_BONDING_VPS_ENABLED: Boolean = false
 }
 
 data class AdaptiveBondingStubInfo(
@@ -24,6 +27,8 @@ data class AdaptiveBondingStubInfo(
 
 object AdaptiveBondingBridge {
     fun isEnabled(): Boolean = BondingFeatureFlag.DUO_ADAPTIVE_BONDING_ENABLED
+
+    fun isVPSTrueBondingEnabled(): Boolean = BondingFeatureFlag.DUO_TRUE_BONDING_VPS_ENABLED
 
     /**
      * Safe read-only probe verifying that duo_bonding.aar (gomobile) links and runs cleanly.
