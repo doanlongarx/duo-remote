@@ -950,6 +950,10 @@ export class ExtendedDisplayManager {
    * 2) Updates internal Virtual Coordinate Matrix for every active slot
    * 3) Calls Win32 ChangeDisplaySettingsExW to physically move real Windows OS monitors!
    */
+  public getSlotForPeer(peerId: string): VirtualDisplaySlot | undefined {
+    return this.slots.get(peerId);
+  }
+
   public async applyDisplayLayout(
     layoutNodes: Array<{ deviceId: string; x: number; y: number; isPrimary?: boolean }>
   ): Promise<{ ok: boolean; osAppliedCount: number; error?: string }> {

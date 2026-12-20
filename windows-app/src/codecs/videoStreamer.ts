@@ -74,9 +74,12 @@ export class WindowsScreenSender {
     if (!this.running || !this.encoder || this.encoder.state === 'closed') return;
     const clamped = Math.max(0, Math.min(this.scaleLadder.length - 1, nextIdx));
     if (clamped === this.scaleIdx) return;
-    const scale = this.scaleLadder[clamped];
-    const nextW = alignEven(Math.round(this.nativeWidth * scale), 640, 3840);
-    const nextH = alignEven(Math.round(this.nativeHeight * scale), 360, 3840);
+    // CRITICAL: Preserve exact native aspect ratio across EVERY adaptive scale step.
+    // Never clamp width/height independently (which distorted portrait 1080x1920 into 640x806!).
+    const minScale = Math.max(640 / Math.max(1, this.nativeWidth), 360 / Math.max(1, this.nativeHeight));
+    const scale = Math.min(1.0, Math.max(this.scaleLadder[clamped], minScale));
+    const nextW = alignEven(Math.round(this.nativeWidth * scale), 320, 3840);
+    const nextH = alignEven(Math.round(this.nativeHeight * scale), 240, 3840);
     try {
       const scaledBitrate = Math.max(1_500_000, Math.round(this.targetBitrate * scale * scale + 500_000));
       const cfg = await this.pickBestEncoderConfig(nextW, nextH, this.targetFps, scaledBitrate);

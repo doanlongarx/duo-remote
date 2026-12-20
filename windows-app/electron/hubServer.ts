@@ -2487,13 +2487,51 @@ export class DuoHubServer {
         this.emitPeersState();
         return;
 
-      case 'device_orientation':
-        peer.info.screenWidth = Number(msg.width || peer.info.screenWidth);
-        peer.info.screenHeight = Number(msg.height || peer.info.screenHeight);
+      case 'device_orientation': {
+        const prevW = Number(peer.info.screenWidth || 0);
+        const prevH = Number(peer.info.screenHeight || 0);
+        const newW = Number(msg.width || prevW);
+        const newH = Number(msg.height || prevH);
+        const wasPortrait = prevH > prevW && prevW > 0;
+        const isPortrait = newH > newW && newW > 0;
+        const flipped = prevW > 0 && prevH > 0 && wasPortrait !== isPortrait;
+
+        peer.info.screenWidth = newW;
+        peer.info.screenHeight = newH;
         if (typeof msg.rotation === 'number') peer.info.rotation = msg.rotation;
         this.emitPeersState();
         void this.broadcastDisplayLayout();
+
+        // If this peer is actively in Extend mode and rotated portrait <-> landscape,
+        // automatically rotate/resize its Windows virtual display to fill 100% fullscreen!
+        if (flipped && this.displayManager && newW > 0 && newH > 0) {
+          const slot = this.displayManager.getSlotForPeer?.(peer.info.peerId);
+          if (slot && (slot.projectMode === 'extend' || slot.mode === 'extend')) {
+            void this.displayManager
+              .applyWindowsProject({
+                mode: 'extend',
+                peerId: peer.info.peerId,
+                peerName: peer.info.deviceName,
+                width: newW,
+                height: newH,
+                position: slot.position || 'right',
+                onRestoreRequested: () => {},
+              })
+              .then(() => {
+                void this.broadcastDisplayLayout();
+                this.sendToLocal({
+                  type: 'peer_orientation_changed',
+                  peerId: peer.info.peerId,
+                  width: newW,
+                  height: newH,
+                  rotation: msg.rotation,
+                });
+              })
+              .catch(() => {});
+          }
+        }
         return;
+      }
 
       case 'source_volume': {
         const act = String(msg.action || 'set');
