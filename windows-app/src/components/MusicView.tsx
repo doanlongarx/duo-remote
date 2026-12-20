@@ -21,8 +21,13 @@ import {
 } from 'lucide-react';
 import { DuoStrings } from '../i18n';
 import { SyncMusicTelemetry } from '../codecs/syncMusicEngine';
-import { AudioOutputTarget, AudioQualityMode, MusicTrack, PeerInfo } from '../types';
+import { AudioOutputTarget, AudioQualityMode, MusicTrack, PeerInfo, SpatialAudioConfig } from '../types';
 import { DeviceVolumePanel, PeerVolumeMap } from './DeviceVolumePanel';
+import {
+  SpatialCalibrationUiState,
+  SpatialSpeakerArrangement,
+  SpatialSpeakerDevice,
+} from './SpatialSpeakerArrangement';
 
 interface MusicViewProps {
   t: DuoStrings;
@@ -67,6 +72,15 @@ interface MusicViewProps {
   onAddMusicFolder: () => void;
   onAddMusicFiles: () => void;
   onRescanMusic: () => void;
+  spatialDevices?: SpatialSpeakerDevice[];
+  spatialConfig?: SpatialAudioConfig;
+  onChangeSpatialConfig?: (next: SpatialAudioConfig, options?: { delayImmediate?: boolean }) => void;
+  onResetSpatialLayout?: () => void;
+  onResetSpatialMicCalibration?: () => void;
+  onRefreshMics?: () => void;
+  onRunSpatialCalibration?: () => void;
+  onRunSpatialVerification?: () => void;
+  spatialCalibrationState?: SpatialCalibrationUiState;
 }
 
 type MusicSortKey = 'quality' | 'name' | 'size' | 'album';
@@ -128,8 +142,18 @@ export const MusicView: React.FC<MusicViewProps> = ({
   onAddMusicFolder,
   onAddMusicFiles,
   onRescanMusic,
+  spatialDevices,
+  spatialConfig,
+  onChangeSpatialConfig,
+  onResetSpatialLayout,
+  onResetSpatialMicCalibration,
+  onRefreshMics,
+  onRunSpatialCalibration,
+  onRunSpatialVerification,
+  spatialCalibrationState,
 }) => {
   const [tab, setTab] = useState<'windows' | 'android'>('windows');
+  const [showSpatial, setShowSpatial] = useState(true);
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<MusicSortKey>('quality');
   const [sortAsc, setSortAsc] = useState(false);
@@ -227,6 +251,31 @@ export const MusicView: React.FC<MusicViewProps> = ({
       <div className="music-layout">
         {/* Left: Overlapping Circular Deck + Multi-Room Pre-Cache Sync + Live System Audio Bridge */}
         <div className="music-deck-col" style={{ overflow: 'auto' }}>
+          {spatialConfig && onChangeSpatialConfig && onResetSpatialLayout && onResetSpatialMicCalibration && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <button
+                type="button"
+                className={`btn-pill ${showSpatial ? 'btn-accent' : 'btn-light'}`}
+                style={{ alignSelf: 'flex-start', height: 28, padding: '0 12px', fontSize: 11.5, fontWeight: 700 }}
+                onClick={() => setShowSpatial((v) => !v)}
+              >
+                <span>{showSpatial ? 'Thu gọn Bố trí loa 2D & Micro' : 'Mở Bố trí loa 2D & Micro Host'}</span>
+              </button>
+              {showSpatial && (
+                <SpatialSpeakerArrangement
+                  devices={spatialDevices || []}
+                  config={spatialConfig}
+                  onChangeConfig={onChangeSpatialConfig}
+                  onResetLayout={onResetSpatialLayout}
+                  onResetMicCalibration={onResetSpatialMicCalibration}
+                  onRefreshMics={onRefreshMics}
+                  onRunCalibration={onRunSpatialCalibration}
+                  onRunVerification={onRunSpatialVerification}
+                  calibrationState={spatialCalibrationState}
+                />
+              )}
+            </div>
+          )}
           <div className="music-circles-deck" style={{ height: 266 }}>
             <div className="vinyl-circle-dark" style={{ width: 210, height: 210, padding: 24 }}>
               <div className="vinyl-ring" style={{ transform: `scale(${pulseScale})` }} />

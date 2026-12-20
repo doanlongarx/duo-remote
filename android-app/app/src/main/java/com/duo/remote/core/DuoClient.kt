@@ -3574,6 +3574,59 @@ class DuoClient(private val context: Context) {
                 _state.value = _state.value.copy(musicPlaying = false)
                 updateSyncWifiLock(false)
             }
+            "spatial_audio_params" -> {
+                val version = json.optInt("version", 1)
+                if (version >= 1) {
+                    val deviceId = json.optString("deviceId", Build.MODEL ?: "android")
+                    val finalGainDb = json.optDouble("finalGainDb", 0.0)
+                    val linearGain = json.optDouble("linearGain", 1.0).toFloat()
+                    val totalDelayMs = json.optDouble("totalDelayMs", 0.0)
+                    val rampMs = json.optInt("gainRampMs", 35)
+                    val bypassLimiter = json.optBoolean("bypassLimiter", false)
+                    sampleSyncEngine.setSpatialParams(
+                        linearGain = linearGain,
+                        totalDelayMs = totalDelayMs,
+                        gainRampMs = rampMs,
+                        bypassLimiterFlag = bypassLimiter
+                    )
+                    DuoLogger.info(
+                        "audio",
+                        "Spatial audio applied",
+                        "deviceId=$deviceId finalGainDb=${String.format("%.2f", finalGainDb)} totalDelayMs=${String.format("%.2f", totalDelayMs)}"
+                    )
+                }
+            }
+            "spatial_calibration_sweep" -> {
+                val version = json.optInt("version", 1)
+                if (version >= 1) {
+                    val scheduledUs = json.optLong("scheduledStartHostUs", 0L)
+                    val durationMs = json.optInt("durationMs", 1200)
+                    val fStartHz = json.optDouble("fStartHz", 200.0)
+                    val fEndHz = json.optDouble("fEndHz", 8000.0)
+                    val levelDb = json.optDouble("levelDb", -20.0)
+                    val bypassLimiter = json.optBoolean("bypassLimiter", true)
+                    val sr = 48000
+                    val sweep = com.duo.remote.media.MicCalibrationDsp.generateLogSineSweep(
+                        sampleRate = sr,
+                        durationSec = durationMs / 1000.0,
+                        fStartHz = fStartHz,
+                        fEndHz = fEndHz,
+                        rmsDbfs = levelDb,
+                        extraGainDb = 0.0
+                    )
+                    sampleSyncEngine.playScheduledSweep(
+                        samples = sweep,
+                        sr = sr,
+                        scheduledStartHostUs = scheduledUs,
+                        bypassLimiterFlag = bypassLimiter
+                    )
+                    DuoLogger.info(
+                        "audio",
+                        "Scheduled calibration sweep",
+                        "testId=${json.optString("testId")} startUs=$scheduledUs levelDb=${String.format("%.1f", levelDb)}"
+                    )
+                }
+            }
             "music_sync_go" -> {
                 val tid = json.optString("trackId")
                 val posMs = json.optInt("positionMs", 0)

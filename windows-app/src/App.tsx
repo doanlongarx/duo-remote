@@ -2,6 +2,21 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { WindowsAudioBridge } from './codecs/audioBridge';
 import { alignEven } from './codecs/h264Utils';
 import { SyncMusicEngine, SyncMusicTelemetry } from './codecs/syncMusicEngine';
+import {
+  DEFAULT_GAIN_RAMP_MS,
+  SpatialDelayDebouncer,
+  computeSpatialParams,
+  defaultSpatialAudioConfig,
+  ensureSpeakerConfig,
+} from './audio/spatialAudioEngine';
+import {
+  listHostMicrophones,
+  runHostMicCalibration,
+} from './audio/hostMicCalibrator';
+import {
+  SpatialCalibrationUiState,
+  SpatialSpeakerDevice,
+} from './components/SpatialSpeakerArrangement';
 import { RemoteHostClient, RemotePcSession } from './codecs/remotePcClient';
 import { PwaScreenStreamer } from './codecs/pwaStreamer';
 import { AndroidVideoReceiver, WindowsScreenSender } from './codecs/videoStreamer';
@@ -52,6 +67,7 @@ import {
   OnlineUpdateInfo,
   PeerInfo,
   ProjectMode,
+  SpatialAudioConfig,
   UsbAttachEvent,
   WifiDirectApSnapshot,
   StreamDirection,
@@ -309,6 +325,19 @@ export const App: React.FC = () => {
   const [transfers, setTransfers] = useState<FileTransferItem[]>([]);
   const [windowsTracks, setWindowsTracks] = useState<MusicTrack[]>([]);
   const [androidTracks, setAndroidTracks] = useState<MusicTrack[]>([]);
+  const [spatialConfig, setSpatialConfig] = useState<SpatialAudioConfig>(() => defaultSpatialAudioConfig());
+  const spatialDelayDebouncerRef = useRef<SpatialDelayDebouncer | null>(null);
+  const [spatialCalState, setSpatialCalState] = useState<SpatialCalibrationUiState>({
+    running: false,
+    mode: null,
+    progressText: '',
+    errorText: '',
+    mics: [],
+    summaryRows: [],
+  });
+  if (!spatialDelayDebouncerRef.current) {
+    spatialDelayDebouncerRef.current = new SpatialDelayDebouncer(220);
+  }
 
   const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -2440,6 +2469,326 @@ export const App: React.FC = () => {
     setTimeout(() => handleStartStream(dir), 60);
   };
 
+  // Load persisted Spatial Audio configuration on mount
+  useEffect(() => {
+    void window.duo?.getSpatialAudioConfig?.().then((loaded) => {
+      if (loaded && loaded.schemaVersion === 1) {
+        setSpatialConfig({
+          ...defaultSpatialAudioConfig(),
+          ...loaded,
+          speakers: loaded.speakers || {},
+        });
+      }
+    });
+  }, []);
+
+  const spatialDevices: SpatialSpeakerDevice[] = React.useMemo(() => {
+    const out: SpatialSpeakerDevice[] = [];
+    const hostId = host?.deviceId || 'host-windows';
+    const hostPlays = outputTarget === 'windows' || outputTarget === 'both';
+    if (hostPlays || peers.length === 0) {
+      out.push({
+        deviceId: hostId,
+        name: `${host?.deviceName || 'Windows PC'} (Host)`,
+        os: 'windows',
+        isHost: true,
+        baseSyncDelayMs: 0,
+        active: hostPlays,
+      });
+    }
+    for (const p of peers) {
+      if (!p.audioSyncEnabled && outputTarget !== 'both') continue;
+      out.push({
+        deviceId: p.peerId,
+        name: p.deviceName,
+        os: p.os,
+        isHost: false,
+        baseSyncDelayMs: Math.max(0, (p.rttMs || 0) * 0.5),
+        active: p.audioSyncEnabled,
+      });
+    }
+    return out;
+  }, [host?.deviceId, host?.deviceName, outputTarget, peers]);
+
+  const applySpatialConfigToEngine = useCallback(
+    (next: SpatialAudioConfig, options?: { delayImmediate?: boolean; persist?: boolean }) => {
+      if (options?.persist !== false) {
+        void window.duo?.saveSpatialAudioConfig?.(next);
+      }
+      if (spatialDevices.length === 0) return;
+      let clientIdx = 0;
+      const inputs = spatialDevices.map((d) => {
+        const sp = ensureSpeakerConfig(next, d.deviceId, d.isHost, d.isHost ? -1 : clientIdx++);
+        return {
+          deviceId: d.deviceId,
+          xMeters: sp.xMeters,
+          yMeters: sp.yMeters,
+          manualTrimDb: sp.manualTrimDb,
+          micGainOffsetDb: sp.micGainOffsetDb,
+          micDelayOffsetMs: sp.micDelayOffsetMs,
+          baseSyncDelayMs: d.baseSyncDelayMs,
+        };
+      });
+      const computed = computeSpatialParams(inputs, {
+        mode: next.mode,
+        attenuationK: next.attenuationK,
+        masterGainDb: next.masterGainDb,
+      });
+      const hostId = host?.deviceId || 'host-windows';
+
+      // Smooth gain ramp applied immediately
+      const hostParams = computed.find((c) => c.deviceId === hostId);
+      if (hostParams) {
+        syncMusicEngineRef.current?.setSpatialParams({
+          linearGain: hostParams.linearGain,
+          gainRampMs: DEFAULT_GAIN_RAMP_MS,
+          bypassLimiter: hostParams.bypassLimiter,
+        });
+      }
+
+      const pushFullParams = () => {
+        for (const c of computed) {
+          if (c.deviceId === hostId) {
+            syncMusicEngineRef.current?.setSpatialParams({
+              linearGain: c.linearGain,
+              totalDelayMs: c.totalDelayMs,
+              gainRampMs: DEFAULT_GAIN_RAMP_MS,
+              bypassLimiter: c.bypassLimiter,
+            });
+            void window.duo?.addLog?.('info', 'audio', 'Spatial audio applied', {
+              deviceId: c.deviceId,
+              distanceM: c.distanceM,
+              finalGainDb: c.finalGainDb,
+              totalDelayMs: c.totalDelayMs,
+              acousticDelayMs: c.acousticDelayMs,
+            });
+          } else {
+            sendControl({
+              type: 'spatial_audio_params',
+              version: 1,
+              targetPeerId: c.deviceId,
+              deviceId: c.deviceId,
+              distanceM: c.distanceM,
+              finalGainDb: c.finalGainDb,
+              linearGain: c.linearGain,
+              totalDelayMs: c.totalDelayMs,
+              acousticDelayMs: c.acousticDelayMs,
+              micDelayOffsetMs:
+                next.speakers[c.deviceId]?.micDelayOffsetMs ?? 0,
+              gainRampMs: DEFAULT_GAIN_RAMP_MS,
+              bypassLimiter: c.bypassLimiter,
+              calibrationCleanMode: false,
+            });
+          }
+        }
+      };
+
+      if (options?.delayImmediate) {
+        spatialDelayDebouncerRef.current?.flush(pushFullParams);
+      } else {
+        spatialDelayDebouncerRef.current?.schedule(pushFullParams);
+      }
+    },
+    [host?.deviceId, sendControl, spatialDevices]
+  );
+
+  const handleChangeSpatialConfig = useCallback(
+    (next: SpatialAudioConfig, options?: { delayImmediate?: boolean }) => {
+      setSpatialConfig(next);
+      applySpatialConfigToEngine(next, { delayImmediate: options?.delayImmediate, persist: true });
+    },
+    [applySpatialConfigToEngine]
+  );
+
+  const handleResetSpatialLayout = useCallback(() => {
+    const next: SpatialAudioConfig = {
+      ...defaultSpatialAudioConfig(),
+      selectedMicDeviceId: spatialConfig.selectedMicDeviceId,
+    };
+    setSpatialConfig(next);
+    applySpatialConfigToEngine(next, { delayImmediate: true, persist: true });
+  }, [applySpatialConfigToEngine, spatialConfig.selectedMicDeviceId]);
+
+  const handleResetSpatialMicCalibration = useCallback(() => {
+    const cleared: SpatialAudioConfig['speakers'] = {};
+    for (const [id, sp] of Object.entries(spatialConfig.speakers)) {
+      cleared[id] = {
+        ...sp,
+        micGainOffsetDb: 0,
+        micDelayOffsetMs: 0,
+        lastCalibration: undefined,
+      };
+    }
+    const next: SpatialAudioConfig = { ...spatialConfig, speakers: cleared };
+    setSpatialConfig(next);
+    setSpatialCalState((prev) => ({ ...prev, errorText: '', progressText: '', summaryRows: [] }));
+    applySpatialConfigToEngine(next, { delayImmediate: true, persist: true });
+  }, [applySpatialConfigToEngine, spatialConfig]);
+
+  const handleRefreshMics = useCallback(async () => {
+    const mics = await listHostMicrophones();
+    setSpatialCalState((prev) => ({ ...prev, mics }));
+  }, []);
+
+  const handleRunSpatialCalibration = useCallback(
+    async (mode: 'calibrate' | 'verify') => {
+      if (spatialDevices.length === 0) return;
+      const wasPlaying = isPlaying;
+      setSpatialCalState((prev) => ({
+        ...prev,
+        running: true,
+        mode,
+        progressText: 'Đang chuẩn bị phiên đo micro liên tục...',
+        errorText: '',
+      }));
+
+      let clientIdx = 0;
+      const spInputs = spatialDevices.map((d) => {
+        const sp = ensureSpeakerConfig(spatialConfig, d.deviceId, d.isHost, d.isHost ? -1 : clientIdx++);
+        return {
+          deviceId: d.deviceId,
+          xMeters: sp.xMeters,
+          yMeters: sp.yMeters,
+          manualTrimDb: sp.manualTrimDb,
+          micGainOffsetDb: mode === 'calibrate' ? 0 : sp.micGainOffsetDb,
+          micDelayOffsetMs: mode === 'calibrate' ? 0 : sp.micDelayOffsetMs,
+          baseSyncDelayMs: d.baseSyncDelayMs,
+        };
+      });
+      const computed = computeSpatialParams(spInputs, {
+        mode: spatialConfig.mode,
+        attenuationK: spatialConfig.attenuationK,
+        masterGainDb: spatialConfig.masterGainDb,
+        calibrationCleanMode: mode === 'calibrate',
+        calibrationBaseLevelDb: -20,
+      });
+
+      const res = await runHostMicCalibration({
+        speakers: spatialDevices.map((d, idx) => ({
+          deviceId: d.deviceId,
+          name: d.name,
+          isHost: d.isHost,
+          distanceM: computed[idx].distanceM,
+          computed: computed[idx],
+        })),
+        selectedMicDeviceId: spatialConfig.selectedMicDeviceId || 'default',
+        mode,
+        stabilitySpreadThresholdMs: spatialConfig.stabilitySpreadThresholdMs || 5,
+        refDeviceId: host?.deviceId,
+        callbacks: {
+          hostNowUs: () => syncMusicEngineRef.current?.hostNowUs() ?? performance.now() * 1000,
+          playHostSweep: async (samples, sr, startUs) => {
+            if (!syncMusicEngineRef.current) syncMusicEngineRef.current = new SyncMusicEngine();
+            await syncMusicEngineRef.current.playScheduledSweep({
+              samples,
+              sampleRate: sr,
+              scheduledStartHostUs: startUs,
+              bypassLimiter: mode === 'calibrate',
+            });
+          },
+          sendClientSweep: (payload) => sendControl(payload),
+          onProgress: (text) => setSpatialCalState((prev) => ({ ...prev, progressText: text })),
+          pausePlayback: () => {
+            if (wasPlaying) syncMusicEngineRef.current?.pause();
+          },
+          restoreAfterCalibration: () => {
+            if (wasPlaying) syncMusicEngineRef.current?.resume();
+          },
+        },
+      });
+
+      if (!res.ok) {
+        setSpatialCalState((prev) => ({
+          ...prev,
+          running: false,
+          mode: null,
+          progressText: '',
+          errorText: res.error || 'Đo micro thất bại',
+        }));
+        applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
+        return;
+      }
+
+      const nameById = new Map(spatialDevices.map((d) => [d.deviceId, d.name]));
+      const summaryRows = res.results.map((r) => ({
+        deviceId: r.deviceId,
+        name: nameById.get(r.deviceId) || r.deviceId,
+        stable: r.stable,
+        measuredRmsDb: r.measuredRmsDb,
+        snrDb: r.snrDb,
+        residualMs: r.residualMs,
+        spreadMs: r.spreadMs,
+        gainOffsetDb: r.micGainOffsetDb,
+        delayOffsetMs: r.appliedMicDelayOffsetMs,
+        warning: r.delayWarning ? r.reason : undefined,
+      }));
+
+      if (mode === 'calibrate') {
+        const nextSpeakers: SpatialAudioConfig['speakers'] = { ...spatialConfig.speakers };
+        let cIdx = 0;
+        for (const d of spatialDevices) {
+          const base = ensureSpeakerConfig(spatialConfig, d.deviceId, d.isHost, d.isHost ? -1 : cIdx++);
+          const out = res.results.find((r) => r.deviceId === d.deviceId);
+          if (out && out.stable) {
+            nextSpeakers[d.deviceId] = {
+              ...base,
+              micGainOffsetDb: out.micGainOffsetDb,
+              micDelayOffsetMs: out.delayWarning ? base.micDelayOffsetMs : out.appliedMicDelayOffsetMs,
+              lastCalibration: {
+                measuredAtMs: Date.now(),
+                stable: true,
+                measuredRmsDb: out.measuredRmsDb,
+                snrDb: out.snrDb,
+                residualMs: out.residualMs,
+                spreadMs: out.spreadMs,
+                reason: out.reason,
+              },
+            };
+          } else if (out) {
+            nextSpeakers[d.deviceId] = {
+              ...base,
+              lastCalibration: {
+                measuredAtMs: Date.now(),
+                stable: false,
+                measuredRmsDb: out.measuredRmsDb,
+                snrDb: out.snrDb,
+                residualMs: out.residualMs,
+                spreadMs: out.spreadMs,
+                reason: out.reason,
+              },
+            };
+          }
+        }
+        const nextCfg: SpatialAudioConfig = { ...spatialConfig, speakers: nextSpeakers };
+        setSpatialConfig(nextCfg);
+        applySpatialConfigToEngine(nextCfg, { delayImmediate: true, persist: true });
+      } else {
+        applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
+      }
+
+      setSpatialCalState((prev) => ({
+        ...prev,
+        running: false,
+        mode: null,
+        progressText:
+          mode === 'verify'
+            ? `Hoàn tất đo xác nhận (ồn nền ${res.noiseFloorDb.toFixed(1)} dBFS)`
+            : `Hoàn tất hiệu chỉnh Micro Host (ồn nền ${res.noiseFloorDb.toFixed(1)} dBFS)`,
+        errorText: '',
+        noiseFloorDb: res.noiseFloorDb,
+        summaryRows,
+      }));
+    },
+    [applySpatialConfigToEngine, host?.deviceId, isPlaying, sendControl, spatialConfig, spatialDevices]
+  );
+
+  useEffect(() => {
+    if (spatialDevices.length > 0) {
+      applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spatialDevices.length]);
+
   return (
     <div className="duo-shell">
       {showGuide && (
@@ -3361,6 +3710,15 @@ export const App: React.FC = () => {
                   const res = await window.duo?.rescanMusic();
                   if (res) setWindowsTracks(res.tracks);
                 }}
+                spatialDevices={spatialDevices}
+                spatialConfig={spatialConfig}
+                onChangeSpatialConfig={handleChangeSpatialConfig}
+                onResetSpatialLayout={handleResetSpatialLayout}
+                onResetSpatialMicCalibration={handleResetSpatialMicCalibration}
+                onRefreshMics={() => void handleRefreshMics()}
+                onRunSpatialCalibration={() => void handleRunSpatialCalibration('calibrate')}
+                onRunSpatialVerification={() => void handleRunSpatialCalibration('verify')}
+                spatialCalibrationState={spatialCalState}
               />
             )}
           </>

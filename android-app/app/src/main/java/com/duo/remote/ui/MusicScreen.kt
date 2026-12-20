@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -42,15 +44,18 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,8 +63,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duo.remote.core.DuoAndroidStrings
 import com.duo.remote.core.DuoClient
+import com.duo.remote.core.DuoLogger
 import com.duo.remote.core.DuoUiState
 import com.duo.remote.core.TrackInfo
+import com.duo.remote.media.AndroidCalSpeaker
+import com.duo.remote.media.HostMicCalibrator
+import com.duo.remote.media.SpatialAudioConfig
+import com.duo.remote.media.SpatialAudioEngine
+import com.duo.remote.media.SpatialAudioStore
+import com.duo.remote.media.SpatialComputeOptions
+import com.duo.remote.media.SpatialSpeakerInput
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 private fun musicQualityScore(t: TrackInfo): Long {
     val sr = if (t.sampleRateHz > 0) t.sampleRateHz.toLong() else 44100L
@@ -86,6 +103,208 @@ fun MusicScreen(
     var searchQuery by remember { mutableStateOf("") }
     var sortBy by remember { mutableStateOf("quality") } // quality | name | size | album
     var sortAsc by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var spatialConfig by remember { mutableStateOf(SpatialAudioStore.load(ctx)) }
+    var showSpatialCard by remember { mutableStateOf(false) }
+    var spatialDelayJob by remember { mutableStateOf<Job?>(null) }
+    var spatialCalState by remember { mutableStateOf(SpatialCalibrationUiState()) }
+
+    val spatialDevices = remember(state.connected, state.hostName, state.remoteDeviceId, state.isActingAsHost) {
+        val myName = android.os.Build.MODEL ?: "Android"
+        val list = mutableListOf<SpatialSpeakerDeviceUi>()
+        list.add(
+            SpatialSpeakerDeviceUi(
+                deviceId = "local-android",
+                name = "$myName (Host/Loa)",
+                os = "android",
+                isHost = state.isActingAsHost || !state.connected,
+                baseSyncDelayMs = 0.0
+            )
+        )
+        if (state.connected) {
+            list.add(
+                SpatialSpeakerDeviceUi(
+                    deviceId = state.remoteDeviceId.ifBlank { "remote-peer" },
+                    name = state.hostName.ifBlank { "Remote Peer" },
+                    os = state.remoteOs.ifBlank { "windows" },
+                    isHost = !state.isActingAsHost,
+                    baseSyncDelayMs = (state.rttMs / 2.0).coerceAtLeast(0.0)
+                )
+            )
+        }
+        list
+    }
+
+    fun applySpatialConfig(next: SpatialAudioConfig, delayImmediate: Boolean) {
+        spatialConfig = next
+        SpatialAudioStore.save(ctx, next)
+        val inputs = spatialDevices.mapIndexed { idx, d ->
+            val sp = SpatialAudioEngine.ensureSpeakerConfig(next, d.deviceId, d.isHost, idx)
+            SpatialSpeakerInput(
+                deviceId = d.deviceId,
+                xMeters = sp.xMeters,
+                yMeters = sp.yMeters,
+                manualTrimDb = sp.manualTrimDb,
+                micGainOffsetDb = sp.micGainOffsetDb,
+                micDelayOffsetMs = sp.micDelayOffsetMs,
+                baseSyncDelayMs = d.baseSyncDelayMs
+            )
+        }
+        val params = SpatialAudioEngine.computeSpatialParams(
+            inputs,
+            SpatialComputeOptions(
+                mode = next.mode,
+                attenuationK = next.attenuationK,
+                masterGainDb = next.masterGainDb
+            )
+        )
+        val applyDelays = {
+            params.forEach { p ->
+                if (p.deviceId == "local-android") {
+                    client.sampleSyncEngine.setSpatialParams(
+                        linearGain = p.linearGain.toFloat(),
+                        totalDelayMs = p.totalDelayMs,
+                        gainRampMs = SpatialAudioEngine.DEFAULT_GAIN_RAMP_MS,
+                        bypassLimiterFlag = p.bypassLimiter
+                    )
+                }
+                DuoLogger.info(
+                    "audio",
+                    "Spatial audio applied",
+                    "deviceId=${p.deviceId} finalGainDb=${String.format("%.2f", p.finalGainDb)} totalDelayMs=${String.format("%.2f", p.totalDelayMs)}"
+                )
+            }
+        }
+        // Always ramp gain immediately; debounce delay updates (220ms) while dragging
+        params.firstOrNull { it.deviceId == "local-android" }?.let { localP ->
+            client.sampleSyncEngine.setSpatialParams(
+                linearGain = localP.linearGain.toFloat(),
+                totalDelayMs = localP.totalDelayMs,
+                gainRampMs = SpatialAudioEngine.DEFAULT_GAIN_RAMP_MS,
+                bypassLimiterFlag = localP.bypassLimiter
+            )
+        }
+        spatialDelayJob?.cancel()
+        if (delayImmediate) {
+            applyDelays()
+        } else {
+            spatialDelayJob = scope.launch {
+                delay(SpatialAudioEngine.DEFAULT_DELAY_DEBOUNCE_MS)
+                applyDelays()
+            }
+        }
+    }
+
+    fun runCalibration(mode: String) {
+        if (spatialDevices.isEmpty() || spatialCalState.running) return
+        val inputs = spatialDevices.mapIndexed { idx, d ->
+            val sp = SpatialAudioEngine.ensureSpeakerConfig(spatialConfig, d.deviceId, d.isHost, idx)
+            SpatialSpeakerInput(
+                deviceId = d.deviceId,
+                xMeters = sp.xMeters,
+                yMeters = sp.yMeters,
+                manualTrimDb = sp.manualTrimDb,
+                micGainOffsetDb = if (mode == "calibrate") 0.0 else sp.micGainOffsetDb,
+                micDelayOffsetMs = if (mode == "calibrate") 0.0 else sp.micDelayOffsetMs,
+                baseSyncDelayMs = d.baseSyncDelayMs
+            )
+        }
+        val computed = SpatialAudioEngine.computeSpatialParams(
+            inputs,
+            SpatialComputeOptions(
+                mode = spatialConfig.mode,
+                attenuationK = spatialConfig.attenuationK,
+                masterGainDb = spatialConfig.masterGainDb,
+                calibrationCleanMode = mode == "calibrate",
+                calibrationBaseLevelDb = -20.0
+            )
+        )
+        spatialCalState = SpatialCalibrationUiState(running = true, mode = mode, progressText = "Đang khởi tạo micro...")
+        scope.launch {
+            val res = HostMicCalibrator.run(
+                context = ctx,
+                ptpClock = client.ptpClock,
+                speakers = spatialDevices.mapIndexed { idx, d ->
+                    AndroidCalSpeaker(d.deviceId, d.name, d.isHost, computed[idx].distanceM, computed[idx])
+                },
+                mode = mode,
+                stabilitySpreadThresholdMs = spatialConfig.stabilitySpreadThresholdMs,
+                playHostSweep = { samples, sr, startUs ->
+                    client.sampleSyncEngine.playScheduledSweep(samples, sr, startUs, mode == "calibrate")
+                },
+                sendClientSweep = { devId, testId, startUs, levelDb, acDelayMs, clean ->
+                    client.sendControl(
+                        JSONObject()
+                            .put("type", "spatial_calibration_sweep")
+                            .put("version", 1)
+                            .put("testId", testId)
+                            .put("targetPeerId", devId)
+                            .put("deviceId", devId)
+                            .put("scheduledStartHostUs", startUs)
+                            .put("durationMs", 1200)
+                            .put("fStartHz", 200.0)
+                            .put("fEndHz", 8000.0)
+                            .put("levelDb", levelDb)
+                            .put("acousticDelayMs", acDelayMs)
+                            .put("bypassNormalization", clean)
+                            .put("bypassMasterGain", clean)
+                            .put("bypassLimiter", clean)
+                    )
+                },
+                onProgress = { msg -> spatialCalState = spatialCalState.copy(progressText = msg) },
+                pausePlayback = { if (state.musicPlaying) client.toggleMusicPlayPause() },
+                restoreAfter = { applySpatialConfig(spatialConfig, delayImmediate = true) }
+            )
+            if (!res.ok) {
+                spatialCalState = SpatialCalibrationUiState(errorText = res.error ?: "Đo micro thất bại")
+                return@launch
+            }
+            val names = spatialDevices.associate { it.deviceId to it.name }
+            val rows = res.results.map {
+                SpatialCalibrationRowUi(
+                    deviceId = it.deviceId,
+                    name = names[it.deviceId] ?: it.deviceId,
+                    stable = it.stable,
+                    measuredRmsDb = it.measuredRmsDb,
+                    snrDb = it.snrDb,
+                    residualMs = it.residualMs,
+                    warning = if (it.delayWarning) it.reason else null
+                )
+            }
+            if (mode == "calibrate") {
+                val updatedMap = spatialConfig.speakers.toMutableMap()
+                spatialDevices.forEachIndexed { idx, d ->
+                    val base = SpatialAudioEngine.ensureSpeakerConfig(spatialConfig, d.deviceId, d.isHost, idx)
+                    val out = res.results.firstOrNull { it.deviceId == d.deviceId }
+                    if (out != null && out.stable) {
+                        updatedMap[d.deviceId] = base.copy(
+                            micGainOffsetDb = out.micGainOffsetDb,
+                            micDelayOffsetMs = if (out.delayWarning) base.micDelayOffsetMs else out.appliedMicDelayOffsetMs,
+                            lastCalibration = com.duo.remote.media.SpatialCalibrationResult(
+                                measuredAtMs = System.currentTimeMillis(),
+                                stable = true,
+                                measuredRmsDb = out.measuredRmsDb,
+                                snrDb = out.snrDb,
+                                residualMs = out.residualMs,
+                                spreadMs = out.spreadMs,
+                                reason = out.reason
+                            )
+                        )
+                    }
+                }
+                applySpatialConfig(spatialConfig.copy(speakers = updatedMap), delayImmediate = true)
+            }
+            spatialCalState = SpatialCalibrationUiState(
+                progressText = if (mode == "verify") "Hoàn tất đo xác nhận" else "Hoàn tất hiệu chỉnh Micro Host",
+                rows = rows
+            )
+        }
+    }
+
+    LaunchedEffect(spatialDevices.size) {
+        if (spatialDevices.isNotEmpty()) applySpatialConfig(spatialConfig, delayImmediate = true)
+    }
     val rawTracks = if (selectedTab == "windows") windowsTracks else androidTracks
     val tracks = remember(rawTracks, searchQuery, sortBy, sortAsc) {
         val q = searchQuery.trim().lowercase()
@@ -138,7 +357,45 @@ fun MusicScreen(
             }
 
             val controlsColumn: @Composable (Modifier) -> Unit = { mod ->
-                Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = mod.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (showSpatialCard) DuoColors.Accent else DuoColors.Surface)
+                            .border(1.dp, if (showSpatialCard) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { showSpatialCard = !showSpatialCard }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            if (showSpatialCard) "Thu gọn Bố trí loa 2D & Micro" else "Mở Bố trí loa 2D & Micro Host",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (showSpatialCard) Color.White else DuoColors.InkPrimary
+                        )
+                    }
+                    if (showSpatialCard) {
+                        SpatialSpeakerArrangement(
+                            devices = spatialDevices,
+                            config = spatialConfig,
+                            onChangeConfig = { next, immediate -> applySpatialConfig(next, immediate) },
+                            onResetLayout = {
+                                applySpatialConfig(
+                                    spatialConfig.copy(masterGainDb = 0.0, attenuationK = SpatialAudioEngine.DEFAULT_ATTENUATION_K, speakers = emptyMap()),
+                                    delayImmediate = true
+                                )
+                            },
+                            onResetMicCalibration = {
+                                val cleared = spatialConfig.speakers.mapValues { (_, sp) ->
+                                    sp.copy(micGainOffsetDb = 0.0, micDelayOffsetMs = 0.0, lastCalibration = null)
+                                }
+                                spatialCalState = SpatialCalibrationUiState()
+                                applySpatialConfig(spatialConfig.copy(speakers = cleared), delayImmediate = true)
+                            },
+                            onRunCalibration = { runCalibration("calibrate") },
+                            onRunVerification = { runCalibration("verify") },
+                            calibrationState = spatialCalState
+                        )
+                    }
                     // Live 48kHz System Audio Bridge Card
                     Column(
                         modifier = Modifier
