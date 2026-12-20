@@ -14,6 +14,9 @@ android-app/.gradle/
 android-app/build/
 android-app/app/build/
 android-app/local.properties
+android-app/app/libs/duo_bonding*.aar
+android-app/app/libs/duo_bonding*-sources.jar
+core-bonding/dist/
 *.iml
 .idea/
 
