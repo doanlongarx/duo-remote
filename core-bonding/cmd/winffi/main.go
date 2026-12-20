@@ -184,6 +184,40 @@ func DuoBonding_UpdateWorkerThermalAndCap(workerIdPtr *C.char, thermalCapPct C.d
 	return jsonResult(true, nil, nil)
 }
 
+//export DuoBonding_IsWindowsAdmin
+func DuoBonding_IsWindowsAdmin() C.int {
+	if engine.DefaultController().IsWindowsAdmin() {
+		return 1
+	}
+	return 0
+}
+
+//export DuoBonding_StartWindowsHostTunJson
+func DuoBonding_StartWindowsHostTunJson(optsJsonPtr *C.char) *C.char {
+	var opts engine.WindowsHostTunOptions
+	if err := json.Unmarshal([]byte(C.GoString(optsJsonPtr)), &opts); err != nil {
+		return jsonResult(false, nil, err)
+	}
+	infoJson, err := engine.DefaultController().StartWindowsHostTun(opts, false)
+	if err != nil {
+		return jsonResult(false, nil, err)
+	}
+	var parsed any
+	_ = json.Unmarshal([]byte(infoJson), &parsed)
+	return jsonResult(true, parsed, nil)
+}
+
+//export DuoBonding_StopHostTun
+func DuoBonding_StopHostTun() *C.char {
+	engine.DefaultController().StopHostTun()
+	return jsonResult(true, nil, nil)
+}
+
+//export DuoBonding_GetPacketEngineStatsJson
+func DuoBonding_GetPacketEngineStatsJson() *C.char {
+	return C.CString(engine.DefaultController().GetPacketEngineStatsJSON())
+}
+
 //export DuoBonding_EmergencyOff
 func DuoBonding_EmergencyOff() C.int {
 	return C.int(engine.EmergencyOff())

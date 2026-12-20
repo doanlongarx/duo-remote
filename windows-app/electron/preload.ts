@@ -132,6 +132,13 @@ contextBridge.exposeInMainWorld('duo', {
   getBondingScheduler: (): Promise<unknown> => ipcRenderer.invoke('duo:getBondingScheduler'),
   setBondingConfig: (goodputCapPct: number, bloatThresholdMs: number): Promise<unknown> =>
     ipcRenderer.invoke('duo:setBondingConfig', goodputCapPct, bloatThresholdMs),
+  getBondingAdminStatus: (): Promise<{ isAdmin: boolean; message: string }> =>
+    ipcRenderer.invoke('duo:getBondingAdminStatus'),
+  getBondingPacketStats: (): Promise<unknown> => ipcRenderer.invoke('duo:getBondingPacketStats'),
+  bondingEmergencyOff: (): Promise<{ ok: boolean; code: number }> =>
+    ipcRenderer.invoke('duo:bondingEmergencyOff'),
+  setAdaptiveBondingMode: (enabled: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('duo:setAdaptiveBondingMode', enabled),
 
   // Remote Power Controls & OS Startup
   sendPowerCommand: (opts: {

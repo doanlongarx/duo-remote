@@ -237,6 +237,62 @@ export class AdaptiveBondingBridge {
     );
   }
 
+  public isWindowsAdmin(forceLoadForTest = false): boolean {
+    if (!isAdaptiveBondingEnabled() && !forceLoadForTest) {
+      return false;
+    }
+    if (!this.ensureLoaded() || !this.lib) return false;
+    const fn = this.lib.func('DuoBonding_IsWindowsAdmin', 'int', []);
+    return Number(fn()) === 1;
+  }
+
+  public startWindowsHostTun(opts: {
+    adapterName?: string;
+    wintunDllPath?: string;
+    mtu?: number;
+    stateDir?: string;
+    workerIps?: string[];
+    controlEndpoints?: string[];
+    vpsIps?: string[];
+    upstreamDns?: string;
+  } = {}): BondingCallResult<Record<string, unknown>> {
+    if (!isAdaptiveBondingEnabled()) {
+      return { ok: false, error: 'DUO_ADAPTIVE_BONDING_ENABLED is false' };
+    }
+    if (!this.isWindowsAdmin(true)) {
+      return {
+        ok: false,
+        error: 'Cần quyền Administrator (UAC) để bật chế độ Gộp mạng Wintun trên bản Portable; giữ nguyên Direct Mode.',
+      };
+    }
+    if (!this.ensureLoaded() || !this.lib || !this.ownedStrType) {
+      return { ok: false, error: 'duo_bonding.dll not available' };
+    }
+    const fn = this.lib.func('DuoBonding_StartWindowsHostTunJson', this.ownedStrType, ['str']);
+    return this.parseJson<Record<string, unknown>>(fn(JSON.stringify(opts)));
+  }
+
+  public stopHostTun(): BondingCallResult {
+    if (!this.lib || !this.ownedStrType) return { ok: true };
+    const fn = this.lib.func('DuoBonding_StopHostTun', this.ownedStrType, []);
+    return this.parseJson(fn());
+  }
+
+  public getPacketEngineStats(forceLoadForTest = false): BondingCallResult<Record<string, unknown>> {
+    if (!isAdaptiveBondingEnabled() && !forceLoadForTest) {
+      return { ok: false, error: 'DUO_ADAPTIVE_BONDING_ENABLED is false' };
+    }
+    if (!this.ensureLoaded() || !this.lib || !this.ownedStrType) {
+      return { ok: false, error: 'duo_bonding.dll not available' };
+    }
+    const fn = this.lib.func('DuoBonding_GetPacketEngineStatsJson', this.ownedStrType, []);
+    try {
+      return { ok: true, data: JSON.parse(String(fn() || '{}')) as Record<string, unknown> };
+    } catch {
+      return { ok: false, error: 'Invalid packet engine stats JSON' };
+    }
+  }
+
   public emergencyOff(): number {
     if (!this.lib) return 0;
     const fn = this.lib.func('DuoBonding_EmergencyOff', 'int', []);

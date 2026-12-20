@@ -24,6 +24,7 @@ import {
 import { AntigravityBridgeConfig, DuoLogExporter } from './logExporter';
 import { AdaptiveBondingBridge } from './bonding/bondingBridge';
 import { HostInterfaceManager } from './bonding/interfaceManager';
+import { BondingModeSwitcher } from './bonding/modeSwitcher';
 import { getWindowsBatteryStatus, runWindowsNetworkSpeedTest } from './networkSpeed';
 import { getHostMonoUs } from './ptpClockServer';
 import { DuoRelayClient } from './relayClient';
@@ -513,9 +514,16 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('duo:setPrimaryMeshNode', (_ev, nodeId: string) => hubServer?.netMesh.setPrimaryNode(nodeId) || null);
 
-  // DUO Adaptive Bonding Milestone 1 & 2 Pairing, Local Paths & Scheduler (isolated from legacy DuoNetMesh)
+  // DUO Adaptive Bonding Milestone 1-3 Pairing, Local Paths, Scheduler, Mode Switcher & Emergency Off
   const hostInterfaceManager = new HostInterfaceManager();
   const bondingBridge = new AdaptiveBondingBridge();
+  let bondingSwitcher: BondingModeSwitcher | null = null;
+  const getBondingSwitcher = () => {
+    if (!bondingSwitcher && hubServer) {
+      bondingSwitcher = new BondingModeSwitcher(hubServer.netMesh, bondingBridge);
+    }
+    return bondingSwitcher;
+  };
   ipcMain.handle('duo:resolveBondingPair', (_ev, requestId: string, approved: boolean) =>
     hubServer?.bondingPairing.resolveConsent(requestId, approved) || { ok: false }
   );
@@ -530,6 +538,23 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:setBondingConfig', (_ev, goodputCapPct: number, bloatThresholdMs: number) =>
     bondingBridge.setSchedulerConfig(goodputCapPct, bloatThresholdMs)
   );
+  ipcMain.handle('duo:getBondingAdminStatus', () => ({
+    isAdmin: bondingBridge.isWindowsAdmin(true),
+    message: bondingBridge.isWindowsAdmin(true)
+      ? 'Đã có quyền Administrator cho Wintun'
+      : 'Cần quyền Administrator (UAC) để bật chế độ Gộp mạng Wintun; giữ nguyên Direct Mode.',
+  }));
+  ipcMain.handle('duo:getBondingPacketStats', () => bondingBridge.getPacketEngineStats());
+  ipcMain.handle('duo:bondingEmergencyOff', async () => {
+    const sw = getBondingSwitcher();
+    if (sw) return sw.emergencyOff();
+    return { ok: bondingBridge.emergencyOff() === 0, code: 0 };
+  });
+  ipcMain.handle('duo:setAdaptiveBondingMode', async (_ev, enabled: boolean) => {
+    const sw = getBondingSwitcher();
+    if (!sw) return { ok: false, error: 'HubServer chưa khởi tạo' };
+    return sw.setEnabled(Boolean(enabled));
+  });
 
   // Remote Power Controls (Shutdown / Restart / Timed / Cancel Timer)
   ipcMain.handle(

@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -13,10 +15,13 @@ import (
 	duocrypto "github.com/doanlongarx/duo-remote/core-bonding/internal/crypto"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/dedup"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/netif"
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/packetengine"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/pairing"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/scheduler"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/socks"
 	"github.com/doanlongarx/duo-remote/core-bonding/internal/tunnel"
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/tunwin"
+	"github.com/doanlongarx/duo-remote/core-bonding/internal/watchdog"
 )
 
 // WorkerTunnelOptions configures dual-interface binding & telemetry metadata for a Worker.
@@ -57,8 +62,19 @@ type Controller struct {
 	dedupDecisions map[string]dedup.Decision
 
 	// Android dual-interface socket binders (injected via gomobile)
-	wifiFdBinder     netif.FdBinder
-	cellularFdBinder netif.FdBinder
+	wifiFdBinder       netif.FdBinder
+	cellularFdBinder   netif.FdBinder
+	hostDirectFdBinder netif.FdBinder
+
+	// Milestone 3 TUN + gVisor netstack + Windows /1 routes & Watchdog state
+	// Guarded by tunMu (strictly independent from Scheduler locks for Emergency Off!)
+	tunMu             sync.Mutex
+	packetEngine      *packetengine.Engine
+	tunCloser         io.Closer
+	tunCancel         context.CancelFunc
+	winRouteMgr       *tunwin.RouteManager
+	winRouteStatePath string
+	winHeartbeatPath  string
 }
 
 var defaultController = newController()
@@ -97,6 +113,66 @@ func (c *Controller) SetAndroidSocketBinders(wifiBinder, cellularBinder netif.Fd
 	c.wifiFdBinder = wifiBinder
 	c.cellularFdBinder = cellularBinder
 	c.mu.Unlock()
+}
+
+// SetAndroidHostSocketProtector registers Android VpnService.protect()+bindSocket() for Host mode.
+func (c *Controller) SetAndroidHostSocketProtector(protector netif.FdBinder) {
+	c.mu.Lock()
+	c.hostDirectFdBinder = protector
+	c.mu.Unlock()
+}
+
+// StopHostTun immediately stops gVisor netstack, closes Wintun/VpnService TUN, and restores /1 routes.
+// Strictly independent of Scheduler locks so Emergency Off never blocks!
+func (c *Controller) StopHostTun() {
+	c.tunMu.Lock()
+	eng := c.packetEngine
+	closer := c.tunCloser
+	cancel := c.tunCancel
+	rm := c.winRouteMgr
+	statePath := c.winRouteStatePath
+	hbPath := c.winHeartbeatPath
+	c.packetEngine = nil
+	c.tunCloser = nil
+	c.tunCancel = nil
+	c.winRouteMgr = nil
+	c.tunMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if hbPath != "" {
+		_ = watchdog.WriteHeartbeat(hbPath, watchdog.HeartbeatPayload{
+			EnginePID:      os.Getpid(),
+			UpdatedAtMs:    time.Now().UnixMilli(),
+			Active:         false,
+			RouteStatePath: statePath,
+		})
+	}
+	if rm != nil && statePath != "" {
+		_, _ = rm.RestoreOriginalRoutes(statePath)
+	}
+	if eng != nil {
+		eng.Close()
+	}
+	if closer != nil {
+		_ = closer.Close()
+	}
+}
+
+// GetPacketEngineStatsJSON returns live gVisor netstack counters (MTU, MSS, IPv6Blocked, TCP/UDP/DNS counts).
+func (c *Controller) GetPacketEngineStatsJSON() string {
+	c.tunMu.Lock()
+	eng := c.packetEngine
+	c.tunMu.Unlock()
+	if eng == nil {
+		return `{"active":false}`
+	}
+	b, _ := json.Marshal(map[string]any{
+		"active": true,
+		"stats":  eng.Stats(),
+	})
+	return string(b)
 }
 
 // SetHostWANInfo updates Host's detected WAN Public IP / Gateway for CGNAT-safe deduplication.
@@ -549,8 +625,9 @@ func (c *Controller) StopWorkerTunnel() {
 	}
 }
 
-// ShutdownAll immediately tears down any active Host or Worker tunnel and schedulers.
+// ShutdownAll immediately tears down TUN, restores /1 routes, and closes any Host/Worker tunnel (Emergency Off).
 func (c *Controller) ShutdownAll() {
+	c.StopHostTun()
 	_ = c.StopHostTunnel()
 	c.StopWorkerTunnel()
 }

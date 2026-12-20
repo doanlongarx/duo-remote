@@ -558,6 +558,10 @@ export interface DuoBridgeApi {
   getBondingLocalPaths?: () => Promise<Array<{ pathId: string; name: string; ipv4: string; transport: string; isUp: boolean }>>;
   getBondingScheduler?: () => Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }>;
   setBondingConfig?: (goodputCapPct: number, bloatThresholdMs: number) => Promise<{ ok: boolean; error?: string }>;
+  getBondingAdminStatus?: () => Promise<{ isAdmin: boolean; message: string }>;
+  getBondingPacketStats?: () => Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }>;
+  bondingEmergencyOff?: () => Promise<{ ok: boolean; code: number }>;
+  setAdaptiveBondingMode?: (enabled: boolean) => Promise<{ ok: boolean; adaptiveBondingEnabled?: boolean; port19843Free?: boolean; port19845Free?: boolean; error?: string }>;
   sendPowerCommand: (opts: {
     targetPeerId: string;
     action: PowerAction;

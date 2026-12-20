@@ -1,6 +1,7 @@
 package com.duo.remote.bonding
 
 import bonding.Bonding
+import bonding.HostSocketProtector
 import bonding.SocketBinder
 
 /**
@@ -54,6 +55,16 @@ object AdaptiveBondingBridge {
     fun stopWorkerTunnel() = Bonding.stopWorkerTunnel()
 
     fun setSocketBinder(binder: SocketBinder?) = Bonding.setAndroidSocketBinder(binder)
+
+    fun setAndroidHostSocketProtector(protector: HostSocketProtector?) =
+        Bonding.setAndroidHostSocketProtector(protector)
+
+    fun startAndroidHostTun(tunFd: Int, mtu: Int = 1380): String =
+        Bonding.startAndroidHostTun(tunFd.toLong(), mtu.toLong(), isEnabled())
+
+    fun stopAndroidHostTun() = Bonding.stopAndroidHostTun()
+
+    fun getPacketEngineStatsJson(): String = Bonding.getPacketEngineStatsJson()
 
     fun startWorkerTunnelWithOptionsJson(optsJson: String): String =
         Bonding.startWorkerTunnelWithOptionsJson(optsJson, isEnabled())

@@ -17,6 +17,22 @@ type SocketBinder interface {
 	BindCellularFD(fd int) error
 }
 
+// HostSocketProtector is implemented in Android DuoBondingVpnService using VpnService.protect() + network.bindSocket().
+type HostSocketProtector interface {
+	ProtectAndBindDirectFD(fd int) error
+}
+
+// SetAndroidHostSocketProtector registers Android Host VpnService socket protection callback.
+func SetAndroidHostSocketProtector(protector HostSocketProtector) {
+	if protector == nil {
+		engine.DefaultController().SetAndroidHostSocketProtector(nil)
+		return
+	}
+	engine.DefaultController().SetAndroidHostSocketProtector(func(fd int) error {
+		return protector.ProtectAndBindDirectFD(fd)
+	})
+}
+
 // SetAndroidSocketBinder registers Android dual-interface socket binding callbacks into Go core.
 func SetAndroidSocketBinder(binder SocketBinder) {
 	if binder == nil {
@@ -171,6 +187,25 @@ func EvaluateWorkerDedupJson(hostJson, workerJson string) string {
 // UpdateWorkerThermalAndCap updates a Worker's thermal throttle cap (0.50-1.0) and Cellular Data Cap state.
 func UpdateWorkerThermalAndCap(workerID string, thermalCapPct float64, dataCapReached bool) {
 	engine.DefaultController().UpdateWorkerThermalAndCap(workerID, thermalCapPct, dataCapReached)
+}
+
+// StartAndroidHostTun attaches Android VpnService TUN fd into gVisor netstack (guarded by feature flag).
+func StartAndroidHostTun(tunFd int, mtu int, featureEnabled bool) string {
+	if !featureEnabled {
+		return wrapJson(false, nil, nil)
+	}
+	err := engine.DefaultController().StartAndroidHostTun(tunFd, mtu, true)
+	return wrapJson(err == nil, nil, err)
+}
+
+// StopAndroidHostTun stops gVisor netstack and releases Android TUN fd cleanly (Fail-Open).
+func StopAndroidHostTun() {
+	engine.DefaultController().StopHostTun()
+}
+
+// GetPacketEngineStatsJson returns live gVisor netstack telemetry JSON.
+func GetPacketEngineStatsJson() string {
+	return engine.DefaultController().GetPacketEngineStatsJSON()
 }
 
 // EmergencyOff immediately stops all active bonding tunnels and returns 0.

@@ -13,12 +13,14 @@ const (
 	DefaultAdaptiveBondingEnabled = false
 
 	// CoreVersion tracks the core-bonding engine milestone version.
-	CoreVersion = "0.3.0-m2"
+	CoreVersion = "0.4.0-m3"
 
 	// Default tunable parameters for Adaptive Bonding.
 	DefaultGoodputCapPct       = 0.90
 	DefaultBloatThresholdMs    = 18
 	DefaultMTU                 = 1380
+	MinMTU                     = 1350
+	MaxMTU                     = 1400
 	DefaultSchedulerIntervalMs = 750
 )
 

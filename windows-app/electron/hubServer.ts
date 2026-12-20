@@ -44,6 +44,7 @@ import { WifiDirectApSnapshot, WindowsWifiSoftAp } from './wifiSoftAp';
 import { MusicLibrary, MusicTrack, transcodeDsdToWavFileAsync } from './musicScanner';
 import { ANDROID_MESH_PROXY_PORT, DuoNetMesh, MeshMode, MeshSnapshot } from './netMesh';
 import { BondingPairingStore } from './bonding/pairingStore';
+import { isAdaptiveBondingEnabled } from './bonding/featureFlag';
 import { getHostMonoUs, PtpClockServer } from './ptpClockServer';
 import {
   getDisplayOrientation,
@@ -712,7 +713,9 @@ export class DuoHubServer {
   }
 
   public async start(): Promise<void> {
-    await this.netMesh.start();
+    if (!isAdaptiveBondingEnabled()) {
+      await this.netMesh.start();
+    }
     const ifaces = getLocalNetworkInterfaces();
     this.netMesh.refreshWindowsNode(ifaces[0]?.ip || '127.0.0.1');
 

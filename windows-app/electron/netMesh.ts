@@ -75,10 +75,16 @@ export class DuoNetMesh {
   private bytesViaHelpers = 0;
   private rrWeightCursor = 0;
   private onChange?: (snap: MeshSnapshot) => void;
+  private readonly listenPort: number;
 
-  constructor(onChange?: (snap: MeshSnapshot) => void) {
+  constructor(onChange?: (snap: MeshSnapshot) => void, listenPort = MESH_PROXY_PORT) {
     this.onChange = onChange;
+    this.listenPort = listenPort;
     this.refreshWindowsNode();
+  }
+
+  public getProxyPort(): number {
+    return this.listenPort;
   }
 
   public start(): Promise<void> {
@@ -90,7 +96,7 @@ export class DuoNetMesh {
         // non-fatal if port busy
         resolve();
       });
-      srv.listen(MESH_PROXY_PORT, '0.0.0.0', () => {
+      srv.listen(this.listenPort, '0.0.0.0', () => {
         this.server = srv;
         resolve();
       });
@@ -99,11 +105,34 @@ export class DuoNetMesh {
 
   public stop(): void {
     try {
+      this.server?.closeAllConnections?.();
       this.server?.close();
     } catch {
       // ignore
     }
     this.server = null;
+  }
+
+  /**
+   * Gracefully stops the legacy :19845 mesh proxy and resolves ONLY after the OS
+   * socket handle is fully closed and port :19845 is released.
+   */
+  public stopAsync(): Promise<void> {
+    const srv = this.server;
+    this.server = null;
+    if (!srv) return Promise.resolve();
+    return new Promise((resolve) => {
+      try {
+        srv.closeAllConnections?.();
+        srv.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  public isListening(): boolean {
+    return Boolean(this.server && this.server.listening);
   }
 
   public setEnabled(enabled: boolean): MeshSnapshot {
