@@ -836,7 +836,6 @@ class DuoClient(private val context: Context) {
 
     private fun syncBackgroundRuntime(st: DuoUiState, tx: List<TransferRecord>) {
         val activeTx = tx.any { it.status == "transferring" }
-        val shouldKeepAlive = st.connected || st.incomingPeerConnected || st.projectMode == "kvm" || st.musicPlaying || activeTx
         val parts = mutableListOf<String>()
         if (st.projectMode == "kvm") parts.add("KVM")
         if (st.musicPlaying) parts.add("Nhạc")
@@ -845,9 +844,10 @@ class DuoClient(private val context: Context) {
         val summary = if (parts.isNotEmpty()) {
             "Đang chạy nền: ${parts.joinToString(" · ")}"
         } else {
-            "Đang duy trì kết nối DUO"
+            "DUO đang chạy nền (Chống tự ngủ · hoạt động khi tắt màn hình)"
         }
-        DuoBackgroundService.syncState(context, shouldKeepAlive, summary)
+        // Keep DuoBackgroundService + WakeLock + WifiLock alive while DUO is open (even when idle or screen off).
+        DuoBackgroundService.syncState(context, true, summary)
     }
 
     fun removeDiscoveredHost(ip: String) {
