@@ -6,6 +6,7 @@ import {
   DEFAULT_GAIN_RAMP_MS,
   SpatialDelayDebouncer,
   computeCalibrationHardwareVolumePct,
+  computeEnsembleGainAllocation,
   computeSpatialParams,
   defaultSpatialAudioConfig,
   ensureSpeakerConfig,
@@ -2617,6 +2618,7 @@ export const App: React.FC = () => {
         ...sp,
         micGainOffsetDb: 0,
         micDelayOffsetMs: 0,
+        calibratedHardwareVolumePct: undefined,
         lastCalibration: undefined,
       };
     }
@@ -2669,46 +2671,56 @@ export const App: React.FC = () => {
         calibrationBaseLevelDb: -14,
       });
 
-      // Stage hardware volume for every speaker proportional to its user-placed distance
-      // so near speakers never clip and distant speakers always achieve clean SNR >= 15 dB.
+      // On full calibration: stage initial hardware volumes from user-placed distances as reference.
+      // On verification ('verify'): keep the currently active calibrated ensemble volumes untouched!
       const savedHostVol = sourceWinVolume;
       const savedHostMuted = sourceWinMuted;
       const savedPeerVols: Array<{ peerId: string; level: number; muted: boolean }> = [];
       const dRefM = Math.min(...computed.map((c) => c.distanceM));
-      const stagedLog: Record<string, number> = {};
+      const stagedVolById: Record<string, number> = {};
+      let calibrationSucceeded = false;
 
       for (let i = 0; i < spatialDevices.length; i++) {
         const d = spatialDevices[i];
-        const targetPct = computeCalibrationHardwareVolumePct(computed[i].distanceM, dRefM);
-        stagedLog[d.deviceId] = targetPct;
-        if (d.isHost) {
-          void window.duo?.setSystemMute?.(false);
-          void window.duo?.setSystemVolume?.(targetPct);
+        if (mode === 'calibrate') {
+          const targetPct = computeCalibrationHardwareVolumePct(computed[i].distanceM, dRefM);
+          stagedVolById[d.deviceId] = targetPct;
+          if (d.isHost) {
+            void window.duo?.setSystemMute?.(false);
+            void window.duo?.setSystemVolume?.(targetPct);
+          } else {
+            const pv = peerVolumes[d.deviceId] || { level: 70, muted: false };
+            savedPeerVols.push({ peerId: d.deviceId, level: pv.level, muted: pv.muted });
+            sendControl({
+              type: 'source_volume',
+              target: 'android',
+              targetPeerId: d.deviceId,
+              action: 'mute',
+              muted: false,
+            });
+            sendControl({
+              type: 'source_volume',
+              target: 'android',
+              targetPeerId: d.deviceId,
+              action: 'set',
+              level: targetPct,
+            });
+          }
         } else {
-          const pv = peerVolumes[d.deviceId] || { level: 70, muted: false };
-          savedPeerVols.push({ peerId: d.deviceId, level: pv.level, muted: pv.muted });
-          sendControl({
-            type: 'source_volume',
-            target: 'android',
-            targetPeerId: d.deviceId,
-            action: 'mute',
-            muted: false,
-          });
-          sendControl({
-            type: 'source_volume',
-            target: 'android',
-            targetPeerId: d.deviceId,
-            action: 'set',
-            level: targetPct,
-          });
+          const existingPct =
+            spatialConfig.speakers[d.deviceId]?.calibratedHardwareVolumePct ??
+            (d.isHost ? sourceWinVolume : peerVolumes[d.deviceId]?.level ?? 70);
+          stagedVolById[d.deviceId] = existingPct;
         }
       }
-      void window.duo?.addLog?.('info', 'audio', 'Mic calibration hardware gain staged', {
-        mode,
-        dRefM,
-        stagedVolumesPct: stagedLog,
-      });
-      await new Promise((res) => setTimeout(res, 300));
+      if (mode === 'calibrate') {
+        void window.duo?.addLog?.('info', 'audio', 'Mic calibration hardware gain staged', {
+          mode,
+          dRefM,
+          stagedVolumesPct: stagedVolById,
+        });
+        await new Promise((res) => setTimeout(res, 300));
+      }
 
       const restoreHardwareVolumes = () => {
         void window.duo?.setSystemVolume?.(savedHostVol);
@@ -2763,13 +2775,16 @@ export const App: React.FC = () => {
             if (wasPlaying) syncMusicEngineRef.current?.pause();
           },
           restoreAfterCalibration: () => {
-            restoreHardwareVolumes();
+            if (mode === 'calibrate' && !calibrationSucceeded) {
+              restoreHardwareVolumes();
+            }
             if (wasPlaying) syncMusicEngineRef.current?.resume();
           },
         },
       });
 
       if (!res.ok) {
+        restoreHardwareVolumes();
         setSpatialCalState((prev) => ({
           ...prev,
           running: false,
@@ -2781,19 +2796,10 @@ export const App: React.FC = () => {
         return;
       }
 
+      calibrationSucceeded = res.results.some((r) => r.stable);
       const nameById = new Map(spatialDevices.map((d) => [d.deviceId, d.name]));
-      const summaryRows = res.results.map((r) => ({
-        deviceId: r.deviceId,
-        name: nameById.get(r.deviceId) || r.deviceId,
-        stable: r.stable,
-        measuredRmsDb: r.measuredRmsDb,
-        snrDb: r.snrDb,
-        residualMs: r.residualMs,
-        spreadMs: r.spreadMs,
-        gainOffsetDb: r.micGainOffsetDb,
-        delayOffsetMs: r.appliedMicDelayOffsetMs,
-        warning: r.delayWarning ? r.reason : undefined,
-      }));
+      const allocatedVolById: Record<string, number> = {};
+      const allocatedDspDbById: Record<string, number> = {};
 
       if (mode === 'calibrate') {
         const nextSpeakers: SpatialAudioConfig['speakers'] = { ...spatialConfig.speakers };
@@ -2802,9 +2808,44 @@ export const App: React.FC = () => {
           const base = ensureSpeakerConfig(spatialConfig, d.deviceId, d.isHost, d.isHost ? -1 : cIdx++);
           const out = res.results.find((r) => r.deviceId === d.deviceId);
           if (out && out.stable) {
+            const alloc = computeEnsembleGainAllocation({
+              stagedVolumePct: stagedVolById[d.deviceId] ?? 65,
+              rawNeededDb: out.rawDeltaDb ?? out.micGainOffsetDb,
+            });
+            allocatedVolById[d.deviceId] = alloc.targetHardwareVolumePct;
+            allocatedDspDbById[d.deviceId] = alloc.dspMicGainOffsetDb;
+
+            // Apply calibrated hardware volume directly so the whole fleet acts as ONE balanced sound system!
+            if (d.isHost) {
+              setSourceWinVolume(alloc.targetHardwareVolumePct);
+              void window.duo?.setSystemVolume?.(alloc.targetHardwareVolumePct);
+            } else {
+              setPeerVolumes((prev) => ({
+                ...prev,
+                [d.deviceId]: { level: alloc.targetHardwareVolumePct, muted: false },
+              }));
+              sendControl({
+                type: 'source_volume',
+                target: 'android',
+                targetPeerId: d.deviceId,
+                action: 'set',
+                level: alloc.targetHardwareVolumePct,
+              });
+            }
+
+            void window.duo?.addLog?.('info', 'audio', 'Mic calibration ensemble applied', {
+              deviceId: d.deviceId,
+              measuredRmsDb: out.measuredRmsDb,
+              rawDeltaDb: out.rawDeltaDb ?? out.micGainOffsetDb,
+              targetHardwareVolumePct: alloc.targetHardwareVolumePct,
+              dspMicGainOffsetDb: alloc.dspMicGainOffsetDb,
+              appliedMicDelayOffsetMs: out.delayWarning ? base.micDelayOffsetMs : out.appliedMicDelayOffsetMs,
+            });
+
             nextSpeakers[d.deviceId] = {
               ...base,
-              micGainOffsetDb: out.micGainOffsetDb,
+              calibratedHardwareVolumePct: alloc.targetHardwareVolumePct,
+              micGainOffsetDb: alloc.dspMicGainOffsetDb,
               micDelayOffsetMs: out.delayWarning ? base.micDelayOffsetMs : out.appliedMicDelayOffsetMs,
               lastCalibration: {
                 measuredAtMs: Date.now(),
@@ -2837,6 +2878,21 @@ export const App: React.FC = () => {
       } else {
         applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
       }
+
+      const summaryRows = res.results.map((r) => ({
+        deviceId: r.deviceId,
+        name: nameById.get(r.deviceId) || r.deviceId,
+        stable: r.stable,
+        measuredRmsDb: r.measuredRmsDb,
+        snrDb: r.snrDb,
+        residualMs: r.residualMs,
+        spreadMs: r.spreadMs,
+        gainOffsetDb: allocatedDspDbById[r.deviceId] ?? r.micGainOffsetDb,
+        delayOffsetMs: r.appliedMicDelayOffsetMs,
+        hardwareVolumePct: allocatedVolById[r.deviceId] ?? stagedVolById[r.deviceId],
+        rawDeltaDb: r.rawDeltaDb,
+        warning: r.delayWarning ? r.reason : undefined,
+      }));
 
       setSpatialCalState((prev) => ({
         ...prev,

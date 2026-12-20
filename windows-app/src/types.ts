@@ -371,6 +371,7 @@ export interface SpatialSpeakerConfig {
   manualTrimDb: number;
   micGainOffsetDb: number;
   micDelayOffsetMs: number;
+  calibratedHardwareVolumePct?: number;
   lastCalibration?: SpatialCalibrationResult;
 }
 

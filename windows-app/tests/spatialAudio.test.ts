@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   clampDistanceMeters,
   computeCalibrationHardwareVolumePct,
+  computeEnsembleGainAllocation,
   computeSpatialParams,
   distanceFromCoords,
   metersToPixels,
@@ -236,5 +237,22 @@ describe('SpatialAudioEngine & MicCalibrationDsp (shared matrix)', () => {
     assert.equal(computeCalibrationHardwareVolumePct(1.1, 0.2), 76);
     assert.equal(computeCalibrationHardwareVolumePct(1.4, 0.2), 80);
     assert.equal(computeCalibrationHardwareVolumePct(10.0, 0.1), 92, 'clamped to 92%');
+  });
+
+  it('10. Ensemble gain allocation coordinates hardware volume + fine DSP micGainOffsetDb', () => {
+    // Weak phone speaker needs +10 dB -> hardware rises from 50% to 85% (+35%), DSP ~0 dB
+    const weak = computeEnsembleGainAllocation({ stagedVolumePct: 50, rawNeededDb: 10 });
+    assert.equal(weak.targetHardwareVolumePct, 85);
+    approx(weak.dspMicGainOffsetDb, 0, 0.05);
+
+    // Loud laptop speaker needs -6 dB -> hardware drops from 50% to 29% (-21%), DSP ~0 dB
+    const loud = computeEnsembleGainAllocation({ stagedVolumePct: 50, rawNeededDb: -6 });
+    assert.equal(loud.targetHardwareVolumePct, 29);
+    approx(loud.dspMicGainOffsetDb, 0, 0.05);
+
+    // Very weak phone already near ceiling (90%) needing +8 dB -> hardware caps at 95%, DSP takes remainder (clamped <= +6 dB)
+    const nearCap = computeEnsembleGainAllocation({ stagedVolumePct: 90, rawNeededDb: 8 });
+    assert.equal(nearCap.targetHardwareVolumePct, 95);
+    assert.ok(nearCap.dspMicGainOffsetDb > 5 && nearCap.dspMicGainOffsetDb <= 6);
   });
 });

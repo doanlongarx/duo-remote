@@ -185,6 +185,27 @@ export function computeCalibrationHardwareVolumePct(distanceM: number, dRefM: nu
 }
 
 /**
+ * Splits total measured acoustic gain correction (`rawNeededDb = targetRmsDb - measuredRmsDb`)
+ * across BOTH hardware device volume (coarse, ~3.5%/dB within [25%, 95%]) and DSP micGainOffsetDb
+ * (fine remainder clamped to [-6, +6] dB) so weak phone speakers and loud laptop speakers blend
+ * into one balanced sound ensemble at the listener (0, 0).
+ */
+export function computeEnsembleGainAllocation(opts: {
+  stagedVolumePct: number;
+  rawNeededDb: number;
+}): { targetHardwareVolumePct: number; dspMicGainOffsetDb: number } {
+  const baseVol = clamp(Math.round(opts.stagedVolumePct), 25, 95);
+  const rawDb = Number.isFinite(opts.rawNeededDb) ? opts.rawNeededDb : 0;
+  // Allocate coarse difference to hardware volume (~3.5% per dB)
+  const desiredVolDeltaPct = Math.round(rawDb * 3.5);
+  const targetHardwareVolumePct = clamp(baseVol + desiredVolDeltaPct, 25, 95);
+  const appliedHwDb = (targetHardwareVolumePct - baseVol) / 3.5;
+  const remainingDb = rawDb - appliedHwDb;
+  const dspMicGainOffsetDb = Math.round(clamp(remainingDb, -6, 6) * 100) / 100;
+  return { targetHardwareVolumePct, dspMicGainOffsetDb };
+}
+
+/**
  * Smooth soft-clip limiter preventing clipping above -0.3 dBFS (~0.966).
  */
 export function softLimitSample(x: number): number {

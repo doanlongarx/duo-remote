@@ -42,6 +42,7 @@ export interface SpeakerCalibrationOutput {
   snrDb: number;
   spreadMs: number;
   residualMs: number;
+  rawDeltaDb?: number;
   micGainOffsetDb: number;
   micDelayOffsetMs: number;
   appliedMicDelayOffsetMs: number;
@@ -489,7 +490,8 @@ export function computeCalibrationOffsets(
       };
     }
 
-    const gainOffset = clamp(targetRmsDb - s.analysis.medianRmsDb, -MAX_GAIN_OFFSET_DB, MAX_GAIN_OFFSET_DB);
+    const rawDeltaDb = targetRmsDb - s.analysis.medianRmsDb;
+    const gainOffset = clamp(rawDeltaDb, -MAX_GAIN_OFFSET_DB, MAX_GAIN_OFFSET_DB);
     const residualMs = s.analysis.medianTMicMs - refTMicMs;
     const rawDelayOffsetMs = -residualMs;
     const delayWarning = Math.abs(residualMs) > MAX_SAFE_RESIDUAL_MS;
@@ -503,6 +505,7 @@ export function computeCalibrationOffsets(
       snrDb: round2(s.analysis.snrDb),
       spreadMs: round2(s.analysis.spreadMs),
       residualMs: round2(residualMs),
+      rawDeltaDb: round2(rawDeltaDb),
       micGainOffsetDb: round2(gainOffset),
       micDelayOffsetMs: round2(rawDelayOffsetMs),
       appliedMicDelayOffsetMs: round2(appliedDelayOffsetMs),

@@ -54,6 +54,8 @@ export interface SpatialCalibrationUiState {
     spreadMs: number;
     gainOffsetDb?: number;
     delayOffsetMs?: number;
+    hardwareVolumePct?: number;
+    rawDeltaDb?: number;
     warning?: string;
   }>;
 }
@@ -823,10 +825,15 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
               >
                 <span style={{ fontWeight: 700, fontFamily: 'inherit' }}>{row.name}</span>
                 <span>
-                  RMS {row.measuredRmsDb.toFixed(1)} dB · SNR {row.snrDb.toFixed(1)} dB · residual{' '}
+                  {typeof row.hardwareVolumePct === 'number' ? `Vol ${row.hardwareVolumePct}% · ` : ''}
+                  RMS {row.measuredRmsDb.toFixed(1)} dB · SNR {row.snrDb.toFixed(1)} dB
+                  {typeof row.rawDeltaDb === 'number'
+                    ? ` · Δ${row.rawDeltaDb >= 0 ? '+' : ''}${row.rawDeltaDb.toFixed(1)}dB`
+                    : ''}
+                  {' · '}
                   {row.residualMs >= 0 ? '+' : ''}
                   {row.residualMs.toFixed(2)} ms
-                  {row.warning ? ` · ⚠ ${row.warning}` : row.stable ? ' · ✓ Ổn định' : ' · Không ổn định'}
+                  {row.warning ? ` · ⚠ ${row.warning}` : row.stable ? ' · ✓ Cân bằng' : ' · Không ổn định'}
                 </span>
               </div>
             ))}
