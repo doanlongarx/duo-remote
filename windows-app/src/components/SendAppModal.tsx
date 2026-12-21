@@ -60,7 +60,7 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
     setLoadingRemote(true);
     setErrorText('');
     try {
-      const res = await window.duo.listPeerInstalledApps(peerObj.remoteIp, peerObj.androidHttpPort || 19843, incSys);
+      const res = await window.duo.listPeerInstalledApps(peerObj.remoteIp, peerObj.meshProxyPort || 19843, incSys);
       if (res.ok) {
         setRemoteApps(res.apps || []);
       } else {
@@ -127,7 +127,7 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
         setBusyText(`Đang trích xuất (${i + 1}/${pkgs.length}): ${appObj?.appName || pkg}...`);
         const res = await window.duo.pullAndSendPeerApp({
           sourceIp: sourcePeer.remoteIp,
-          sourcePort: sourcePeer.androidHttpPort || 19843,
+          sourcePort: sourcePeer.meshProxyPort || 19843,
           packageName: pkg,
           format: extractFormat,
           targetPeerIds: relayTargets,

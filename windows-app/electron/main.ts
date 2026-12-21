@@ -1124,11 +1124,13 @@ function registerIpcHandlers(): void {
     'duo:listPeerInstalledApps',
     async (_ev, peerIp: string, port = 19843, includeSystem = false) => {
       if (!peerIp) return { ok: false, apps: [], error: 'Thiếu địa chỉ IP Android' };
+      // /api/apps is served by AndroidPeerHubServer on :19843 (never :19841 media server)
+      const targetPort = !port || port === 19841 ? 19843 : port;
       return new Promise((resolve) => {
         const req = http.get(
           {
             hostname: peerIp,
-            port: port || 19843,
+            port: targetPort,
             path: `/api/apps?includeSystem=${includeSystem ? '1' : '0'}`,
             timeout: 15000,
           },
@@ -1184,6 +1186,7 @@ function registerIpcHandlers(): void {
       const fmt = (opts.format || 'AUTO').toUpperCase();
       const urlPath = `/api/apps/extract?pkg=${encodeURIComponent(opts.packageName)}&format=${encodeURIComponent(fmt)}`;
 
+      const targetPort = !opts.sourcePort || opts.sourcePort === 19841 ? 19843 : opts.sourcePort;
       const extracted = await new Promise<{
         ok: boolean;
         savedPath?: string;
@@ -1195,7 +1198,7 @@ function registerIpcHandlers(): void {
         const req = http.get(
           {
             hostname: opts.sourceIp,
-            port: opts.sourcePort || 19843,
+            port: targetPort,
             path: urlPath,
             timeout: 180000,
           },
