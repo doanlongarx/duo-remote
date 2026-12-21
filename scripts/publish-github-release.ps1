@@ -10,7 +10,7 @@ param(
     [switch]$PortableOnly
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 
 $Root = Split-Path -Parent $PSScriptRoot
 $WinDir = Join-Path $Root "windows-app"
@@ -113,7 +113,19 @@ if (-not $SkipBuild) {
     if (-not $SkipAndroidBuild) {
         Write-Host "[DUO Release] Building Android APK ($TargetVer)..." -ForegroundColor Cyan
         Set-Location $AndDir
+        if (Test-Path (Join-Path $AndDir "app\build")) {
+            cmd /c "attrib -R /S /D `"$AndDir\app\build\*`"" 2>$null | Out-Null
+        }
         .\gradlew.bat testDebugUnitTest assembleDebug --no-daemon
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[DUO Release] Retrying Android Gradle build after stopping daemons..." -ForegroundColor Yellow
+            .\gradlew.bat --stop | Out-Null
+            Start-Sleep -Seconds 2
+            if (Test-Path (Join-Path $AndDir "app\build")) {
+                cmd /c "attrib -R /S /D `"$AndDir\app\build\*`"" 2>$null | Out-Null
+            }
+            .\gradlew.bat testDebugUnitTest assembleDebug --no-daemon
+        }
         if ($LASTEXITCODE -ne 0) { throw "Android Gradle build/test failed" }
     }
 }
@@ -123,13 +135,14 @@ Set-Location $Root
 # Stage and commit version bump or pending tracked updates if needed
 $dirty = git status --porcelain
 if ($dirty) {
-    git add windows-app/package.json windows-app/electron/updater.ts windows-app/electron/main.ts android-app/app/build.gradle.kts android-app/app/src/main/java/com/duo/remote/core/AppUpdater.kt 2>$null
+    git add windows-app/package.json windows-app/electron/updater.ts windows-app/electron/main.ts android-app/app/build.gradle.kts android-app/app/src/main/java/com/duo/remote/core/AppUpdater.kt scripts/publish-github-release.ps1 2>$null
     $staged = git diff --cached --name-only
     if ($staged) {
         $env:DUO_SKIP_AUTO_PUSH = "1"
         git commit -m "chore(release): bump DUO to $TagName"
+        $commitExit = $LASTEXITCODE
         Remove-Item Env:DUO_SKIP_AUTO_PUSH -ErrorAction SilentlyContinue
-        if ($LASTEXITCODE -ne 0) { throw "Git commit failed" }
+        if ($commitExit -ne 0) { throw "Git commit failed" }
     }
 }
 
