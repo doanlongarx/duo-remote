@@ -1,7 +1,7 @@
 {
   "name": "duo-windows",
-  "version": "6.6.0",
-  "description": "DUO â€” Ultra-Low-Latency Bidirectional Windows <-> Android Remote Desktop, File Bridge & Music Streamer",
+  "version": "6.6.1",
+  "description": "DUO Ă¢â‚¬â€ Ultra-Low-Latency Bidirectional Windows <-> Android Remote Desktop, File Bridge & Music Streamer",
   "main": "dist-electron/main.js",
   "scripts": {
     "build:main": "tsc -p tsconfig.main.json",
@@ -17,7 +17,7 @@
   "build": {
     "appId": "com.duo.remote.desktop",
     "productName": "DUO",
-    "copyright": "Copyright Â© 2026 DUO Studio",
+    "copyright": "Copyright Ă‚Â© 2026 DUO Studio",
     "directories": {
       "output": "release",
       "buildResources": "build"
