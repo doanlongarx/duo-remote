@@ -238,10 +238,10 @@ export async function runHostMicCalibration(opts: {
       };
     }
 
-    if (noiseFloorDb > -25) {
+    if (noiseFloorDb > -38) {
       return {
         ok: false,
-        error: `Phòng quá ồn (${noiseFloorDb.toFixed(1)} dBFS). Vui lòng giữ yên lặng rồi thử lại.`,
+        error: `Phòng quá ồn (${noiseFloorDb.toFixed(1)} dBFS > -38 dBFS). Vui lòng tạm tắt nhạc/giữ yên lặng rồi đo lại (giữ nguyên thông số đo cũ).`,
         noiseFloorDb,
         results: [],
       };

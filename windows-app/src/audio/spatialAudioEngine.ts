@@ -299,13 +299,15 @@ export function computeSpatialParams(
   const dRef = Math.min(...distances);
   const dMax = Math.max(...distances);
 
+  const anyMicCal = speakers.some((s) => Boolean(s.isMicCalibrated));
   const rawRows = speakers.map((s, idx) => {
     const d = distances[idx];
     const micCal = Boolean(s.isMicCalibrated);
     // When running clean calibration sweep OR once speaker has been physically calibrated by mic:
     // keep theoretical distanceGainDb = 0 and acousticDelayMs = 0 so gain/delay are never double-applied!
+    // Also prevent uncalibrated/failed peers from triggering a -12 dB ceiling drop on calibrated speakers.
     const distanceGainDb =
-      options.mode === 'auto' && !cleanMode && !micCal
+      options.mode === 'auto' && !cleanMode && !micCal && !anyMicCal
         ? clamp(k * 20 * Math.log10(d / Math.max(MIN_DISTANCE_M, dRef)), -12, 12)
         : 0;
     const manualTrim = cleanMode ? 0 : s.manualTrimDb;

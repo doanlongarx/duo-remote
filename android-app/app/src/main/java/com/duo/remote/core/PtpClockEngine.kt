@@ -119,7 +119,7 @@ class PtpClockEngine {
                             val t3 = bb.long
                             if (magic == PTP_RES_MAGIC && rxSeq == seq && rxT1 == t1) {
                                 val rtt = (t4 - t1) - (t3 - t2)
-                                if (rtt in 20L..60_000L) {
+                                if (rtt in 20L..35_000L) {
                                     val offset = ((t2 - t1) + (t3 - t4)) / 2L
                                     recordSample(t4, offset, rtt)
                                 }
@@ -189,10 +189,28 @@ class PtpClockEngine {
                 return
             }
 
+            // Prefer clean low-RTT samples even on bootstrap so a Wi-Fi spike never seeds a 60ms offset
+            if (samples.size == 1 && rttUs < bestRttUs / 2L) {
+                samples.clear()
+                bestRttUs = rttUs
+                refLocalUs = localUs
+                baseOffsetUs = offsetUs.toDouble()
+                skewSlope = 0.0
+                samples.addLast(PtpSample(localUs, offsetUs, rttUs))
+                stats = PtpClockStats(
+                    locked = true,
+                    offsetUs = offsetUs,
+                    rttUs = rttUs,
+                    skewPpm = 0,
+                    sampleCount = 1
+                )
+                return
+            }
+
             // Decay bestRttUs slightly so slow Wi-Fi route changes never lock out updates forever
             bestRttUs = minOf(rttUs, (bestRttUs * 1.005).toLong().coerceAtLeast(100L))
-            val spikeThreshold = maxOf((bestRttUs * 22L) / 10L, bestRttUs + 1400L)
-            if (rttUs > spikeThreshold && samples.size >= 4) {
+            val spikeThreshold = maxOf((bestRttUs * 20L) / 10L, bestRttUs + 1200L)
+            if (rttUs > spikeThreshold && samples.size >= 3) {
                 return
             }
 

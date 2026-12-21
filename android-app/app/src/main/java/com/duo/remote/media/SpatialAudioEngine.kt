@@ -192,10 +192,11 @@ object SpatialAudioEngine {
             val rawTotalDelayMs: Double
         )
 
+        val anyMicCal = speakers.any { it.isMicCalibrated }
         val rows = speakers.mapIndexed { idx, s ->
             val d = distances[idx]
             val micCal = s.isMicCalibrated
-            val distanceGainDb = if (options.mode == "auto" && !cleanMode && !micCal) {
+            val distanceGainDb = if (options.mode == "auto" && !cleanMode && !micCal && !anyMicCal) {
                 (k * 20.0 * log10(d / dRef.coerceAtLeast(MIN_DISTANCE_M))).coerceIn(-12.0, 12.0)
             } else {
                 0.0

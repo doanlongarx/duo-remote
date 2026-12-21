@@ -2798,7 +2798,22 @@ export const App: React.FC = () => {
         return;
       }
 
-      calibrationSucceeded = res.results.some((r) => r.stable);
+      const stableCount = res.results.filter((r) => r.stable).length;
+      const hadPriorCalibration = spatialDevices.some((d) => Boolean(spatialConfig.speakers[d.deviceId]?.lastCalibration?.stable));
+      if (mode === 'calibrate' && hadPriorCalibration && spatialDevices.length > 1 && stableCount < 2) {
+        restoreHardwareVolumes();
+        setSpatialCalState((prev) => ({
+          ...prev,
+          running: false,
+          mode: null,
+          progressText: '',
+          errorText: `Chỉ đo được ${stableCount}/${spatialDevices.length} loa do ồn nền (${res.noiseFloorDb.toFixed(1)} dB) — đã giữ nguyên kết quả đo chuẩn trước đó.`,
+        }));
+        applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
+        return;
+      }
+
+      calibrationSucceeded = stableCount > 0;
       const nameById = new Map(spatialDevices.map((d) => [d.deviceId, d.name]));
       const allocatedVolById: Record<string, number> = {};
       const allocatedDspDbById: Record<string, number> = {};
@@ -2859,7 +2874,7 @@ export const App: React.FC = () => {
                 reason: out.reason,
               },
             };
-          } else if (out) {
+          } else if (out && !base.lastCalibration?.stable) {
             nextSpeakers[d.deviceId] = {
               ...base,
               lastCalibration: {
