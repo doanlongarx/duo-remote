@@ -97,6 +97,7 @@ fun MusicScreen(
     state: DuoUiState,
     windowsTracks: List<TrackInfo>,
     androidTracks: List<TrackInfo>,
+    spatialCardTransparencyPct: Int = 50,
     onRunInBackground: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf("windows") }
@@ -414,7 +415,7 @@ fun MusicScreen(
                 Column(modifier = mod.then(spatialScroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SpatialSpeakerArrangement(
                         devices = spatialDevices,
-                        config = spatialConfig,
+                        config = spatialConfig.copy(speakerCardTransparencyPct = spatialCardTransparencyPct),
                         onChangeConfig = { next, immediate -> applySpatialConfig(next, immediate) },
                         onResetLayout = {
                             applySpatialConfig(

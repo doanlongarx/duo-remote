@@ -588,14 +588,18 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
           const isDragging = draggingId === device.deviceId;
           const clampedLeft = clamp(p.px, 74, Math.max(74, canvasSize.width - 74));
           const clampedTop = clamp(p.py, 52, Math.max(52, canvasSize.height - 52));
+          const transparencyPct = clamp(Math.round(config.speakerCardTransparencyPct ?? 50), 0, 100);
+          const cardBgAlpha = Math.round((100 - transparencyPct) * 100) / 10000;
           return (
             <div
               key={device.deviceId}
+              className={`duo-spatial-speaker-card ${device.isHost ? 'is-host' : 'is-peer'}`}
               onPointerDown={(e) => handlePointerDownSpeaker(e, device.deviceId)}
               onPointerMove={(e) => handlePointerMoveSpeaker(e, device.deviceId)}
               onPointerUp={(e) => handlePointerUpSpeaker(e, device.deviceId)}
               onPointerCancel={(e) => handlePointerUpSpeaker(e, device.deviceId)}
               style={{
+                ['--duo-card-alpha' as string]: String(cardBgAlpha),
                 position: 'absolute',
                 left: clampedLeft,
                 top: clampedTop,
@@ -603,7 +607,10 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
                 width: 142,
                 padding: '7px 9px',
                 borderRadius: 12,
-                background: device.isHost ? '#151517' : '#FFFFFF',
+                background: device.isHost
+                  ? `rgba(17, 17, 20, ${cardBgAlpha})`
+                  : `rgba(255, 255, 255, ${cardBgAlpha})`,
+                backdropFilter: cardBgAlpha < 0.99 ? 'blur(4px)' : undefined,
                 color: device.isHost ? '#FFFFFF' : '#0B0B0B',
                 border: `1.5px solid ${isDragging ? '#D95D24' : device.isHost ? '#D95D24' : '#D5D0C5'}`,
                 boxShadow: isDragging

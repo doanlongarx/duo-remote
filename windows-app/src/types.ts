@@ -411,6 +411,7 @@ export interface SpatialAudioConfig {
   gridCellMeters: number;
   stabilitySpreadThresholdMs: number;
   selectedMicDeviceId: string;
+  speakerCardTransparencyPct?: number;
   speakers: Record<string, SpatialSpeakerConfig>;
 }
 

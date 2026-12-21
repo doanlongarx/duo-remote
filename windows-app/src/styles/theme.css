@@ -1164,6 +1164,13 @@ input[type='range'].duo-slider::-webkit-slider-thumb {
   background-image: radial-gradient(rgba(255, 255, 255, 0.14) 1px, transparent 1px) !important;
   border-color: #4b4b56 !important;
 }
+:root[data-theme='dark'] .duo-spatial-speaker-card {
+  background: rgba(17, 17, 20, var(--duo-card-alpha, 0.5)) !important;
+  color: #ffffff !important;
+}
+:root[data-theme='dark'] .duo-spatial-speaker-card.is-peer {
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}
 :root[data-theme='dark'] .duo-arrangement-footer {
   background: #1f1f24 !important;
   border-color: #32323a !important;

@@ -8,6 +8,7 @@ export const DEFAULT_GRID_CELL_M = 0.5;
 export const DEFAULT_GAIN_RAMP_MS = 35;
 export const DEFAULT_DELAY_DEBOUNCE_MS = 220;
 export const DEFAULT_STABILITY_SPREAD_THRESHOLD_MS = 5;
+export const DEFAULT_SPEAKER_CARD_TRANSPARENCY_PCT = 50;
 
 export interface PureSpatialCalibrationResult {
   measuredAtMs: number;
@@ -37,6 +38,7 @@ export interface PureSpatialAudioConfig {
   gridCellMeters: number;
   stabilitySpreadThresholdMs: number;
   selectedMicDeviceId: string;
+  speakerCardTransparencyPct?: number;
   speakers: Record<string, PureSpatialSpeakerConfig>;
 }
 
@@ -256,6 +258,7 @@ export function defaultSpatialAudioConfig(): PureSpatialAudioConfig {
     gridCellMeters: DEFAULT_GRID_CELL_M,
     stabilitySpreadThresholdMs: DEFAULT_STABILITY_SPREAD_THRESHOLD_MS,
     selectedMicDeviceId: 'default',
+    speakerCardTransparencyPct: DEFAULT_SPEAKER_CARD_TRANSPARENCY_PCT,
     speakers: {},
   };
 }

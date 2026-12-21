@@ -55,6 +55,8 @@ interface SettingsModalProps {
   onChangeThemeMode?: (mode: ThemeMode) => void;
   startupEnabled?: boolean;
   onToggleStartup?: (enabled: boolean) => void;
+  spatialCardTransparencyPct?: number;
+  onChangeSpatialCardTransparency?: (pct: number) => void;
 }
 
 interface WinPermissionRow {
@@ -97,6 +99,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeThemeMode,
   startupEnabled = false,
   onToggleStartup,
+  spatialCardTransparencyPct = 50,
+  onChangeSpatialCardTransparency,
 }) => {
   if (!open) return null;
 
@@ -582,6 +586,128 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* 2D Spatial Speaker Card Transparency */}
+              <div
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 20,
+                  padding: 18,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        letterSpacing: '0.09em',
+                        textTransform: 'uppercase',
+                        color: 'var(--accent)',
+                        fontFamily: 'var(--font-mono)',
+                      }}
+                    >
+                      BỐ TRÍ LOA 2D · ĐỘ TRONG SUỐT THẺ THIẾT BỊ
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', marginTop: 3 }}>
+                      Chỉnh độ trong suốt nền thẻ các thiết bị xung quanh (mặc định 50%). Vị trí tai nghe (0,0) luôn giữ nền đen đặc.
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                    <span
+                      style={{
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 13,
+                        fontWeight: 700,
+                        color: 'var(--accent)',
+                        minWidth: 42,
+                        textAlign: 'right',
+                      }}
+                    >
+                      {Math.round(spatialCardTransparencyPct)}%
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-pill btn-light"
+                      style={{ height: 28, padding: '0 10px', fontSize: 11 }}
+                      onClick={() => onChangeSpatialCardTransparency?.(50)}
+                    >
+                      Mặc định 50%
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>0% (Đặc)</span>
+                  <input
+                    type="range"
+                    className="duo-slider"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.max(0, Math.min(100, Math.round(spatialCardTransparencyPct)))}
+                    onChange={(e) => onChangeSpatialCardTransparency?.(Number(e.target.value))}
+                    style={{ flex: 1 }}
+                  />
+                  <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>100%</span>
+                </div>
+
+                {/* Live Mini Preview */}
+                <div
+                  className="duo-arrangement-canvas"
+                  style={{
+                    height: 68,
+                    borderRadius: 12,
+                    background: '#34343B',
+                    backgroundImage: 'radial-gradient(rgba(255,255,255,0.16) 1px, transparent 1px)',
+                    backgroundSize: '14px 14px',
+                    border: '1px solid #4B4B56',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 18,
+                    padding: '0 14px',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: '50%',
+                      background: '#0B0B0B',
+                      border: '2px solid #D95D24',
+                      color: '#FFFFFF',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: 8.5,
+                      fontWeight: 700,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span>0,0</span>
+                  </div>
+                  <div
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: 10,
+                      background: `rgba(17, 17, 20, ${Math.max(0, Math.min(1, (100 - spatialCardTransparencyPct) / 100))})`,
+                      border: '1.5px solid #D95D24',
+                      color: '#FFFFFF',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      backdropFilter: 'blur(4px)',
+                    }}
+                  >
+                    Thiết bị loa · Trong suốt {Math.round(spatialCardTransparencyPct)}%
+                  </div>
                 </div>
               </div>
 

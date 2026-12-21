@@ -67,6 +67,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -274,6 +276,9 @@ class MainActivity : ComponentActivity() {
             var autoStartBootPref by remember {
                 mutableStateOf(duoPrefs.getBoolean("auto_start_on_boot", true))
             }
+            var spatialCardTransparencyPct by remember {
+                mutableStateOf(duoPrefs.getInt("spatial_card_transparency_pct", 50).coerceIn(0, 100))
+            }
             DuoTheme(themeMode = themeModePref) {
                 var permissionsGranted by remember {
                     mutableStateOf(inspectMandatoryPermissions(this@MainActivity).allMandatoryGranted)
@@ -295,6 +300,17 @@ class MainActivity : ComponentActivity() {
                         onToggleAutoStartBoot = { enabled ->
                             autoStartBootPref = enabled
                             duoPrefs.edit().putBoolean("auto_start_on_boot", enabled).apply()
+                        },
+                        spatialCardTransparencyPct = spatialCardTransparencyPct,
+                        onChangeSpatialCardTransparency = { pct ->
+                            val clean = pct.coerceIn(0, 100)
+                            spatialCardTransparencyPct = clean
+                            duoPrefs.edit().putInt("spatial_card_transparency_pct", clean).apply()
+                            val curSpatial = com.duo.remote.media.SpatialAudioStore.load(this@MainActivity)
+                            com.duo.remote.media.SpatialAudioStore.save(
+                                this@MainActivity,
+                                curSpatial.copy(speakerCardTransparencyPct = clean)
+                            )
                         },
                         onOpenAccessibility = {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -541,6 +557,8 @@ private fun DuoAndroidApp(
     onChangeThemeMode: (String) -> Unit,
     autoStartBoot: Boolean,
     onToggleAutoStartBoot: (Boolean) -> Unit,
+    spatialCardTransparencyPct: Int,
+    onChangeSpatialCardTransparency: (Int) -> Unit,
     onOpenAccessibility: () -> Unit,
     onRequestRuntimePermissions: () -> Unit,
     onPickFiles: (((List<Uri>) -> Unit)?) -> Unit,
@@ -1198,6 +1216,7 @@ private fun DuoAndroidApp(
                         state = state,
                         windowsTracks = windowsTracks,
                         androidTracks = androidTracks,
+                        spatialCardTransparencyPct = spatialCardTransparencyPct,
                         onRunInBackground = onRunInBackground
                     )
                 }
@@ -1633,6 +1652,106 @@ private fun DuoAndroidApp(
                                                         modifier = Modifier.size(16.dp)
                                                     )
                                                 }
+                                            }
+                                        }
+                                    }
+
+                                    // 2D Spatial Speaker Card Transparency
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(DuoColors.Surface)
+                                            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "BỐ TRÍ LOA 2D · ĐỘ TRONG SUỐT THẺ THIẾT BỊ",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.8.sp,
+                                                color = DuoColors.Accent,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(DuoColors.Canvas)
+                                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                                    .duoInteractive(CircleShape) { onChangeSpatialCardTransparency(50) }
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            ) {
+                                                Text("50%", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                                            }
+                                        }
+                                        Text(
+                                            text = "Độ trong suốt nền thẻ thiết bị xung quanh: ${spatialCardTransparencyPct}% (vị trí tai nghe 0,0 giữ màu đen đặc).",
+                                            fontSize = 11.sp,
+                                            color = DuoColors.InkSecondary
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text("0%", fontSize = 10.sp, color = DuoColors.InkMuted)
+                                            Slider(
+                                                value = spatialCardTransparencyPct.toFloat(),
+                                                onValueChange = { v ->
+                                                    val snapped = ((v / 5f).toInt() * 5).coerceIn(0, 100)
+                                                    onChangeSpatialCardTransparency(snapped)
+                                                },
+                                                valueRange = 0f..100f,
+                                                modifier = Modifier.weight(1f).height(26.dp),
+                                                colors = SliderDefaults.colors(
+                                                    thumbColor = DuoColors.Accent,
+                                                    activeTrackColor = DuoColors.Accent,
+                                                    inactiveTrackColor = DuoColors.Hairline
+                                                )
+                                            )
+                                            Text("100%", fontSize = 10.sp, color = DuoColors.InkMuted)
+                                        }
+                                        // Live mini preview
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(54.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(DuoColors.Canvas2DGrey)
+                                                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                                                .padding(horizontal = 12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF0B0B0B))
+                                                    .border(1.8.dp, DuoColors.Accent, CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("0,0", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color(0xFF151517).copy(alpha = (100 - spatialCardTransparencyPct) / 100f))
+                                                    .border(1.5.dp, DuoColors.Accent, RoundedCornerShape(10.dp))
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text(
+                                                    "Loa · Trong suốt ${spatialCardTransparencyPct}%",
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
                                             }
                                         }
                                     }

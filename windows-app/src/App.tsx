@@ -2613,10 +2613,11 @@ export const App: React.FC = () => {
     const next: SpatialAudioConfig = {
       ...defaultSpatialAudioConfig(),
       selectedMicDeviceId: spatialConfig.selectedMicDeviceId,
+      speakerCardTransparencyPct: spatialConfig.speakerCardTransparencyPct ?? 50,
     };
     setSpatialConfig(next);
     applySpatialConfigToEngine(next, { delayImmediate: true, persist: true });
-  }, [applySpatialConfigToEngine, spatialConfig.selectedMicDeviceId]);
+  }, [applySpatialConfigToEngine, spatialConfig.selectedMicDeviceId, spatialConfig.speakerCardTransparencyPct]);
 
   const handleResetSpatialMicCalibration = useCallback(() => {
     const cleared: SpatialAudioConfig['speakers'] = {};
@@ -3125,6 +3126,13 @@ export const App: React.FC = () => {
           void window.duo?.setStartupEnabled?.(en).then((res) => {
             if (res?.ok) setStartupEnabled(Boolean(res.enabled));
           });
+        }}
+        spatialCardTransparencyPct={spatialConfig.speakerCardTransparencyPct ?? 50}
+        onChangeSpatialCardTransparency={(pct) => {
+          const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+          const next: SpatialAudioConfig = { ...spatialConfig, speakerCardTransparencyPct: clamped };
+          setSpatialConfig(next);
+          void window.duo?.saveSpatialAudioConfig?.(next);
         }}
       />
 

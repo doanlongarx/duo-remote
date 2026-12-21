@@ -460,7 +460,9 @@ fun SpatialSpeakerArrangement(
                 }
             }
 
-            // Draggable Speaker Cards
+            // Draggable Speaker Cards (default 50% transparency, configurable in Settings; listener node stays solid black)
+            val cardTransparencyPct = config.speakerCardTransparencyPct.coerceIn(0, 100)
+            val cardBgAlpha = (100 - cardTransparencyPct) / 100f
             resolved.forEach { (d, sp) ->
                 val (sx, sy) = SpatialAudioEngine.metersToPixels(sp.xMeters, sp.yMeters, view)
                 val comp = computedMap[d.deviceId]
@@ -469,14 +471,25 @@ fun SpatialSpeakerArrangement(
                 val cardHpx = with(density) { 62.dp.roundToPx() }
                 val left = (sx.roundToInt() - cardWpx / 2).coerceIn(4, (widthPx.roundToInt() - cardWpx - 4).coerceAtLeast(4))
                 val top = (sy.roundToInt() - cardHpx / 2).coerceIn(4, (heightPx.roundToInt() - cardHpx - 4).coerceAtLeast(4))
+                val useDarkCard = DuoColors.isDark || d.isHost
+                val cardBgColor = if (useDarkCard) {
+                    Color(0xFF151517).copy(alpha = cardBgAlpha)
+                } else {
+                    Color.White.copy(alpha = cardBgAlpha)
+                }
+                val cardBorderColor = when {
+                    d.isHost -> DuoColors.Accent
+                    DuoColors.isDark -> Color(0x3DFFFFFF)
+                    else -> Color(0xFFD5D0C5)
+                }
 
                 Column(
                     modifier = Modifier
                         .offset { IntOffset(left, top) }
                         .width(cardWdp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (d.isHost) Color(0xFF151517) else Color.White)
-                        .border(1.5.dp, if (d.isHost) DuoColors.Accent else Color(0xFFD5D0C5), RoundedCornerShape(12.dp))
+                        .background(cardBgColor)
+                        .border(1.5.dp, cardBorderColor, RoundedCornerShape(12.dp))
                         .pointerInput(d.deviceId, zoom) {
                             var curPx = sx
                             var curPy = sy
@@ -508,7 +521,7 @@ fun SpatialSpeakerArrangement(
                             d.name,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (d.isHost) Color.White else Color(0xFF0B0B0B),
+                            color = if (useDarkCard) Color.White else Color(0xFF0B0B0B),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -517,7 +530,7 @@ fun SpatialSpeakerArrangement(
                         Text(
                             "${String.format("%.1f", comp?.distanceM ?: 1.0)} m",
                             fontSize = 9.sp,
-                            color = if (d.isHost) Color(0xFFC8C5BE) else Color(0xFF55524C)
+                            color = if (useDarkCard) Color(0xFFC8C5BE) else Color(0xFF55524C)
                         )
                         Text(
                             "${if ((comp?.finalGainDb ?: 0.0) >= 0) "+" else ""}${String.format("%.1f", comp?.finalGainDb ?: 0.0)}dB",
@@ -534,7 +547,7 @@ fun SpatialSpeakerArrangement(
                         Text(
                             "${String.format("%.1f", comp?.acousticDelayMs ?: 0.0)}ms",
                             fontSize = 8.5.sp,
-                            color = if (d.isHost) Color(0xFFA4A19B) else Color(0xFF6B6760)
+                            color = if (useDarkCard) Color(0xFFA4A19B) else Color(0xFF6B6760)
                         )
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             Box(
@@ -547,13 +560,13 @@ fun SpatialSpeakerArrangement(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.Remove, contentDescription = null, tint = if (d.isHost) Color.White else Color.Black, modifier = Modifier.size(10.dp))
+                                Icon(Icons.Rounded.Remove, contentDescription = null, tint = if (useDarkCard) Color.White else Color.Black, modifier = Modifier.size(10.dp))
                             }
                             Text(
                                 "${if (sp.manualTrimDb >= 0) "+" else ""}${String.format("%.1f", sp.manualTrimDb)}",
                                 fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (d.isHost) Color.White else Color.Black
+                                color = if (useDarkCard) Color.White else Color.Black
                             )
                             Box(
                                 modifier = Modifier
@@ -565,7 +578,7 @@ fun SpatialSpeakerArrangement(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, tint = if (d.isHost) Color.White else Color.Black, modifier = Modifier.size(10.dp))
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = if (useDarkCard) Color.White else Color.Black, modifier = Modifier.size(10.dp))
                             }
                         }
                     }
