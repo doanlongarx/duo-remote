@@ -223,7 +223,7 @@ async function createWindow(): Promise<void> {
     if (!startHidden) {
       mainWindow?.show();
     } else {
-      duoLogger.info('system', 'DUO started with OS (--startup) Ă„â€Ă‚Â¢Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¬Ä‚Â¢Ă¢â€Â¬Ă‚Â ready in system tray');
+      duoLogger.info('system', 'DUO started with OS (--startup) — ready in system tray');
     }
   });
 
@@ -242,15 +242,15 @@ async function createWindow(): Promise<void> {
     const peerCount = hubServer?.getPeers().length || 0;
     const detailText =
       peerCount > 0
-        ? `HiĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡n cÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³ ${peerCount} thiĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿t bĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¹ Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“ang kĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿t nĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“i. ChĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân "ChĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡y Ă„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â©n" Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€ Ă¢â‚¬â„¢ thu nhĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â xuĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“ng khay hĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡ thĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“ng vÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â  giĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â¯ kĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿t nĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“i KVM / TruyĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân Ä‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¢m thanh / TĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡p tin hoĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡t Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¢ng bÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¬nh thĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Âng.`
-        : 'ChĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân "ChĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡y Ă„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â©n" Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€ Ă¢â‚¬â„¢ thu nhĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â DUO xuĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“ng khay hĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡ thĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“ng (sĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Âµn sÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â ng kĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿t nĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“i ngay), hoĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â·c chĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân "ThoÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¡t hĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â³n" Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€ Ă¢â‚¬â„¢ tĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¯t hoÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â n toÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â n Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â©ng dĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â¥ng.';
+        ? `Hiện có ${peerCount} thiết bị đang kết nối. Chọn "Chạy ẩn" để thu nhỏ xuống khay hệ thống và giữ kết nối KVM / Truyền âm thanh / Tệp tin hoạt động bình thường.`
+        : 'Chọn "Chạy ẩn" để thu nhỏ DUO xuống khay hệ thống (sẵn sàng kết nối ngay), hoặc chọn "Thoát hẳn" để tắt hoàn toàn ứng dụng.';
     void dialog
       .showMessageBox(mainWindow, {
         type: 'question',
-        title: 'Ă„â€Ă¢â‚¬ÂÄ‚â€Ă‚ÂÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³ng DUO',
-        message: 'BĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡n muĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“n chĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡y Ă„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â©n dĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Âºi nĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân hay thoÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¡t hĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â³n DUO?',
+        title: 'Đóng DUO',
+        message: 'Bạn muốn chạy ẩn dưới nền hay thoát hẳn DUO?',
         detail: detailText,
-        buttons: ['ChĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡y Ă„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â©n', 'ThoÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¡t hĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â³n', 'HĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â§y'],
+        buttons: ['Chạy ẩn', 'Thoát hẳn', 'Hủy'],
         defaultId: 0,
         cancelId: 2,
         noLink: true,
@@ -311,7 +311,7 @@ function registerIpcHandlers(): void {
     hubServer?.setPeerAudioSync(peerId, enabled) || []
   );
 
-  // True Windows OS Multi-Display Driver (MttVDD Ă„â€Ă‚Â¢Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¬Ä‚Â¢Ă¢â€Â¬Ă‚Â identical to spacedesk!)
+  // True Windows OS Multi-Display Driver (MttVDD — identical to spacedesk!)
   ipcMain.handle('duo:getVddStatus', () => extendedDisplays?.getVddStatus() || null);
   ipcMain.handle('duo:installVddDriver', (_ev, count?: number) =>
     extendedDisplays?.installVddDriver(count ?? 2) || { ok: false, error: 'Unavailable' }
@@ -634,7 +634,7 @@ function registerIpcHandlers(): void {
               ok: true,
               wintunActive: false,
               message:
-                'Host Tunnel :19846 Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ä‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â£ bĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â­t, nhĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°ng chĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°a cÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³ quyĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân Administrator (UAC) Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€ Ă¢â‚¬â„¢ mĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€¦Ă‚Â¸ Wintun /1 routes Ă„â€Ă‚Â¢Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¬Ä‚Â¢Ă¢â€Â¬Ă‚Â giĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â¯ Direct Mode.',
+                'Host Tunnel :19846 đã bật, nhưng chưa có quyền Administrator (UAC) để mở Wintun /1 routes — giữ Direct Mode.',
             };
           }
           const onlineWorkerIps = hubServer!
@@ -655,7 +655,7 @@ function registerIpcHandlers(): void {
             wintunActive: true,
             statePath: data.statePath,
             hbPath: data.hbPath,
-            message: 'Ă„â€Ă¢â‚¬ÂÄ‚â€Ă‚ÂÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â£ bĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â­t Wintun (0.0.0.0/1 + 128.0.0.0/1) & duo-watchdog.exe Fail-Open.',
+            message: 'Đã bật Wintun (0.0.0.0/1 + 128.0.0.0/1) & duo-watchdog.exe Fail-Open.',
           };
         },
       });
@@ -686,8 +686,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:getBondingAdminStatus', () => ({
     isAdmin: bondingBridge.isWindowsAdmin(true),
     message: bondingBridge.isWindowsAdmin(true)
-      ? 'Ă„â€Ă¢â‚¬ÂÄ‚â€Ă‚ÂÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â£ cÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³ quyĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân Administrator cho Wintun'
-      : 'CĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â§n quyĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân Administrator (UAC) Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€ Ă¢â‚¬â„¢ bĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â­t chĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿ Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¢ GĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¢p mĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡ng Wintun; giĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â¯ nguyÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Âªn Direct Mode.',
+      ? 'Đã có quyền Administrator cho Wintun'
+      : 'Cần quyền Administrator (UAC) để bật chế độ Gộp mạng Wintun; giữ nguyên Direct Mode.',
   }));
   ipcMain.handle('duo:getBondingPacketStats', () => bondingBridge.getPacketEngineStats());
   ipcMain.handle('duo:bondingEmergencyOff', async () => {
@@ -697,7 +697,7 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('duo:setAdaptiveBondingMode', async (_ev, enabled: boolean) => {
     const sw = getBondingSwitcher();
-    if (!sw) return { ok: false, error: 'HubServer chĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°a khĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€¦Ă‚Â¸i tĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¡o' };
+    if (!sw) return { ok: false, error: 'HubServer chưa khởi tạo' };
     return sw.setEnabled(Boolean(enabled));
   });
   ipcMain.handle(
@@ -713,7 +713,7 @@ function registerIpcHandlers(): void {
       }
       if (!opts?.vpsAddr?.trim() || !opts?.pskHex?.trim()) {
         process.env.DUO_TRUE_BONDING_VPS_ENABLED = 'false';
-        return { ok: false, error: 'Vui lÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â²ng nhĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â­p VPS IP:Port vÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â  PSK 256-bit (64 kÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â½ tĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â± hex).' };
+        return { ok: false, error: 'Vui lòng nhập VPS IP:Port và PSK 256-bit (64 ký tự hex).' };
       }
       const res = bondingBridge.startVPSTrueBonding({
         vpsAddr: opts.vpsAddr.trim(),
@@ -862,7 +862,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:setSystemMute', (_ev, muted: boolean) => setWindowsMasterMute(muted));
   ipcMain.handle('duo:stepSystemVolume', (_ev, action: 'up' | 'down' | 'mute') => stepWindowsMasterVolume(action));
 
-  // Online In-App Auto-Updater (GitHub Releases Ă„â€Ă‚Â¢Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¬Ä‚Â¢Ă¢â€Â¬Ă‚Â Windows .exe priority)
+  // Online In-App Auto-Updater (GitHub Releases — Windows .exe priority)
   ipcMain.handle('duo:checkOnlineUpdate', () => checkOnlineUpdate());
   ipcMain.handle('duo:downloadUpdate', (_ev, url: string, fileName: string) => downloadUpdateAsset(url, fileName));
   ipcMain.handle('duo:downloadAndInstallUpdate', async (_ev, url: string, fileName: string) => {
@@ -1092,7 +1092,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:pickAndSendFilesToPeers', async (_ev, targetPeerIds: string[]) => {
     if (!mainWindow || !hubServer) return [];
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'ChĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân tĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡p gĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â­i tĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Âºi cÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¡c thiĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿t bĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¹ DUO',
+      title: 'Chọn tệp gửi tới các thiết bị DUO',
       properties: ['openFile', 'multiSelections'],
     });
     if (res.canceled || res.filePaths.length === 0) return [];
@@ -1106,14 +1106,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:pickAndInspectAppPackages', async () => {
     if (!mainWindow) return [];
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'ChĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân bĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¢ cÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â i Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â©ng dĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â¥ng Android (APK / APKS / XAPK / APKM / AAB)',
+      title: 'Chọn bộ cài ứng dụng Android (APK / APKS / XAPK / APKM / AAB)',
       properties: ['openFile', 'multiSelections'],
       filters: [
         {
-          name: 'GÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³i Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â©ng dĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â¥ng Android',
+          name: 'Gói ứng dụng Android',
           extensions: ['apk', 'apks', 'xapk', 'apkm', 'aab'],
         },
-        { name: 'TĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¥t cĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â£ tĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡p', extensions: ['*'] },
+        { name: 'Tất cả tệp', extensions: ['*'] },
       ],
     });
     if (res.canceled || res.filePaths.length === 0) return [];
@@ -1123,7 +1123,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'duo:listPeerInstalledApps',
     async (_ev, peerIp: string, port = 19843, includeSystem = false) => {
-      if (!peerIp) return { ok: false, apps: [], error: 'ThiĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿u Ă„â€Ă¢â‚¬ÂÄ‚Â¢Ă¢â€Â¬Ă‹Å“Ă„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¹a chĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â° IP Android' };
+      if (!peerIp) return { ok: false, apps: [], error: 'Thiếu địa chỉ IP Android' };
       return new Promise((resolve) => {
         const req = http.get(
           {
@@ -1155,7 +1155,7 @@ function registerIpcHandlers(): void {
           }
         );
         req.on('timeout', () => {
-          req.destroy(new Error('HĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿t thĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Âi gian chĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â danh sÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¡ch App tĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â« Android'));
+          req.destroy(new Error('Hết thời gian chờ danh sách App từ Android'));
         });
         req.on('error', (err) => {
           resolve({ ok: false, apps: [], error: err.message });
@@ -1177,7 +1177,7 @@ function registerIpcHandlers(): void {
       }
     ) => {
       if (!opts?.sourceIp || !opts?.packageName) {
-        return { ok: false, error: 'ThiĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿u nguĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă…â€œn Android hoĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â·c tÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Âªn gÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³i (packageName)' };
+        return { ok: false, error: 'Thiếu nguồn Android hoặc tên gói (packageName)' };
       }
       const dir = hubServer?.downloadsDir || path.join(os.homedir(), 'Downloads', 'DUO');
       fs.mkdirSync(dir, { recursive: true });
@@ -1252,7 +1252,7 @@ function registerIpcHandlers(): void {
           }
         );
         req.on('timeout', () => {
-          req.destroy(new Error('HĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¿t thĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Âi gian trÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â­ch xuĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â¥t gÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â³i App tĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â« Android'));
+          req.destroy(new Error('Hết thời gian trích xuất gói App từ Android'));
         });
         req.on('error', (err) => resolve({ ok: false, error: err.message }));
       });
@@ -1273,7 +1273,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:pickAndSendFileViaBluetooth', async (_ev, btAddress?: string) => {
     if (!mainWindow) return { ok: false, channel: 'bluetooth', error: 'No window' };
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'ChĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân tĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡p gĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â­i qua Bluetooth OBEX',
+      title: 'Chọn tệp gửi qua Bluetooth OBEX',
       properties: ['openFile'],
     });
     if (res.canceled || res.filePaths.length === 0) return { ok: false, channel: 'bluetooth', cancelled: true };
@@ -1382,7 +1382,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:selectDownloadsFolder', async () => {
     if (!mainWindow || !hubServer) return hubServer?.downloadsDir || '';
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'ChĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Ân thĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â° mĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â¥c lĂ„â€Ă¢â‚¬Â Ä‚â€Ă‚Â°u tĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¡p tĂ„â€Ă‚Â¡Ä‚â€Ă‚ÂºÄ‚â€Ă‚Â£i xuĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‹Å“ng DUO',
+      title: 'Chọn thư mục lưu tệp tải xuống DUO',
       defaultPath: hubServer.downloadsDir,
       properties: ['openDirectory', 'createDirectory'],
     });
@@ -1497,19 +1497,19 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v6.6.3] Hub listening on :${HUB_PORT} Ă„â€Ă¢â‚¬ÂÄ‚â€Ă‚Â· Mesh Proxy :19845 Ă„â€Ă¢â‚¬ÂÄ‚â€Ă‚Â· Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v6.6.3 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v6.6.3] Hub listening on :${HUB_PORT} · Mesh Proxy :19845 · Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v6.5.0 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
       if (code === 'EADDRINUSE' || msg.includes('EADDRINUSE')) {
-        duoLogger.warn('system', `Port ${HUB_PORT} busy Ă„â€Ă‚Â¢Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¬Ä‚Â¢Ă¢â€Â¬Ă‚Â attempting to reclaim from stale DUO instance...`);
+        duoLogger.warn('system', `Port ${HUB_PORT} busy — attempting to reclaim from stale DUO instance...`);
         const rec = await reclaimPortFromStaleDuo(HUB_PORT);
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v6.6.3] Hub listening on :${HUB_PORT} after stale-instance takeover Ă„â€Ă¢â‚¬ÂÄ‚â€Ă‚Â· Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v6.6.3 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v6.6.3] Hub listening on :${HUB_PORT} after stale-instance takeover · Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v6.5.0 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);
@@ -1542,11 +1542,11 @@ app.whenReady().then(async () => {
     const trayPath = fs.existsSync(iconPng) ? iconPng : fs.existsSync(iconIco) ? iconIco : '';
     const trayImg = trayPath ? nativeImage.createFromPath(trayPath).resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
     appTray = new Tray(trayImg);
-    appTray.setToolTip('DUO Remote Desktop Ă„â€Ă¢â‚¬ÂÄ‚â€Ă‚Â· KVM, Files & Music');
+    appTray.setToolTip('DUO Remote Desktop · KVM, Files & Music');
     appTray.setContextMenu(
       Menu.buildFromTemplate([
         {
-          label: 'MĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€¦Ă‚Â¸ cĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â­a sĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â€Â¬Ă‚Â¢ DUO',
+          label: 'Mở cửa sổ DUO',
           click: () => {
             if (!mainWindow || mainWindow.isDestroyed()) {
               void createWindow();
@@ -1558,14 +1558,14 @@ app.whenReady().then(async () => {
           },
         },
         {
-          label: 'KÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â©o chuĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚Â¢Ă¢â‚¬ÂĂ‚Â¢t KVM vĂ„â€Ă‚Â¡Ä‚â€Ă‚Â»Ä‚â€Ă‚Â MÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â n chÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â­nh #1',
+          label: 'Kéo chuột KVM về Màn chính #1',
           click: () => {
             hubServer?.focusKvmPeer('windows-host');
           },
         },
         { type: 'separator' },
         {
-          label: 'ThoÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â¡t hoÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â n toÄ‚â€Ă¢â‚¬ÂÄ‚â€Ă‚Â n DUO',
+          label: 'Thoát hoàn toàn DUO',
           click: () => {
             isQuitting = true;
             app.quit();

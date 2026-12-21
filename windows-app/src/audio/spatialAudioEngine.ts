@@ -188,23 +188,49 @@ export function computeCalibrationHardwareVolumePct(distanceM: number, dRefM: nu
 
 /**
  * Splits total measured acoustic gain correction (`rawNeededDb = targetRmsDb - measuredRmsDb`)
- * across BOTH hardware device volume (coarse, ~3.5%/dB within [25%, 95%]) and DSP micGainOffsetDb
+ * across BOTH hardware device volume (coarse, ~3.5%/dB within [25%, 88%]) and DSP micGainOffsetDb
  * (fine remainder clamped to [-6, +6] dB) so weak phone speakers and loud laptop speakers blend
  * into one balanced sound ensemble at the listener (0, 0).
+ *
+ * Capping hardware volume at 88% avoids the steep nonlinear Dolby/limiter boost region (90%-100%)
+ * observed on tablets such as Xiaomi Mi Pad 5 Pro (M2105K81AC).
  */
 export function computeEnsembleGainAllocation(opts: {
   stagedVolumePct: number;
   rawNeededDb: number;
 }): { targetHardwareVolumePct: number; dspMicGainOffsetDb: number } {
-  const baseVol = clamp(Math.round(opts.stagedVolumePct), 25, 95);
+  const baseVol = clamp(Math.round(opts.stagedVolumePct), 25, 88);
   const rawDb = Number.isFinite(opts.rawNeededDb) ? opts.rawNeededDb : 0;
   // Allocate coarse difference to hardware volume (~3.5% per dB)
   const desiredVolDeltaPct = Math.round(rawDb * 3.5);
-  const targetHardwareVolumePct = clamp(baseVol + desiredVolDeltaPct, 25, 95);
+  const targetHardwareVolumePct = clamp(baseVol + desiredVolDeltaPct, 25, 88);
   const appliedHwDb = (targetHardwareVolumePct - baseVol) / 3.5;
   const remainingDb = rawDb - appliedHwDb;
   const dspMicGainOffsetDb = Math.round(clamp(remainingDb, -6, 6) * 100) / 100;
   return { targetHardwareVolumePct, dspMicGainOffsetDb };
+}
+
+/**
+ * Closed-loop damped micro-trim computed from a clean `verify` measurement:
+ * applies 70% of the residual error (clamped to +-2.0 dB gain / +-15.0 ms delay)
+ * so repeated verification converges cleanly without overshoot.
+ */
+export function computeVerifyFineTrim(opts: {
+  currentMicGainOffsetDb: number;
+  currentMicDelayOffsetMs: number;
+  rawDeltaDb: number;
+  residualMs: number;
+  damping?: number;
+}): { micGainOffsetDb: number; micDelayOffsetMs: number; gainTrimDb: number; delayTrimMs: number } {
+  const damp = clamp(opts.damping ?? 0.7, 0.2, 1.0);
+  const gainTrimDb = Math.round(clamp(damp * opts.rawDeltaDb, -2.0, 2.0) * 100) / 100;
+  const delayTrimMs = Math.round(clamp(damp * -opts.residualMs, -15.0, 15.0) * 100) / 100;
+  return {
+    micGainOffsetDb: Math.round(clamp(opts.currentMicGainOffsetDb + gainTrimDb, -6.0, 6.0) * 100) / 100,
+    micDelayOffsetMs: Math.round((opts.currentMicDelayOffsetMs + delayTrimMs) * 100) / 100,
+    gainTrimDb,
+    delayTrimMs,
+  };
 }
 
 /**

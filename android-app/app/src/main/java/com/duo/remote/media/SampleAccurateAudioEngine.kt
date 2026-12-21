@@ -59,8 +59,13 @@ class SampleAccurateAudioEngine(
     @Volatile private var spatialCurGain = 1.0f
     @Volatile private var spatialRampCoef = 0.0006f
     @Volatile private var spatialDelayUs = 0L
+    @Volatile private var pendingSpatialTargetGain: Float? = null
+    @Volatile private var pendingSpatialDelayUs: Long? = null
+    @Volatile private var pendingBypassLimiter: Boolean? = null
     @Volatile private var bypassLimiter = false
     @Volatile private var highestWrittenFrame = -1L
+
+    private fun isCalibrationSweepActive(): Boolean = isPlaying && activeGen >= 999_001
 
     private var audioTrack: AudioTrack? = null
     private var trackSampleRate = 0
@@ -164,9 +169,18 @@ class SampleAccurateAudioEngine(
         val sr = sampleRate.coerceAtLeast(22050)
         val clampedRampMs = gainRampMs.coerceIn(20, 50)
         val rampSamples = (sr * clampedRampMs) / 1000.0
-        spatialTargetGain = linearGain.coerceIn(0f, 8f)
+        val cleanGain = linearGain.coerceIn(0f, 8f)
+        val cleanDelayUs = (totalDelayMs.coerceAtLeast(0.0) * 1000.0).toLong()
         spatialRampCoef = (1.0 - kotlin.math.exp(-4.6 / rampSamples.coerceAtLeast(1.0))).toFloat()
-        spatialDelayUs = (totalDelayMs.coerceAtLeast(0.0) * 1000.0).toLong()
+        // Never overwrite active sweep's flat gain / zero delay mid-calibration!
+        if (isCalibrationSweepActive()) {
+            pendingSpatialTargetGain = cleanGain
+            pendingSpatialDelayUs = cleanDelayUs
+            pendingBypassLimiter = bypassLimiterFlag
+            return
+        }
+        spatialTargetGain = cleanGain
+        spatialDelayUs = cleanDelayUs
         bypassLimiter = bypassLimiterFlag
     }
 
@@ -275,6 +289,8 @@ class SampleAccurateAudioEngine(
             var dacRefFrame = 0L
             var dacRefHostUs = 0L
             var smoothHeadOffsetUs: Double? = null
+            var pendingJumpOffsetUs: Double? = null
+            var pendingJumpCount = 0
             var lastLoggedMs = 0L
 
             var curGen = -1
@@ -306,9 +322,32 @@ class SampleAccurateAudioEngine(
                         dacRefFrame = unwrapped
                         dacRefHostUs = ptpClock.monoNsToHostUs(ts.nanoTime)
                         hasLockedTimestamp = true
-                        smoothHeadOffsetUs = smoothHeadOffsetUs?.let { prev ->
-                            if (abs(rawOffsetUs - prev) > 45_000.0) rawOffsetUs else prev * 0.94 + rawOffsetUs * 0.06
-                        } ?: rawOffsetUs
+                        val prevOffset = smoothHeadOffsetUs
+                        if (prevOffset == null) {
+                            smoothHeadOffsetUs = rawOffsetUs
+                            pendingJumpOffsetUs = null
+                            pendingJumpCount = 0
+                        } else if (abs(rawOffsetUs - prevOffset) > 45_000.0) {
+                            // Require 3 consecutive consistent readings before accepting a >45ms HAL discontinuity
+                            // (prevents oscillating AudioTimestamp glitches on Huawei/Xiaomi from snapping playback).
+                            val cand = pendingJumpOffsetUs
+                            if (cand != null && abs(rawOffsetUs - cand) <= 10_000.0) {
+                                pendingJumpCount++
+                                pendingJumpOffsetUs = cand * 0.5 + rawOffsetUs * 0.5
+                                if (pendingJumpCount >= 3) {
+                                    smoothHeadOffsetUs = pendingJumpOffsetUs
+                                    pendingJumpOffsetUs = null
+                                    pendingJumpCount = 0
+                                }
+                            } else {
+                                pendingJumpOffsetUs = rawOffsetUs
+                                pendingJumpCount = 1
+                            }
+                        } else {
+                            smoothHeadOffsetUs = prevOffset * 0.94 + rawOffsetUs * 0.06
+                            pendingJumpOffsetUs = null
+                            pendingJumpCount = 0
+                        }
                         val bufferedFrames = (totalWrittenFrames - unwrapped).coerceAtLeast(0L)
                         lastDacLatencyMs = ((bufferedFrames * 1000L) / sr).toInt()
                     }
@@ -471,6 +510,14 @@ class SampleAccurateAudioEngine(
                         }
                         if (completedNow) {
                             isPlaying = false
+                            if (activeGen >= 999_001) {
+                                pendingSpatialTargetGain?.let { spatialTargetGain = it }
+                                pendingSpatialDelayUs?.let { spatialDelayUs = it }
+                                pendingBypassLimiter?.let { bypassLimiter = it }
+                                pendingSpatialTargetGain = null
+                                pendingSpatialDelayUs = null
+                                pendingBypassLimiter = null
+                            }
                         }
                     }
                     if (completedNow) {

@@ -251,7 +251,7 @@ export function findFirstArrivalPeakSample(
   referenceSweep: Float32Array,
   searchStartIdx = 0,
   searchEndIdx?: number,
-  firstPeakRatio = 0.45
+  firstPeakRatio = 0.62
 ): { peakSampleIdx: number; peakCorr: number; globalMaxCorr: number } {
   const nRec = recordedSegment.length;
   const nRef = referenceSweep.length;

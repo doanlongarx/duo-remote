@@ -6,6 +6,7 @@ import {
   computeCalibrationHardwareVolumePct,
   computeEnsembleGainAllocation,
   computeSpatialParams,
+  computeVerifyFineTrim,
   distanceFromCoords,
   metersToPixels,
   pixelsToMeters,
@@ -284,9 +285,47 @@ describe('SpatialAudioEngine & MicCalibrationDsp (shared matrix)', () => {
     assert.equal(loud.targetHardwareVolumePct, 29);
     approx(loud.dspMicGainOffsetDb, 0, 0.05);
 
-    // Very weak phone already near ceiling (90%) needing +8 dB -> hardware caps at 95%, DSP takes remainder (clamped <= +6 dB)
-    const nearCap = computeEnsembleGainAllocation({ stagedVolumePct: 90, rawNeededDb: 8 });
-    assert.equal(nearCap.targetHardwareVolumePct, 95);
+    // Very weak phone already near ceiling (86%) needing +8 dB -> hardware caps at 88% (avoids steep 90-100% Dolby curve), DSP takes remainder (clamped <= +6 dB)
+    const nearCap = computeEnsembleGainAllocation({ stagedVolumePct: 86, rawNeededDb: 8 });
+    assert.equal(nearCap.targetHardwareVolumePct, 88);
     assert.ok(nearCap.dspMicGainOffsetDb > 5 && nearCap.dspMicGainOffsetDb <= 6);
+  });
+
+  it('11. Verify closed-loop fine trim & early sidelobe rejection (firstPeakRatio=0.62)', () => {
+    const trimmed = computeVerifyFineTrim({
+      currentMicGainOffsetDb: 0.2,
+      currentMicDelayOffsetMs: 40.0,
+      rawDeltaDb: -1.0,
+      residualMs: 1.5,
+    });
+    approx(trimmed.gainTrimDb, -0.7, 0.01);
+    approx(trimmed.micGainOffsetDb, -0.5, 0.01);
+    approx(trimmed.delayTrimMs, -1.05, 0.01);
+    approx(trimmed.micDelayOffsetMs, 38.95, 0.01);
+
+    // Ensure clamps prevent overshoot
+    const clamped = computeVerifyFineTrim({
+      currentMicGainOffsetDb: 5.5,
+      currentMicDelayOffsetMs: 20.0,
+      rawDeltaDb: 10.0,
+      residualMs: -40.0,
+    });
+    approx(clamped.gainTrimDb, 2.0, 0.01);
+    approx(clamped.micGainOffsetDb, 6.0, 0.01);
+    approx(clamped.delayTrimMs, 15.0, 0.01);
+    approx(clamped.micDelayOffsetMs, 35.0, 0.01);
+
+    // Early correlation sidelobe (0.5x at 4ms) must be rejected by default firstPeakRatio=0.62 in favor of real 1.0x peak at 55ms
+    const sr = 48000;
+    const ref = generateLogSineSweep(sr, 0.08, 200, 8000, -20, 0);
+    const rec = new Float32Array(ref.length + 12000);
+    const sidelobeIdx = Math.round(sr * 0.004);
+    const realIdx = Math.round(sr * 0.055);
+    for (let i = 0; i < ref.length; i++) {
+      rec[sidelobeIdx + i] += ref[i] * 0.5;
+      rec[realIdx + i] += ref[i] * 1.0;
+    }
+    const peak = findFirstArrivalPeakSample(rec, ref, 0, 8000);
+    assert.ok(Math.abs(peak.peakSampleIdx - realIdx) <= 8, `expected real peak ~${realIdx}, got ${peak.peakSampleIdx}`);
   });
 });

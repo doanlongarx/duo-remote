@@ -270,7 +270,7 @@ export async function runHostMicCalibration(opts: {
         callbacks.onProgress(
           `${mode === 'verify' ? 'Đo xác nhận' : 'Đo loa'} ${sp.name} (lần ${k + 1}/${repeatsPerSpeaker})...`
         );
-        const leadUs = sp.isHost ? 200_000 : 350_000;
+        const leadUs = sp.isHost ? 200_000 : k === 0 ? 600_000 : 400_000;
         const tTriggerHostUs = Math.round(callbacks.hostNowUs() + leadUs);
         const appliedDelayMs = mode === 'verify' ? sp.computed.totalDelayMs : sp.computed.acousticDelayMs;
         const extraDb = mode === 'verify' ? sp.computed.finalGainDb : sp.computed.distanceGainDb;
@@ -340,8 +340,10 @@ export async function runHostMicCalibration(opts: {
         if (winEndSample <= winStartSample + 256) continue;
 
         const seg = fullBuffer.subarray(winStartSample, winEndSample);
+        // Skip impossible 0-12 ms acoustic+DAC+ADC floor so early correlation sidelobes never trigger false peaks
+        const searchStart = Math.min(seg.length - 1, Math.round(sampleRate * 0.012));
         const searchEnd = Math.min(seg.length - 1, Math.round(sampleRate * 0.35));
-        const peak = findFirstArrivalPeakSample(seg, referenceSweep, 0, searchEnd);
+        const peak = findFirstArrivalPeakSample(seg, referenceSweep, searchStart, searchEnd);
         const tPeakMs = ((winStartSample + peak.peakSampleIdx) / sampleRate) * 1000 + anchorHostUs / 1000;
         const tTriggerMs = ev.tTriggerHostUs / 1000;
 

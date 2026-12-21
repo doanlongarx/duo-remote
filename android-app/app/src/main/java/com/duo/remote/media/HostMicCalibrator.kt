@@ -150,7 +150,7 @@ object HostMicCalibrator {
             for (sp in speakers) {
                 for (k in 0 until repeatsPerSpeaker) {
                     onProgress("${if (mode == "verify") "Đo xác nhận" else "Đo loa"} ${sp.name} (${k + 1}/$repeatsPerSpeaker)...")
-                    val leadUs = if (sp.isHost) 200_000L else 350_000L
+                    val leadUs = if (sp.isHost) 200_000L else if (k == 0) 600_000L else 400_000L
                     val tTrigUs = ptpClock.hostNowUs() + leadUs
                     val appliedDelayMs = if (mode == "verify") sp.computed.totalDelayMs else sp.computed.acousticDelayMs
                     val extraDb = if (mode == "verify") sp.computed.finalGainDb else sp.computed.distanceGainDb
@@ -192,8 +192,9 @@ object HostMicCalibrator {
                     val eIdx = (sIdx + len).coerceAtMost(fullFloat.size)
                     if (eIdx <= sIdx + 256) continue
                     val seg = fullFloat.copyOfRange(sIdx, eIdx)
+                    val searchStart = (sr * 0.012).toInt().coerceAtMost(seg.size - 1)
                     val searchEnd = (sr * 0.35).toInt().coerceAtMost(seg.size - 1)
-                    val peak = MicCalibrationDsp.findFirstArrivalPeakSample(seg, refSweep, 0, searchEnd)
+                    val peak = MicCalibrationDsp.findFirstArrivalPeakSample(seg, refSweep, searchStart, searchEnd)
                     val tPeakMs = ((sIdx + peak.peakSampleIdx).toDouble() / sr) * 1000.0 + anchorHostUs / 1000.0
                     val rmsStart = peak.peakSampleIdx.coerceAtLeast(0)
                     val rmsEnd = (rmsStart + refSweep.size).coerceAtMost(seg.size)

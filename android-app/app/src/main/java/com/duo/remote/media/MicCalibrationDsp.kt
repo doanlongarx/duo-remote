@@ -241,7 +241,7 @@ object MicCalibrationDsp {
         referenceSweep: FloatArray,
         searchStartIdx: Int = 0,
         searchEndIdx: Int = recordedSegment.size - 1,
-        firstPeakRatio: Double = 0.45
+        firstPeakRatio: Double = 0.62
     ): PeakResult {
         val nRec = recordedSegment.size
         val nRef = referenceSweep.size

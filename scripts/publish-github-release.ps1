@@ -22,7 +22,7 @@ $GradlePath = Join-Path $AndDir "app\build.gradle.kts"
 $AndUpdaterPath = Join-Path $AndDir "app\src\main\java\com\duo\remote\core\AppUpdater.kt"
 
 function Read-CurrentVersion {
-    $pkg = Get-Content $PkgJsonPath -Raw | ConvertFrom-Json
+    $pkg = [System.IO.File]::ReadAllText($PkgJsonPath, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
     return [string]$pkg.version
 }
 
@@ -39,38 +39,39 @@ function Bump-SemVer([string]$cur, [string]$mode) {
 
 function Update-VersionFiles([string]$newVer) {
     Write-Host "[DUO Release] Updating version strings to $newVer..." -ForegroundColor Cyan
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
     # 1. windows-app/package.json
-    $pkgRaw = Get-Content $PkgJsonPath -Raw
+    $pkgRaw = [System.IO.File]::ReadAllText($PkgJsonPath, $utf8NoBom)
     $pkgUpdated = [regex]::Replace($pkgRaw, '("version"\s*:\s*")[^"]+(")', "`${1}$newVer`${2}", 1)
-    [System.IO.File]::WriteAllText($PkgJsonPath, $pkgUpdated, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($PkgJsonPath, $pkgUpdated, $utf8NoBom)
 
     # 2. windows-app/electron/updater.ts
-    $updRaw = Get-Content $WinUpdaterPath -Raw
+    $updRaw = [System.IO.File]::ReadAllText($WinUpdaterPath, $utf8NoBom)
     $updUpdated = [regex]::Replace($updRaw, "(export const APP_VERSION = ')[^']+(')", "`${1}$newVer`${2}")
-    [System.IO.File]::WriteAllText($WinUpdaterPath, $updUpdated, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($WinUpdaterPath, $updUpdated, $utf8NoBom)
 
     # 3. windows-app/electron/main.ts (log banners)
     if (Test-Path $WinMainPath) {
-        $mainRaw = Get-Content $WinMainPath -Raw
+        $mainRaw = [System.IO.File]::ReadAllText($WinMainPath, $utf8NoBom)
         $mainUpdated = [regex]::Replace($mainRaw, '(DUO (?:Windows )?v)\d+\.\d+\.\d+', "`${1}$newVer")
-        [System.IO.File]::WriteAllText($WinMainPath, $mainUpdated, (New-Object System.Text.UTF8Encoding($false)))
+        [System.IO.File]::WriteAllText($WinMainPath, $mainUpdated, $utf8NoBom)
     }
 
     # 4. android-app/app/build.gradle.kts (versionName + increment versionCode)
-    $grRaw = Get-Content $GradlePath -Raw
+    $grRaw = [System.IO.File]::ReadAllText($GradlePath, $utf8NoBom)
     $vcMatch = [regex]::Match($grRaw, 'versionCode\s*=\s*(\d+)')
     if ($vcMatch.Success) {
         $nextCode = ([int]$vcMatch.Groups[1].Value) + 1
         $grRaw = [regex]::Replace($grRaw, 'versionCode\s*=\s*\d+', "versionCode = $nextCode", 1)
     }
     $grRaw = [regex]::Replace($grRaw, 'versionName\s*=\s*"[^"]+"', "versionName = `"$newVer`"", 1)
-    [System.IO.File]::WriteAllText($GradlePath, $grRaw, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($GradlePath, $grRaw, $utf8NoBom)
 
     # 5. android-app/.../AppUpdater.kt
-    $andUpdRaw = Get-Content $AndUpdaterPath -Raw
+    $andUpdRaw = [System.IO.File]::ReadAllText($AndUpdaterPath, $utf8NoBom)
     $andUpdUpdated = [regex]::Replace($andUpdRaw, '(const val CURRENT_VERSION = ")[^"]+(")', "`${1}$newVer`${2}")
-    [System.IO.File]::WriteAllText($AndUpdaterPath, $andUpdUpdated, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($AndUpdaterPath, $andUpdUpdated, $utf8NoBom)
 }
 
 Set-Location $Root

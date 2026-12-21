@@ -8,6 +8,7 @@ import {
   computeCalibrationHardwareVolumePct,
   computeEnsembleGainAllocation,
   computeSpatialParams,
+  computeVerifyFineTrim,
   defaultSpatialAudioConfig,
   ensureSpeakerConfig,
 } from './audio/spatialAudioEngine';
@@ -329,6 +330,7 @@ export const App: React.FC = () => {
   const [androidTracks, setAndroidTracks] = useState<MusicTrack[]>([]);
   const [spatialConfig, setSpatialConfig] = useState<SpatialAudioConfig>(() => defaultSpatialAudioConfig());
   const spatialDelayDebouncerRef = useRef<SpatialDelayDebouncer | null>(null);
+  const spatialCalRunningRef = useRef(false);
   const [spatialCalState, setSpatialCalState] = useState<SpatialCalibrationUiState>({
     running: false,
     mode: null,
@@ -2517,6 +2519,8 @@ export const App: React.FC = () => {
       if (options?.persist !== false) {
         void window.duo?.saveSpatialAudioConfig?.(next);
       }
+      // Never disturb active sweep timing/gain mid-calibration
+      if (spatialCalRunningRef.current) return;
       if (spatialDevices.length === 0) return;
       let clientIdx = 0;
       const inputs = spatialDevices.map((d) => {
@@ -2643,6 +2647,7 @@ export const App: React.FC = () => {
         syncMusicEngineRef.current = new SyncMusicEngine();
       }
       const wasPlaying = isPlaying;
+      spatialCalRunningRef.current = true;
       setSpatialCalState((prev) => ({
         ...prev,
         running: true,
@@ -2786,6 +2791,7 @@ export const App: React.FC = () => {
       });
 
       if (!res.ok) {
+        spatialCalRunningRef.current = false;
         restoreHardwareVolumes();
         setSpatialCalState((prev) => ({
           ...prev,
@@ -2801,6 +2807,7 @@ export const App: React.FC = () => {
       const stableCount = res.results.filter((r) => r.stable).length;
       const hadPriorCalibration = spatialDevices.some((d) => Boolean(spatialConfig.speakers[d.deviceId]?.lastCalibration?.stable));
       if (mode === 'calibrate' && hadPriorCalibration && spatialDevices.length > 1 && stableCount < 2) {
+        spatialCalRunningRef.current = false;
         restoreHardwareVolumes();
         setSpatialCalState((prev) => ({
           ...prev,
@@ -2890,10 +2897,61 @@ export const App: React.FC = () => {
           }
         }
         const nextCfg: SpatialAudioConfig = { ...spatialConfig, speakers: nextSpeakers };
+        spatialCalRunningRef.current = false;
         setSpatialConfig(nextCfg);
         applySpatialConfigToEngine(nextCfg, { delayImmediate: true, persist: true });
       } else {
-        applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
+        // Closed-loop damped micro-trim during clean verify runs:
+        // drives residual loudness error toward +-0.2 dB and timing error toward +-0.2 ms.
+        const allCleanForTrim =
+          res.results.length === spatialDevices.length &&
+          res.results.every((r) => r.stable && r.snrDb >= 15 && Math.abs(r.residualMs) <= 20);
+        spatialCalRunningRef.current = false;
+        if (allCleanForTrim && spatialDevices.length > 1) {
+          const nextSpeakers: SpatialAudioConfig['speakers'] = { ...spatialConfig.speakers };
+          let cIdx = 0;
+          for (const d of spatialDevices) {
+            const base = ensureSpeakerConfig(spatialConfig, d.deviceId, d.isHost, d.isHost ? -1 : cIdx++);
+            const out = res.results.find((r) => r.deviceId === d.deviceId);
+            if (!out) continue;
+            const trimmed = computeVerifyFineTrim({
+              currentMicGainOffsetDb: base.micGainOffsetDb,
+              currentMicDelayOffsetMs: base.micDelayOffsetMs,
+              rawDeltaDb: out.rawDeltaDb ?? out.micGainOffsetDb,
+              residualMs: out.residualMs,
+            });
+            allocatedDspDbById[d.deviceId] = trimmed.micGainOffsetDb;
+            void window.duo?.addLog?.('info', 'audio', 'Verify fine trim applied', {
+              deviceId: d.deviceId,
+              prevGainDb: base.micGainOffsetDb,
+              nextGainDb: trimmed.micGainOffsetDb,
+              gainTrimDb: trimmed.gainTrimDb,
+              prevDelayMs: base.micDelayOffsetMs,
+              nextDelayMs: trimmed.micDelayOffsetMs,
+              delayTrimMs: trimmed.delayTrimMs,
+              residualMs: out.residualMs,
+            });
+            nextSpeakers[d.deviceId] = {
+              ...base,
+              micGainOffsetDb: trimmed.micGainOffsetDb,
+              micDelayOffsetMs: trimmed.micDelayOffsetMs,
+              lastCalibration: {
+                measuredAtMs: Date.now(),
+                stable: true,
+                measuredRmsDb: out.measuredRmsDb,
+                snrDb: out.snrDb,
+                residualMs: out.residualMs,
+                spreadMs: out.spreadMs,
+                reason: out.reason,
+              },
+            };
+          }
+          const nextCfg: SpatialAudioConfig = { ...spatialConfig, speakers: nextSpeakers };
+          setSpatialConfig(nextCfg);
+          applySpatialConfigToEngine(nextCfg, { delayImmediate: true, persist: true });
+        } else {
+          applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
+        }
       }
 
       const summaryRows = res.results.map((r) => ({
