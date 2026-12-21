@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-export const APP_VERSION = '6.6.3';
+export const APP_VERSION = '6.6.4';
 export const GITHUB_REPO = 'doanlongarx/duo-remote';
 
 export interface OnlineUpdateInfo {
