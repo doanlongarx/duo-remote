@@ -1,0 +1,25 @@
+---
+description: Tự động đẩy mã nguồn và bản dựng mới của DUO lên GitHub (doanlongarx/duo-remote) mỗi lần có bản mới.
+---
+
+# DUO — Quy tắc tự động đẩy lên GitHub khi có bản mới
+
+Mỗi khi hoàn tất một bản mới (tính năng mới, sửa lỗi quan trọng, hoặc đóng gói bản dựng Windows/Android đã chạy unit test + build PASS):
+
+1. **Commit sạch & tự động Push nhánh hiện tại lên `origin` (`doanlongarx/duo-remote`):**
+   - Kiểm tra `git status` — tuyệt đối không commit thư mục build artifact (`windows-app/release*/`, `*.exe`, `android-app/app/build/`, `core-bonding/dist/`).
+   - Commit trên nhánh đang làm việc với thông điệp rõ ràng.
+   - Đẩy ngay lên GitHub: `git push -u origin <current-branch>` (hook `.git/hooks/post-commit` cũng tự động thực hiện bước này sau mỗi lần `git commit`, trừ khi đặt `DUO_SKIP_AUTO_PUSH=1`).
+
+2. **Tự động phát hành GitHub Release mỗi lần có bản dựng mới (`.apk` / `.exe`):**
+   - Dùng script chuẩn của dự án:
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File "d:\Remote Desktop - Android\scripts\publish-github-release.ps1" -Bump minor -Notes "Mô tả ngắn các thay đổi"
+     ```
+     (hoặc truyền `-Version "X.Y.Z"` / `-Bump patch` tùy mức thay đổi; dùng `-SkipBuild` nếu vừa build xong).
+   - Script sẽ tự động:
+     - Đồng bộ số phiên bản ở cả 4 nơi (`windows-app/package.json`, `windows-app/electron/updater.ts`, `android-app/app/build.gradle.kts`, `android-app/app/src/main/java/com/duo/remote/core/AppUpdater.kt`),
+     - Build sạch Windows (`DUO-Setup-X.Y.Z.exe`, `DUO-Portable-X.Y.Z.exe`) và Android (`DUO-vX.Y.Z.apk`),
+     - Commit, tạo tag `vX.Y.Z`, push nhánh + tag lên `origin`,
+     - Tạo/cập nhật GitHub Release `vX.Y.Z` trên `doanlongarx/duo-remote` kèm đủ bộ cài `.apk` + `.exe` để trình cập nhật tự động trong app DUO nhận ngay bản mới.
+   - Không tự ý sửa hoặc push trực tiếp lên `main` nếu đang làm việc trên nhánh tính năng mà người dùng chưa yêu cầu merge `main`.

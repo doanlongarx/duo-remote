@@ -9,6 +9,7 @@
     "build": "npm run build:main && npm run build:renderer",
     "build:exe": "npm run build && electron-builder --win --x64",
     "build:exe:portable": "npm run build && electron-builder --win portable --x64",
+    "release:github": "powershell -ExecutionPolicy Bypass -File ../scripts/publish-github-release.ps1",
     "start": "npm run build && electron .",
     "dev:renderer": "vite",
     "dev:electron": "npm run build:main && electron . --dev"
