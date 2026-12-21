@@ -223,7 +223,7 @@ async function createWindow(): Promise<void> {
     if (!startHidden) {
       mainWindow?.show();
     } else {
-      duoLogger.info('system', 'DUO started with OS (--startup) Ă¢â‚¬â€ ready in system tray');
+      duoLogger.info('system', 'DUO started with OS (--startup) Ä‚Â¢Ă¢â€Â¬Ă¢â‚¬Â ready in system tray');
     }
   });
 
@@ -242,15 +242,15 @@ async function createWindow(): Promise<void> {
     const peerCount = hubServer?.getPeers().length || 0;
     const detailText =
       peerCount > 0
-        ? `HiĂ¡Â»â€¡n cÄ‚Â³ ${peerCount} thiĂ¡ÂºÂ¿t bĂ¡Â»â€¹ Ă„â€˜ang kĂ¡ÂºÂ¿t nĂ¡Â»â€˜i. ChĂ¡Â»Ân "ChĂ¡ÂºÂ¡y Ă¡ÂºÂ©n" Ă„â€˜Ă¡Â»Æ’ thu nhĂ¡Â»Â xuĂ¡Â»â€˜ng khay hĂ¡Â»â€¡ thĂ¡Â»â€˜ng vÄ‚Â  giĂ¡Â»Â¯ kĂ¡ÂºÂ¿t nĂ¡Â»â€˜i KVM / TruyĂ¡Â»Ân Ä‚Â¢m thanh / TĂ¡Â»â€¡p tin hoĂ¡ÂºÂ¡t Ă„â€˜Ă¡Â»â„¢ng bÄ‚Â¬nh thĂ†Â°Ă¡Â»Âng.`
-        : 'ChĂ¡Â»Ân "ChĂ¡ÂºÂ¡y Ă¡ÂºÂ©n" Ă„â€˜Ă¡Â»Æ’ thu nhĂ¡Â»Â DUO xuĂ¡Â»â€˜ng khay hĂ¡Â»â€¡ thĂ¡Â»â€˜ng (sĂ¡ÂºÂµn sÄ‚Â ng kĂ¡ÂºÂ¿t nĂ¡Â»â€˜i ngay), hoĂ¡ÂºÂ·c chĂ¡Â»Ân "ThoÄ‚Â¡t hĂ¡ÂºÂ³n" Ă„â€˜Ă¡Â»Æ’ tĂ¡ÂºÂ¯t hoÄ‚Â n toÄ‚Â n Ă¡Â»Â©ng dĂ¡Â»Â¥ng.';
+        ? `HiÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¡n cĂ„â€Ă‚Â³ ${peerCount} thiÄ‚Â¡Ă‚ÂºĂ‚Â¿t bÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¹ Ä‚â€Ă¢â‚¬Ëœang kÄ‚Â¡Ă‚ÂºĂ‚Â¿t nÄ‚Â¡Ă‚Â»Ă¢â‚¬Ëœi. ChÄ‚Â¡Ă‚Â»Ă‚Ân "ChÄ‚Â¡Ă‚ÂºĂ‚Â¡y Ä‚Â¡Ă‚ÂºĂ‚Â©n" Ä‚â€Ă¢â‚¬ËœÄ‚Â¡Ă‚Â»Ă†â€™ thu nhÄ‚Â¡Ă‚Â»Ă‚Â xuÄ‚Â¡Ă‚Â»Ă¢â‚¬Ëœng khay hÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¡ thÄ‚Â¡Ă‚Â»Ă¢â‚¬Ëœng vĂ„â€Ă‚Â  giÄ‚Â¡Ă‚Â»Ă‚Â¯ kÄ‚Â¡Ă‚ÂºĂ‚Â¿t nÄ‚Â¡Ă‚Â»Ă¢â‚¬Ëœi KVM / TruyÄ‚Â¡Ă‚Â»Ă‚Ân Ă„â€Ă‚Â¢m thanh / TÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¡p tin hoÄ‚Â¡Ă‚ÂºĂ‚Â¡t Ä‚â€Ă¢â‚¬ËœÄ‚Â¡Ă‚Â»Ă¢â€Â¢ng bĂ„â€Ă‚Â¬nh thÄ‚â€ Ă‚Â°Ä‚Â¡Ă‚Â»Ă‚Âng.`
+        : 'ChÄ‚Â¡Ă‚Â»Ă‚Ân "ChÄ‚Â¡Ă‚ÂºĂ‚Â¡y Ä‚Â¡Ă‚ÂºĂ‚Â©n" Ä‚â€Ă¢â‚¬ËœÄ‚Â¡Ă‚Â»Ă†â€™ thu nhÄ‚Â¡Ă‚Â»Ă‚Â DUO xuÄ‚Â¡Ă‚Â»Ă¢â‚¬Ëœng khay hÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¡ thÄ‚Â¡Ă‚Â»Ă¢â‚¬Ëœng (sÄ‚Â¡Ă‚ÂºĂ‚Âµn sĂ„â€Ă‚Â ng kÄ‚Â¡Ă‚ÂºĂ‚Â¿t nÄ‚Â¡Ă‚Â»Ă¢â‚¬Ëœi ngay), hoÄ‚Â¡Ă‚ÂºĂ‚Â·c chÄ‚Â¡Ă‚Â»Ă‚Ân "ThoĂ„â€Ă‚Â¡t hÄ‚Â¡Ă‚ÂºĂ‚Â³n" Ä‚â€Ă¢â‚¬ËœÄ‚Â¡Ă‚Â»Ă†â€™ tÄ‚Â¡Ă‚ÂºĂ‚Â¯t hoĂ„â€Ă‚Â n toĂ„â€Ă‚Â n Ä‚Â¡Ă‚Â»Ă‚Â©ng dÄ‚Â¡Ă‚Â»Ă‚Â¥ng.';
     void dialog
       .showMessageBox(mainWindow, {
         type: 'question',
-        title: 'Ă„ÂÄ‚Â³ng DUO',
-        message: 'BĂ¡ÂºÂ¡n muĂ¡Â»â€˜n chĂ¡ÂºÂ¡y Ă¡ÂºÂ©n dĂ†Â°Ă¡Â»â€ºi nĂ¡Â»Ân hay thoÄ‚Â¡t hĂ¡ÂºÂ³n DUO?',
+        title: 'Ä‚â€Ă‚ÂĂ„â€Ă‚Â³ng DUO',
+        message: 'BÄ‚Â¡Ă‚ÂºĂ‚Â¡n muÄ‚Â¡Ă‚Â»Ă¢â‚¬Ëœn chÄ‚Â¡Ă‚ÂºĂ‚Â¡y Ä‚Â¡Ă‚ÂºĂ‚Â©n dÄ‚â€ Ă‚Â°Ä‚Â¡Ă‚Â»Ă¢â‚¬Âºi nÄ‚Â¡Ă‚Â»Ă‚Ân hay thoĂ„â€Ă‚Â¡t hÄ‚Â¡Ă‚ÂºĂ‚Â³n DUO?',
         detail: detailText,
-        buttons: ['ChĂ¡ÂºÂ¡y Ă¡ÂºÂ©n', 'ThoÄ‚Â¡t hĂ¡ÂºÂ³n', 'HĂ¡Â»Â§y'],
+        buttons: ['ChÄ‚Â¡Ă‚ÂºĂ‚Â¡y Ä‚Â¡Ă‚ÂºĂ‚Â©n', 'ThoĂ„â€Ă‚Â¡t hÄ‚Â¡Ă‚ÂºĂ‚Â³n', 'HÄ‚Â¡Ă‚Â»Ă‚Â§y'],
         defaultId: 0,
         cancelId: 2,
         noLink: true,
@@ -311,7 +311,7 @@ function registerIpcHandlers(): void {
     hubServer?.setPeerAudioSync(peerId, enabled) || []
   );
 
-  // True Windows OS Multi-Display Driver (MttVDD Ă¢â‚¬â€ identical to spacedesk!)
+  // True Windows OS Multi-Display Driver (MttVDD Ä‚Â¢Ă¢â€Â¬Ă¢â‚¬Â identical to spacedesk!)
   ipcMain.handle('duo:getVddStatus', () => extendedDisplays?.getVddStatus() || null);
   ipcMain.handle('duo:installVddDriver', (_ev, count?: number) =>
     extendedDisplays?.installVddDriver(count ?? 2) || { ok: false, error: 'Unavailable' }
@@ -634,7 +634,7 @@ function registerIpcHandlers(): void {
               ok: true,
               wintunActive: false,
               message:
-                'Host Tunnel :19846 Ă„â€˜Ä‚Â£ bĂ¡ÂºÂ­t, nhĂ†Â°ng chĂ†Â°a cÄ‚Â³ quyĂ¡Â»Ân Administrator (UAC) Ă„â€˜Ă¡Â»Æ’ mĂ¡Â»Å¸ Wintun /1 routes Ă¢â‚¬â€ giĂ¡Â»Â¯ Direct Mode.',
+                'Host Tunnel :19846 Ä‚â€Ă¢â‚¬ËœĂ„â€Ă‚Â£ bÄ‚Â¡Ă‚ÂºĂ‚Â­t, nhÄ‚â€ Ă‚Â°ng chÄ‚â€ Ă‚Â°a cĂ„â€Ă‚Â³ quyÄ‚Â¡Ă‚Â»Ă‚Ân Administrator (UAC) Ä‚â€Ă¢â‚¬ËœÄ‚Â¡Ă‚Â»Ă†â€™ mÄ‚Â¡Ă‚Â»Ă…Â¸ Wintun /1 routes Ä‚Â¢Ă¢â€Â¬Ă¢â‚¬Â giÄ‚Â¡Ă‚Â»Ă‚Â¯ Direct Mode.',
             };
           }
           const onlineWorkerIps = hubServer!
@@ -655,7 +655,7 @@ function registerIpcHandlers(): void {
             wintunActive: true,
             statePath: data.statePath,
             hbPath: data.hbPath,
-            message: 'Ă„ÂÄ‚Â£ bĂ¡ÂºÂ­t Wintun (0.0.0.0/1 + 128.0.0.0/1) & duo-watchdog.exe Fail-Open.',
+            message: 'Ä‚â€Ă‚ÂĂ„â€Ă‚Â£ bÄ‚Â¡Ă‚ÂºĂ‚Â­t Wintun (0.0.0.0/1 + 128.0.0.0/1) & duo-watchdog.exe Fail-Open.',
           };
         },
       });
@@ -686,8 +686,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:getBondingAdminStatus', () => ({
     isAdmin: bondingBridge.isWindowsAdmin(true),
     message: bondingBridge.isWindowsAdmin(true)
-      ? 'Ă„ÂÄ‚Â£ cÄ‚Â³ quyĂ¡Â»Ân Administrator cho Wintun'
-      : 'CĂ¡ÂºÂ§n quyĂ¡Â»Ân Administrator (UAC) Ă„â€˜Ă¡Â»Æ’ bĂ¡ÂºÂ­t chĂ¡ÂºÂ¿ Ă„â€˜Ă¡Â»â„¢ GĂ¡Â»â„¢p mĂ¡ÂºÂ¡ng Wintun; giĂ¡Â»Â¯ nguyÄ‚Âªn Direct Mode.',
+      ? 'Ä‚â€Ă‚ÂĂ„â€Ă‚Â£ cĂ„â€Ă‚Â³ quyÄ‚Â¡Ă‚Â»Ă‚Ân Administrator cho Wintun'
+      : 'CÄ‚Â¡Ă‚ÂºĂ‚Â§n quyÄ‚Â¡Ă‚Â»Ă‚Ân Administrator (UAC) Ä‚â€Ă¢â‚¬ËœÄ‚Â¡Ă‚Â»Ă†â€™ bÄ‚Â¡Ă‚ÂºĂ‚Â­t chÄ‚Â¡Ă‚ÂºĂ‚Â¿ Ä‚â€Ă¢â‚¬ËœÄ‚Â¡Ă‚Â»Ă¢â€Â¢ GÄ‚Â¡Ă‚Â»Ă¢â€Â¢p mÄ‚Â¡Ă‚ÂºĂ‚Â¡ng Wintun; giÄ‚Â¡Ă‚Â»Ă‚Â¯ nguyĂ„â€Ă‚Âªn Direct Mode.',
   }));
   ipcMain.handle('duo:getBondingPacketStats', () => bondingBridge.getPacketEngineStats());
   ipcMain.handle('duo:bondingEmergencyOff', async () => {
@@ -697,7 +697,7 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('duo:setAdaptiveBondingMode', async (_ev, enabled: boolean) => {
     const sw = getBondingSwitcher();
-    if (!sw) return { ok: false, error: 'HubServer chĂ†Â°a khĂ¡Â»Å¸i tĂ¡ÂºÂ¡o' };
+    if (!sw) return { ok: false, error: 'HubServer chÄ‚â€ Ă‚Â°a khÄ‚Â¡Ă‚Â»Ă…Â¸i tÄ‚Â¡Ă‚ÂºĂ‚Â¡o' };
     return sw.setEnabled(Boolean(enabled));
   });
   ipcMain.handle(
@@ -713,7 +713,7 @@ function registerIpcHandlers(): void {
       }
       if (!opts?.vpsAddr?.trim() || !opts?.pskHex?.trim()) {
         process.env.DUO_TRUE_BONDING_VPS_ENABLED = 'false';
-        return { ok: false, error: 'Vui lÄ‚Â²ng nhĂ¡ÂºÂ­p VPS IP:Port vÄ‚Â  PSK 256-bit (64 kÄ‚Â½ tĂ¡Â»Â± hex).' };
+        return { ok: false, error: 'Vui lĂ„â€Ă‚Â²ng nhÄ‚Â¡Ă‚ÂºĂ‚Â­p VPS IP:Port vĂ„â€Ă‚Â  PSK 256-bit (64 kĂ„â€Ă‚Â½ tÄ‚Â¡Ă‚Â»Ă‚Â± hex).' };
       }
       const res = bondingBridge.startVPSTrueBonding({
         vpsAddr: opts.vpsAddr.trim(),
@@ -862,7 +862,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:setSystemMute', (_ev, muted: boolean) => setWindowsMasterMute(muted));
   ipcMain.handle('duo:stepSystemVolume', (_ev, action: 'up' | 'down' | 'mute') => stepWindowsMasterVolume(action));
 
-  // Online In-App Auto-Updater (GitHub Releases Ă¢â‚¬â€ Windows .exe priority)
+  // Online In-App Auto-Updater (GitHub Releases Ä‚Â¢Ă¢â€Â¬Ă¢â‚¬Â Windows .exe priority)
   ipcMain.handle('duo:checkOnlineUpdate', () => checkOnlineUpdate());
   ipcMain.handle('duo:downloadUpdate', (_ev, url: string, fileName: string) => downloadUpdateAsset(url, fileName));
   ipcMain.handle('duo:downloadAndInstallUpdate', async (_ev, url: string, fileName: string) => {
@@ -1092,7 +1092,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:pickAndSendFilesToPeers', async (_ev, targetPeerIds: string[]) => {
     if (!mainWindow || !hubServer) return [];
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'ChĂ¡Â»Ân tĂ¡Â»â€¡p gĂ¡Â»Â­i tĂ¡Â»â€ºi cÄ‚Â¡c thiĂ¡ÂºÂ¿t bĂ¡Â»â€¹ DUO',
+      title: 'ChÄ‚Â¡Ă‚Â»Ă‚Ân tÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¡p gÄ‚Â¡Ă‚Â»Ă‚Â­i tÄ‚Â¡Ă‚Â»Ă¢â‚¬Âºi cĂ„â€Ă‚Â¡c thiÄ‚Â¡Ă‚ÂºĂ‚Â¿t bÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¹ DUO',
       properties: ['openFile', 'multiSelections'],
     });
     if (res.canceled || res.filePaths.length === 0) return [];
@@ -1106,14 +1106,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:pickAndInspectAppPackages', async () => {
     if (!mainWindow) return [];
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'ChĂ¡Â»Ân bĂ¡Â»â„¢ cÄ‚Â i Ă¡Â»Â©ng dĂ¡Â»Â¥ng Android (APK / APKS / XAPK / APKM / AAB)',
+      title: 'ChÄ‚Â¡Ă‚Â»Ă‚Ân bÄ‚Â¡Ă‚Â»Ă¢â€Â¢ cĂ„â€Ă‚Â i Ä‚Â¡Ă‚Â»Ă‚Â©ng dÄ‚Â¡Ă‚Â»Ă‚Â¥ng Android (APK / APKS / XAPK / APKM / AAB)',
       properties: ['openFile', 'multiSelections'],
       filters: [
         {
-          name: 'GÄ‚Â³i Ă¡Â»Â©ng dĂ¡Â»Â¥ng Android',
+          name: 'GĂ„â€Ă‚Â³i Ä‚Â¡Ă‚Â»Ă‚Â©ng dÄ‚Â¡Ă‚Â»Ă‚Â¥ng Android',
           extensions: ['apk', 'apks', 'xapk', 'apkm', 'aab'],
         },
-        { name: 'TĂ¡ÂºÂ¥t cĂ¡ÂºÂ£ tĂ¡Â»â€¡p', extensions: ['*'] },
+        { name: 'TÄ‚Â¡Ă‚ÂºĂ‚Â¥t cÄ‚Â¡Ă‚ÂºĂ‚Â£ tÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¡p', extensions: ['*'] },
       ],
     });
     if (res.canceled || res.filePaths.length === 0) return [];
@@ -1123,7 +1123,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'duo:listPeerInstalledApps',
     async (_ev, peerIp: string, port = 19843, includeSystem = false) => {
-      if (!peerIp) return { ok: false, apps: [], error: 'ThiĂ¡ÂºÂ¿u Ă„â€˜Ă¡Â»â€¹a chĂ¡Â»â€° IP Android' };
+      if (!peerIp) return { ok: false, apps: [], error: 'ThiÄ‚Â¡Ă‚ÂºĂ‚Â¿u Ä‚â€Ă¢â‚¬ËœÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¹a chÄ‚Â¡Ă‚Â»Ă¢â‚¬Â° IP Android' };
       return new Promise((resolve) => {
         const req = http.get(
           {
@@ -1155,7 +1155,7 @@ function registerIpcHandlers(): void {
           }
         );
         req.on('timeout', () => {
-          req.destroy(new Error('HĂ¡ÂºÂ¿t thĂ¡Â»Âi gian chĂ¡Â»Â danh sÄ‚Â¡ch App tĂ¡Â»Â« Android'));
+          req.destroy(new Error('HÄ‚Â¡Ă‚ÂºĂ‚Â¿t thÄ‚Â¡Ă‚Â»Ă‚Âi gian chÄ‚Â¡Ă‚Â»Ă‚Â danh sĂ„â€Ă‚Â¡ch App tÄ‚Â¡Ă‚Â»Ă‚Â« Android'));
         });
         req.on('error', (err) => {
           resolve({ ok: false, apps: [], error: err.message });
@@ -1177,7 +1177,7 @@ function registerIpcHandlers(): void {
       }
     ) => {
       if (!opts?.sourceIp || !opts?.packageName) {
-        return { ok: false, error: 'ThiĂ¡ÂºÂ¿u nguĂ¡Â»â€œn Android hoĂ¡ÂºÂ·c tÄ‚Âªn gÄ‚Â³i (packageName)' };
+        return { ok: false, error: 'ThiÄ‚Â¡Ă‚ÂºĂ‚Â¿u nguÄ‚Â¡Ă‚Â»Ă¢â‚¬Å“n Android hoÄ‚Â¡Ă‚ÂºĂ‚Â·c tĂ„â€Ă‚Âªn gĂ„â€Ă‚Â³i (packageName)' };
       }
       const dir = hubServer?.downloadsDir || path.join(os.homedir(), 'Downloads', 'DUO');
       fs.mkdirSync(dir, { recursive: true });
@@ -1252,7 +1252,7 @@ function registerIpcHandlers(): void {
           }
         );
         req.on('timeout', () => {
-          req.destroy(new Error('HĂ¡ÂºÂ¿t thĂ¡Â»Âi gian trÄ‚Â­ch xuĂ¡ÂºÂ¥t gÄ‚Â³i App tĂ¡Â»Â« Android'));
+          req.destroy(new Error('HÄ‚Â¡Ă‚ÂºĂ‚Â¿t thÄ‚Â¡Ă‚Â»Ă‚Âi gian trĂ„â€Ă‚Â­ch xuÄ‚Â¡Ă‚ÂºĂ‚Â¥t gĂ„â€Ă‚Â³i App tÄ‚Â¡Ă‚Â»Ă‚Â« Android'));
         });
         req.on('error', (err) => resolve({ ok: false, error: err.message }));
       });
@@ -1273,7 +1273,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:pickAndSendFileViaBluetooth', async (_ev, btAddress?: string) => {
     if (!mainWindow) return { ok: false, channel: 'bluetooth', error: 'No window' };
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'ChĂ¡Â»Ân tĂ¡Â»â€¡p gĂ¡Â»Â­i qua Bluetooth OBEX',
+      title: 'ChÄ‚Â¡Ă‚Â»Ă‚Ân tÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¡p gÄ‚Â¡Ă‚Â»Ă‚Â­i qua Bluetooth OBEX',
       properties: ['openFile'],
     });
     if (res.canceled || res.filePaths.length === 0) return { ok: false, channel: 'bluetooth', cancelled: true };
@@ -1382,7 +1382,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:selectDownloadsFolder', async () => {
     if (!mainWindow || !hubServer) return hubServer?.downloadsDir || '';
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'ChĂ¡Â»Ân thĂ†Â° mĂ¡Â»Â¥c lĂ†Â°u tĂ¡Â»â€¡p tĂ¡ÂºÂ£i xuĂ¡Â»â€˜ng DUO',
+      title: 'ChÄ‚Â¡Ă‚Â»Ă‚Ân thÄ‚â€ Ă‚Â° mÄ‚Â¡Ă‚Â»Ă‚Â¥c lÄ‚â€ Ă‚Â°u tÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¡p tÄ‚Â¡Ă‚ÂºĂ‚Â£i xuÄ‚Â¡Ă‚Â»Ă¢â‚¬Ëœng DUO',
       defaultPath: hubServer.downloadsDir,
       properties: ['openDirectory', 'createDirectory'],
     });
@@ -1497,19 +1497,19 @@ app.whenReady().then(async () => {
   const startHubWithRecovery = async (): Promise<void> => {
     try {
       await hubServer!.start();
-      console.log(`[DUO v6.6.1] Hub listening on :${HUB_PORT} Ă‚Â· Mesh Proxy :19845 Ă‚Â· Global ID: ${authStore!.getDeviceId()}`);
-      duoLogger.info('system', `DUO Windows v6.6.1 ready (Global ID ${authStore!.getDeviceId()})`);
+      console.log(`[DUO v6.6.2] Hub listening on :${HUB_PORT} Ä‚â€Ă‚Â· Mesh Proxy :19845 Ä‚â€Ă‚Â· Global ID: ${authStore!.getDeviceId()}`);
+      duoLogger.info('system', `DUO Windows v6.6.2 ready (Global ID ${authStore!.getDeviceId()})`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
       if (code === 'EADDRINUSE' || msg.includes('EADDRINUSE')) {
-        duoLogger.warn('system', `Port ${HUB_PORT} busy Ă¢â‚¬â€ attempting to reclaim from stale DUO instance...`);
+        duoLogger.warn('system', `Port ${HUB_PORT} busy Ä‚Â¢Ă¢â€Â¬Ă¢â‚¬Â attempting to reclaim from stale DUO instance...`);
         const rec = await reclaimPortFromStaleDuo(HUB_PORT);
         if (rec.reclaimed) {
           duoLogger.info('system', `Reclaimed port ${HUB_PORT} from previous DUO process (${rec.ownerInfo}), retrying Hub start`);
           await hubServer!.start();
-          console.log(`[DUO v6.6.1] Hub listening on :${HUB_PORT} after stale-instance takeover Ă‚Â· Global ID: ${authStore!.getDeviceId()}`);
-          duoLogger.info('system', `DUO Windows v6.6.1 ready after reclaiming :${HUB_PORT}`);
+          console.log(`[DUO v6.6.2] Hub listening on :${HUB_PORT} after stale-instance takeover Ä‚â€Ă‚Â· Global ID: ${authStore!.getDeviceId()}`);
+          duoLogger.info('system', `DUO Windows v6.6.2 ready after reclaiming :${HUB_PORT}`);
           return;
         }
         duoLogger.error('system', `Port ${HUB_PORT} is held by another application (${rec.ownerInfo}): ${msg}`);
@@ -1542,11 +1542,11 @@ app.whenReady().then(async () => {
     const trayPath = fs.existsSync(iconPng) ? iconPng : fs.existsSync(iconIco) ? iconIco : '';
     const trayImg = trayPath ? nativeImage.createFromPath(trayPath).resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
     appTray = new Tray(trayImg);
-    appTray.setToolTip('DUO Remote Desktop Ă‚Â· KVM, Files & Music');
+    appTray.setToolTip('DUO Remote Desktop Ä‚â€Ă‚Â· KVM, Files & Music');
     appTray.setContextMenu(
       Menu.buildFromTemplate([
         {
-          label: 'MĂ¡Â»Å¸ cĂ¡Â»Â­a sĂ¡Â»â€¢ DUO',
+          label: 'MÄ‚Â¡Ă‚Â»Ă…Â¸ cÄ‚Â¡Ă‚Â»Ă‚Â­a sÄ‚Â¡Ă‚Â»Ă¢â‚¬Â¢ DUO',
           click: () => {
             if (!mainWindow || mainWindow.isDestroyed()) {
               void createWindow();
@@ -1558,14 +1558,14 @@ app.whenReady().then(async () => {
           },
         },
         {
-          label: 'KÄ‚Â©o chuĂ¡Â»â„¢t KVM vĂ¡Â»Â MÄ‚Â n chÄ‚Â­nh #1',
+          label: 'KĂ„â€Ă‚Â©o chuÄ‚Â¡Ă‚Â»Ă¢â€Â¢t KVM vÄ‚Â¡Ă‚Â»Ă‚Â MĂ„â€Ă‚Â n chĂ„â€Ă‚Â­nh #1',
           click: () => {
             hubServer?.focusKvmPeer('windows-host');
           },
         },
         { type: 'separator' },
         {
-          label: 'ThoÄ‚Â¡t hoÄ‚Â n toÄ‚Â n DUO',
+          label: 'ThoĂ„â€Ă‚Â¡t hoĂ„â€Ă‚Â n toĂ„â€Ă‚Â n DUO',
           click: () => {
             isQuitting = true;
             app.quit();
