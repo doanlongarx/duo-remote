@@ -283,6 +283,34 @@ export interface FileTransferItem {
   error?: string;
 }
 
+export type AppPackageFormat = 'APK' | 'AAB' | 'APKS' | 'XAPK' | 'APKM';
+
+export interface InspectedAppPackageInfo {
+  filePath: string;
+  fileName: string;
+  format: AppPackageFormat;
+  sizeBytes: number;
+  apkCount: number;
+  obbCount: number;
+  hasManifest: boolean;
+  isAabBundle: boolean;
+  installableDirectly: boolean;
+  summary: string;
+}
+
+export interface RemoteAndroidAppItem {
+  packageName: string;
+  appName: string;
+  versionName: string;
+  versionCode: number;
+  isSystem: boolean;
+  splitCount: number;
+  obbCount: number;
+  totalSizeBytes: number;
+  recommendedFormat: AppPackageFormat;
+  recommendedReason: string;
+}
+
 export interface MusicTrack {
   id: string;
   title: string;
@@ -784,6 +812,19 @@ export interface DuoBridgeApi {
   pickAndSendFilesToPeers: (targetPeerIds: string[]) => Promise<FileTransferItem[]>;
   sendFilePaths: (filePaths: string[]) => Promise<FileTransferItem[]>;
   sendFilePathsToPeers: (filePaths: string[], targetPeerIds: string[]) => Promise<FileTransferItem[]>;
+  pickAndInspectAppPackages?: () => Promise<InspectedAppPackageInfo[]>;
+  listPeerInstalledApps?: (
+    peerIp: string,
+    port?: number,
+    includeSystem?: boolean
+  ) => Promise<{ ok: boolean; apps: RemoteAndroidAppItem[]; device?: string; error?: string }>;
+  pullAndSendPeerApp?: (opts: {
+    sourceIp: string;
+    sourcePort?: number;
+    packageName: string;
+    format?: 'AUTO' | 'APK' | 'APKS' | 'XAPK' | 'APKM';
+    targetPeerIds?: string[];
+  }) => Promise<{ ok: boolean; savedPath?: string; fileName?: string; format?: string; bytes?: number; error?: string }>;
   scanBluetoothDevices: () => Promise<BluetoothTarget[]>;
   getCachedBluetoothDevices: () => Promise<BluetoothTarget[]>;
   getInstallerQr: (osHint?: 'android' | 'windows' | 'auto' | 'pwa') => Promise<{ url: string; dataUrl: string }>;

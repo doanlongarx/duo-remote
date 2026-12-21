@@ -6,6 +6,7 @@ import os from 'os';
 import path from 'path';
 import QRCode from 'qrcode';
 import { enableUsbBridge, listAdbDevices, rotateAndroidScreenViaAdb } from './adbBridge';
+import { inspectAppPackageFile } from './appPackageInspector';
 import { AuthChannel, AuthProviderConfig, WindowsAuthStore } from './authStore';
 import { duoLogger, LogCategory, LogLevel } from './duoLogger';
 import { ExtendedDisplayManager, ProjectMode } from './extendedDisplay';
@@ -1101,6 +1102,174 @@ function registerIpcHandlers(): void {
     if (!hubServer || !Array.isArray(filePaths)) return [];
     return hubServer.queueOutgoingFilesMulti(filePaths, targetPeerIds);
   });
+
+  ipcMain.handle('duo:pickAndInspectAppPackages', async () => {
+    if (!mainWindow) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn bộ cài ứng dụng Android (APK / APKS / XAPK / APKM / AAB)',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        {
+          name: 'Gói ứng dụng Android',
+          extensions: ['apk', 'apks', 'xapk', 'apkm', 'aab'],
+        },
+        { name: 'Tất cả tệp', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || res.filePaths.length === 0) return [];
+    return res.filePaths.map((fp) => inspectAppPackageFile(fp)).filter(Boolean);
+  });
+
+  ipcMain.handle(
+    'duo:listPeerInstalledApps',
+    async (_ev, peerIp: string, port = 19843, includeSystem = false) => {
+      if (!peerIp) return { ok: false, apps: [], error: 'Thiếu địa chỉ IP Android' };
+      return new Promise((resolve) => {
+        const req = http.get(
+          {
+            hostname: peerIp,
+            port: port || 19843,
+            path: `/api/apps?includeSystem=${includeSystem ? '1' : '0'}`,
+            timeout: 15000,
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c) => chunks.push(Buffer.from(c)));
+            res.on('end', () => {
+              const raw = Buffer.concat(chunks).toString('utf8');
+              if ((res.statusCode || 500) >= 300) {
+                resolve({ ok: false, apps: [], error: `HTTP ${res.statusCode}: ${raw.slice(0, 160)}` });
+                return;
+              }
+              try {
+                const parsed = JSON.parse(raw);
+                resolve({
+                  ok: Boolean(parsed.ok ?? true),
+                  device: parsed.device || '',
+                  apps: Array.isArray(parsed.apps) ? parsed.apps : [],
+                });
+              } catch (err) {
+                resolve({ ok: false, apps: [], error: err instanceof Error ? err.message : 'JSON parse failed' });
+              }
+            });
+          }
+        );
+        req.on('timeout', () => {
+          req.destroy(new Error('Hết thời gian chờ danh sách App từ Android'));
+        });
+        req.on('error', (err) => {
+          resolve({ ok: false, apps: [], error: err.message });
+        });
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'duo:pullAndSendPeerApp',
+    async (
+      _ev,
+      opts: {
+        sourceIp: string;
+        sourcePort?: number;
+        packageName: string;
+        format?: string;
+        targetPeerIds?: string[];
+      }
+    ) => {
+      if (!opts?.sourceIp || !opts?.packageName) {
+        return { ok: false, error: 'Thiếu nguồn Android hoặc tên gói (packageName)' };
+      }
+      const dir = hubServer?.downloadsDir || path.join(os.homedir(), 'Downloads', 'DUO');
+      fs.mkdirSync(dir, { recursive: true });
+      const fmt = (opts.format || 'AUTO').toUpperCase();
+      const urlPath = `/api/apps/extract?pkg=${encodeURIComponent(opts.packageName)}&format=${encodeURIComponent(fmt)}`;
+
+      const extracted = await new Promise<{
+        ok: boolean;
+        savedPath?: string;
+        fileName?: string;
+        format?: string;
+        bytes?: number;
+        error?: string;
+      }>((resolve) => {
+        const req = http.get(
+          {
+            hostname: opts.sourceIp,
+            port: opts.sourcePort || 19843,
+            path: urlPath,
+            timeout: 180000,
+          },
+          (res) => {
+            if ((res.statusCode || 500) >= 300) {
+              const chunks: Buffer[] = [];
+              res.on('data', (c) => chunks.push(Buffer.from(c)));
+              res.on('end', () => {
+                resolve({
+                  ok: false,
+                  error: `HTTP ${res.statusCode}: ${Buffer.concat(chunks).toString('utf8').slice(0, 180)}`,
+                });
+              });
+              return;
+            }
+            const hdrName = String(res.headers['x-file-name'] || '');
+            let fileName = '';
+            if (hdrName) {
+              try {
+                fileName = decodeURIComponent(hdrName);
+              } catch {
+                fileName = hdrName;
+              }
+            }
+            if (!fileName) {
+              const cd = String(res.headers['content-disposition'] || '');
+              const m = cd.match(/filename="?([^"]+)"?/i);
+              if (m?.[1]) fileName = m[1];
+            }
+            if (!fileName) {
+              const ext = fmt === 'AUTO' ? 'apk' : fmt.toLowerCase();
+              fileName = `${opts.packageName}.${ext}`;
+            }
+            const safeName = path.basename(fileName.replace(/[/\\:*?"<>|]/g, '_'));
+            const destPath = path.join(dir, safeName);
+            const ws = fs.createWriteStream(destPath);
+            let bytes = 0;
+            res.on('data', (chunk: Buffer) => {
+              bytes += chunk.length;
+            });
+            res.pipe(ws);
+            ws.on('finish', () => {
+              const actualFmt = String(res.headers['x-app-format'] || fmt);
+              resolve({ ok: true, savedPath: destPath, fileName: safeName, format: actualFmt, bytes });
+            });
+            ws.on('error', (err) => {
+              try {
+                fs.unlinkSync(destPath);
+              } catch {
+                // ignore
+              }
+              resolve({ ok: false, error: err.message });
+            });
+          }
+        );
+        req.on('timeout', () => {
+          req.destroy(new Error('Hết thời gian trích xuất gói App từ Android'));
+        });
+        req.on('error', (err) => resolve({ ok: false, error: err.message }));
+      });
+
+      if (!extracted.ok || !extracted.savedPath) return extracted;
+      duoLogger.info('files', `Extracted app package from ${opts.sourceIp}: ${extracted.fileName} (${extracted.format})`, {
+        bytes: extracted.bytes,
+        targets: opts.targetPeerIds?.length || 0,
+      });
+
+      const targets = Array.isArray(opts.targetPeerIds) ? opts.targetPeerIds.filter(Boolean) : [];
+      if (hubServer && targets.length > 0) {
+        hubServer.queueOutgoingFilesMulti([extracted.savedPath], targets);
+      }
+      return extracted;
+    }
+  );
   ipcMain.handle('duo:pickAndSendFileViaBluetooth', async (_ev, btAddress?: string) => {
     if (!mainWindow) return { ok: false, channel: 'bluetooth', error: 'No window' };
     const res = await dialog.showOpenDialog(mainWindow, {

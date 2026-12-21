@@ -9,6 +9,7 @@ import {
   Copy,
   FolderOpen,
   Laptop,
+  Package,
   RefreshCw,
   Scissors,
   Send,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { DuoStrings } from '../i18n';
 import { BluetoothTarget, DiscoveredAndroidDevice, FileTransferItem, PeerInfo } from '../types';
+import { SendAppModal } from './SendAppModal';
 
 interface FilesViewProps {
   t: DuoStrings;
@@ -52,6 +54,14 @@ function getFileExtType(name: string): string {
   const dot = name.lastIndexOf('.');
   if (dot <= 0 || dot === name.length - 1) return '';
   return name.slice(dot + 1).toLowerCase();
+}
+
+function getAppPackageBadge(name: string): string | null {
+  const ext = getFileExtType(name);
+  if (ext === 'apk' || ext === 'apks' || ext === 'xapk' || ext === 'apkm' || ext === 'aab') {
+    return ext.toUpperCase();
+  }
+  return null;
 }
 
 function formatBytes(bytes: number): string {
@@ -97,6 +107,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [showWaitingBtFiles, setShowWaitingBtFiles] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; item: FileTransferItem } | null>(null);
   const [statusNote, setStatusNote] = useState('');
+  const [showSendAppModal, setShowSendAppModal] = useState(false);
   const [sortBy, setSortBy] = useState<FileSortKey>('date');
   const [sortAsc, setSortAsc] = useState(false);
 
@@ -369,6 +380,15 @@ export const FilesView: React.FC<FilesViewProps> = ({
               {selectedTargetIds.size > 0
                 ? `Gửi tới ${selectedTargetIds.size} máy DUO`
                 : t.selectFiles}
+            </button>
+            <button
+              type="button"
+              className="btn-pill btn-accent"
+              onClick={() => setShowSendAppModal(true)}
+              title="Gửi App (APK / APKS / XAPK / APKM / AAB) — tự trích xuất & mở cài đặt trên thiết bị nhận"
+            >
+              <Package size={14} />
+              <span>Gửi App</span>
             </button>
             <button className="btn-pill btn-ghost" onClick={onOpenDownloads}>
               <FolderOpen size={14} />
@@ -871,6 +891,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
                       <div style={{ minWidth: 0 }}>
                         <div
                           style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
                             fontSize: 13,
                             fontWeight: 600,
                             overflow: 'hidden',
@@ -878,7 +901,28 @@ export const FilesView: React.FC<FilesViewProps> = ({
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          {item.name}
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.name}
+                          </span>
+                          {(() => {
+                            const appBadge = getAppPackageBadge(item.name);
+                            if (!appBadge) return null;
+                            return (
+                              <span
+                                style={{
+                                  flexShrink: 0,
+                                  padding: '1px 6px',
+                                  borderRadius: 6,
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                  background: appBadge === 'AAB' ? 'rgba(136,136,136,0.18)' : 'rgba(217,93,36,0.14)',
+                                  color: appBadge === 'AAB' ? 'var(--ink-secondary)' : 'var(--accent)',
+                                }}
+                              >
+                                {appBadge}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', fontVariantNumeric: 'tabular-nums' }}>
                           {item.direction === 'outgoing' ? 'Windows → Android' : 'Android → Windows'} ·{' '}
@@ -954,6 +998,17 @@ export const FilesView: React.FC<FilesViewProps> = ({
           )}
         </div>
       </div>
+
+      {showSendAppModal && (
+        <SendAppModal
+          peers={peers}
+          selectedTargetIds={Array.from(selectedTargetIds)}
+          onClose={() => setShowSendAppModal(false)}
+          onSendLocalAppPaths={(filePaths, targetPeerIds) => {
+            onDropFiles(filePaths, targetPeerIds);
+          }}
+        />
+      )}
 
       {/* Windows Right-Click Context Menu: Copy, Cut, Share, Delete */}
       {contextMenu && (

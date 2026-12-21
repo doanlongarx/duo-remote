@@ -3106,6 +3106,10 @@ class DuoClient(private val context: Context) {
 
         val targetUri = candidates.firstOrNull()
         if (targetUri != null) {
+            // Native DUO Package Installer for APK / APKS / XAPK / APKM (and AAB inspection)
+            if (AppPackageClassifier.isAppPackageFileName(record.name)) {
+                return AppPackageManager.installPackageUri(context, targetUri, record.name)
+            }
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(targetUri, mime)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -4089,6 +4093,39 @@ class DuoClient(private val context: Context) {
                 method = ch,
                 message = completedMsg
             )
+        }
+    }
+
+    fun sendInstalledAppsToDuoTargets(
+        apps: List<InstalledAppItem>,
+        format: AppPackageFormat,
+        targets: List<Pair<String, Int>>,
+        onProgress: (String) -> Unit = {},
+        onComplete: () -> Unit = {}
+    ) {
+        if (apps.isEmpty()) {
+            onComplete()
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val uris = mutableListOf<Uri>()
+            apps.forEachIndexed { idx, app ->
+                withContext(Dispatchers.Main) {
+                    onProgress("Đang trích xuất (${idx + 1}/${apps.size}): ${app.appName}...")
+                }
+                runCatching {
+                    val bundle = AppPackageManager.extractInstalledApp(context, app, format)
+                    uris.add(bundle.uri)
+                }.onFailure { err ->
+                    DuoLogger.warn("files", "Extract app failed (${app.packageName}): ${err.message}")
+                }
+            }
+            if (uris.isNotEmpty()) {
+                sendFilesToDuoTargets(uris, targets)
+            }
+            withContext(Dispatchers.Main) {
+                onComplete()
+            }
         }
     }
 

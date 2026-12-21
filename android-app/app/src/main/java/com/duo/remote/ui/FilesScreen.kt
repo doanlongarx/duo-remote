@@ -33,8 +33,10 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Button
@@ -64,11 +66,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.duo.remote.core.AppPackageClassifier
+import com.duo.remote.core.AppPackageFormat
 import com.duo.remote.core.BluetoothScanTarget
 import com.duo.remote.core.DiscoveredHost
 import com.duo.remote.core.DuoAndroidStrings
 import com.duo.remote.core.DuoProtocol
 import com.duo.remote.core.DuoUiState
+import com.duo.remote.core.InstalledAppItem
 import com.duo.remote.core.TransferRecord
 import kotlinx.coroutines.launch
 
@@ -105,6 +110,13 @@ fun FilesScreen(
     contentEntryFocus: FocusRequester = remember { FocusRequester() },
     onPickFilesToSend: () -> Unit,
     onSendFilesToDuoTargets: (List<Pair<String, Int>>) -> Unit = {},
+    onSendAppsToDuoTargets: (
+        apps: List<InstalledAppItem>,
+        format: AppPackageFormat,
+        targets: List<Pair<String, Int>>,
+        onStatus: (String) -> Unit,
+        onDone: () -> Unit
+    ) -> Unit = { _, _, _, _, done -> done() },
     onScanBluetooth: () -> Unit = {},
     onPickFilesBluetooth: (btMac: String, preferQuickShare: Boolean) -> Unit = { _, _ -> },
     onOpenSendInstaller: () -> Unit = {},
@@ -122,6 +134,7 @@ fun FilesScreen(
     var slideAnchorIdx by remember { mutableIntStateOf(-1) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTargetIps by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showSendAppDialog by remember { mutableStateOf(false) }
     var sortBy by remember { mutableStateOf("date") } // name | date | type | size
     var sortAsc by remember { mutableStateOf(false) }
 
@@ -257,27 +270,57 @@ fun FilesScreen(
                         color = DuoColors.InkSecondary
                     )
                     Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = handleSendFilesClick,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (state.connected) DuoColors.InkPrimary else Color(0xFF44413C)
-                        ),
-                        modifier = Modifier
-                            .height(40.dp)
-                            .focusProperties {
-                                if (transfers.isNotEmpty()) {
-                                    if (metrics.isWide) right = firstTransferFocus
-                                }
-                            }
-                            .duoFocusRing(CircleShape)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = if (selectedTargetIps.isNotEmpty()) "Gửi tới ${selectedTargetIps.size} máy DUO" else strings.selectFilesToSend,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (state.connected) DuoColors.Surface else Color.White
-                        )
+                        Button(
+                            onClick = handleSendFilesClick,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (state.connected) DuoColors.InkPrimary else Color(0xFF44413C)
+                            ),
+                            modifier = Modifier
+                                .height(40.dp)
+                                .focusProperties {
+                                    if (transfers.isNotEmpty()) {
+                                        if (metrics.isWide) right = firstTransferFocus
+                                    }
+                                }
+                                .duoFocusRing(CircleShape)
+                        ) {
+                            Text(
+                                text = if (selectedTargetIps.isNotEmpty()) "Gửi tới ${selectedTargetIps.size} máy DUO" else strings.selectFilesToSend,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (state.connected) DuoColors.Surface else Color.White
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                if (duoTargets.isEmpty()) {
+                                    selectionNote = "Chưa có thiết bị DUO — kết nối ở mục 01 trước khi gửi App"
+                                } else {
+                                    showSendAppDialog = true
+                                }
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DuoColors.Accent
+                            ),
+                            modifier = Modifier
+                                .height(40.dp)
+                                .duoFocusRing(CircleShape)
+                        ) {
+                            Icon(Icons.Rounded.Android, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Gửi App",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -874,6 +917,28 @@ fun FilesScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
+                                                val pkgFmt = AppPackageClassifier.detectFormatByFileName(item.name)
+                                                if (item.status == "done" && pkgFmt != null) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .background(DuoColors.Accent)
+                                                            .duoInteractive(CircleShape) {
+                                                                selectionNote = onOpenTransfer(item)
+                                                            }
+                                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.InstallMobile, contentDescription = "Cài đặt", tint = Color.White, modifier = Modifier.size(12.dp))
+                                                        Text(
+                                                            if (pkgFmt == AppPackageFormat.AAB) "Xem AAB" else "Cài ${pkgFmt.label}",
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color.White
+                                                        )
+                                                    }
+                                                }
                                                 if (item.status == "done" && item.localUri.isNotBlank()) {
                                                     Row(
                                                         modifier = Modifier
@@ -939,5 +1004,25 @@ fun FilesScreen(
                 listCard(Modifier.weight(1f).fillMaxWidth())
             }
         }
+    }
+
+    if (showSendAppDialog) {
+        val checkedTargets = duoTargets.filter { selectedTargetIps.contains(it.ip) }
+        val resolvedTargets = if (checkedTargets.isNotEmpty()) checkedTargets else duoTargets.take(1)
+        val label = if (resolvedTargets.size > 1) "${resolvedTargets.size} thiết bị DUO"
+        else resolvedTargets.firstOrNull()?.name ?: "Thiết bị DUO"
+        SendAppDialog(
+            targetCountLabel = label,
+            onDismiss = { showSendAppDialog = false },
+            onExtractAndSend = { apps, fmt, onStatus, onDone ->
+                onSendAppsToDuoTargets(
+                    apps,
+                    fmt,
+                    resolvedTargets.map { it.ip to it.port },
+                    onStatus,
+                    onDone
+                )
+            }
+        )
     }
 }

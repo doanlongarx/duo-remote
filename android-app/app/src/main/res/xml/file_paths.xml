@@ -3,6 +3,8 @@
     <cache-path name="updates" path="updates/" />
     <cache-path name="duo_share" path="duo_share/" />
     <cache-path name="hires_cache" path="duo_hires_cache/" />
+    <cache-path name="extracted_apps" path="duo_extracted_apps/" />
+    <cache-path name="install_staging" path="duo_install_staging/" />
     <files-path name="app_files" path="." />
     <external-files-path name="ext_app_files" path="." />
     <external-path name="external_files" path="." />

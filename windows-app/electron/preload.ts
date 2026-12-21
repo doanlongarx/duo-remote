@@ -256,6 +256,17 @@ contextBridge.exposeInMainWorld('duo', {
   sendFilePaths: (filePaths: string[]): Promise<unknown[]> => ipcRenderer.invoke('duo:sendFilePaths', filePaths),
   sendFilePathsToPeers: (filePaths: string[], targetPeerIds: string[]): Promise<unknown[]> =>
     ipcRenderer.invoke('duo:sendFilePathsToPeers', filePaths, targetPeerIds),
+  pickAndInspectAppPackages: (): Promise<unknown[]> =>
+    ipcRenderer.invoke('duo:pickAndInspectAppPackages'),
+  listPeerInstalledApps: (peerIp: string, port = 19843, includeSystem = false): Promise<unknown> =>
+    ipcRenderer.invoke('duo:listPeerInstalledApps', peerIp, port, includeSystem),
+  pullAndSendPeerApp: (opts: {
+    sourceIp: string;
+    sourcePort?: number;
+    packageName: string;
+    format?: string;
+    targetPeerIds?: string[];
+  }): Promise<unknown> => ipcRenderer.invoke('duo:pullAndSendPeerApp', opts),
   scanBluetoothDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:scanBluetoothDevices'),
   getCachedBluetoothDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:getCachedBluetoothDevices'),
   getInstallerQr: (osHint?: 'android' | 'windows' | 'auto' | 'pwa'): Promise<{ url: string; dataUrl: string }> =>

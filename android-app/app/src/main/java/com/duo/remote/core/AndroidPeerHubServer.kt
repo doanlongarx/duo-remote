@@ -512,7 +512,7 @@ class AndroidPeerHubServer(
                 return
             }
 
-            handleHttp(socket, bis, out, method, pathOnly, headers)
+            handleHttp(socket, bis, out, method, pathOnly, headers, fullTarget)
         }.onFailure {
             runCatching { socket.close() }
         }
@@ -1114,7 +1114,8 @@ class AndroidPeerHubServer(
         out: OutputStream,
         method: String,
         path: String,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        fullTarget: String = path
     ) {
         try {
             if (method == "OPTIONS") {
@@ -1465,6 +1466,42 @@ class AndroidPeerHubServer(
                 return
             }
 
+            if (method == "GET" && path == "/api/apps") {
+                val incRaw = parseQueryParam(fullTarget, "includeSystem")
+                val includeSys = incRaw == "1" || incRaw.equals("true", ignoreCase = true)
+                val list = AppPackageManager.listInstalledApps(context, includeSystem = includeSys)
+                val arr = JSONArray()
+                list.forEach { arr.put(it.toJson()) }
+                val resp = JSONObject()
+                    .put("ok", true)
+                    .put("device", Build.MODEL ?: "Android")
+                    .put("count", list.size)
+                    .put("apps", arr)
+                writeJsonResponse(out, 200, resp.toString().toByteArray(Charsets.UTF_8))
+                return
+            }
+
+            if (method == "GET" && path == "/api/apps/extract") {
+                val pkg = parseQueryParam(fullTarget, "pkg")
+                val fmtRaw = parseQueryParam(fullTarget, "format")
+                val fmt = AppPackageFormat.fromExt(fmtRaw) ?: AppPackageFormat.AUTO
+                val app = if (pkg.isNotBlank()) AppPackageManager.findInstalledApp(context, pkg) else null
+                if (app == null) {
+                    writeJsonResponse(out, 404, JSONObject().put("ok", false).put("error", "App not found: $pkg").toString().toByteArray(Charsets.UTF_8))
+                    return
+                }
+                val bundleResult = runCatching { AppPackageManager.extractInstalledApp(context, app, fmt) }
+                val bundle = bundleResult.getOrNull()
+                if (bundle == null || !bundle.file.exists()) {
+                    val errMsg = bundleResult.exceptionOrNull()?.message ?: "Extract failed"
+                    DuoLogger.warn("files", "HTTP /api/apps/extract failed for $pkg", errMsg)
+                    writeJsonResponse(out, 500, JSONObject().put("ok", false).put("error", errMsg).toString().toByteArray(Charsets.UTF_8))
+                    return
+                }
+                serveFileDownload(out, bundle.file, bundle.file.name, bundle.format.label)
+                return
+            }
+
             if (method == "POST" && path == "/api/files/upload") {
                 handleFileUpload(input, out, headers)
                 return
@@ -1475,6 +1512,28 @@ class AndroidPeerHubServer(
         } finally {
             runCatching { socket.close() }
         }
+    }
+
+    private fun serveFileDownload(out: OutputStream, file: File, fileName: String, appFormat: String? = null) {
+        val safeName = fileName.replace("\"", "_")
+        val fmtHeader = if (!appFormat.isNullOrBlank()) "X-App-Format: $appFormat\r\n" else ""
+        val header = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/octet-stream\r\n" +
+            "Content-Disposition: attachment; filename=\"$safeName\"\r\n" +
+            "X-File-Name: ${java.net.URLEncoder.encode(fileName, "UTF-8")}\r\n" +
+            fmtHeader +
+            "Content-Length: ${file.length()}\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        file.inputStream().use { ins ->
+            val buf = ByteArray(256 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+            }
+        }
+        out.flush()
     }
 
     private fun serveOwnApk(socket: Socket, out: OutputStream) {

@@ -1168,6 +1168,9 @@ private fun DuoAndroidApp(
                         onSendFilesToDuoTargets = { targets ->
                             onPickFiles { uris -> client.sendFilesToDuoTargets(uris, targets) }
                         },
+                        onSendAppsToDuoTargets = { apps, fmt, targets, onStatus, onDone ->
+                            client.sendInstalledAppsToDuoTargets(apps, fmt, targets, onStatus, onDone)
+                        },
                         onScanBluetooth = {
                             if (!com.duo.remote.core.BluetoothShareHelper.hasBluetoothPermissions(appCtx)) {
                                 onRequestRuntimePermissions()
