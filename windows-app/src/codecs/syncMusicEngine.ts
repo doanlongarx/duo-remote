@@ -408,6 +408,10 @@ export class SyncMusicEngine {
         outputChannelCount: [2],
       });
       this.workletNode.connect(this.ctx.destination);
+      this.workletNode.port.postMessage({
+        type: 'spatial',
+        ...this.lastSpatialParams,
+      });
       this.workletNode.port.onmessage = (ev) => {
         const d = ev.data;
         if (!d || d.type !== 'stats' || d.trackGen !== this.trackGen) return;
@@ -537,8 +541,12 @@ export class SyncMusicEngine {
       this.nextTxFrame = startFrame;
       this.isPlaying = true;
 
-      // Push initial start message & PCM chunks to Windows Worklet
+      // Push initial start message & PCM chunks to Windows Worklet (always restore latest spatial params!)
       this.workletNode?.port.postMessage({ type: 'gain', gain: opts.volume });
+      this.workletNode?.port.postMessage({
+        type: 'spatial',
+        ...this.lastSpatialParams,
+      });
       this.workletNode?.port.postMessage({
         type: 'start',
         trackGen: myGen,
@@ -710,6 +718,10 @@ export class SyncMusicEngine {
       return;
     }
 
+    this.workletNode?.port.postMessage({
+      type: 'spatial',
+      ...this.lastSpatialParams,
+    });
     this.workletNode?.port.postMessage({
       type: 'start',
       trackGen: myGen,

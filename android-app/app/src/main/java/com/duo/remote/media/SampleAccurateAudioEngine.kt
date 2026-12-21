@@ -59,9 +59,6 @@ class SampleAccurateAudioEngine(
     @Volatile private var spatialCurGain = 1.0f
     @Volatile private var spatialRampCoef = 0.0006f
     @Volatile private var spatialDelayUs = 0L
-    @Volatile private var pendingSpatialTargetGain: Float? = null
-    @Volatile private var pendingSpatialDelayUs: Long? = null
-    @Volatile private var pendingBypassLimiter: Boolean? = null
     @Volatile private var bypassLimiter = false
     @Volatile private var highestWrittenFrame = -1L
 
@@ -172,13 +169,7 @@ class SampleAccurateAudioEngine(
         val cleanGain = linearGain.coerceIn(0f, 8f)
         val cleanDelayUs = (totalDelayMs.coerceAtLeast(0.0) * 1000.0).toLong()
         spatialRampCoef = (1.0 - kotlin.math.exp(-4.6 / rampSamples.coerceAtLeast(1.0))).toFloat()
-        // Never overwrite active sweep's flat gain / zero delay mid-calibration!
-        if (isCalibrationSweepActive()) {
-            pendingSpatialTargetGain = cleanGain
-            pendingSpatialDelayUs = cleanDelayUs
-            pendingBypassLimiter = bypassLimiterFlag
-            return
-        }
+        // Always persist music spatial params independently; sweep rendering ignores them via activeGen >= 999_001
         spatialTargetGain = cleanGain
         spatialDelayUs = cleanDelayUs
         bypassLimiter = bypassLimiterFlag
@@ -186,6 +177,7 @@ class SampleAccurateAudioEngine(
 
     /**
      * Schedules a mono calibration sine sweep through the exact same PTP-synced AudioTrack timeline.
+     * Music spatial gain/delay are preserved untouched and bypassed automatically while activeGen >= 999_001.
      */
     fun playScheduledSweep(
         samples: FloatArray,
@@ -201,11 +193,7 @@ class SampleAccurateAudioEngine(
             startFrame = 0L
             totalFrames = samples.size.toLong()
             syncOriginHostUs = scheduledStartHostUs
-            // Host already embeds acousticDelayMs inside scheduledStartHostUs; zero spatialDelayUs to avoid double delay!
-            spatialDelayUs = 0L
-            bypassLimiter = bypassLimiterFlag
-            spatialTargetGain = 1.0f
-            spatialCurGain = 1.0f
+            sweepBypassLimiter = bypassLimiterFlag
             highestWrittenFrame = (samples.size - 1).toLong()
             for (i in samples.indices) {
                 val slot = i % MAX_FRAMES
@@ -217,6 +205,8 @@ class SampleAccurateAudioEngine(
         }
         ensureRenderLoop(cleanSr)
     }
+
+    @Volatile private var sweepBypassLimiter = true
 
     fun isSessionActive(): Boolean = threadRunning && activeGen > 0
 
@@ -399,9 +389,10 @@ class SampleAccurateAudioEngine(
                     lastPhaseErrUs = 0L
                 }
 
+                val isSweep = snapGen >= 999_001
                 val blockUs = (BLOCK_FRAMES * 1_000_000.0) / sr.toDouble()
                 val blockEndHostUs = nextOutHostUs + blockUs.toLong()
-                val effectiveOriginUs = snapOriginUs + spatialDelayUs
+                val effectiveOriginUs = snapOriginUs + if (isSweep) 0L else spatialDelayUs
 
                 if (!snapPlaying || snapGen <= 0 || blockEndHostUs <= effectiveOriginUs) {
                     // Silent warm keep-alive (smooth exponential decay prevents clicks on pause)
@@ -497,10 +488,19 @@ class SampleAccurateAudioEngine(
                             }
                             lastL = l
                             lastR = r
-                            spatialCurGain += (spatialTargetGain - spatialCurGain) * spatialRampCoef
-                            var oL = (l * spatialCurGain).toDouble()
-                            var oR = (r * spatialCurGain).toDouble()
-                            if (!bypassLimiter) {
+                            val activeGain: Double
+                            val activeBypassLimiter: Boolean
+                            if (isSweep) {
+                                activeGain = 1.0
+                                activeBypassLimiter = sweepBypassLimiter
+                            } else {
+                                spatialCurGain += (spatialTargetGain - spatialCurGain) * spatialRampCoef
+                                activeGain = spatialCurGain.toDouble()
+                                activeBypassLimiter = bypassLimiter
+                            }
+                            var oL = l.toDouble() * activeGain
+                            var oR = r.toDouble() * activeGain
+                            if (!activeBypassLimiter) {
                                 oL = SpatialAudioEngine.softLimitSample(oL)
                                 oR = SpatialAudioEngine.softLimitSample(oR)
                             }
@@ -510,14 +510,6 @@ class SampleAccurateAudioEngine(
                         }
                         if (completedNow) {
                             isPlaying = false
-                            if (activeGen >= 999_001) {
-                                pendingSpatialTargetGain?.let { spatialTargetGain = it }
-                                pendingSpatialDelayUs?.let { spatialDelayUs = it }
-                                pendingBypassLimiter?.let { bypassLimiter = it }
-                                pendingSpatialTargetGain = null
-                                pendingSpatialDelayUs = null
-                                pendingBypassLimiter = null
-                            }
                         }
                     }
                     if (completedNow) {

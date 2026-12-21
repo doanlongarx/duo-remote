@@ -1844,6 +1844,8 @@ export const App: React.FC = () => {
       if (!syncMusicEngineRef.current) {
         syncMusicEngineRef.current = new SyncMusicEngine();
       }
+      // Ensure PC Worklet + all Android peers immediately receive current spatial delay/gain before beat 1!
+      applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
       const playLocal = target === 'windows' || target === 'both';
       const broadcastRemote = target === 'android' || target === 'both';
       const usedSampleSync = await syncMusicEngineRef.current.playTrack({
@@ -2720,13 +2722,17 @@ export const App: React.FC = () => {
           stagedVolById[d.deviceId] = existingPct;
         }
       }
+      // Force fresh PTP microsecond burst on all Android peers so any CPU Doze/deep-sleep offset is cleared BEFORE sweeps!
+      sendControl({ type: 'ptp_burst_sync', broadcast: true });
       if (mode === 'calibrate') {
         void window.duo?.addLog?.('info', 'audio', 'Mic calibration hardware gain staged', {
           mode,
           dRefM,
           stagedVolumesPct: stagedVolById,
         });
-        await new Promise((res) => setTimeout(res, 300));
+        await new Promise((res) => setTimeout(res, 500));
+      } else {
+        await new Promise((res) => setTimeout(res, 450));
       }
 
       const restoreHardwareVolumes = () => {

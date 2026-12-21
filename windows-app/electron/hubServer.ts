@@ -2091,8 +2091,8 @@ export class DuoHubServer {
             return;
           }
 
-          // Versioned Spatial Audio parameters (Host -> Client, safely ignored by older clients)
-          if (type === 'spatial_audio_params' || type === 'spatial_calibration_sweep') {
+          // Versioned Spatial Audio parameters & PTP burst sync (Host -> Client, safely ignored by older clients)
+          if (type === 'spatial_audio_params' || type === 'spatial_calibration_sweep' || type === 'ptp_burst_sync') {
             const targetId = msg.targetPeerId ? String(msg.targetPeerId) : '';
             if (type === 'spatial_audio_params') {
               duoLogger.info('audio', 'Spatial audio applied', {

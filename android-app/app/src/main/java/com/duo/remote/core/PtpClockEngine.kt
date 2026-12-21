@@ -29,7 +29,12 @@ class PtpClockEngine {
         const val PTP_PORT = 19844
         const val PTP_REQ_MAGIC = 0x50545051 // "PTPQ"
         const val PTP_RES_MAGIC = 0x50545052 // "PTPR"
-        private const val WINDOW_SIZE = 16
+        private const val WINDOW_SIZE = 24
+        private const val STEP_THRESHOLD_US = 6_000.0
+        private const val STEP_CONSENSUS_COUNT = 3
+        private const val STEP_CONSENSUS_SPREAD_US = 4_000L
+        private const val MIN_SKEW_SPAN_US = 45_000_000.0 // 45s minimum span before estimating crystal skew
+        private const val MAX_CRYSTAL_SKEW = 0.00008 // ±80 ppm physical crystal bound
     }
 
     private data class PtpSample(
@@ -39,11 +44,16 @@ class PtpClockEngine {
     )
 
     private val lock = Object()
+    private val sleepMonitor = Object()
     private val samples = ArrayDeque<PtpSample>(WINDOW_SIZE + 2)
+    private val pendingStepSamples = ArrayList<PtpSample>(STEP_CONSENSUS_COUNT + 1)
     private var bestRttUs: Long = Long.MAX_VALUE
     private var refLocalUs: Long = 0L
     private var baseOffsetUs: Double = 0.0
     private var skewSlope: Double = 0.0 // dimensionless (e.g. 25e-6 = 25 ppm)
+    private var skewAnchorLocalUs: Long = 0L
+    private var skewAnchorOffsetUs: Double = 0.0
+    private val burstRemaining = java.util.concurrent.atomic.AtomicInteger(0)
 
     @Volatile
     var stats: PtpClockStats = PtpClockStats()
@@ -79,12 +89,16 @@ class PtpClockEngine {
         if (hostIp.isBlank()) return
         synchronized(lock) {
             samples.clear()
+            pendingStepSamples.clear()
             bestRttUs = Long.MAX_VALUE
             refLocalUs = 0L
             baseOffsetUs = 0.0
             skewSlope = 0.0
+            skewAnchorLocalUs = 0L
+            skewAnchorOffsetUs = 0.0
             stats = PtpClockStats()
         }
+        burstRemaining.set(24)
         clientRunning = true
         clientThread = Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
@@ -97,7 +111,6 @@ class PtpClockEngine {
             var seq = 1
             val reqBuf = ByteArray(16)
             val resBuf = ByteArray(64)
-            var burstRemaining = 24
             try {
                 while (clientRunning) {
                     val t1 = localMonoUs()
@@ -131,13 +144,18 @@ class PtpClockEngine {
                         }
                     }
                     seq++
-                    val sleepMs = if (burstRemaining > 0) {
-                        burstRemaining--
+                    val sleepMs = if (burstRemaining.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
                         25L
                     } else {
                         650L
                     }
-                    Thread.sleep(sleepMs)
+                    synchronized(sleepMonitor) {
+                        if (clientRunning && burstRemaining.get() == 0) {
+                            sleepMonitor.wait(sleepMs)
+                        } else if (clientRunning) {
+                            sleepMonitor.wait(25L)
+                        }
+                    }
                 }
             } catch (_: InterruptedException) {
                 // clean exit
@@ -152,6 +170,7 @@ class PtpClockEngine {
 
     fun stopClient() {
         clientRunning = false
+        synchronized(sleepMonitor) { sleepMonitor.notifyAll() }
         clientThread?.interrupt()
         clientThread = null
     }
@@ -159,7 +178,11 @@ class PtpClockEngine {
     fun triggerBurstRecalibration(hostIp: String, port: Int = PTP_PORT) {
         if (!clientRunning && hostIp.isNotBlank()) {
             startClient(hostIp, port)
+            return
         }
+        // Wake running client immediately and burst 16 low-latency probes (recovers CPU Doze steps in <400ms)
+        burstRemaining.set(16)
+        synchronized(sleepMonitor) { sleepMonitor.notifyAll() }
     }
 
     /**
@@ -171,94 +194,97 @@ class PtpClockEngine {
         }
     }
 
+    internal fun recordSampleForTest(localUs: Long, offsetUs: Long, rttUs: Long) {
+        recordSample(localUs, offsetUs, rttUs)
+    }
+
     private fun recordSample(localUs: Long, offsetUs: Long, rttUs: Long) {
         synchronized(lock) {
             if (samples.isEmpty()) {
-                bestRttUs = rttUs
-                refLocalUs = localUs
-                baseOffsetUs = offsetUs.toDouble()
-                skewSlope = 0.0
-                samples.addLast(PtpSample(localUs, offsetUs, rttUs))
-                stats = PtpClockStats(
-                    locked = true,
-                    offsetUs = offsetUs,
-                    rttUs = rttUs,
-                    skewPpm = 0,
-                    sampleCount = 1
-                )
+                resetWindowLocked(listOf(PtpSample(localUs, offsetUs, rttUs)))
                 return
             }
 
             // Prefer clean low-RTT samples even on bootstrap so a Wi-Fi spike never seeds a 60ms offset
             if (samples.size == 1 && rttUs < bestRttUs / 2L) {
-                samples.clear()
-                bestRttUs = rttUs
-                refLocalUs = localUs
-                baseOffsetUs = offsetUs.toDouble()
-                skewSlope = 0.0
-                samples.addLast(PtpSample(localUs, offsetUs, rttUs))
-                stats = PtpClockStats(
-                    locked = true,
-                    offsetUs = offsetUs,
-                    rttUs = rttUs,
-                    skewPpm = 0,
-                    sampleCount = 1
-                )
+                resetWindowLocked(listOf(PtpSample(localUs, offsetUs, rttUs)))
                 return
             }
+
+            // Detect real clock step (e.g. Android CLOCK_MONOTONIC paused during CPU Doze/deep sleep):
+            // Never freeze permanently! After 3 consecutive clean-RTT samples agree within ±4ms, reset cleanly.
+            val predicted = baseOffsetUs + skewSlope * (localUs - refLocalUs).toDouble()
+            val stepDiff = abs(offsetUs - predicted)
+            if (samples.size >= 4 && stepDiff > STEP_THRESHOLD_US) {
+                if (rttUs <= 25_000L) {
+                    if (pendingStepSamples.isNotEmpty() &&
+                        abs(offsetUs - pendingStepSamples.last().offsetUs) > STEP_CONSENSUS_SPREAD_US
+                    ) {
+                        pendingStepSamples.clear()
+                    }
+                    pendingStepSamples.add(PtpSample(localUs, offsetUs, rttUs))
+                    if (pendingStepSamples.size >= STEP_CONSENSUS_COUNT) {
+                        val minOff = pendingStepSamples.minOf { it.offsetUs }
+                        val maxOff = pendingStepSamples.maxOf { it.offsetUs }
+                        if (maxOff - minOff <= STEP_CONSENSUS_SPREAD_US) {
+                            val accepted = ArrayList(pendingStepSamples)
+                            val deltaUs = (offsetUs - predicted).roundToLong()
+                            pendingStepSamples.clear()
+                            resetWindowLocked(accepted)
+                            runCatching {
+                                DuoLogger.info(
+                                    "audio",
+                                    "PTP clock step recovered (${deltaUs}us)",
+                                    "rtt=${rttUs}us newOffset=${stats.offsetUs}us"
+                                )
+                            }
+                        } else {
+                            pendingStepSamples.removeAt(0)
+                        }
+                    }
+                }
+                return
+            }
+            pendingStepSamples.clear()
 
             // Decay bestRttUs slightly so slow Wi-Fi route changes never lock out updates forever
             bestRttUs = minOf(rttUs, (bestRttUs * 1.005).toLong().coerceAtLeast(100L))
-            val spikeThreshold = maxOf((bestRttUs * 20L) / 10L, bestRttUs + 1200L)
-            if (rttUs > spikeThreshold && samples.size >= 3) {
-                return
-            }
-
-            // Reject massive isolated clock outlier (> 8ms step when already tightly locked)
-            val predicted = baseOffsetUs + skewSlope * (localUs - refLocalUs).toDouble()
-            if (samples.size >= 8 && abs(offsetUs - predicted) > 8_000.0) {
+            val spikeThreshold = maxOf((bestRttUs * 22L) / 10L, bestRttUs + 1500L)
+            if (rttUs > spikeThreshold && samples.size >= 4) {
                 return
             }
 
             samples.addLast(PtpSample(localUs, offsetUs, rttUs))
             while (samples.size > WINDOW_SIZE) samples.removeFirst()
 
-            // Inverse-RTT weighted linear regression: offset(t) = base + slope * (t - ref)
-            val n = samples.size
-            if (n < 4) {
-                val best = samples.minByOrNull { it.rttUs } ?: samples.last()
-                refLocalUs = best.localUs
-                baseOffsetUs = best.offsetUs.toDouble()
+            // Min-RTT NTP Clock Filter (RFC 5905): use median of lowest-RTT subset to reject Wi-Fi queue jitter
+            val topK = (samples.size / 3).coerceIn(1, 5)
+            val lowestRtt = samples.sortedBy { it.rttUs }.take(topK)
+            val sortedOff = lowestRtt.map { it.offsetUs.toDouble() }.sorted()
+            val mid = sortedOff.size / 2
+            val filteredOffset = if (sortedOff.size % 2 == 1) {
+                sortedOff[mid]
+            } else {
+                (sortedOff[mid - 1] + sortedOff[mid]) * 0.5
+            }
+            val latestLow = lowestRtt.maxByOrNull { it.localUs } ?: samples.last()
+
+            // Estimate crystal skew ONLY over long baselines (>= 45s) to avoid Wi-Fi jitter false slopes
+            if (skewAnchorLocalUs == 0L) {
+                skewAnchorLocalUs = latestLow.localUs
+                skewAnchorOffsetUs = filteredOffset
                 skewSlope = 0.0
             } else {
-                val newRef = samples.first().localUs
-                var sumW = 0.0
-                var sumX = 0.0
-                var sumY = 0.0
-                for (s in samples) {
-                    val w = 1.0 / (s.rttUs.toDouble().coerceAtLeast(80.0))
-                    val x = (s.localUs - newRef).toDouble()
-                    val y = s.offsetUs.toDouble()
-                    sumW += w
-                    sumX += w * x
-                    sumY += w * y
+                val spanUs = (latestLow.localUs - skewAnchorLocalUs).toDouble()
+                if (spanUs >= MIN_SKEW_SPAN_US) {
+                    val rawSlope = ((filteredOffset - skewAnchorOffsetUs) / spanUs)
+                        .coerceIn(-MAX_CRYSTAL_SKEW, MAX_CRYSTAL_SKEW)
+                    skewSlope = skewSlope * 0.7 + rawSlope * 0.3
                 }
-                val meanX = sumX / sumW
-                val meanY = sumY / sumW
-                var num = 0.0
-                var den = 0.0
-                for (s in samples) {
-                    val w = 1.0 / (s.rttUs.toDouble().coerceAtLeast(80.0))
-                    val dx = (s.localUs - newRef).toDouble() - meanX
-                    val dy = s.offsetUs.toDouble() - meanY
-                    num += w * dx * dy
-                    den += w * dx * dx
-                }
-                val rawSlope = if (den > 1e9 && n >= 6) (num / den).coerceIn(-0.0005, 0.0005) else 0.0
-                refLocalUs = newRef
-                skewSlope = rawSlope
-                baseOffsetUs = meanY - rawSlope * meanX
             }
+
+            refLocalUs = latestLow.localUs
+            baseOffsetUs = filteredOffset
 
             val curOffset = (baseOffsetUs + skewSlope * (localUs - refLocalUs).toDouble()).roundToLong()
             stats = PtpClockStats(
@@ -266,9 +292,29 @@ class PtpClockEngine {
                 offsetUs = curOffset,
                 rttUs = bestRttUs,
                 skewPpm = (skewSlope * 1_000_000.0).roundToLong().toInt(),
-                sampleCount = n
+                sampleCount = samples.size
             )
         }
+    }
+
+    private fun resetWindowLocked(initial: List<PtpSample>) {
+        samples.clear()
+        pendingStepSamples.clear()
+        for (s in initial) samples.addLast(s)
+        val best = samples.minByOrNull { it.rttUs } ?: samples.last()
+        bestRttUs = best.rttUs
+        refLocalUs = best.localUs
+        baseOffsetUs = best.offsetUs.toDouble()
+        skewSlope = 0.0
+        skewAnchorLocalUs = best.localUs
+        skewAnchorOffsetUs = best.offsetUs.toDouble()
+        stats = PtpClockStats(
+            locked = true,
+            offsetUs = best.offsetUs,
+            rttUs = best.rttUs,
+            skewPpm = 0,
+            sampleCount = samples.size
+        )
     }
 
     fun startStandbyServer(port: Int = PTP_PORT) {

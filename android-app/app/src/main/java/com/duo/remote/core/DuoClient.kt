@@ -3559,6 +3559,10 @@ class DuoClient(private val context: Context) {
                     formatBadge = json.optString("formatBadge", "${sr / 1000} kHz PTP Sync")
                 )
                 updateSyncWifiLock(true)
+                val curHostIp = _state.value.hostIp
+                if (curHostIp.isNotBlank() && curHostIp != "127.0.0.1" && !curHostIp.contains("://")) {
+                    ptpClock.triggerBurstRecalibration(curHostIp, DuoProtocol.PTP_PORT)
+                }
                 setMusicVolume(vol)
                 _state.value = _state.value.copy(
                     currentTrack = track,
@@ -3598,6 +3602,12 @@ class DuoClient(private val context: Context) {
                         "Spatial audio applied",
                         "deviceId=$deviceId finalGainDb=${String.format("%.2f", finalGainDb)} totalDelayMs=${String.format("%.2f", totalDelayMs)}"
                     )
+                }
+            }
+            "ptp_burst_sync" -> {
+                val curHostIp = _state.value.hostIp
+                if (curHostIp.isNotBlank() && curHostIp != "127.0.0.1" && !curHostIp.contains("://")) {
+                    ptpClock.triggerBurstRecalibration(curHostIp, DuoProtocol.PTP_PORT)
                 }
             }
             "spatial_calibration_sweep" -> {
