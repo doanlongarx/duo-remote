@@ -2505,7 +2505,7 @@ export const App: React.FC = () => {
         name: p.deviceName,
         os: p.os,
         isHost: false,
-        baseSyncDelayMs: Math.max(0, (p.rttMs || 0) * 0.5),
+        baseSyncDelayMs: Math.min(25, Math.max(0, (p.rttMs || 0) * 0.5)),
         active: p.audioSyncEnabled,
       });
     }
@@ -2529,6 +2529,7 @@ export const App: React.FC = () => {
           micGainOffsetDb: sp.micGainOffsetDb,
           micDelayOffsetMs: sp.micDelayOffsetMs,
           baseSyncDelayMs: d.baseSyncDelayMs,
+          isMicCalibrated: Boolean(sp.lastCalibration?.stable),
         };
       });
       const computed = computeSpatialParams(inputs, {
@@ -2661,6 +2662,7 @@ export const App: React.FC = () => {
           micGainOffsetDb: mode === 'calibrate' ? 0 : sp.micGainOffsetDb,
           micDelayOffsetMs: mode === 'calibrate' ? 0 : sp.micDelayOffsetMs,
           baseSyncDelayMs: d.baseSyncDelayMs,
+          isMicCalibrated: mode === 'verify' ? Boolean(sp.lastCalibration?.stable) : false,
         };
       });
       const computed = computeSpatialParams(spInputs, {

@@ -67,7 +67,7 @@ object MicCalibrationDsp {
     const val MIN_SNR_DB = 10.0
     const val MAX_RMS_SPREAD_DB = 3.0
     const val MAX_GAIN_OFFSET_DB = 6.0
-    const val MAX_SAFE_RESIDUAL_MS = 30.0
+    const val MAX_SAFE_RESIDUAL_MS = 250.0
 
     fun median(values: List<Double>): Double {
         if (values.isEmpty()) return 0.0

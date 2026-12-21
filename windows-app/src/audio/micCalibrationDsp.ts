@@ -8,7 +8,7 @@ export const DEFAULT_STABILITY_SPREAD_MS = 5;
 export const MIN_SNR_DB = 10;
 export const MAX_RMS_SPREAD_DB = 3;
 export const MAX_GAIN_OFFSET_DB = 6;
-export const MAX_SAFE_RESIDUAL_MS = 30;
+export const MAX_SAFE_RESIDUAL_MS = 250;
 
 export interface SweepRepeatMeasurement {
   tTriggerMs: number;
@@ -444,7 +444,7 @@ export function analyzeSpeakerRepeats(
  * - targetRmsDb = median(measuredRmsDb of stable speakers)
  * - micGainOffsetDb_i = clamp(targetRmsDb - measuredRmsDb_i, -6, +6)
  * - residualMs_i = t_mic_i - t_mic_ref
- * - micDelayOffsetMs_i = -residualMs_i (warns & sets appliedMicDelayOffsetMs = 0 if |residualMs_i| > 30 ms)
+ * - micDelayOffsetMs_i = -residualMs_i (warns & sets appliedMicDelayOffsetMs = 0 if |residualMs_i| > 250 ms)
  */
 export function computeCalibrationOffsets(
   speakers: SpeakerCalibrationInput[],

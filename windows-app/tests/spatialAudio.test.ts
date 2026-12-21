@@ -162,7 +162,7 @@ describe('SpatialAudioEngine & MicCalibrationDsp (shared matrix)', () => {
     assert.equal(c.stable, false);
   });
 
-  it('7. Offset sign (-residualMs), SNR >= 10 dB gate, +-6 dB clamp & 30 ms safety cutoff', () => {
+  it('7. Offset sign (-residualMs), SNR >= 10 dB gate, +-6 dB clamp & 250 ms pipeline cutoff', () => {
     // SNR gate: -48 dB vs -55 dB floor = 7 dB < 10 dB -> rejected!
     const lowSnr = analyzeSpeakerRepeats(
       [
@@ -179,56 +179,90 @@ describe('SpatialAudioEngine & MicCalibrationDsp (shared matrix)', () => {
       [
         {
           deviceId: 'ref',
-          distanceM: 1.0,
+          distanceM: 0.4,
           analysis: {
             stable: true, validCount: 3, rejectedSnrCount: 0, rejectedOutlierCount: 0,
-            medianTMicMs: 20, medianRmsDb: -25, spreadMs: 0.5, rmsSpreadDb: 0.2, snrDb: 30,
+            medianTMicMs: 106.13, medianRmsDb: -23.59, spreadMs: 0.25, rmsSpreadDb: 0.2, snrDb: 30,
           },
         },
         {
-          deviceId: 'late12',
-          distanceM: 1.5,
+          deviceId: 'fastAndroid',
+          distanceM: 1.8,
           analysis: {
             stable: true, validCount: 3, rejectedSnrCount: 0, rejectedOutlierCount: 0,
-            medianTMicMs: 32, medianRmsDb: -35, spreadMs: 0.5, rmsSpreadDb: 0.2, snrDb: 20,
+            medianTMicMs: 41.53, medianRmsDb: -35, spreadMs: 0.36, rmsSpreadDb: 0.2, snrDb: 28,
           },
         },
         {
-          deviceId: 'tooLate40',
+          deviceId: 'slowHuawei',
+          distanceM: 1.8,
+          analysis: {
+            stable: true, validCount: 2, rejectedSnrCount: 1, rejectedOutlierCount: 0,
+            medianTMicMs: 153.54, medianRmsDb: -28.73, spreadMs: 0.01, rmsSpreadDb: 0.2, snrDb: 25,
+          },
+        },
+        {
+          deviceId: 'bogus300',
           distanceM: 2.0,
           analysis: {
             stable: true, validCount: 3, rejectedSnrCount: 0, rejectedOutlierCount: 0,
-            medianTMicMs: 60, medianRmsDb: -15, spreadMs: 0.5, rmsSpreadDb: 0.2, snrDb: 40,
+            medianTMicMs: 420, medianRmsDb: -15, spreadMs: 0.5, rmsSpreadDb: 0.2, snrDb: 40,
           },
         },
       ],
       'ref'
     );
-    const late12 = offsets.find((o) => o.deviceId === 'late12')!;
-    const tooLate40 = offsets.find((o) => o.deviceId === 'tooLate40')!;
-    approx(late12.residualMs, 12.0, 0.01);
-    approx(late12.micDelayOffsetMs, -12.0, 0.01);
-    approx(late12.appliedMicDelayOffsetMs, -12.0, 0.01);
-    assert.equal(late12.delayWarning, false);
-    assert.equal(late12.micGainOffsetDb, 6.0, 'clamped to +6 dB');
+    const fast = offsets.find((o) => o.deviceId === 'fastAndroid')!;
+    const slow = offsets.find((o) => o.deviceId === 'slowHuawei')!;
+    const bogus = offsets.find((o) => o.deviceId === 'bogus300')!;
 
-    assert.equal(tooLate40.delayWarning, true);
-    assert.equal(tooLate40.appliedMicDelayOffsetMs, 0.0, 'cutoff > 30 ms must not apply');
-    assert.equal(tooLate40.micGainOffsetDb, -6.0, 'clamped to -6 dB');
+    approx(fast.residualMs, -64.6, 0.02);
+    approx(fast.appliedMicDelayOffsetMs, 64.6, 0.02, '64.6 ms cross-platform pipeline offset MUST be compensated');
+    assert.equal(fast.delayWarning, false);
+    assert.equal(fast.micGainOffsetDb, 6.0, 'clamped to +6 dB');
+
+    approx(slow.residualMs, 47.41, 0.02);
+    approx(slow.appliedMicDelayOffsetMs, -47.41, 0.02, '47.41 ms HarmonyOS offset MUST be compensated');
+    assert.equal(slow.delayWarning, false);
+
+    assert.equal(bogus.delayWarning, true);
+    assert.equal(bogus.appliedMicDelayOffsetMs, 0.0, 'cutoff > 250 ms must not apply');
+    assert.equal(bogus.micGainOffsetDb, -6.0, 'clamped to -6 dB');
   });
 
-  it('8. Clean recalibration mode ignores manualTrimDb, mic offsets, normalization, masterGainDb & limiter', () => {
+  it('8. Clean recalibration mode ignores trim/distance/offsets; isMicCalibrated avoids double gain & RTT spikes', () => {
     const clean = computeSpatialParams(
       [
-        { deviceId: 's1', xMeters: 0, yMeters: 1.0, manualTrimDb: 5, micGainOffsetDb: -3, micDelayOffsetMs: 9, baseSyncDelayMs: 10 },
-        { deviceId: 's2', xMeters: 0, yMeters: 2.0, manualTrimDb: -4, micGainOffsetDb: 4, micDelayOffsetMs: -8, baseSyncDelayMs: 10 },
+        { deviceId: 's1', xMeters: 0, yMeters: 0.4, manualTrimDb: 5, micGainOffsetDb: -3, micDelayOffsetMs: 9, baseSyncDelayMs: 10 },
+        { deviceId: 's2', xMeters: 0, yMeters: 2.1, manualTrimDb: -4, micGainOffsetDb: 4, micDelayOffsetMs: -8, baseSyncDelayMs: 444 },
       ],
-      { mode: 'manual', attenuationK: 0.7, masterGainDb: 6, calibrationCleanMode: true, calibrationBaseLevelDb: -20 }
+      { mode: 'auto', attenuationK: 0.7, masterGainDb: 6, calibrationCleanMode: true, calibrationBaseLevelDb: -14 }
     );
     const s1 = clean.find((r) => r.deviceId === 's1')!;
+    const s2 = clean.find((r) => r.deviceId === 's2')!;
     assert.equal(s1.bypassLimiter, true);
     assert.equal(s1.ceilingShiftDb, 0);
-    approx(s1.finalGainDb, -20.0, 0.01, 'clean mode ignores trim/master/mic offset');
+    approx(s1.finalGainDb, -14.0, 0.01);
+    approx(s2.finalGainDb, -14.0, 0.01, 'clean sweep must be flat digital level across all distances');
+    approx(s1.totalDelayMs, 0.0, 0.01);
+    approx(s2.totalDelayMs, 0.0, 0.01);
+
+    // After real mic calibration (matching 12:26:38 real log):
+    const aligned = computeSpatialParams(
+      [
+        { deviceId: 'pc', xMeters: 0, yMeters: 0.4, manualTrimDb: 0, micGainOffsetDb: -0.12, micDelayOffsetMs: 0, baseSyncDelayMs: 0, isMicCalibrated: true },
+        { deviceId: 'xiaomi', xMeters: -1.2, yMeters: -1.3, manualTrimDb: 0, micGainOffsetDb: -0.03, micDelayOffsetMs: 64.6, baseSyncDelayMs: 444, isMicCalibrated: true },
+        { deviceId: 'huawei', xMeters: 1.2, yMeters: -1.3, manualTrimDb: 0, micGainOffsetDb: -0.13, micDelayOffsetMs: -47.41, baseSyncDelayMs: 18, isMicCalibrated: true },
+      ],
+      { mode: 'auto', attenuationK: 0.7, masterGainDb: 0 }
+    );
+    const pc = aligned.find((r) => r.deviceId === 'pc')!;
+    const xiaomi = aligned.find((r) => r.deviceId === 'xiaomi')!;
+    const huawei = aligned.find((r) => r.deviceId === 'huawei')!;
+    approx(pc.finalGainDb, -0.12, 0.01, 'PC Host must NOT be double-attenuated by -10.2 dB');
+    approx(huawei.totalDelayMs, 0.0, 0.01, 'slowest speaker becomes 0 ms anchor');
+    approx(pc.totalDelayMs, 47.41, 0.01);
+    approx(xiaomi.totalDelayMs, 112.01, 0.01, 'raw 444 ms RTT spike ignored after mic calibration');
   });
 
   it('9. Distance-based hardware calibration volume staging scales near->50% and far->up to 92%', () => {

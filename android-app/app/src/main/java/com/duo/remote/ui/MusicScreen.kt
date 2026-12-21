@@ -148,7 +148,8 @@ fun MusicScreen(
                 manualTrimDb = sp.manualTrimDb,
                 micGainOffsetDb = sp.micGainOffsetDb,
                 micDelayOffsetMs = sp.micDelayOffsetMs,
-                baseSyncDelayMs = d.baseSyncDelayMs
+                baseSyncDelayMs = d.baseSyncDelayMs.coerceIn(0.0, 25.0),
+                isMicCalibrated = sp.lastCalibration?.stable == true
             )
         }
         val params = SpatialAudioEngine.computeSpatialParams(
@@ -207,7 +208,8 @@ fun MusicScreen(
                 manualTrimDb = sp.manualTrimDb,
                 micGainOffsetDb = if (mode == "calibrate") 0.0 else sp.micGainOffsetDb,
                 micDelayOffsetMs = if (mode == "calibrate") 0.0 else sp.micDelayOffsetMs,
-                baseSyncDelayMs = d.baseSyncDelayMs
+                baseSyncDelayMs = d.baseSyncDelayMs.coerceIn(0.0, 25.0),
+                isMicCalibrated = if (mode == "verify") sp.lastCalibration?.stable == true else false
             )
         }
         val computed = SpatialAudioEngine.computeSpatialParams(

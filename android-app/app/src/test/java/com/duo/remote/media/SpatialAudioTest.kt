@@ -141,7 +141,7 @@ class SpatialAudioTest {
     }
 
     @Test
-    fun test07_offsetsSignSnrClampAnd30msCutoff() {
+    fun test07_offsetsSignSnrClampAnd250msCutoff() {
         val lowSnr = MicCalibrationDsp.analyzeSpeakerRepeats(
             listOf(
                 SweepRepeatMeasurement(0.0, 20.0, -48.0),
@@ -155,37 +155,59 @@ class SpatialAudioTest {
 
         val offsets = MicCalibrationDsp.computeCalibrationOffsets(
             listOf(
-                SpeakerCalibrationInput("ref", 1.0, RepeatAnalysisResult(true, null, 3, 0, 0, 20.0, -25.0, 0.5, 0.2, 30.0)),
-                SpeakerCalibrationInput("late12", 1.5, RepeatAnalysisResult(true, null, 3, 0, 0, 32.0, -35.0, 0.5, 0.2, 20.0)),
-                SpeakerCalibrationInput("tooLate40", 2.0, RepeatAnalysisResult(true, null, 3, 0, 0, 60.0, -15.0, 0.5, 0.2, 40.0))
+                SpeakerCalibrationInput("ref", 0.4, RepeatAnalysisResult(true, null, 3, 0, 0, 106.13, -23.59, 0.25, 0.2, 30.0)),
+                SpeakerCalibrationInput("fastAndroid", 1.8, RepeatAnalysisResult(true, null, 3, 0, 0, 41.53, -35.0, 0.36, 0.2, 28.0)),
+                SpeakerCalibrationInput("slowHuawei", 1.8, RepeatAnalysisResult(true, null, 2, 1, 0, 153.54, -28.73, 0.01, 0.2, 25.0)),
+                SpeakerCalibrationInput("bogus300", 2.0, RepeatAnalysisResult(true, null, 3, 0, 0, 420.0, -15.0, 0.5, 0.2, 40.0))
             ),
             refDeviceId = "ref"
         )
-        val late12 = offsets.first { it.deviceId == "late12" }
-        val tooLate40 = offsets.first { it.deviceId == "tooLate40" }
-        assertEquals(12.0, late12.residualMs, 0.01)
-        assertEquals(-12.0, late12.micDelayOffsetMs, 0.01)
-        assertEquals(-12.0, late12.appliedMicDelayOffsetMs, 0.01)
-        assertFalse(late12.delayWarning)
-        assertEquals(6.0, late12.micGainOffsetDb, 0.01)
+        val fast = offsets.first { it.deviceId == "fastAndroid" }
+        val slow = offsets.first { it.deviceId == "slowHuawei" }
+        val bogus = offsets.first { it.deviceId == "bogus300" }
+        assertEquals(-64.6, fast.residualMs, 0.02)
+        assertEquals(64.6, fast.appliedMicDelayOffsetMs, 0.02)
+        assertFalse(fast.delayWarning)
+        assertEquals(6.0, fast.micGainOffsetDb, 0.01)
 
-        assertTrue(tooLate40.delayWarning)
-        assertEquals(0.0, tooLate40.appliedMicDelayOffsetMs, 0.01)
-        assertEquals(-6.0, tooLate40.micGainOffsetDb, 0.01)
+        assertEquals(47.41, slow.residualMs, 0.02)
+        assertEquals(-47.41, slow.appliedMicDelayOffsetMs, 0.02)
+        assertFalse(slow.delayWarning)
+
+        assertTrue(bogus.delayWarning)
+        assertEquals(0.0, bogus.appliedMicDelayOffsetMs, 0.01)
+        assertEquals(-6.0, bogus.micGainOffsetDb, 0.01)
     }
 
     @Test
-    fun test08_cleanRecalibrationModeBypassesOffsets() {
+    fun test08_cleanRecalibrationAndMicCalibratedAvoidDoubleGainOrRttSpike() {
         val clean = SpatialAudioEngine.computeSpatialParams(
             listOf(
-                SpatialSpeakerInput("s1", 0.0, 1.0, manualTrimDb = 5.0, micGainOffsetDb = -3.0, micDelayOffsetMs = 9.0, baseSyncDelayMs = 10.0),
-                SpatialSpeakerInput("s2", 0.0, 2.0, manualTrimDb = -4.0, micGainOffsetDb = 4.0, micDelayOffsetMs = -8.0, baseSyncDelayMs = 10.0)
+                SpatialSpeakerInput("s1", 0.0, 0.4, manualTrimDb = 5.0, micGainOffsetDb = -3.0, micDelayOffsetMs = 9.0, baseSyncDelayMs = 10.0),
+                SpatialSpeakerInput("s2", 0.0, 2.1, manualTrimDb = -4.0, micGainOffsetDb = 4.0, micDelayOffsetMs = -8.0, baseSyncDelayMs = 444.0)
             ),
-            SpatialComputeOptions(mode = "manual", attenuationK = 0.7, masterGainDb = 6.0, calibrationCleanMode = true, calibrationBaseLevelDb = -20.0)
+            SpatialComputeOptions(mode = "auto", attenuationK = 0.7, masterGainDb = 6.0, calibrationCleanMode = true, calibrationBaseLevelDb = -14.0)
         )
         val s1 = clean.first { it.deviceId == "s1" }
+        val s2 = clean.first { it.deviceId == "s2" }
         assertTrue(s1.bypassLimiter)
         assertEquals(0.0, s1.ceilingShiftDb, 0.01)
-        assertEquals(-20.0, s1.finalGainDb, 0.01)
+        assertEquals(-14.0, s1.finalGainDb, 0.01)
+        assertEquals(-14.0, s2.finalGainDb, 0.01)
+        assertEquals(0.0, s1.totalDelayMs, 0.01)
+        assertEquals(0.0, s2.totalDelayMs, 0.01)
+
+        val aligned = SpatialAudioEngine.computeSpatialParams(
+            listOf(
+                SpatialSpeakerInput("pc", 0.0, 0.4, 0.0, -0.12, 0.0, 0.0, isMicCalibrated = true),
+                SpatialSpeakerInput("xiaomi", -1.2, -1.3, 0.0, -0.03, 64.6, 444.0, isMicCalibrated = true),
+                SpatialSpeakerInput("huawei", 1.2, -1.3, 0.0, -0.13, -47.41, 18.0, isMicCalibrated = true)
+            ),
+            SpatialComputeOptions(mode = "auto", attenuationK = 0.7, masterGainDb = 0.0)
+        )
+        assertEquals(-0.12, aligned.first { it.deviceId == "pc" }.finalGainDb, 0.01)
+        assertEquals(0.0, aligned.first { it.deviceId == "huawei" }.totalDelayMs, 0.01)
+        assertEquals(47.41, aligned.first { it.deviceId == "pc" }.totalDelayMs, 0.01)
+        assertEquals(112.01, aligned.first { it.deviceId == "xiaomi" }.totalDelayMs, 0.01)
     }
 }

@@ -141,6 +141,7 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
         micGainOffsetDb: item.cfg.micGainOffsetDb,
         micDelayOffsetMs: item.cfg.micDelayOffsetMs,
         baseSyncDelayMs: item.device.baseSyncDelayMs,
+        isMicCalibrated: Boolean(item.cfg.lastCalibration?.stable),
       })),
       {
         mode: config.mode,

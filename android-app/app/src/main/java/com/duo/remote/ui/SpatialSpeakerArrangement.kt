@@ -133,7 +133,8 @@ fun SpatialSpeakerArrangement(
                     manualTrimDb = sp.manualTrimDb,
                     micGainOffsetDb = sp.micGainOffsetDb,
                     micDelayOffsetMs = sp.micDelayOffsetMs,
-                    baseSyncDelayMs = d.baseSyncDelayMs
+                    baseSyncDelayMs = d.baseSyncDelayMs.coerceIn(0.0, 25.0),
+                    isMicCalibrated = sp.lastCalibration?.stable == true
                 )
             },
             SpatialComputeOptions(

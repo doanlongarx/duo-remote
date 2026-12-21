@@ -48,6 +48,8 @@ export interface SpatialSpeakerInput {
   micGainOffsetDb: number;
   micDelayOffsetMs: number;
   baseSyncDelayMs: number;
+  /** True once Host Mic Calibration measured this speaker directly at (0,0); disables theoretical double gain/delay. */
+  isMicCalibrated?: boolean;
 }
 
 export interface SpatialComputeOptions {
@@ -299,16 +301,20 @@ export function computeSpatialParams(
 
   const rawRows = speakers.map((s, idx) => {
     const d = distances[idx];
+    const micCal = Boolean(s.isMicCalibrated);
+    // When running clean calibration sweep OR once speaker has been physically calibrated by mic:
+    // keep theoretical distanceGainDb = 0 and acousticDelayMs = 0 so gain/delay are never double-applied!
     const distanceGainDb =
-      options.mode === 'auto' || cleanMode
+      options.mode === 'auto' && !cleanMode && !micCal
         ? clamp(k * 20 * Math.log10(d / Math.max(MIN_DISTANCE_M, dRef)), -12, 12)
         : 0;
     const manualTrim = cleanMode ? 0 : s.manualTrimDb;
     const micGain = cleanMode ? 0 : s.micGainOffsetDb;
     const rawGainDb = distanceGainDb + manualTrim + micGain;
-    const acousticDelayMs = ((dMax - d) / SPEED_OF_SOUND_M_S) * 1000;
+    const acousticDelayMs = cleanMode || micCal ? 0 : ((dMax - d) / SPEED_OF_SOUND_M_S) * 1000;
     const micDelay = cleanMode ? 0 : s.micDelayOffsetMs;
-    const rawTotalDelayMs = s.baseSyncDelayMs + acousticDelayMs + micDelay;
+    const baseDelay = cleanMode || micCal ? 0 : clamp(s.baseSyncDelayMs, 0, 25);
+    const rawTotalDelayMs = baseDelay + acousticDelayMs + micDelay;
     return {
       s,
       d,

@@ -14,7 +14,8 @@ data class SpatialSpeakerInput(
     val manualTrimDb: Double = 0.0,
     val micGainOffsetDb: Double = 0.0,
     val micDelayOffsetMs: Double = 0.0,
-    val baseSyncDelayMs: Double = 0.0
+    val baseSyncDelayMs: Double = 0.0,
+    val isMicCalibrated: Boolean = false
 )
 
 data class SpatialComputeOptions(
@@ -193,7 +194,8 @@ object SpatialAudioEngine {
 
         val rows = speakers.mapIndexed { idx, s ->
             val d = distances[idx]
-            val distanceGainDb = if (options.mode == "auto" || cleanMode) {
+            val micCal = s.isMicCalibrated
+            val distanceGainDb = if (options.mode == "auto" && !cleanMode && !micCal) {
                 (k * 20.0 * log10(d / dRef.coerceAtLeast(MIN_DISTANCE_M))).coerceIn(-12.0, 12.0)
             } else {
                 0.0
@@ -201,9 +203,10 @@ object SpatialAudioEngine {
             val manualTrim = if (cleanMode) 0.0 else s.manualTrimDb
             val micGain = if (cleanMode) 0.0 else s.micGainOffsetDb
             val rawGainDb = distanceGainDb + manualTrim + micGain
-            val acousticDelayMs = ((dMax - d) / SPEED_OF_SOUND_M_S) * 1000.0
+            val acousticDelayMs = if (cleanMode || micCal) 0.0 else ((dMax - d) / SPEED_OF_SOUND_M_S) * 1000.0
             val micDelay = if (cleanMode) 0.0 else s.micDelayOffsetMs
-            val rawTotalDelayMs = s.baseSyncDelayMs + acousticDelayMs + micDelay
+            val baseDelay = if (cleanMode || micCal) 0.0 else s.baseSyncDelayMs.coerceIn(0.0, 25.0)
+            val rawTotalDelayMs = baseDelay + acousticDelayMs + micDelay
             RawRow(s, d, distanceGainDb, rawGainDb, acousticDelayMs, rawTotalDelayMs)
         }
 

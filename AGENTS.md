@@ -2,11 +2,12 @@
 description: Tự động đẩy mã nguồn và bản dựng mới của DUO lên GitHub (doanlongarx/duo-remote) mỗi lần có bản mới.
 ---
 
-# DUO — Quy tắc tự động đẩy lên GitHub khi có bản mới
+# DUO — Quy tắc tự động sửa lỗi & đẩy lên GitHub khi có bản mới
 
-Mỗi khi hoàn tất một bản mới (tính năng mới, sửa lỗi quan trọng, hoặc đóng gói bản dựng Windows/Android đã chạy unit test + build PASS):
+## 0. Tự động sửa lỗi phát hiện được (không cần hỏi lại)
+- Khi kiểm tra log, chạy test, hoặc kiểm thử thực địa phát hiện lỗi rõ ràng (bug logic, crash, lệch đồng bộ, lỗi UI/tương phản), **chủ động vá ngay**, chạy lại unit test + build để xác nhận, cài đặt lên thiết bị nếu đang kết nối ADB, rồi báo cáo ngắn gọn kết quả đã sửa.
 
-1. **Commit sạch & tự động Push nhánh hiện tại lên `origin` (`doanlongarx/duo-remote`):**
+## 1. Commit sạch & tự động Push nhánh hiện tại lên `origin` (`doanlongarx/duo-remote`):
    - Kiểm tra `git status` — tuyệt đối không commit thư mục build artifact (`windows-app/release*/`, `*.exe`, `android-app/app/build/`, `core-bonding/dist/`).
    - Commit trên nhánh đang làm việc với thông điệp rõ ràng.
    - Đẩy ngay lên GitHub: `git push -u origin <current-branch>` (hook `.git/hooks/post-commit` cũng tự động thực hiện bước này sau mỗi lần `git commit`, trừ khi đặt `DUO_SKIP_AUTO_PUSH=1`).
