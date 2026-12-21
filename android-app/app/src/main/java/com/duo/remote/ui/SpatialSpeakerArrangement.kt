@@ -163,71 +163,91 @@ fun SpatialSpeakerArrangement(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Rounded.Speaker, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
+        // Header (stacks cleanly on narrow portrait)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val narrow = maxWidth < 390.dp
+            val titleBlock: @Composable (Modifier) -> Unit = { mod ->
+                Column(modifier = mod) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.Speaker, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
+                        Text(
+                            "BỐ TRÍ LOA KHÔNG GIAN 2D (${devices.size})",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DuoColors.InkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
-                        "BỐ TRÍ LOA KHÔNG GIAN 2D (${devices.size})",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DuoColors.InkPrimary
+                        "Mô hình 2D phẳng (1 ô = ${config.gridCellMeters} m, snap 0.1 m) — chưa tính độ cao",
+                        fontSize = 10.sp,
+                        color = DuoColors.InkSecondary
                     )
                 }
-                Text(
-                    "Mô hình 2D phẳng (1 ô = ${config.gridCellMeters} m, snap 0.1 m) — chưa tính độ cao",
-                    fontSize = 10.sp,
-                    color = DuoColors.InkMuted
-                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(DuoColors.Canvas)
-                        .border(1.dp, DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) { zoom = (zoom - 0.15f).coerceIn(0.25f, 3.0f) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.ZoomOut, contentDescription = null, modifier = Modifier.size(14.dp))
+            val zoomControls: @Composable () -> Unit = {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { zoom = (zoom - 0.15f).coerceIn(0.25f, 3.0f) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.ZoomOut, contentDescription = "Thu nhỏ", tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { zoom = 1.0f }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Text("${(zoom * 100).roundToInt()}%", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { zoom = (zoom + 0.15f).coerceIn(0.25f, 3.0f) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.ZoomIn, contentDescription = "Phóng to", tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { onResetLayout() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset", tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(DuoColors.Canvas)
-                        .border(1.dp, DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) { zoom = 1.0f }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                ) {
-                    Text("${(zoom * 100).roundToInt()}%", fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (narrow) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    titleBlock(Modifier.fillMaxWidth())
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        zoomControls()
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(DuoColors.Canvas)
-                        .border(1.dp, DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) { zoom = (zoom + 0.15f).coerceIn(0.25f, 3.0f) },
-                    contentAlignment = Alignment.Center
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.ZoomIn, contentDescription = null, modifier = Modifier.size(14.dp))
-                }
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(DuoColors.Canvas)
-                        .border(1.dp, DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) { onResetLayout() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset", tint = DuoColors.Accent, modifier = Modifier.size(15.dp))
+                    titleBlock(Modifier.weight(1f).padding(end = 8.dp))
+                    zoomControls()
                 }
             }
         }
@@ -252,7 +272,7 @@ fun SpatialSpeakerArrangement(
                         label,
                         fontSize = 10.5.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = if (active) Color.White else DuoColors.InkSecondary
+                        color = if (active) DuoColors.OnAccent else DuoColors.InkSecondary
                     )
                 }
             }
@@ -268,7 +288,7 @@ fun SpatialSpeakerArrangement(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Master Gain", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            Text("Master Gain", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
             Slider(
                 value = config.masterGainDb.toFloat(),
                 onValueChange = { onChangeConfig(config.copy(masterGainDb = (it * 2f).roundToInt() / 2.0), false) },
@@ -299,7 +319,7 @@ fun SpatialSpeakerArrangement(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Zoom", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            Text("Zoom", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
             Slider(
                 value = zoom,
                 onValueChange = { zoom = it.coerceIn(0.25f, 3.0f) },
@@ -327,14 +347,14 @@ fun SpatialSpeakerArrangement(
             }
         }
 
-        // Dotted 2D Spatial Grid Canvas (mirrors DisplayArrangementCard 100%)
+        // Dotted 2D Spatial Grid Canvas (Neutral grey background for clean contrast in both modes)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(260.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFFF6F4F0))
-                .border(1.dp, Color(0xFFE4E0D8), RoundedCornerShape(18.dp))
+                .background(DuoColors.Canvas2DGrey)
+                .border(1.dp, if (DuoColors.isDark) Color(0xFF4B4B56) else Color(0xFFBDBAB3), RoundedCornerShape(18.dp))
         ) {
             val density = LocalDensity.current
             val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -351,6 +371,9 @@ fun SpatialSpeakerArrangement(
                 )
             }
             val (centerX, centerY) = SpatialAudioEngine.metersToPixels(0.0, 0.0, view)
+            val gridDotColor = DuoColors.GridDot2D
+            val gridRayColor = DuoColors.GridRay2D
+            val ringMinorColor = if (DuoColors.isDark) Color(0x28FFFFFF) else Color(0x280B0B0B)
 
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cellPx = (baseCellPx * zoom).toFloat().coerceAtLeast(16f)
@@ -359,7 +382,7 @@ fun SpatialSpeakerArrangement(
                 while (x < size.width) {
                     var y = (size.height / 2f) % dotStep
                     while (y < size.height) {
-                        drawCircle(Color(0x1A0B0B0B), radius = 1.4f, center = Offset(x, y))
+                        drawCircle(gridDotColor, radius = 1.5f, center = Offset(x, y))
                         y += dotStep
                     }
                     x += dotStep
@@ -369,7 +392,7 @@ fun SpatialSpeakerArrangement(
                     if (rPx in 22f..maxOf(size.width, size.height)) {
                         val major = rM == 1.0 || rM == 2.0 || rM == 5.0
                         drawCircle(
-                            color = if (major) Color(0x40D95D24) else Color(0x1F0B0B0B),
+                            color = if (major) Color(0x66EA6526) else ringMinorColor,
                             radius = rPx,
                             center = Offset(centerX.toFloat(), centerY.toFloat()),
                             style = Stroke(width = if (major) 1.6f else 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
@@ -379,7 +402,7 @@ fun SpatialSpeakerArrangement(
                 resolved.forEach { (_, sp) ->
                     val (sx, sy) = SpatialAudioEngine.metersToPixels(sp.xMeters, sp.yMeters, view)
                     drawLine(
-                        color = Color(0x550B0B0B),
+                        color = gridRayColor,
                         start = Offset(centerX.toFloat(), centerY.toFloat()),
                         end = Offset(sx.toFloat(), sy.toFloat()),
                         strokeWidth = 2f,
@@ -440,7 +463,8 @@ fun SpatialSpeakerArrangement(
             resolved.forEach { (d, sp) ->
                 val (sx, sy) = SpatialAudioEngine.metersToPixels(sp.xMeters, sp.yMeters, view)
                 val comp = computedMap[d.deviceId]
-                val cardWpx = with(density) { 126.dp.roundToPx() }
+                val cardWdp = if (maxWidth < 360.dp) 108.dp else 120.dp
+                val cardWpx = with(density) { cardWdp.roundToPx() }
                 val cardHpx = with(density) { 62.dp.roundToPx() }
                 val left = (sx.roundToInt() - cardWpx / 2).coerceIn(4, (widthPx.roundToInt() - cardWpx - 4).coerceAtLeast(4))
                 val top = (sy.roundToInt() - cardHpx / 2).coerceIn(4, (heightPx.roundToInt() - cardHpx - 4).coerceAtLeast(4))
@@ -448,7 +472,7 @@ fun SpatialSpeakerArrangement(
                 Column(
                     modifier = Modifier
                         .offset { IntOffset(left, top) }
-                        .width(126.dp)
+                        .width(cardWdp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (d.isHost) Color(0xFF151517) else Color.White)
                         .border(1.5.dp, if (d.isHost) DuoColors.Accent else Color(0xFFD5D0C5), RoundedCornerShape(12.dp))
@@ -576,12 +600,12 @@ fun SpatialSpeakerArrangement(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Rounded.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                    Icon(Icons.Rounded.Mic, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(13.dp))
                     Text(
                         if (calibrationState.running && calibrationState.mode == "calibrate") "Đang đo..." else "Đo & Cân bằng bằng Micro Host",
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = DuoColors.OnAccent
                     )
                 }
                 Row(
@@ -593,12 +617,12 @@ fun SpatialSpeakerArrangement(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = DuoColors.OnInkPrimary, modifier = Modifier.size(13.dp))
                     Text(
                         if (calibrationState.running && calibrationState.mode == "verify") "Đang xác nhận..." else "Đo xác nhận",
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White
+                        color = DuoColors.OnInkPrimary
                     )
                 }
                 Box(
@@ -628,7 +652,7 @@ fun SpatialSpeakerArrangement(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(r.name, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(r.name, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
                     Text(
                         "RMS ${String.format("%.1f", r.measuredRmsDb)}dB · SNR ${String.format("%.1f", r.snrDb)}dB · ${if (r.residualMs >= 0) "+" else ""}${String.format("%.2f", r.residualMs)}ms",
                         fontSize = 9.5.sp,

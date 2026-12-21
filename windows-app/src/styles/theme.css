@@ -510,7 +510,10 @@ select {
 
 .btn-accent {
   background: var(--accent);
-  color: #ffffff;
+  color: #0b0b0b;
+}
+.btn-accent svg {
+  color: #0b0b0b !important;
 }
 .btn-accent:hover:not(:disabled) {
   background: #c2501c;
@@ -1035,7 +1038,7 @@ input[type='range'].duo-slider::-webkit-slider-thumb {
 
 :root[data-theme='dark'] .btn-accent,
 :root[data-theme='dark'] .btn-accent svg {
-  color: #ffffff !important;
+  color: #0b0b0b !important;
 }
 
 :root[data-theme='dark'] .segmented {
@@ -1155,11 +1158,11 @@ input[type='range'].duo-slider::-webkit-slider-thumb {
   color: #ffffff !important;
 }
 
-/* Dark Mode: DisplayArrangement canvas & footer (replace cream dotted box with dark gray) */
+/* Dark Mode: DisplayArrangement & Spatial 2D canvas -> neutral grey */
 :root[data-theme='dark'] .duo-arrangement-canvas {
-  background-color: #1f1f24 !important;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px) !important;
-  border-color: #32323a !important;
+  background-color: #34343b !important;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.14) 1px, transparent 1px) !important;
+  border-color: #4b4b56 !important;
 }
 :root[data-theme='dark'] .duo-arrangement-footer {
   background: #1f1f24 !important;

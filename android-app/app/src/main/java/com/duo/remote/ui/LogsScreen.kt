@@ -231,12 +231,12 @@ fun LogsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(14.dp))
                 Text(
                     text = if (sendingAg) "Đang gửi..." else "Gửi thẳng Antigravity",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = DuoColors.OnAccent
                 )
             }
 
@@ -507,7 +507,7 @@ fun LogsScreen(
                                     .padding(vertical = 10.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("Gửi file .txt ngay", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("Gửi file .txt ngay", color = DuoColors.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                             Row(
                                 modifier = Modifier
@@ -621,7 +621,7 @@ fun LogsScreen(
                                                 .padding(vertical = 10.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text(if (tgLoginBusy) "Đang xác thực..." else "Xác nhận OTP", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(if (tgLoginBusy) "Đang xác thực..." else "Xác nhận OTP", color = DuoColors.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                     DuoTgPhoneStage.WAIT_PASSWORD -> {
@@ -664,7 +664,7 @@ fun LogsScreen(
                                                 .padding(vertical = 10.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text(if (tgLoginBusy) "Đang kiểm tra..." else "Xác nhận 2FA", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(if (tgLoginBusy) "Đang kiểm tra..." else "Xác nhận 2FA", color = DuoColors.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                     else -> {

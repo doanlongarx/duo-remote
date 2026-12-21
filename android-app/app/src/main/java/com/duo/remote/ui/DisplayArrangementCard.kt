@@ -152,8 +152,8 @@ fun DisplayArrangementCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(DuoColors.Canvas)
-                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
+                .background(DuoColors.Canvas2DGrey)
+                .border(1.dp, if (DuoColors.isDark) Color(0xFF4B4B56) else Color(0xFFBDBAB3), RoundedCornerShape(16.dp))
         ) {
             val density = LocalDensity.current
             val canvasWpx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)

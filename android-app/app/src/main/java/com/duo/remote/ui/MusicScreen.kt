@@ -337,44 +337,79 @@ fun MusicScreen(
                 .padding(horizontal = metrics.horizontalPad, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    EditorialKicker("Lossless Audio & Music Stream")
-                    DualWeightHeadline(
-                        if (metrics.isWide) {
-                            listOf("Lossless " to false, "Audio " to true, "Every " to false, "Room" to true)
-                        } else {
-                            listOf("Lossless " to false, "Audio\n" to true, "Every " to false, "Room" to true)
-                        },
-                        fontSizeSp = metrics.headlineSizeSp
-                    )
+            if (metrics.isWide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        EditorialKicker("Lossless Audio & Music Stream")
+                        DualWeightHeadline(
+                            listOf("Lossless " to false, "Audio " to true, "Every " to false, "Room" to true),
+                            fontSizeSp = metrics.headlineSizeSp
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EditorialIndexRule("04", "04")
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (showSpatialCard) DuoColors.Accent else DuoColors.Surface)
+                                .border(1.dp, if (showSpatialCard) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { showSpatialCard = !showSpatialCard }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                if (showSpatialCard) "Thu gọn Bố trí loa 2D & Micro" else "Mở Bố trí loa 2D & Micro Host",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (showSpatialCard) DuoColors.OnAccent else DuoColors.InkPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorialIndexRule("04", "04")
+            } else {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            EditorialKicker("Lossless Audio & Music Stream")
+                            DualWeightHeadline(
+                                listOf("Lossless " to false, "Audio " to true, "Every " to false, "Room" to true),
+                                fontSizeSp = (metrics.headlineSizeSp - 2f).coerceAtLeast(18f)
+                            )
+                        }
+                        EditorialIndexRule("04", "04")
+                    }
                     Box(
                         modifier = Modifier
+                            .fillMaxWidth()
                             .clip(CircleShape)
                             .background(if (showSpatialCard) DuoColors.Accent else DuoColors.Surface)
                             .border(1.dp, if (showSpatialCard) DuoColors.Accent else DuoColors.Hairline, CircleShape)
                             .duoInteractive(CircleShape) { showSpatialCard = !showSpatialCard }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            if (showSpatialCard) "Thu gọn Bố trí loa 2D & Micro" else "Mở Bố trí loa 2D & Micro Host",
-                            fontSize = 11.sp,
+                            if (showSpatialCard) "Thu gọn Bố trí loa 2D & Micro Host" else "Mở Bố trí loa 2D & Micro Host",
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (showSpatialCard) Color.White else DuoColors.InkPrimary
+                            color = if (showSpatialCard) DuoColors.OnAccent else DuoColors.InkPrimary,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
             val spatialPanel: @Composable (Modifier) -> Unit = { mod ->
-                Column(modifier = mod.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val spatialScroll = if (metrics.isWide) Modifier.verticalScroll(rememberScrollState()) else Modifier
+                Column(modifier = mod.then(spatialScroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SpatialSpeakerArrangement(
                         devices = spatialDevices,
                         config = spatialConfig,
@@ -400,7 +435,8 @@ fun MusicScreen(
             }
 
             val controlsColumn: @Composable (Modifier) -> Unit = { mod ->
-                Column(modifier = mod.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val ctrlScroll = if (metrics.isWide) Modifier.verticalScroll(rememberScrollState()) else Modifier
+                Column(modifier = mod.then(ctrlScroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     // Live 48kHz System Audio Bridge Card
                     Column(
                         modifier = Modifier
@@ -437,14 +473,14 @@ fun MusicScreen(
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (state.liveAudioDirection == "win_to_android") DuoColors.Accent else Color.White,
-                                    contentColor = if (state.liveAudioDirection == "win_to_android") Color.White else Color(0xFF0A0A0A)
+                                    contentColor = if (state.liveAudioDirection == "win_to_android") DuoColors.OnAccent else Color(0xFF0A0A0A)
                                 ),
                                 contentPadding = PaddingValues(horizontal = 8.dp)
                             ) {
                                 Text(
                                     if (state.liveAudioDirection == "win_to_android") strings.stopPcAudio else strings.listenPcAudio,
                                     fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                             Button(
@@ -457,7 +493,7 @@ fun MusicScreen(
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (state.liveAudioDirection == "android_to_win") DuoColors.Accent else Color(0xFF232323),
-                                    contentColor = Color.White
+                                    contentColor = if (state.liveAudioDirection == "android_to_win") DuoColors.OnAccent else Color.White
                                 ),
                                 contentPadding = PaddingValues(horizontal = 8.dp)
                             ) {
@@ -559,7 +595,7 @@ fun MusicScreen(
                                     Icon(
                                         if (state.musicPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = "Play/Pause",
-                                        tint = Color.White,
+                                        tint = DuoColors.OnInkPrimary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -670,7 +706,7 @@ fun MusicScreen(
                                     Icon(
                                         if (state.sourceVolumeMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                                         contentDescription = "Mute Source",
-                                        tint = Color.White,
+                                        tint = if (state.sourceVolumeMuted) DuoColors.OnAccent else DuoColors.OnInkPrimary,
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
@@ -837,13 +873,13 @@ fun MusicScreen(
                                     label,
                                     fontSize = 10.5.sp,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) Color.White else DuoColors.InkSecondary
+                                    color = if (active) DuoColors.OnAccent else DuoColors.InkSecondary
                                 )
                                 if (active) {
                                     Icon(
                                         if (sortAsc) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
                                         contentDescription = null,
-                                        tint = Color.White,
+                                        tint = DuoColors.OnAccent,
                                         modifier = Modifier.size(10.dp)
                                     )
                                 }
@@ -889,14 +925,14 @@ fun MusicScreen(
                                                 track.title,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = if (active) Color.White else DuoColors.InkPrimary,
+                                                color = if (active) DuoColors.OnInkPrimary else DuoColors.InkPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 track.artist,
                                                 fontSize = 11.sp,
-                                                color = if (active) Color(0xFFA4A19B) else DuoColors.InkSecondary,
+                                                color = if (active) (if (DuoColors.isDark) Color(0xFF4A4742) else Color(0xFFA4A19B)) else DuoColors.InkSecondary,
                                                 maxLines = 1
                                             )
                                         }
@@ -931,11 +967,19 @@ fun MusicScreen(
                     }
                 }
             } else {
-                if (showSpatialCard) {
-                    spatialPanel(Modifier.fillMaxWidth())
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (showSpatialCard) {
+                        spatialPanel(Modifier.fillMaxWidth())
+                    }
+                    controlsColumn(Modifier.fillMaxWidth())
+                    libraryColumn(Modifier.fillMaxWidth().height(if (tracks.isEmpty()) 200.dp else 420.dp))
                 }
-                controlsColumn(Modifier.fillMaxWidth())
-                libraryColumn(Modifier.weight(1f).fillMaxWidth())
             }
         }
     }
@@ -953,8 +997,8 @@ private fun LibraryTab(label: String, active: Boolean, onClick: () -> Unit) {
         Text(
             text = label,
             fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (active) Color.White else DuoColors.InkSecondary
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) DuoColors.OnInkPrimary else DuoColors.InkSecondary
         )
     }
 }

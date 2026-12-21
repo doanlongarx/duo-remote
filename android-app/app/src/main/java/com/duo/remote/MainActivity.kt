@@ -843,7 +843,8 @@ private fun DuoAndroidApp(
                             else -> DuoColors.Surface
                         }
                         val portraitGearIconColor = when {
-                            updateInfo?.updateAvailable == true || isPortrait -> Color.White
+                            updateInfo?.updateAvailable == true || (isPortrait && state.connected) -> DuoColors.OnAccent
+                            isPortrait && !state.connected -> Color.White
                             else -> DuoColors.InkPrimary
                         }
                         Box(
@@ -981,14 +982,14 @@ private fun DuoAndroidApp(
                         text = installerStatusBanner.orEmpty(),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = DuoColors.OnAccent,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
                         text = "✕",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = DuoColors.OnAccent,
                         modifier = Modifier
                             .duoInteractive(CircleShape) { client.dismissInstallerStatusBanner() }
                             .padding(horizontal = 8.dp, vertical = 2.dp)
@@ -1005,7 +1006,7 @@ private fun DuoAndroidApp(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(updateStatusText, fontSize = 11.sp, color = Color.White)
+                    Text(updateStatusText, fontSize = 11.sp, color = DuoColors.OnInkPrimary)
                     Text(
                         "Dismiss",
                         fontSize = 11.sp,

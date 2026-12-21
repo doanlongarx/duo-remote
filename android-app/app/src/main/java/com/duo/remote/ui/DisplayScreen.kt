@@ -244,37 +244,33 @@ fun DisplayScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(if (isFullscreen) 0.dp else 8.dp)
     ) {
-        // Top minimal telemetry & mode bar
+        // Top minimal telemetry & mode bar (2 clean rows on narrow portrait so text never collapses vertically!)
         if (!isFullscreen) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(DuoColors.Surface)
-                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            val isPortraitScreen = androidx.compose.ui.platform.LocalConfiguration.current.let {
+                it.screenWidthDp < 600 || it.screenHeightDp > it.screenWidthDp
+            }
+            val statusInfo: @Composable (Modifier) -> Unit = { mod ->
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = mod,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
-                            .background(if (state.streamActive) DuoColors.Accent else Color(0xFFC5C0B7))
+                            .background(if (state.streamActive) DuoColors.Accent else Color(0xFF9A968F))
                     )
-                    Column {
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
                         Text(
                             text = if (state.streamActive) {
                                 if (state.streamDirection == "win_to_android") "Controlling ${state.hostName}" else "Sharing Android → PC"
                             } else "Display Standby",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = DuoColors.InkPrimary
+                            color = DuoColors.InkPrimary,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                         Text(
                             text = if (state.streamActive && state.streamWidth > 0) {
@@ -283,12 +279,19 @@ fun DisplayScreen(
                                 "Res: ${resMode.uppercase()} · ${targetFps}fps · ${targetBitrate}Mbps"
                             },
                             fontSize = 10.5.sp,
-                            color = DuoColors.InkSecondary
+                            color = DuoColors.InkSecondary,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
                 }
+            }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val iconButtonsRow: @Composable () -> Unit = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(if (isPortraitScreen) 8.dp else 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -304,7 +307,7 @@ fun DisplayScreen(
                         Icon(
                             Icons.Default.GridView,
                             contentDescription = "Arrange Displays",
-                            tint = if (showArrangement) DuoColors.Surface else DuoColors.InkPrimary,
+                            tint = if (showArrangement) DuoColors.OnInkPrimary else DuoColors.InkPrimary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -318,7 +321,12 @@ fun DisplayScreen(
                             .duoInteractive(CircleShape) { client.sendRotateWindows("next") },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate Controlled PC Screen 90°", modifier = Modifier.size(17.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.RotateRight,
+                            contentDescription = "Rotate Controlled PC Screen 90°",
+                            tint = DuoColors.InkPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
                     }
 
                     Box(
@@ -333,7 +341,7 @@ fun DisplayScreen(
                         Icon(
                             if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                             contentDescription = if (viewOnlyLocked) "Unlock Control" else "Lock View Only",
-                            tint = if (viewOnlyLocked) DuoColors.Surface else DuoColors.InkPrimary,
+                            tint = if (viewOnlyLocked) DuoColors.OnAccent else DuoColors.InkPrimary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -350,7 +358,7 @@ fun DisplayScreen(
                         Icon(
                             if (batteryCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
                             contentDescription = "Toggle Battery % Overlay",
-                            tint = if (showBatteryOverlay) Color.White else DuoColors.InkMuted,
+                            tint = if (showBatteryOverlay) DuoColors.OnInkPrimary else DuoColors.InkMuted,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -364,7 +372,12 @@ fun DisplayScreen(
                             .duoInteractive(CircleShape) { showSettingsDialog = true },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Tune, contentDescription = "Resolution Settings", modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.Default.Tune,
+                            contentDescription = "Resolution Settings",
+                            tint = DuoColors.InkPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
 
                     Box(
@@ -376,43 +389,102 @@ fun DisplayScreen(
                             .duoInteractive(CircleShape) { onToggleFullscreen() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Fullscreen, contentDescription = "Fullscreen", modifier = Modifier.size(17.dp))
+                        Icon(
+                            Icons.Default.Fullscreen,
+                            contentDescription = "Fullscreen",
+                            tint = DuoColors.InkPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
                     }
+                }
+            }
 
-                    if (!state.streamActive) {
-                        Button(
-                            onClick = {
-                                client.startControlWindows(
-                                    mode = resMode,
-                                    width = customW.toIntOrNull() ?: 1920,
-                                    height = customH.toIntOrNull() ?: 1080,
-                                    fps = targetFps,
-                                    bitrateMbps = targetBitrate,
-                                    includeAudio = true
-                                )
-                            },
-                            enabled = state.connected,
-                            modifier = Modifier.height(34.dp),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Control PC", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    } else {
-                        Button(
-                            onClick = { client.stopAllStreams(true) },
-                            modifier = Modifier.height(34.dp),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary, contentColor = DuoColors.Surface),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
-                        ) {
-                            Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Stop", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
+            val actionButton: @Composable () -> Unit = {
+                if (!state.streamActive) {
+                    Button(
+                        onClick = {
+                            client.startControlWindows(
+                                mode = resMode,
+                                width = customW.toIntOrNull() ?: 1920,
+                                height = customH.toIntOrNull() ?: 1080,
+                                fps = targetFps,
+                                bitrateMbps = targetBitrate,
+                                includeAudio = true
+                            )
+                        },
+                        enabled = state.connected,
+                        modifier = Modifier.height(36.dp),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = DuoColors.Accent,
+                            contentColor = DuoColors.OnAccent,
+                            disabledContainerColor = DuoColors.Subtle,
+                            disabledContentColor = DuoColors.InkMuted
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Control PC", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    Button(
+                        onClick = { client.stopAllStreams(true) },
+                        modifier = Modifier.height(36.dp),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary, contentColor = DuoColors.OnInkPrimary),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Stop", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            if (isPortraitScreen) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        statusInfo(Modifier.weight(1f).padding(end = 8.dp))
+                        actionButton()
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        iconButtonsRow()
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    statusInfo(Modifier.weight(1f).padding(end = 8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        iconButtonsRow()
+                        actionButton()
                     }
                 }
             }
@@ -753,7 +825,7 @@ fun DisplayScreen(
                                     text = "#${kc.displayIndex} ${kc.deviceName} (${if (kc.platform == "windows") "PC" else "Android"})",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = if (isFocus) DuoColors.OnAccent else Color.White
                                 )
                             }
                         }
@@ -926,11 +998,11 @@ fun DisplayScreen(
                                 }
                             },
                             shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent),
+                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier.height(40.dp)
                         ) {
-                            Text("Gửi", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("Gửi", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
                         }
                         if (focusedClient.platform == "android") {
                             listOf("back" to "←", "home" to "○", "recents" to "□").forEach { (act, sym) ->
@@ -1155,14 +1227,14 @@ fun DisplayScreen(
                                     Icon(
                                         if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                                         contentDescription = "Toggle View Lock",
-                                        tint = if (viewOnlyLocked) Color.White else DuoColors.Accent,
+                                        tint = if (viewOnlyLocked) DuoColors.OnAccent else DuoColors.Accent,
                                         modifier = Modifier.size(12.dp)
                                     )
                                     Text(
                                         text = if (viewOnlyLocked) "Khóa" else "Chỉ xem",
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = Color.White
+                                        color = if (viewOnlyLocked) DuoColors.OnAccent else Color.White
                                     )
                                 }
                             }

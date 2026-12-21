@@ -191,7 +191,7 @@ fun SendAppDialog(
                                 fmt.label,
                                 fontSize = 10.5.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) Color.White else DuoColors.InkSecondary
+                                color = if (active) DuoColors.OnAccent else DuoColors.InkSecondary
                             )
                         }
                     }
@@ -276,7 +276,7 @@ fun SendAppDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (checked) Color(0xFFFFF4EE) else DuoColors.Canvas)
+                                    .background(if (checked) (if (DuoColors.isDark) Color(0xFF2C2420) else Color(0xFFFFF4EE)) else DuoColors.Canvas)
                                     .border(
                                         1.dp,
                                         if (checked) DuoColors.Accent else DuoColors.Hairline,
@@ -302,7 +302,7 @@ fun SendAppDialog(
                                             .border(1.dp, if (checked) DuoColors.Accent else DuoColors.Hairline, RoundedCornerShape(5.dp)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (checked) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                        if (checked) Icon(Icons.Rounded.Check, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(12.dp))
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -407,7 +407,7 @@ fun SendAppDialog(
                             if (sending) "Đang trích xuất..." else "Trích xuất & Gửi (${selectedPkgs.size})",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (selectedPkgs.isNotEmpty() && !sending) Color.White else DuoColors.InkMuted
+                            color = if (selectedPkgs.isNotEmpty() && !sending) DuoColors.OnAccent else DuoColors.InkMuted
                         )
                     }
                 }

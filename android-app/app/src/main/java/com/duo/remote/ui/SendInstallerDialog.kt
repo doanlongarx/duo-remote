@@ -338,7 +338,7 @@ fun SendInstallerDialog(
                             }
                             .padding(horizontal = 11.dp, vertical = 6.dp)
                     ) {
-                        Text("Mồi BT", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("Mồi BT", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
                     }
                 }
             } else {
@@ -386,8 +386,8 @@ fun SendInstallerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
-                            Text("Gửi", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(12.dp))
+                            Text("Gửi", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
                         }
                     }
                 }

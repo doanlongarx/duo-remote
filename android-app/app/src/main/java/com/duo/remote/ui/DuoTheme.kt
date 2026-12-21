@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,9 +66,13 @@ object DuoColors {
     val InkSecondary: Color get() = if (isDark) Color(0xFFB4AFA6) else Color(0xFF5F5C57)
     val InkMuted: Color get() = if (isDark) Color(0xFF7F7B74) else Color(0xFF9A968F)
     val Accent: Color get() = if (isDark) Color(0xFFEA6526) else Color(0xFFD95D24)
+    val OnAccent: Color get() = Color(0xFF0A0A0A)
     val AccentSoft: Color get() = if (isDark) Color(0x2EEA6526) else Color(0x1FD95D24)
     val Hairline: Color get() = if (isDark) Color(0xFF2E2E35) else Color(0xFFE4E0D8)
     val HeroCard: Color get() = if (isDark) Color(0xFF1E1E25) else Color(0xFF0A0A0A)
+    val Canvas2DGrey: Color get() = if (isDark) Color(0xFF34343B) else Color(0xFFDAD8D3)
+    val GridDot2D: Color get() = if (isDark) Color(0x33FFFFFF) else Color(0x280B0B0B)
+    val GridRay2D: Color get() = if (isDark) Color(0x88FFFFFF) else Color(0x660B0B0B)
     val DarkStage = Color(0xFF0D0D0D)
 }
 
@@ -74,7 +80,7 @@ private val DuoLightScheme = lightColorScheme(
     primary = Color(0xFF0A0A0A),
     onPrimary = Color.White,
     secondary = Color(0xFFD95D24),
-    onSecondary = Color.White,
+    onSecondary = Color(0xFF0A0A0A),
     background = Color(0xFFF6F4F0),
     onBackground = Color(0xFF0A0A0A),
     surface = Color(0xFFFFFFFF),
@@ -84,13 +90,13 @@ private val DuoLightScheme = lightColorScheme(
 
 private val DuoDarkScheme = darkColorScheme(
     primary = Color(0xFFF4F2ED),
-    onPrimary = Color(0xFF111113),
+    onPrimary = Color(0xFF0A0A0A),
     secondary = Color(0xFFEA6526),
-    onSecondary = Color.White,
+    onSecondary = Color(0xFF0A0A0A),
     background = Color(0xFF111113),
-    onBackground = Color(0xFFF4F2ED),
+    onBackground = Color(0xFFFFFFFF),
     surface = Color(0xFF1B1B1F),
-    onSurface = Color(0xFFF4F2ED),
+    onSurface = Color(0xFFFFFFFF),
     outline = Color(0xFF2E2E35)
 )
 
@@ -103,7 +109,9 @@ fun DuoTheme(themeMode: String = "light", content: @Composable () -> Unit) {
         else -> false
     }
     DuoColors.isDark = useDark
-    MaterialTheme(colorScheme = if (useDark) DuoDarkScheme else DuoLightScheme, content = content)
+    MaterialTheme(colorScheme = if (useDark) DuoDarkScheme else DuoLightScheme) {
+        CompositionLocalProvider(LocalContentColor provides DuoColors.InkPrimary, content = content)
+    }
 }
 
 /**

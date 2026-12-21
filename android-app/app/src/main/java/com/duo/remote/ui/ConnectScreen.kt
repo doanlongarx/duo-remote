@@ -258,44 +258,45 @@ fun ConnectScreen(
                     }
 
                     // 3 Huge Unmistakable 1-Tap Buttons!
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = onGoToDisplayControlWin,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .then(if (state.connected) Modifier.focusRequester(contentEntryFocus) else Modifier)
-                                .duoFocusRing(CircleShape),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF0A0A0A))
+                    if (metrics.isWide) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                if (state.remoteOs == "android") "Android" else strings.controlPc,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(15.dp))
-                        }
+                            Button(
+                                onClick = onGoToDisplayControlWin,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .then(if (state.connected) Modifier.focusRequester(contentEntryFocus) else Modifier)
+                                    .duoFocusRing(CircleShape),
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF0A0A0A))
+                            ) {
+                                Text(
+                                    if (state.remoteOs == "android") "Android" else strings.controlPc,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(15.dp))
+                            }
 
-                        Button(
-                            onClick = onOpenProjectDialog,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .duoFocusRing(CircleShape),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = Color.White)
-                        ) {
-                            Icon(Icons.Rounded.Monitor, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("${strings.projectBtn} (Win+P)", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                        }
+                            Button(
+                                onClick = onOpenProjectDialog,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .duoFocusRing(CircleShape),
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
+                            ) {
+                                Icon(Icons.Rounded.Monitor, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("${strings.projectBtn} (Win+P)", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent, maxLines = 1)
+                            }
 
-                        if (metrics.isWide) {
                             OutlinedButton(
                                 onClick = onShareAndroidToWin,
                                 modifier = Modifier
@@ -304,21 +305,58 @@ fun ConnectScreen(
                                     .duoFocusRing(CircleShape),
                                 shape = CircleShape
                             ) {
-                                Text(strings.shareAndroidToPc, fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                Text(strings.shareAndroidToPc, fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
-                    }
-
-                    if (!metrics.isWide) {
-                        OutlinedButton(
-                            onClick = onShareAndroidToWin,
+                    } else {
+                        Button(
+                            onClick = onGoToDisplayControlWin,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(42.dp)
+                                .height(44.dp)
+                                .then(if (state.connected) Modifier.focusRequester(contentEntryFocus) else Modifier)
                                 .duoFocusRing(CircleShape),
-                            shape = CircleShape
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF0A0A0A))
                         ) {
-                            Text(strings.shareAndroidToPc, fontSize = 12.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (state.remoteOs == "android") "Điều khiển Android" else strings.controlPc,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(15.dp))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onOpenProjectDialog,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .duoFocusRing(CircleShape),
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
+                            ) {
+                                Icon(Icons.Rounded.Monitor, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(strings.projectBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent, maxLines = 1)
+                            }
+
+                            OutlinedButton(
+                                onClick = onShareAndroidToWin,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .duoFocusRing(CircleShape),
+                                shape = CircleShape
+                            ) {
+                                Text(strings.shareAndroidToPc, fontSize = 11.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
                         }
                     }
 
@@ -438,7 +476,7 @@ fun ConnectScreen(
                                 text = "Mở Bàn di KVM (Chuột · Phím · D-Pad đa màn hình)",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = DuoColors.OnAccent
                             )
                         }
                     }
@@ -541,7 +579,7 @@ fun ConnectScreen(
                                                 .padding(vertical = 6.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text(label, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            Text(label, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = if (active) DuoColors.OnAccent else Color.White)
                                         }
                                     }
                                 }
@@ -716,45 +754,42 @@ fun ConnectScreen(
                         key(host.ip) {
                         val isWaking = wakingHostIp == host.ip
                         val isDeleteShown = deleteRevealedIp == host.ip
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(if (idx == 0) Modifier.focusRequester(firstDiscoveredFocus) else Modifier)
-                                .then(if (idx == 0 && !state.connected) Modifier.focusRequester(contentEntryFocus) else Modifier)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(DuoColors.Canvas)
-                                .border(
-                                    if (isDeleteShown) 1.5.dp else 1.dp,
-                                    if (isDeleteShown) DuoColors.Accent
-                                    else if (host.online) DuoColors.Hairline
-                                    else DuoColors.Hairline.copy(alpha = 0.7f),
-                                    RoundedCornerShape(16.dp)
-                                )
-                                .duoInteractiveHoldable(
-                                    shape = RoundedCornerShape(16.dp),
-                                    onLongClick = {
-                                        deleteRevealedIp = if (isDeleteShown) null else host.ip
-                                    }
-                                ) {
-                                    if (isDeleteShown) {
-                                        deleteRevealedIp = null
-                                    } else {
-                                        // Pressing OK (or tapping card body) opens Wake / Connect choice cleanly for D-Pad!
-                                        selectedActionHost = host
-                                    }
+                        val hostCardModifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (idx == 0) Modifier.focusRequester(firstDiscoveredFocus) else Modifier)
+                            .then(if (idx == 0 && !state.connected) Modifier.focusRequester(contentEntryFocus) else Modifier)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(DuoColors.Canvas)
+                            .border(
+                                if (isDeleteShown) 1.5.dp else 1.dp,
+                                if (isDeleteShown) DuoColors.Accent
+                                else if (host.online) DuoColors.Hairline
+                                else DuoColors.Hairline.copy(alpha = 0.7f),
+                                RoundedCornerShape(16.dp)
+                            )
+                            .duoInteractiveHoldable(
+                                shape = RoundedCornerShape(16.dp),
+                                onLongClick = {
+                                    deleteRevealedIp = if (isDeleteShown) null else host.ip
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                            ) {
+                                if (isDeleteShown) {
+                                    deleteRevealedIp = null
+                                } else {
+                                    selectedActionHost = host
+                                }
+                            }
+                            .padding(horizontal = 13.dp, vertical = 11.dp)
+
+                        val hostInfoBlock: @Composable (Modifier) -> Unit = { infoMod ->
                             Row(
-                                modifier = Modifier.weight(1f),
+                                modifier = infoMod,
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .size(36.dp)
                                         .clip(CircleShape)
                                         .background(if (host.online) DuoColors.InkPrimary else DuoColors.Subtle),
                                     contentAlignment = Alignment.Center
@@ -762,30 +797,35 @@ fun ConnectScreen(
                                     Icon(
                                         if (host.os == "android") Icons.Default.Smartphone else Icons.Default.Computer,
                                         contentDescription = null,
-                                        tint = if (host.online) DuoColors.Surface else DuoColors.InkMuted,
+                                        tint = if (host.online) DuoColors.OnInkPrimary else DuoColors.InkMuted,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                Column {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = host.name,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = DuoColors.InkPrimary
+                                        color = DuoColors.InkPrimary,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = "${if (host.os == "android") "Android" else "Windows PC"} · ${if (host.online) strings.pcOnline else strings.pcSleeping} · ${host.ip}",
-                                        fontSize = 11.5.sp,
-                                        color = if (host.online) DuoColors.Accent else DuoColors.InkMuted
+                                        fontSize = 11.sp,
+                                        color = if (host.online) DuoColors.Accent else DuoColors.InkMuted,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
                                 }
                             }
+                        }
 
+                        val hostActionButtons: @Composable () -> Unit = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                // 1-Tap Wake PC button (touch/mouse direct pill; D-Pad uses outer card + OK menu!)
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
@@ -796,7 +836,7 @@ fun ConnectScreen(
                                             wakingHostIp = host.ip
                                             onWakeHost(host)
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                        .padding(horizontal = 11.dp, vertical = 7.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Icon(Icons.Default.Bolt, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(13.dp))
@@ -804,7 +844,8 @@ fun ConnectScreen(
                                             text = if (isWaking) "..." else strings.wakePcBtn,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = DuoColors.InkPrimary
+                                            color = DuoColors.InkPrimary,
+                                            maxLines = 1
                                         )
                                     }
                                 }
@@ -816,13 +857,14 @@ fun ConnectScreen(
                                             .background(DuoColors.InkPrimary)
                                             .focusProperties { canFocus = false }
                                             .duoInteractive(CircleShape) { onConnect(host.ip, host.port) }
-                                            .padding(horizontal = 13.dp, vertical = 7.dp)
+                                            .padding(horizontal = 14.dp, vertical = 7.dp)
                                     ) {
                                         Text(
                                             text = strings.tapToConnect,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = DuoColors.Surface
+                                            color = DuoColors.OnInkPrimary,
+                                            maxLines = 1
                                         )
                                     }
                                 }
@@ -844,9 +886,42 @@ fun ConnectScreen(
                                         Icon(
                                             Icons.Default.Close,
                                             contentDescription = "Xóa thiết bị",
-                                            tint = Color.White,
+                                            tint = DuoColors.OnAccent,
                                             modifier = Modifier.size(16.dp)
                                         )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (metrics.isWide) {
+                            Row(
+                                modifier = hostCardModifier,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                hostInfoBlock(Modifier.weight(1f).padding(end = 10.dp))
+                                hostActionButtons()
+                            }
+                        } else {
+                            Column(
+                                modifier = hostCardModifier,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                hostInfoBlock(Modifier.fillMaxWidth())
+                                if (host.online || isDeleteShown) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        hostActionButtons()
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        hostActionButtons()
                                     }
                                 }
                             }
@@ -872,11 +947,11 @@ fun ConnectScreen(
                         .height(42.dp)
                         .duoFocusRing(CircleShape),
                     shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent)
+                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
                 ) {
-                    Icon(Icons.Default.Usb, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Usb, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(strings.usbDirectConnect, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(strings.usbDirectConnect, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
                 }
             }
 
@@ -1109,11 +1184,11 @@ fun ConnectScreen(
                                     },
                                     modifier = Modifier.weight(1f).height(36.dp),
                                     shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent)
+                                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
                                 ) {
-                                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Default.Bolt, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Đánh thức & gửi bộ cài", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("Đánh thức & gửi bộ cài", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
                                 }
                             }
                         }
@@ -1139,11 +1214,23 @@ fun ConnectScreen(
                                     onClick = { if (wifiDirectState.groupActive) onStopWifiDirect() else onStartWifiDirectGroup() },
                                     modifier = Modifier.weight(1f).height(40.dp).duoFocusRing(CircleShape),
                                     shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(containerColor = if (wifiDirectState.groupActive) DuoColors.InkPrimary else DuoColors.Accent)
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (wifiDirectState.groupActive) DuoColors.InkPrimary else DuoColors.Accent,
+                                        contentColor = if (wifiDirectState.groupActive) DuoColors.OnInkPrimary else DuoColors.OnAccent
+                                    )
                                 ) {
-                                    Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(
+                                        Icons.Default.WifiTethering,
+                                        contentDescription = null,
+                                        tint = if (wifiDirectState.groupActive) DuoColors.OnInkPrimary else DuoColors.OnAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                     Spacer(Modifier.width(6.dp))
-                                    Text(if (wifiDirectState.groupActive) "Stop P2P" else "Direct P2P", fontSize = 11.5.sp)
+                                    Text(
+                                        if (wifiDirectState.groupActive) "Stop P2P" else "Direct P2P",
+                                        fontSize = 11.5.sp,
+                                        color = if (wifiDirectState.groupActive) DuoColors.OnInkPrimary else DuoColors.OnAccent
+                                    )
                                 }
                                 OutlinedButton(
                                     onClick = onScanWifiDirect,
@@ -1181,11 +1268,11 @@ fun ConnectScreen(
                                     onClick = { onConnectGlobalRelay(relayUrl, remoteDeviceId) },
                                     modifier = Modifier.height(50.dp).duoFocusRing(CircleShape),
                                     shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent)
+                                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
                                 ) {
-                                    Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Public, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Go", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Go", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
                                 }
                             }
                         }
@@ -1281,11 +1368,11 @@ fun ConnectScreen(
                             .height(44.dp)
                             .duoFocusRing(CircleShape),
                         shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent)
+                        colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
                     ) {
-                        Icon(Icons.Default.Bolt, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Bolt, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(strings.wakePcBtn, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(strings.wakePcBtn, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
                     }
 
                     // 3. Xóa thiết bị & Đóng

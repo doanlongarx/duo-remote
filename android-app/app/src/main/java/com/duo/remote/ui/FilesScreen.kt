@@ -229,13 +229,14 @@ fun FilesScreen(
             }
 
             val sendCard: @Composable (Modifier) -> Unit = { mod ->
-                Column(
+                    val sendCardScroll = if (metrics.isWide) Modifier.verticalScroll(rememberScrollState()) else Modifier
+                    Column(
                     modifier = mod
                         .clip(RoundedCornerShape(22.dp))
                         .background(DuoColors.Surface)
                         .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
-                        .padding(if (metrics.isWide) 16.dp else 12.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .padding(if (metrics.isWide) 16.dp else 14.dp)
+                        .then(sendCardScroll),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -257,19 +258,18 @@ fun FilesScreen(
                         Icon(
                             Icons.Default.UploadFile,
                             contentDescription = strings.selectFilesToSend,
-                            tint = if (state.connected) Color.White else DuoColors.InkPrimary,
+                            tint = if (state.connected) DuoColors.OnInkPrimary else DuoColors.InkPrimary,
                             modifier = Modifier.size(25.dp)
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(strings.sendFilesToWin, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
+                    Text(strings.sendFilesToWin, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
                     Text(
-                        text = "Chọn logo hoặc nút dưới bằng OK D-Pad để duyệt thư mục & gửi tệp.",
+                        text = "Chọn logo hoặc nút dưới để duyệt thư mục & gửi tệp.",
                         fontSize = 11.5.sp,
                         color = DuoColors.InkSecondary
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(4.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -278,7 +278,8 @@ fun FilesScreen(
                             onClick = handleSendFilesClick,
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (state.connected) DuoColors.InkPrimary else Color(0xFF44413C)
+                                containerColor = if (state.connected) DuoColors.InkPrimary else Color(0xFF3A3A40),
+                                contentColor = if (state.connected) DuoColors.OnInkPrimary else Color.White
                             ),
                             modifier = Modifier
                                 .height(40.dp)
@@ -293,7 +294,7 @@ fun FilesScreen(
                                 text = if (selectedTargetIps.isNotEmpty()) "Gửi tới ${selectedTargetIps.size} máy DUO" else strings.selectFilesToSend,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (state.connected) DuoColors.Surface else Color.White
+                                color = if (state.connected) DuoColors.OnInkPrimary else Color.White
                             )
                         }
                         Button(
@@ -306,19 +307,20 @@ fun FilesScreen(
                             },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = DuoColors.Accent
+                                containerColor = DuoColors.Accent,
+                                contentColor = DuoColors.OnAccent
                             ),
                             modifier = Modifier
                                 .height(40.dp)
                                 .duoFocusRing(CircleShape)
                         ) {
-                            Icon(Icons.Rounded.Android, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Android, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 text = "Gửi App",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = DuoColors.OnAccent
                             )
                         }
                     }
@@ -405,7 +407,8 @@ fun FilesScreen(
                                     Text(
                                         if (selectedTargetIps.size >= duoTargets.size) "Bỏ chọn hết" else "Chọn tất cả",
                                         fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = DuoColors.InkPrimary
                                     )
                                 }
                             }
@@ -417,7 +420,7 @@ fun FilesScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (checked) Color(0xFFFFF4EE) else DuoColors.Surface)
+                                    .background(if (checked) (if (DuoColors.isDark) Color(0xFF2C2420) else Color(0xFFFFF4EE)) else DuoColors.Surface)
                                     .border(
                                         1.dp,
                                         if (checked) DuoColors.Accent else DuoColors.Hairline,
@@ -443,7 +446,7 @@ fun FilesScreen(
                                             .border(1.dp, if (checked) DuoColors.Accent else DuoColors.Hairline, RoundedCornerShape(4.dp)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (checked) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                                        if (checked) Icon(Icons.Default.Check, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(11.dp))
                                     }
                                     Icon(
                                         if (target.os == "windows") Icons.Rounded.Computer else Icons.Rounded.Smartphone,
@@ -452,7 +455,7 @@ fun FilesScreen(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Column {
-                                        Text(target.name, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(target.name, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(target.ip, fontSize = 9.5.sp, color = DuoColors.InkMuted)
                                     }
                                 }
@@ -463,9 +466,9 @@ fun FilesScreen(
                                         .duoInteractive(CircleShape) {
                                             onSendFilesToDuoTargets(listOf(target.ip to target.port))
                                         }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
                                 ) {
-                                    Text("Gửi", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DuoColors.Surface)
+                                    Text("Gửi", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnInkPrimary)
                                 }
                             }
                         }
@@ -489,7 +492,7 @@ fun FilesScreen(
                             ) {
                                 Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(12.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Gửi qua Bluetooth", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text("Gửi qua Bluetooth", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary, maxLines = 1)
                             }
                             Row(
                                 modifier = Modifier
@@ -501,9 +504,9 @@ fun FilesScreen(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(11.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Gửi cài DUO", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                                Text("Gửi cài DUO", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent, maxLines = 1)
                             }
                             Box(
                                 modifier = Modifier
@@ -527,7 +530,7 @@ fun FilesScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFFFFF5EF))
+                                        .background(if (DuoColors.isDark) Color(0xFF2C2420) else Color(0xFFFFF5EF))
                                         .border(1.25.dp, DuoColors.Accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -542,7 +545,7 @@ fun FilesScreen(
                                             .duoInteractive(CircleShape) { onPickFilesBluetooth(bt.address, false) }
                                             .padding(horizontal = 8.dp, vertical = 3.dp)
                                     ) {
-                                        Text("BT Tệp", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                        Text("BT Tệp", fontSize = 10.sp, color = DuoColors.OnAccent, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -551,15 +554,15 @@ fun FilesScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFFF2F1EE))
-                                        .border(1.dp, Color(0xFFDFDDD6), RoundedCornerShape(10.dp))
+                                        .background(if (DuoColors.isDark) Color(0xFF232329) else Color(0xFFF2F1EE))
+                                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(10.dp))
                                         .duoInteractive(RoundedCornerShape(10.dp)) { showWaitingBtFiles = !showWaitingBtFiles }
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Danh sách chờ BT (${waitingBtFiles.size})", fontSize = 10.sp, color = Color(0xFF7A766E), fontWeight = FontWeight.SemiBold)
-                                    Text(if (showWaitingBtFiles) "Thu gọn" else "Mở xem", fontSize = 9.5.sp, color = Color(0xFF8E8A82))
+                                    Text("Danh sách chờ BT (${waitingBtFiles.size})", fontSize = 10.sp, color = DuoColors.InkSecondary, fontWeight = FontWeight.SemiBold)
+                                    Text(if (showWaitingBtFiles) "Thu gọn" else "Mở xem", fontSize = 9.5.sp, color = DuoColors.InkMuted)
                                 }
                                 if (showWaitingBtFiles) {
                                     waitingBtFiles.take(6).forEach { bt ->
@@ -567,13 +570,13 @@ fun FilesScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(Color(0xFFECEAE5))
-                                                .border(1.dp, Color(0xFFDCD9D2), RoundedCornerShape(10.dp))
+                                                .background(if (DuoColors.isDark) Color(0xFF28282E) else Color(0xFFECEAE5))
+                                                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(10.dp))
                                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("${bt.name} (${bt.address})", fontSize = 10.sp, color = Color(0xFF7A766E), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            Text("${bt.name} (${bt.address})", fontSize = 10.sp, color = DuoColors.InkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                             Spacer(Modifier.width(6.dp))
                                             Box(
                                                 modifier = Modifier
@@ -660,13 +663,13 @@ fun FilesScreen(
                                         label,
                                         fontSize = 10.5.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (active) Color.White else DuoColors.InkSecondary
+                                        color = if (active) DuoColors.OnAccent else DuoColors.InkSecondary
                                     )
                                     if (active) {
                                         Icon(
                                             if (sortAsc) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = DuoColors.OnAccent,
                                             modifier = Modifier.size(10.dp)
                                         )
                                     }
@@ -681,7 +684,7 @@ fun FilesScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xFFFFF4EE))
+                                .background(if (DuoColors.isDark) Color(0xFF2C2420) else Color(0xFFFFF4EE))
                                 .border(1.dp, DuoColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                                 .padding(8.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -700,7 +703,7 @@ fun FilesScreen(
                                     }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text(if (allSelected) "Bỏ chọn hết" else "Chọn tất cả", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(if (allSelected) "Bỏ chọn hết" else "Chọn tất cả", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
                             }
                             Box(
                                 modifier = Modifier
@@ -718,7 +721,7 @@ fun FilesScreen(
                                     "Xóa đã chọn (${selectedIds.size})",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (selectedIds.isNotEmpty()) Color.White else DuoColors.InkMuted
+                                    color = if (selectedIds.isNotEmpty()) DuoColors.OnAccent else DuoColors.InkMuted
                                 )
                             }
                             Box(
@@ -733,8 +736,8 @@ fun FilesScreen(
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
-                                    Text("Xóa toàn bộ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = DuoColors.OnInkPrimary, modifier = Modifier.size(13.dp))
+                                    Text("Xóa toàn bộ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnInkPrimary)
                                 }
                             }
                             Box(
@@ -801,7 +804,7 @@ fun FilesScreen(
                                             }
                                         }
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(if (isHighlighted) Color(0xFFFFF7F3) else DuoColors.Canvas)
+                                        .background(if (isHighlighted) (if (DuoColors.isDark) Color(0xFF2C2420) else Color(0xFFFFF7F3)) else DuoColors.Canvas)
                                         .border(
                                             if (isHighlighted) 1.5.dp else 1.dp,
                                             if (isHighlighted) DuoColors.Accent else DuoColors.Hairline,
@@ -853,7 +856,7 @@ fun FilesScreen(
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     if (isChecked) {
-                                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                                        Icon(Icons.Default.Check, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(14.dp))
                                                     }
                                                 }
                                             } else {
@@ -868,7 +871,7 @@ fun FilesScreen(
                                                     Icon(
                                                         if (item.direction == "outgoing") Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
                                                         contentDescription = null,
-                                                        tint = if (item.direction == "outgoing") Color.White else DuoColors.InkPrimary,
+                                                        tint = if (item.direction == "outgoing") DuoColors.OnInkPrimary else Color(0xFF0A0A0A),
                                                         modifier = Modifier.size(14.dp)
                                                     )
                                                 }
@@ -878,6 +881,7 @@ fun FilesScreen(
                                                     item.name,
                                                     fontSize = 13.sp,
                                                     fontWeight = FontWeight.SemiBold,
+                                                    color = DuoColors.InkPrimary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
@@ -910,7 +914,7 @@ fun FilesScreen(
                                                     },
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Icon(Icons.Default.Close, contentDescription = "Xóa tệp", tint = Color.White, modifier = Modifier.size(14.dp))
+                                                Icon(Icons.Default.Close, contentDescription = "Xóa tệp", tint = DuoColors.OnAccent, modifier = Modifier.size(14.dp))
                                             }
                                         } else {
                                             Row(
@@ -930,12 +934,12 @@ fun FilesScreen(
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                                                     ) {
-                                                        Icon(Icons.Rounded.InstallMobile, contentDescription = "Cài đặt", tint = Color.White, modifier = Modifier.size(12.dp))
+                                                        Icon(Icons.Rounded.InstallMobile, contentDescription = "Cài đặt", tint = DuoColors.OnAccent, modifier = Modifier.size(12.dp))
                                                         Text(
                                                             if (pkgFmt == AppPackageFormat.AAB) "Xem AAB" else "Cài ${pkgFmt.label}",
                                                             fontSize = 10.sp,
                                                             fontWeight = FontWeight.Bold,
-                                                            color = Color.White
+                                                            color = DuoColors.OnAccent
                                                         )
                                                     }
                                                 }
@@ -1000,8 +1004,16 @@ fun FilesScreen(
                     listCard(Modifier.weight(1.25f).fillMaxHeight())
                 }
             } else {
-                sendCard(Modifier.fillMaxWidth())
-                listCard(Modifier.weight(1f).fillMaxWidth())
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    sendCard(Modifier.fillMaxWidth())
+                    listCard(Modifier.fillMaxWidth().height(if (transfers.isEmpty()) 180.dp else 360.dp))
+                }
             }
         }
     }

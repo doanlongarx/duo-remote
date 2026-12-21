@@ -360,9 +360,9 @@ fun AuthScreen(
                                 enabled = !busy && otpCode.length == 6,
                                 modifier = Modifier.height(50.dp),
                                 shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent)
+                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
                             ) {
-                                Text("Verify", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Verify", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
                             }
                         }
                     }

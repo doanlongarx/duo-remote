@@ -200,7 +200,7 @@ fun AdaptiveBondingCard(
                         text = if (bondingEnabled) "ON" else "OFF",
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (bondingEnabled) Color.White else DuoColors.InkPrimary
+                        color = if (bondingEnabled) DuoColors.OnAccent else DuoColors.InkPrimary
                     )
                 }
 
@@ -260,7 +260,7 @@ fun AdaptiveBondingCard(
                     text = if (pairingBusy) "Đang ghép mạng & kết nối..." else "Ghép mạng Host (1 chạm)",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = DuoColors.OnAccent
                 )
             }
 
@@ -410,7 +410,7 @@ fun AdaptiveBondingCard(
                             text = if (vpsPhase2Enabled) "VPS ON" else "VPS OFF",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (vpsPhase2Enabled) Color.White else DuoColors.InkPrimary
+                            color = if (vpsPhase2Enabled) DuoColors.OnAccent else DuoColors.InkPrimary
                         )
                     }
                 }

@@ -602,7 +602,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                             padding: '0 8px',
                             fontSize: 10,
                             background: isReady ? '#D95D24' : '#8E8A82',
-                            color: '#FFFFFF',
+                            color: isReady ? '#0B0B0B' : '#FFFFFF',
                             border: 'none',
                           }}
                           onClick={() => {
