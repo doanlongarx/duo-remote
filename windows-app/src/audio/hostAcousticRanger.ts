@@ -493,3 +493,226 @@ export async function runHostPingPongRanging(opts: {
     }
   }
 }
+
+/**
+ * Windows Peer Responder for Two-Way Ping-Pong Acoustic / Near-Ultrasonic (18-20 kHz / 7-11 kHz)
+ * Distance Ranging when an Android device initiates ranging against this Windows PC!
+ *
+ * Mirrors `AcousticRangingResponder.kt`: opens 48 kHz raw Windows mic, notifies initiator via
+ * `acoustic_ranging_ready`, plays orthogonal Pong Down-Chirp after `pongDelayMs`, detects exact
+ * sub-sample `deltaBSamples = tBSelf - tBRx`, and sends `acoustic_ranging_pingpong_res` back.
+ */
+export async function handleWindowsAcousticRangingRequest(opts: {
+  req: {
+    sessionId: string;
+    fLowHz?: number;
+    fHighHz?: number;
+    chirpDurationMs?: number;
+    pongDelayMs?: number;
+    recordDurationMs?: number;
+  };
+  deviceId: string;
+  selectedMicDeviceId: string;
+  sendReply: (msg: AcousticRangingReadyMsg | AcousticRangingResponseMsg) => void;
+  onLog?: (message: string, data?: Record<string, unknown>) => void;
+}): Promise<void> {
+  const { req, deviceId, selectedMicDeviceId, sendReply, onLog } = opts;
+  const sessionId = String(req.sessionId || '');
+  const fLowHz = Number(req.fLowHz ?? ULTRASONIC_F_LOW_HZ);
+  const fHighHz = Number(req.fHighHz ?? ULTRASONIC_F_HIGH_HZ);
+  const chirpMs = Math.max(30, Math.min(150, Number(req.chirpDurationMs ?? DEFAULT_CHIRP_DURATION_MS)));
+  const pongDelayMs = Math.max(220, Math.min(1200, Number(req.pongDelayMs ?? 550)));
+  const recordMs = Math.max(900, Math.min(3000, Number(req.recordDurationMs ?? 1550)));
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    sendReply({
+      type: 'acoustic_ranging_ready',
+      sessionId,
+      deviceId,
+      ok: false,
+      reason: 'Windows không hỗ trợ Micro (getUserMedia)',
+    });
+    return;
+  }
+
+  let stream: MediaStream | null = null;
+  let micCtx: AudioContext | null = null;
+  let playCtx: AudioContext | null = null;
+  let workletNode: AudioWorkletNode | null = null;
+  let workletUrl = '';
+  const chunks: Float32Array[] = [];
+  let totalSamples = 0;
+
+  try {
+    let effectiveDeviceId = selectedMicDeviceId && selectedMicDeviceId !== 'default' ? selectedMicDeviceId : undefined;
+    if (!effectiveDeviceId) {
+      const mics = await listHostMicrophones();
+      const firstReal = mics.find(
+        (m) => m.deviceId !== 'default' && m.deviceId !== 'communications' && !isVirtualMicLabel(m.label)
+      );
+      if (firstReal) effectiveDeviceId = firstReal.deviceId;
+    }
+
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: effectiveDeviceId ? { exact: effectiveDeviceId } : undefined,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 1,
+        sampleRate: 48000,
+      },
+      video: false,
+    });
+  } catch (err) {
+    sendReply({
+      type: 'acoustic_ranging_ready',
+      sessionId,
+      deviceId,
+      ok: false,
+      reason: `Không mở được Micro PC: ${err instanceof Error ? err.message : String(err)}`,
+    });
+    return;
+  }
+
+  try {
+    micCtx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    const sr = micCtx.sampleRate || 48000;
+    if (micCtx.state === 'suspended') await micCtx.resume();
+
+    playCtx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    if (playCtx.state === 'suspended') await playCtx.resume();
+
+    const blob = new Blob([RANGING_CAPTURE_WORKLET_CODE], { type: 'application/javascript' });
+    workletUrl = URL.createObjectURL(blob);
+    await micCtx.audioWorklet.addModule(workletUrl);
+
+    const source = micCtx.createMediaStreamSource(stream);
+    workletNode = new AudioWorkletNode(micCtx, 'duo-ranging-mic', {
+      numberOfInputs: 1,
+      numberOfOutputs: 0,
+    });
+    workletNode.port.onmessage = (ev) => {
+      const data = ev.data as Float32Array;
+      if (!data || data.length === 0) return;
+      chunks.push(data);
+      totalSamples += data.length;
+    };
+    source.connect(workletNode);
+
+    const waitStart = Date.now();
+    while (totalSamples === 0 && Date.now() - waitStart < 1500) {
+      await sleep(20);
+    }
+    if (totalSamples === 0) {
+      sendReply({
+        type: 'acoustic_ranging_ready',
+        sessionId,
+        deviceId,
+        ok: false,
+        reason: 'Micro PC không trả về tín hiệu âm thanh',
+      });
+      return;
+    }
+
+    const startSample = totalSamples;
+    sendReply({
+      type: 'acoustic_ranging_ready',
+      sessionId,
+      deviceId,
+      ok: true,
+      sampleRate: sr,
+    });
+
+    const chirpSec = chirpMs / 1000;
+    const playSr = playCtx.sampleRate || 48000;
+    const pongPlaySamples = generateLinearChirp(playSr, chirpSec, fHighHz, fLowHz, 0.9);
+
+    // Wait pongDelayMs then play orthogonal Pong Down-Chirp
+    await sleep(pongDelayMs);
+    if (playCtx.state === 'suspended') await playCtx.resume();
+    const buf = playCtx.createBuffer(1, pongPlaySamples.length, playSr);
+    buf.copyToChannel(pongPlaySamples, 0);
+    const node = playCtx.createBufferSource();
+    node.buffer = buf;
+    node.connect(playCtx.destination);
+    node.start();
+
+    const remainingMs = Math.max(250, recordMs - pongDelayMs);
+    await sleep(remainingMs);
+
+    const recSlice = sliceChunks(chunks, startSample, totalSamples);
+    const pingRef = generateLinearChirp(sr, chirpSec, fLowHz, fHighHz, 0.85);
+    const pongRef = generateLinearChirp(sr, chirpSec, fHighHz, fLowHz, 0.85);
+
+    const pongSearchStart = Math.max(0, Math.round(((pongDelayMs - 50) * sr) / 1000));
+    const pongArrival = findChirpArrivalSample(recSlice, pongRef, sr, fLowHz, fHighHz, pongSearchStart, recSlice.length);
+    const pingSearchEnd =
+      pongArrival.snrDb >= MIN_RANGING_SNR_DB && pongArrival.sampleIdx > sr * 0.1
+        ? Math.max(pingRef.length + 1, Math.min(recSlice.length, Math.round(pongArrival.sampleIdx - sr * 0.04)))
+        : recSlice.length;
+    const pingArrival = findChirpArrivalSample(recSlice, pingRef, sr, fLowHz, fHighHz, 0, pingSearchEnd);
+
+    const deltaBSamples = pongArrival.sampleIdx - pingArrival.sampleIdx;
+    onLog?.('Windows acoustic ranging responder done', {
+      sessionId,
+      band: `${Math.round(fLowHz)}-${Math.round(fHighHz)}Hz`,
+      sr,
+      tBRx: Math.round(pingArrival.sampleIdx * 10) / 10,
+      snrPingDb: Math.round(pingArrival.snrDb * 10) / 10,
+      tBSelf: Math.round(pongArrival.sampleIdx * 10) / 10,
+      snrPongDb: Math.round(pongArrival.snrDb * 10) / 10,
+      deltaBSamples: Math.round(deltaBSamples * 10) / 10,
+    });
+
+    sendReply({
+      type: 'acoustic_ranging_pingpong_res',
+      sessionId,
+      deviceId,
+      ok: true,
+      sampleRate: sr,
+      tBRxSamples: pingArrival.sampleIdx,
+      tBSelfSamples: pongArrival.sampleIdx,
+      deltaBSamples,
+      snrPingDb: pingArrival.snrDb,
+      snrPongDb: pongArrival.snrDb,
+    });
+  } catch (err) {
+    sendReply({
+      type: 'acoustic_ranging_pingpong_res',
+      sessionId,
+      deviceId,
+      ok: false,
+      reason: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    try {
+      workletNode?.port.postMessage({ type: 'stop' });
+      workletNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    if (workletUrl) {
+      try {
+        URL.revokeObjectURL(workletUrl);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      stream?.getTracks().forEach((t) => t.stop());
+    } catch {
+      // ignore
+    }
+    try {
+      await micCtx?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      await playCtx?.close();
+    } catch {
+      // ignore
+    }
+  }
+}

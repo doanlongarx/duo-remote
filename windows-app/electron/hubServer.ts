@@ -2145,12 +2145,14 @@ export class DuoHubServer {
             return;
           }
 
-          // Versioned Spatial Audio parameters, PTP burst sync & Acoustic Ping-Pong Ranging (Host -> Client)
+          // Versioned Spatial Audio parameters, PTP burst sync & Acoustic Ping-Pong Ranging (Host <-> Client)
           if (
             type === 'spatial_audio_params' ||
             type === 'spatial_calibration_sweep' ||
             type === 'ptp_burst_sync' ||
-            type === 'acoustic_ranging_pingpong_req'
+            type === 'acoustic_ranging_pingpong_req' ||
+            type === 'acoustic_ranging_ready' ||
+            type === 'acoustic_ranging_pingpong_res'
           ) {
             const targetId = msg.targetPeerId ? String(msg.targetPeerId) : '';
             if (type === 'spatial_audio_params') {
@@ -2422,6 +2424,25 @@ export class DuoHubServer {
           deviceId: String(msg.deviceId || peer.info.peerId),
         });
         break;
+      case 'acoustic_ranging_pingpong_req':
+      case 'spatial_calibration_sweep': {
+        const targetId = msg.targetPeerId ? String(msg.targetPeerId) : '';
+        if (targetId && targetId !== peer.info.peerId && this.peers.has(targetId)) {
+          // Relay directly to another connected Android peer if explicitly addressed
+          this.sendToSpecificPeer(this.peers.get(targetId)!, {
+            ...msg,
+            fromPeerId: peer.info.peerId,
+          });
+        } else {
+          // Addressed to Windows Host -> forward to Electron renderer Responder!
+          this.sendToLocal({
+            ...msg,
+            type: msg.type,
+            fromPeerId: peer.info.peerId,
+          });
+        }
+        break;
+      }
       case 'hello':
         {
           const incomingName = String(msg.deviceName || '').trim();

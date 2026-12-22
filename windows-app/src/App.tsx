@@ -21,8 +21,10 @@ import {
 import {
   AcousticRangingReadyMsg,
   AcousticRangingResponseMsg,
+  handleWindowsAcousticRangingRequest,
   runHostPingPongRanging,
 } from './audio/hostAcousticRanger';
+import { generateLogSineSweep } from './audio/micCalibrationDsp';
 import { AggregatedRangingResult } from './audio/acousticRangingDsp';
 import {
   SpatialCalibrationUiState,
@@ -346,6 +348,10 @@ export const App: React.FC = () => {
   const [windowsTracks, setWindowsTracks] = useState<MusicTrack[]>([]);
   const [androidTracks, setAndroidTracks] = useState<MusicTrack[]>([]);
   const [spatialConfig, setSpatialConfig] = useState<SpatialAudioConfig>(() => defaultSpatialAudioConfig());
+  const spatialConfigRef = useRef<SpatialAudioConfig>(spatialConfig);
+  spatialConfigRef.current = spatialConfig;
+  const hostDeviceIdRef = useRef<string>('');
+  hostDeviceIdRef.current = host?.deviceId || '';
   const spatialDelayDebouncerRef = useRef<SpatialDelayDebouncer | null>(null);
   const spatialCalRunningRef = useRef(false);
   const rangingReadyWaitersRef = useRef<Map<string, (msg: AcousticRangingReadyMsg) => void>>(new Map());
@@ -1769,6 +1775,52 @@ export const App: React.FC = () => {
                 rangingResWaitersRef.current.delete(sid);
                 cb(msg as unknown as AcousticRangingResponseMsg);
               }
+              break;
+            }
+            case 'acoustic_ranging_pingpong_req': {
+              const fromPeerId = String(msg.fromPeerId || '');
+              if (fromPeerId) {
+                void handleWindowsAcousticRangingRequest({
+                  req: {
+                    sessionId: String(msg.sessionId || ''),
+                    fLowHz: Number(msg.fLowHz || 18000),
+                    fHighHz: Number(msg.fHighHz || 20000),
+                    chirpDurationMs: Number(msg.chirpDurationMs || 65),
+                    pongDelayMs: Number(msg.pongDelayMs || 550),
+                    recordDurationMs: Number(msg.recordDurationMs || 1550),
+                  },
+                  deviceId: hostDeviceIdRef.current || 'windows-host',
+                  selectedMicDeviceId: spatialConfigRef.current.selectedMicDeviceId || 'default',
+                  sendReply: (reply) => {
+                    if (controlWsRef.current?.readyState === WebSocket.OPEN) {
+                      controlWsRef.current.send(JSON.stringify({ ...reply, targetPeerId: fromPeerId }));
+                    }
+                  },
+                  onLog: (message, data) => void window.duo?.addLog?.('info', 'audio', message, data),
+                });
+              }
+              break;
+            }
+            case 'spatial_calibration_sweep': {
+              const durationMs = Math.max(300, Math.min(3000, Number(msg.durationMs || 1200)));
+              const fStartHz = Number(msg.fStartHz || 200);
+              const fEndHz = Number(msg.fEndHz || 8000);
+              const levelDb = Number(msg.levelDb ?? -14);
+              const sr = 48000;
+              const samples = generateLogSineSweep(sr, durationMs / 1000, fStartHz, fEndHz, levelDb, 0);
+              if (!syncMusicEngineRef.current) {
+                syncMusicEngineRef.current = new SyncMusicEngine();
+              }
+              const nowUs = syncMusicEngineRef.current.hostNowUs();
+              const reqStartUs = Number(msg.scheduledStartHostUs || 0);
+              const scheduledStart =
+                reqStartUs > nowUs - 500_000 && reqStartUs < nowUs + 5_000_000 ? reqStartUs : nowUs + 60_000;
+              void syncMusicEngineRef.current.playScheduledSweep({
+                samples,
+                sampleRate: sr,
+                scheduledStartHostUs: scheduledStart,
+                bypassLimiter: msg.bypassLimiter !== false,
+              });
               break;
             }
             default:

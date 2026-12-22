@@ -77,8 +77,30 @@ object HostMicCalibrator {
                 AudioRecord(src, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
             }.getOrNull()
             if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
-                recorder = candidate
-                break
+                // Probe 20ms warmup to avoid Huawei/EMUI silent UNPROCESSED AudioSource bug
+                val warmOk = runCatching {
+                    candidate.startRecording()
+                    val probe = ShortArray(960)
+                    val n = candidate.read(probe, 0, probe.size)
+                    var anyNonZero = false
+                    for (i in 0 until n) {
+                        if (probe[i].toInt() != 0) {
+                            anyNonZero = true
+                            break
+                        }
+                    }
+                    if (!anyNonZero && src != MediaRecorder.AudioSource.MIC) {
+                        candidate.stop()
+                        candidate.release()
+                        false
+                    } else {
+                        true
+                    }
+                }.getOrDefault(false)
+                if (warmOk) {
+                    recorder = candidate
+                    break
+                }
             } else {
                 runCatching { candidate?.release() }
             }
@@ -103,7 +125,8 @@ object HostMicCalibrator {
                 val read = activeRec.read(buf, 0, buf.size)
                 if (read > 0) {
                     if (anchorHostUs == 0L) {
-                        anchorHostUs = ptpClock.monoNsToHostUs(SystemClock.elapsedRealtimeNanos())
+                        // Must use System.nanoTime() (CLOCK_MONOTONIC) — exact same clock base as ptpClock.hostNowUs()!
+                        anchorHostUs = ptpClock.monoNsToHostUs(System.nanoTime())
                     }
                     synchronized(recorded) {
                         for (i in 0 until read) recorded.add(buf[i])
@@ -114,7 +137,9 @@ object HostMicCalibrator {
 
         try {
             pausePlayback()
-            activeRec.startRecording()
+            if (activeRec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                activeRec.startRecording()
+            }
             readThread.start()
 
             val t0 = System.currentTimeMillis()

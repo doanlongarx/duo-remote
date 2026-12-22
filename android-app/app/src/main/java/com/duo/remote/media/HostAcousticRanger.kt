@@ -68,8 +68,27 @@ object HostAcousticRanger {
                 AudioRecord(src, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 4, sr / 2))
             }.getOrNull()
             if (cand != null && cand.state == AudioRecord.STATE_INITIALIZED) {
-                recorder = cand
-                break
+                val warmOk = runCatching {
+                    cand.startRecording()
+                    val warm = ShortArray(960)
+                    val n = cand.read(warm, 0, warm.size)
+                    var nonZero = false
+                    for (i in 0 until n) {
+                        if (warm[i].toInt() != 0) {
+                            nonZero = true
+                            break
+                        }
+                    }
+                    if (!nonZero && src != MediaRecorder.AudioSource.MIC) {
+                        cand.stop()
+                        cand.release()
+                        false
+                    } else true
+                }.getOrDefault(false)
+                if (warmOk) {
+                    recorder = cand
+                    break
+                }
             } else {
                 runCatching { cand?.release() }
             }
@@ -103,7 +122,9 @@ object HostAcousticRanger {
         val targetRounds = roundsPerPeer.coerceIn(1, 5)
 
         try {
-            recorder.startRecording()
+            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                recorder.startRecording()
+            }
             captureThread.start()
             val waitStart = System.currentTimeMillis()
             while (totalSamples.get() == 0 && System.currentTimeMillis() - waitStart < 1500) {

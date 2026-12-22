@@ -88,8 +88,27 @@ object AcousticRangingResponder {
                 )
             }.getOrNull()
             if (cand != null && cand.state == AudioRecord.STATE_INITIALIZED) {
-                recorder = cand
-                break
+                val warmOk = runCatching {
+                    cand.startRecording()
+                    val warm = ShortArray(960)
+                    val n = cand.read(warm, 0, warm.size)
+                    var nonZero = false
+                    for (i in 0 until n) {
+                        if (warm[i].toInt() != 0) {
+                            nonZero = true
+                            break
+                        }
+                    }
+                    if (!nonZero && src != MediaRecorder.AudioSource.MIC) {
+                        cand.stop()
+                        cand.release()
+                        false
+                    } else true
+                }.getOrDefault(false)
+                if (warmOk) {
+                    recorder = cand
+                    break
+                }
             } else {
                 runCatching { cand?.release() }
             }
@@ -112,7 +131,9 @@ object AcousticRangingResponder {
         var written = 0
 
         try {
-            recorder.startRecording()
+            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                recorder.startRecording()
+            }
             // Warm up 1 buffer so AudioRecord DMA is live BEFORE telling Host to emit Ping!
             val warm = ShortArray(960)
             recorder.read(warm, 0, warm.size)

@@ -51,6 +51,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -129,7 +130,8 @@ fun MusicScreen(
     var spatialDelayJob by remember { mutableStateOf<Job?>(null) }
     var spatialCalState by remember { mutableStateOf(SpatialCalibrationUiState()) }
 
-    val spatialDevices = remember(state.connected, state.hostName, state.remoteDeviceId, state.isActingAsHost) {
+    val hostClients by client.hostClients.collectAsState()
+    val spatialDevices = remember(state.connected, state.hostName, state.remoteDeviceId, state.isActingAsHost, hostClients) {
         val myName = android.os.Build.MODEL ?: "Android"
         val list = mutableListOf<SpatialSpeakerDeviceUi>()
         list.add(
@@ -137,20 +139,37 @@ fun MusicScreen(
                 deviceId = "local-android",
                 name = "$myName (Host/Loa)",
                 os = "android",
-                isHost = state.isActingAsHost || !state.connected,
+                isHost = true,
                 baseSyncDelayMs = 0.0
             )
         )
+        val seenIds = HashSet<String>().apply { add("local-android") }
         if (state.connected) {
-            list.add(
-                SpatialSpeakerDeviceUi(
-                    deviceId = state.remoteDeviceId.ifBlank { "remote-peer" },
-                    name = state.hostName.ifBlank { "Remote Peer" },
-                    os = state.remoteOs.ifBlank { "windows" },
-                    isHost = !state.isActingAsHost,
-                    baseSyncDelayMs = (state.rttMs / 2.0).coerceAtLeast(0.0)
+            val remoteId = state.remoteDeviceId.ifBlank { "remote-peer" }
+            if (seenIds.add(remoteId)) {
+                list.add(
+                    SpatialSpeakerDeviceUi(
+                        deviceId = remoteId,
+                        name = state.hostName.ifBlank { "Remote Peer" },
+                        os = state.remoteOs.ifBlank { "windows" },
+                        isHost = false,
+                        baseSyncDelayMs = (state.rttMs / 2.0).coerceAtLeast(0.0)
+                    )
                 )
-            )
+            }
+        }
+        hostClients.forEach { hc ->
+            if (seenIds.add(hc.peerId)) {
+                list.add(
+                    SpatialSpeakerDeviceUi(
+                        deviceId = hc.peerId,
+                        name = hc.deviceName.ifBlank { hc.ip },
+                        os = hc.platform.ifBlank { "android" },
+                        isHost = false,
+                        baseSyncDelayMs = 2.0
+                    )
+                )
+            }
         }
         list
     }
@@ -232,7 +251,7 @@ fun MusicScreen(
             val rangedById = HashMap<String, com.duo.remote.media.AcousticRangingDsp.AggregatedRangingResult>()
 
             if (mode == "calibrate" && workingCfg.measureDistanceBySound) {
-                val secondaryPeers = spatialDevices.filter { !it.isHost }
+                val secondaryPeers = spatialDevices.filter { it.deviceId != "local-android" }
                 if (secondaryPeers.isNotEmpty()) {
                     if (state.musicPlaying) client.toggleMusicPlayPause()
                     val rangeRun = com.duo.remote.media.HostAcousticRanger.run(
@@ -296,7 +315,7 @@ fun MusicScreen(
                 context = ctx,
                 ptpClock = client.ptpClock,
                 speakers = spatialDevices.mapIndexed { idx, d ->
-                    AndroidCalSpeaker(d.deviceId, d.name, d.isHost, computed[idx].distanceM, computed[idx])
+                    AndroidCalSpeaker(d.deviceId, d.name, d.deviceId == "local-android", computed[idx].distanceM, computed[idx])
                 },
                 mode = mode,
                 stabilitySpreadThresholdMs = workingCfg.stabilitySpreadThresholdMs,
