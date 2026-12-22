@@ -1238,7 +1238,7 @@ private fun DuoAndroidApp(
                         hotspotState = hotspotState,
                         onStartHotspotSync = { client.startHotspotSync() },
                         onStopHotspotSync = { client.stopHotspotSync() },
-                        onOpenHotspotSettings = { client.openSystemHotspotSettings() },
+                        onOpenHotspotSettings = { ctxArg -> client.openSystemHotspotSettings(ctxArg) },
                         onRunInBackground = onRunInBackground
                     )
                 }
@@ -1321,6 +1321,7 @@ private fun DuoAndroidApp(
         }
 
         if (hotspotPromptOpen) {
+            val activityCtx = androidx.compose.ui.platform.LocalContext.current
             Dialog(
                 onDismissRequest = {
                     hotspotPromptDismissed = true
@@ -1335,6 +1336,7 @@ private fun DuoAndroidApp(
                         .clip(RoundedCornerShape(22.dp))
                         .background(Color(0xFF161619))
                         .border(1.5.dp, DuoColors.Accent, RoundedCornerShape(22.dp))
+                        .verticalScroll(rememberScrollState())
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -1443,7 +1445,16 @@ private fun DuoAndroidApp(
                         }
                     }
                     if (!hotspotState.active && !hotspotState.error.isNullOrBlank()) {
-                        if (hotspotState.error!!.contains("quyền", ignoreCase = true) ||
+                        if (hotspotState.error!!.contains("GPS", ignoreCase = true)) {
+                            Button(
+                                onClick = { client.openSystemLocationSettings(activityCtx) },
+                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
+                                shape = CircleShape,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Mở Cài đặt Vị trí (GPS)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else if (hotspotState.error!!.contains("quyền", ignoreCase = true) ||
                             hotspotState.error!!.contains("Permission", ignoreCase = true)
                         ) {
                             Button(
@@ -1459,7 +1470,7 @@ private fun DuoAndroidApp(
                             }
                         }
                         Button(
-                            onClick = { client.openSystemHotspotSettings() },
+                            onClick = { client.openSystemHotspotSettings(activityCtx) },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282830), contentColor = Color.White),
                             shape = CircleShape,
                             modifier = Modifier.fillMaxWidth()

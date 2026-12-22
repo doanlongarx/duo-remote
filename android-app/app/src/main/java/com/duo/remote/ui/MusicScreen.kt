@@ -110,7 +110,7 @@ fun MusicScreen(
     hotspotState: HotspotSyncState = HotspotSyncState(),
     onStartHotspotSync: () -> Unit = {},
     onStopHotspotSync: () -> Unit = {},
-    onOpenHotspotSettings: () -> Unit = {},
+    onOpenHotspotSettings: (android.content.Context) -> Unit = {},
     onRunInBackground: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf("windows") }
@@ -1295,7 +1295,7 @@ fun MusicScreen(
                                     )
                                 }
                                 Button(
-                                    onClick = onOpenHotspotSettings,
+                                    onClick = { onOpenHotspotSettings(ctx) },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2C2C35), contentColor = Color.White),
                                     shape = CircleShape,
                                     modifier = Modifier.fillMaxWidth()

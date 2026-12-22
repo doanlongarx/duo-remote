@@ -3,6 +3,8 @@ package com.duo.remote.network
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
@@ -66,6 +68,24 @@ class LocalHotspotManager(private val context: Context) {
             _state.value = st
             onStarted?.invoke(st)
             return
+        }
+
+        // On Android 9-12 (including Huawei EMUI/HarmonyOS), LocalOnlyHotspot requires Location (GPS) ON
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.P..Build.VERSION_CODES.S_V2) {
+            val lm = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            val locEnabled = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) lm?.isLocationEnabled == true else true
+            }.getOrDefault(true)
+            if (!locEnabled) {
+                val st = HotspotSyncState(
+                    active = false,
+                    starting = false,
+                    error = "Android 12 yêu cầu bật Vị trí (GPS) để tự tạo HotspotSync, hoặc bạn có thể mở Điểm phát sóng hệ thống."
+                )
+                _state.value = st
+                onStarted?.invoke(st)
+                return
+            }
         }
 
         _state.value = _state.value.copy(starting = true, error = null)
@@ -144,16 +164,64 @@ class LocalHotspotManager(private val context: Context) {
         _state.value = HotspotSyncState(active = false, starting = false)
     }
 
-    fun openSystemHotspotSettings() {
-        val intents = listOf(
-            Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings"),
-            Intent(Settings.ACTION_WIRELESS_SETTINGS),
-            Intent(Settings.ACTION_WIFI_SETTINGS)
-        )
-        for (intent in intents) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (runCatching { context.startActivity(intent) }.isSuccess) return
+    private fun findActivity(ctx: Context): android.app.Activity? {
+        var cur: Context? = ctx
+        while (cur is android.content.ContextWrapper) {
+            if (cur is android.app.Activity) return cur
+            cur = cur.baseContext
         }
+        return null
+    }
+
+    fun openSystemHotspotSettings(launcherContext: Context? = null): Boolean {
+        val rawCtx = launcherContext ?: context
+        val activity = findActivity(rawCtx)
+        val ctx: Context = activity ?: rawCtx
+        val pm = ctx.packageManager
+        val isActivityCtx = activity != null
+        val candidates = buildHotspotSettingsIntents(Build.MANUFACTURER.orEmpty())
+
+        for (intent in candidates) {
+            if (!isActivityCtx) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val flags = if (intent.component != null) 0 else PackageManager.MATCH_DEFAULT_ONLY
+            val resolved = runCatching {
+                pm.resolveActivity(intent, flags)
+            }.getOrNull() ?: continue
+            // Skip unexported internal activities (e.g., Huawei EMUI TetherSettings stub that silently finishes!)
+            if (resolved.activityInfo == null || !resolved.activityInfo.exported) continue
+            val launched = runCatching {
+                ctx.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (launched) {
+                DuoLogger.info(
+                    "network",
+                    "Opened system Hotspot settings",
+                    "component=${resolved.activityInfo.packageName}/${resolved.activityInfo.name}"
+                )
+                return true
+            }
+        }
+        // Final guaranteed fallback: main Android Settings screen
+        val fallback = Intent(Settings.ACTION_SETTINGS).apply {
+            if (!isActivityCtx) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            ctx.startActivity(fallback)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun openLocationSettings(launcherContext: Context? = null) {
+        val rawCtx = launcherContext ?: context
+        val activity = findActivity(rawCtx)
+        val ctx: Context = activity ?: rawCtx
+        val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).apply {
+            if (activity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { ctx.startActivity(intent) }
     }
 
     private fun detectHotspotIp(): String {
@@ -179,6 +247,27 @@ class LocalHotspotManager(private val context: Context) {
     }
 
     companion object {
+        internal fun buildHotspotSettingsIntents(manufacturer: String): List<Intent> {
+            val isHuaweiOrHonor = manufacturer.equals("HUAWEI", ignoreCase = true) ||
+                manufacturer.equals("HONOR", ignoreCase = true)
+            val list = mutableListOf<Intent>()
+            if (isHuaweiOrHonor) {
+                // Huawei EMUI / HarmonyOS real exported Personal Hotspot & Mobile Network entries
+                // (Do NOT use unexported com.android.settings.TetherSettings which silently drops on EMUI!)
+                list += Intent().setClassName("com.android.settings", "com.android.settings.Settings\$WifiApSettingsActivity")
+                list += Intent().setClassName("com.android.settings", "com.android.settings.Settings\$TetherSettingsActivity")
+                list += Intent(Settings.ACTION_WIRELESS_SETTINGS)
+            } else {
+                list += Intent("android.settings.TETHER_SETTINGS")
+                list += Intent().setClassName("com.android.settings", "com.android.settings.Settings\$TetherSettingsActivity")
+                list += Intent().setClassName("com.android.settings", "com.android.settings.Settings\$WifiApSettingsActivity")
+                list += Intent(Settings.ACTION_WIRELESS_SETTINGS)
+            }
+            list += Intent(Settings.ACTION_WIFI_SETTINGS)
+            list += Intent(Settings.ACTION_SETTINGS)
+            return list
+        }
+
         internal fun isExternalInternetNetwork(
             hasWifi: Boolean,
             hasCellular: Boolean,

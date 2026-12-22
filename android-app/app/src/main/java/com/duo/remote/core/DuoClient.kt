@@ -4432,8 +4432,12 @@ class DuoClient(private val context: Context) {
         hotspotManager.stopHotspotSync()
     }
 
-    fun openSystemHotspotSettings() {
-        hotspotManager.openSystemHotspotSettings()
+    fun openSystemHotspotSettings(launcherContext: Context? = null) {
+        hotspotManager.openSystemHotspotSettings(launcherContext)
+    }
+
+    fun openSystemLocationSettings(launcherContext: Context? = null) {
+        hotspotManager.openLocationSettings(launcherContext)
     }
 
     /**
