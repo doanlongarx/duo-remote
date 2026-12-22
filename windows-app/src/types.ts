@@ -773,6 +773,8 @@ export interface DuoBridgeApi {
   setSystemVolume: (level: number) => Promise<{ level: number; muted: boolean; ok: boolean }>;
   setSystemMute: (muted: boolean) => Promise<{ level: number; muted: boolean; ok: boolean }>;
   stepSystemVolume: (action: 'up' | 'down' | 'mute') => Promise<{ level: number; muted: boolean; ok: boolean }>;
+  startNativeAudioCapture?: () => Promise<{ ok: boolean; error?: string }>;
+  stopNativeAudioCapture?: () => Promise<{ ok: boolean }>;
   downloadUpdate: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   downloadAndInstallUpdate: (
     url: string,

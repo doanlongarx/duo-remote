@@ -26,7 +26,8 @@ data class InstallQueueState(
     val currentName: String = "",
     val doneCount: Int = 0,
     val failedCount: Int = 0,
-    val lastMessage: String = ""
+    val lastMessage: String = "",
+    val lastErrorDetail: String = ""
 )
 
 /**
@@ -98,14 +99,16 @@ object AppInstallQueue {
             val note = when {
                 success -> "Đã cài xong: $label"
                 aborted -> "Đã bỏ qua: $label"
-                else -> "Lỗi cài $label: ${detail.ifBlank { "Thất bại" }}"
+                else -> detail.ifBlank { "Lỗi cài $label" }
             }
+            val errDetail = if (!success && !aborted) detail.ifBlank { "Lỗi cài $label" } else prev.lastErrorDetail
             hasMore = queue.isNotEmpty()
             snapshot = prev.copy(
                 active = hasMore,
                 doneCount = nextDone,
                 failedCount = nextFail,
-                lastMessage = note
+                lastMessage = note,
+                lastErrorDetail = errDetail
             )
             _state.value = snapshot
         }
@@ -114,8 +117,12 @@ object AppInstallQueue {
             // Give the OS PackageInstaller activity a short beat to close before launching the next prompt
             mainHandler.postDelayed({ startNext(appCtx) }, 450L)
         } else {
-            val summary = "DUO: Hoàn tất cài đặt ${snapshot.doneCount}/${snapshot.total} ứng dụng" +
-                if (snapshot.failedCount > 0) " (${snapshot.failedCount} bỏ qua/lỗi)" else ""
+            val summary = if (snapshot.failedCount > 0 && snapshot.doneCount == 0 && snapshot.lastErrorDetail.isNotBlank()) {
+                snapshot.lastErrorDetail
+            } else {
+                "DUO: Hoàn tất cài đặt ${snapshot.doneCount}/${snapshot.total} ứng dụng" +
+                    if (snapshot.failedCount > 0) " (${snapshot.failedCount} bỏ qua/lỗi)" else ""
+            }
             DuoLogger.info("files", summary)
             _state.value = snapshot.copy(active = false, currentName = "", lastMessage = summary)
             mainHandler.post {

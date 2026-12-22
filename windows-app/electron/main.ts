@@ -46,6 +46,9 @@ import {
   typeUnicodeText,
   wakeWindowsDisplay,
 } from './win32Input';
+import { WasapiProcessLoopbackCapture } from './wasapiProcessLoopback';
+
+let nativeLoopbackCapture: WasapiProcessLoopbackCapture | null = null;
 
 app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport,MediaFoundationHardwareH264Encoding,WebCodecs');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -861,6 +864,18 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:setSystemVolume', (_ev, level: number) => setWindowsMasterVolume(level));
   ipcMain.handle('duo:setSystemMute', (_ev, muted: boolean) => setWindowsMasterMute(muted));
   ipcMain.handle('duo:stepSystemVolume', (_ev, action: 'up' | 'down' | 'mute') => stepWindowsMasterVolume(action));
+  ipcMain.handle('duo:startNativeAudioCapture', async () => {
+    if (!nativeLoopbackCapture) nativeLoopbackCapture = new WasapiProcessLoopbackCapture();
+    return nativeLoopbackCapture.start(
+      (pkt) => hubServer?.broadcastAudioBinary(pkt),
+      (peak) => hubServer?.emitLocalAudioLevel(peak)
+    );
+  });
+  ipcMain.handle('duo:stopNativeAudioCapture', () => {
+    nativeLoopbackCapture?.stop();
+    hubServer?.emitLocalAudioLevel(0);
+    return { ok: true };
+  });
 
   // Online In-App Auto-Updater (GitHub Releases — Windows .exe priority)
   ipcMain.handle('duo:checkOnlineUpdate', () => checkOnlineUpdate());
@@ -1651,6 +1666,7 @@ app.on('window-all-closed', () => {
     // ignore
   }
   extendedDisplays?.closeAll();
+  nativeLoopbackCapture?.stop();
   stopWindowsVolumeHelper();
   relayClient?.stop();
   hubServer?.stop();

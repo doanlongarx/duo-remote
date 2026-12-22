@@ -79,6 +79,8 @@ data class InspectedPackageInfo(
     val apkCount: Int = 0,
     val obbCount: Int = 0,
     val summary: String = "",
+    val minSdkRequired: Int? = null,
+    val warningText: String = "",
     val valid: Boolean = format != null
 )
 
@@ -392,6 +394,7 @@ object AppPackageManager {
 
         val entryNames = mutableListOf<String>()
         var hasRootManifest = false
+        var detectedMinSdk: Int? = null
         runCatching {
             context.contentResolver.openInputStream(uri)?.use { ins ->
                 ZipInputStream(BufferedInputStream(ins, 64 * 1024)).use { zis ->
@@ -399,7 +402,19 @@ object AppPackageManager {
                     while (e != null && entryNames.size < 600) {
                         val norm = e.name.replace('\\', '/').trimStart('/')
                         entryNames.add(norm)
-                        if (norm.equals("AndroidManifest.xml", ignoreCase = true)) hasRootManifest = true
+                        val lower = norm.lowercase(Locale.ROOT)
+                        if (lower == "androidmanifest.xml") hasRootManifest = true
+                        if (lower == "info.json" || lower == "manifest.json") {
+                            runCatching {
+                                val text = zis.readBytes().toString(Charsets.UTF_8)
+                                val obj = JSONObject(text)
+                                val minRaw = obj.optString("min_api")
+                                    .ifBlank { obj.optString("min_sdk_version") }
+                                    .ifBlank { obj.optInt("min_api", 0).takeIf { it > 0 }?.toString().orEmpty() }
+                                val parsed = minRaw.trim().toIntOrNull()
+                                if (parsed != null && parsed in 14..50) detectedMinSdk = parsed
+                            }
+                        }
                         zis.closeEntry()
                         e = zis.nextEntry
                     }
@@ -416,6 +431,12 @@ object AppPackageManager {
             cls.apkEntries.isNotEmpty() -> AppPackageFormat.APKS
             hasRootManifest -> AppPackageFormat.APK
             else -> null
+        }
+
+        val minSdkWarn = if (detectedMinSdk != null && detectedMinSdk!! > Build.VERSION.SDK_INT) {
+            "Cảnh báo tương thích: Gói này yêu cầu Android SDK $detectedMinSdk, nhưng máy bạn đang chạy Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) — Android sẽ từ chối cài đặt."
+        } else {
+            ""
         }
 
         val summary = when (detectedFormat) {
@@ -435,6 +456,8 @@ object AppPackageManager {
             apkCount = if (detectedFormat == AppPackageFormat.APK) 1 else cls.apkEntries.size,
             obbCount = cls.obbEntries.size,
             summary = summary,
+            minSdkRequired = detectedMinSdk,
+            warningText = minSdkWarn,
             valid = detectedFormat != null
         )
     }

@@ -390,19 +390,33 @@ private fun PackageInstallerScreen(
                                 lineHeight = 15.sp,
                                 color = Color(0xFFB8B8C4)
                             )
+                            if (pkg.warningText.isNotBlank()) {
+                                Text(
+                                    text = pkg.warningText,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFFCA5A5)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Live install progress / status
+            // Live install progress / status (RED when failed, ORANGE when active, GREEN when succeeded)
             if (queueState.active || queueState.lastMessage.isNotBlank()) {
+                val hasFailure = !queueState.active && queueState.failedCount > 0
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF101014))
-                        .border(1.dp, DuoColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        .background(if (hasFailure) Color(0xFF2A1215) else Color(0xFF101014))
+                        .border(
+                            1.dp,
+                            if (hasFailure) Color(0xFFEF4444) else DuoColors.Accent.copy(alpha = 0.55f),
+                            RoundedCornerShape(12.dp)
+                        )
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -419,9 +433,22 @@ private fun PackageInstallerScreen(
                     Text(
                         text = queueState.lastMessage.ifBlank { "Đang xử lý..." },
                         fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (queueState.active) DuoColors.Accent else Color(0xFF4ADE80)
+                        color = when {
+                            queueState.active -> DuoColors.Accent
+                            hasFailure -> Color(0xFFFCA5A5)
+                            else -> Color(0xFF4ADE80)
+                        }
                     )
+                    if (hasFailure && queueState.lastErrorDetail.isNotBlank() && queueState.lastErrorDetail != queueState.lastMessage) {
+                        Text(
+                            text = queueState.lastErrorDetail,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = Color(0xFFFECACA)
+                        )
+                    }
                 }
             }
 

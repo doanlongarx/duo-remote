@@ -521,8 +521,13 @@ export const App: React.FC = () => {
           },
           (audioTrack) => {
             if (winStreamGenRef.current !== gen || directionRef.current !== 'win_to_android') return;
-            if (cfg.includeAudio && audioTrack && audioBridgeRef.current) {
-              void audioBridgeRef.current.startCapture(sendAudioBinary, setAudioLevel, audioTrack);
+            if (cfg.includeAudio) {
+              void (async () => {
+                const nat = await window.duo?.startNativeAudioCapture?.().catch(() => ({ ok: false }));
+                if (!nat?.ok && audioTrack && audioBridgeRef.current) {
+                  await audioBridgeRef.current.startCapture(sendAudioBinary, setAudioLevel, audioTrack);
+                }
+              })();
               sendControl({
                 type: 'audio_bridge_start',
                 direction: 'win_to_android',
@@ -674,6 +679,7 @@ export const App: React.FC = () => {
       videoReceiverRef.current?.reset();
       void window.duo?.disablePrimaryBlank();
       if (liveBridgeDirection === 'off') {
+        void window.duo?.stopNativeAudioCapture?.();
         audioBridgeRef.current?.stopCapture();
         audioBridgeRef.current?.stopPlayback();
       }
@@ -1203,8 +1209,10 @@ export const App: React.FC = () => {
                 setAndroidTracks([]);
                 screenSenderRef.current?.stop();
                 videoReceiverRef.current?.reset();
+                void window.duo?.stopNativeAudioCapture?.();
                 audioBridgeRef.current?.stopCapture();
                 setLiveBridgeDirection('off');
+                setAudioLevel(0);
                 setControlledPeerIds([]);
                 setTelemetry((prev) => ({ ...prev, active: false, direction: null, rttMs: 0 }));
               }
@@ -1395,10 +1403,20 @@ export const App: React.FC = () => {
               break;
             }
 
+            case 'audio_level': {
+              if (typeof msg.level === 'number') setAudioLevel(msg.level);
+              break;
+            }
+
             case 'audio_bridge_start':
               if (msg.direction === 'win_to_android') {
                 setLiveBridgeDirection('win_to_android');
-                void audioBridgeRef.current?.startCapture(sendAudioBinary, setAudioLevel);
+                void (async () => {
+                  const nat = await window.duo?.startNativeAudioCapture?.().catch(() => ({ ok: false }));
+                  if (!nat?.ok) {
+                    await audioBridgeRef.current?.startCapture(sendAudioBinary, setAudioLevel);
+                  }
+                })();
               } else if (msg.direction === 'android_to_win') {
                 setLiveBridgeDirection('android_to_win');
                 void audioBridgeRef.current?.ensurePlaybackReady();
@@ -1406,9 +1424,11 @@ export const App: React.FC = () => {
               break;
 
             case 'audio_bridge_stop':
+              void window.duo?.stopNativeAudioCapture?.();
               audioBridgeRef.current?.stopCapture();
               audioBridgeRef.current?.stopPlayback();
               setLiveBridgeDirection('off');
+              setAudioLevel(0);
               break;
 
             case 'file_transfer_update': {
@@ -2133,6 +2153,7 @@ export const App: React.FC = () => {
 
   const handleToggleLiveBridge = async (dir: 'win_to_android' | 'android_to_win') => {
     if (liveBridgeDirection === dir) {
+      void window.duo?.stopNativeAudioCapture?.();
       audioBridgeRef.current?.stopCapture();
       if (dir === 'android_to_win') {
         audioBridgeRef.current?.stopPlayback();
@@ -2143,10 +2164,16 @@ export const App: React.FC = () => {
       return;
     }
 
+    void window.duo?.stopNativeAudioCapture?.();
     audioBridgeRef.current?.stopCapture();
     if (dir === 'win_to_android') {
       try {
-        await audioBridgeRef.current?.startCapture(sendAudioBinary, setAudioLevel);
+        // Prefer Windows Pre-Master-Volume WASAPI Process Loopback so muting/lowering Host PC volume
+        // NEVER silences or drags down the volume of connected Android/PC devices!
+        const nat = await window.duo?.startNativeAudioCapture?.().catch(() => ({ ok: false }));
+        if (!nat?.ok) {
+          await audioBridgeRef.current?.startCapture(sendAudioBinary, setAudioLevel);
+        }
         sendControl({
           type: 'audio_bridge_start',
           direction: 'win_to_android',

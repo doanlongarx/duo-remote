@@ -3118,6 +3118,33 @@ export class DuoHubServer {
     }
   }
 
+  public emitLocalAudioLevel(level: number): void {
+    this.sendToLocal({ type: 'audio_level', level });
+  }
+
+  public broadcastAudioBinary(data: Buffer | ArrayBuffer | Uint8Array): void {
+    this.lastLocalAudioTxMs = Date.now();
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+    const isSyncPcm = Boolean(buf.length >= 4 && buf.readUInt32BE(0) === 0x44554f53);
+    const maxBacklog = isSyncPcm ? 960_000 : 384_000;
+    for (const peer of this.peers.values()) {
+      if (!peer.info.audioSyncEnabled) continue;
+      const target = peer.audioWs;
+      if (!target || target.readyState !== WebSocket.OPEN) continue;
+      if (target.bufferedAmount > maxBacklog) {
+        const now = Date.now();
+        if (now - this.lastAudioDropWarnTs > 10_000) {
+          this.lastAudioDropWarnTs = now;
+          duoLogger.warn('audio', `Audio packet dropped for ${peer.info.deviceName} (WS backlog > ${Math.round(maxBacklog / 1024)}KB)`, {
+            buffered: target.bufferedAmount,
+          });
+        }
+        continue;
+      }
+      target.send(buf, { binary: true });
+    }
+  }
+
   private handleAudioSocket(ws: WebSocket, role: 'local' | 'peer', remoteIp: string, paramPeerId: string): void {
     if (role === 'local') {
       if (this.localAudio && this.localAudio !== ws) {
@@ -3127,26 +3154,8 @@ export class DuoHubServer {
       // Broadcast live 48kHz PCM audio to ALL audio-enabled peers simultaneously!
       ws.on('message', (data, isBinary) => {
         if (!isBinary) return;
-        this.lastLocalAudioTxMs = Date.now();
-        const buf = Buffer.isBuffer(data) ? data : null;
-        const isSyncPcm = Boolean(buf && buf.length >= 4 && buf.readUInt32BE(0) === 0x44554f53);
-        const maxBacklog = isSyncPcm ? 960_000 : 384_000;
-        for (const peer of this.peers.values()) {
-          if (!peer.info.audioSyncEnabled) continue;
-          const target = peer.audioWs;
-          if (!target || target.readyState !== WebSocket.OPEN) continue;
-          if (target.bufferedAmount > maxBacklog) {
-            const now = Date.now();
-            if (now - this.lastAudioDropWarnTs > 10_000) {
-              this.lastAudioDropWarnTs = now;
-              duoLogger.warn('audio', `Audio packet dropped for ${peer.info.deviceName} (WS backlog > ${Math.round(maxBacklog / 1024)}KB)`, {
-                buffered: target.bufferedAmount,
-              });
-            }
-            continue;
-          }
-          target.send(data, { binary: true });
-        }
+        const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+        this.broadcastAudioBinary(buf);
       });
       ws.on('close', () => {
         if (this.localAudio === ws) this.localAudio = null;

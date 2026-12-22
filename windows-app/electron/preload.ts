@@ -215,6 +215,10 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:setSystemMute', muted),
   stepSystemVolume: (action: 'up' | 'down' | 'mute'): Promise<{ level: number; muted: boolean; ok: boolean }> =>
     ipcRenderer.invoke('duo:stepSystemVolume', action),
+  startNativeAudioCapture: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('duo:startNativeAudioCapture'),
+  stopNativeAudioCapture: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('duo:stopNativeAudioCapture'),
 
   // Online In-App Auto-Updater (GitHub Releases — always prefers Windows .exe)
   checkOnlineUpdate: (): Promise<unknown> => ipcRenderer.invoke('duo:checkOnlineUpdate'),
