@@ -74,7 +74,7 @@
             </intent-filter>
         </activity>
 
-        <!-- System-wide Package Installer for APK / APKS / XAPK / APKM / AAB from any folder or file manager -->
+        <!-- System-wide Package Installer for APK / APKS / XAPK / APKM / AAB from any folder, browser (Cốc Cốc/Chrome) or file manager -->
         <activity
             android:name=".PackageInstallerActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
@@ -82,7 +82,7 @@
             android:label="Trình cài đặt gói DUO"
             android:launchMode="singleTop"
             android:theme="@style/Theme.Duo">
-            <!-- Standard Android APK package view & install intents -->
+            <!-- 1. All standard & vendor package MIME types (matches Cốc Cốc, Chrome, APKMirror vnd.apkm, APKPure xapk, etc.) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.INSTALL_PACKAGE" />
@@ -90,26 +90,28 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
                 <data android:scheme="file" />
+                <data android:host="*" />
                 <data android:mimeType="application/vnd.android.package-archive" />
-            </intent-filter>
-
-            <!-- Custom / Split / Bundle package MIME types (APKS, XAPK, APKM, AAB, ZIP, octet-stream) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="content" />
-                <data android:scheme="file" />
-                <data android:mimeType="application/x-apks" />
-                <data android:mimeType="application/x-xapk" />
+                <data android:mimeType="application/vnd.apkm" />
+                <data android:mimeType="application/vnd.android.apkm" />
+                <data android:mimeType="application/apkm" />
                 <data android:mimeType="application/x-apkm" />
+                <data android:mimeType="application/xapk-package-archive" />
+                <data android:mimeType="application/vnd.xapk" />
+                <data android:mimeType="application/xapk" />
+                <data android:mimeType="application/x-xapk" />
+                <data android:mimeType="application/apks" />
+                <data android:mimeType="application/x-apks" />
                 <data android:mimeType="application/vnd.android.aab" />
+                <data android:mimeType="application/aab" />
+                <data android:mimeType="application/x-aab" />
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip" />
                 <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
 
-            <!-- File extension matching for file managers that emit */* or path-based URIs -->
+            <!-- 2. Multi-dot filename matching WITH */* MIME (handles com.google.android.apps.foo.1.2.3.apkm up to 8 dots) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -120,27 +122,109 @@
                 <data android:mimeType="*/*" />
                 <data android:pathPattern=".*\\.apk" />
                 <data android:pathPattern=".*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.apk" />
                 <data android:pathPattern=".*\\.APK" />
                 <data android:pathPattern=".*\\.apks" />
                 <data android:pathPattern=".*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.apks" />
                 <data android:pathPattern=".*\\.APKS" />
                 <data android:pathPattern=".*\\.xapk" />
                 <data android:pathPattern=".*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.xapk" />
                 <data android:pathPattern=".*\\.XAPK" />
                 <data android:pathPattern=".*\\.apkm" />
                 <data android:pathPattern=".*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.apkm" />
                 <data android:pathPattern=".*\\.APKM" />
                 <data android:pathPattern=".*\\.aab" />
                 <data android:pathPattern=".*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.aab" />
                 <data android:pathPattern=".*\\.AAB" />
             </intent-filter>
 
-            <!-- Share single or multiple package files directly to DUO Installer from any File Manager / Telegram / Zalo -->
+            <!-- 3. Multi-dot filename matching WITHOUT mimeType (for browsers/file managers that omit MIME type) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.apk" />
+                <data android:pathPattern=".*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.apk" />
+                <data android:pathPattern=".*\\.apks" />
+                <data android:pathPattern=".*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.apks" />
+                <data android:pathPattern=".*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.xapk" />
+                <data android:pathPattern=".*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.apkm" />
+                <data android:pathPattern=".*\\.aab" />
+                <data android:pathPattern=".*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.aab" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\..*\\.aab" />
+            </intent-filter>
+
+            <!-- 4. Share single or multiple package files directly to DUO Installer from any File Manager / Browser / Telegram / Zalo -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/vnd.android.package-archive" />
+                <data android:mimeType="application/vnd.apkm" />
+                <data android:mimeType="application/xapk-package-archive" />
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="application/x-zip-compressed" />
