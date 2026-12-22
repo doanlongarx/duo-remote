@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  Download,
   FolderOpen,
+  Laptop,
+  Loader2,
   Package,
   RefreshCw,
   Search,
@@ -25,6 +28,52 @@ function fmtSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+const RemoteAppIcon: React.FC<{
+  ip: string;
+  port: number;
+  packageName: string;
+  appName: string;
+}> = ({ ip, port, packageName, appName }) => {
+  const [failed, setFailed] = useState(false);
+  const src = `http://${ip}:${port}/api/apps/icon?pkg=${encodeURIComponent(packageName)}`;
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  return (
+    <span
+      style={{
+        width: 28,
+        height: 28,
+        borderRadius: 7,
+        background: 'var(--bg-surface)',
+        border: '1px solid var(--border-hairline)',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        overflow: 'hidden',
+        flexShrink: 0,
+      }}
+    >
+      {failed ? (
+        <Package size={14} color="var(--accent)" />
+      ) : (
+        <img
+          src={src}
+          alt={appName}
+          width={26}
+          height={26}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailed(true)}
+          style={{ width: 26, height: 26, objectFit: 'cover', borderRadius: 6, display: 'block' }}
+        />
+      )}
+    </span>
+  );
+};
+
 export const SendAppModal: React.FC<SendAppModalProps> = ({
   peers,
   selectedTargetIds,
@@ -42,8 +91,12 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
   const [selectedPkgs, setSelectedPkgs] = useState<Set<string>>(new Set());
   const [extractFormat, setExtractFormat] = useState<'AUTO' | 'APK' | 'APKS' | 'XAPK' | 'APKM'>('AUTO');
   const [busyText, setBusyText] = useState('');
+  const [successText, setSuccessText] = useState('');
   const [errorText, setErrorText] = useState('');
   const [showGuide, setShowGuide] = useState(false);
+  const [showTargetPicker, setShowTargetPicker] = useState(false);
+  const [chosenTargetPeerIds, setChosenTargetPeerIds] = useState<Set<string>>(new Set());
+  const [includePcDownload, setIncludePcDownload] = useState(false);
 
   const effectiveTargets = useMemo(() => {
     if (selectedTargetIds.length > 0) return selectedTargetIds;
@@ -55,10 +108,16 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
     [androidPeers, sourcePeerId]
   );
 
+  const candidateForwardPeers = useMemo(
+    () => peers.filter((p) => p.peerId !== sourcePeer?.peerId),
+    [peers, sourcePeer?.peerId]
+  );
+
   const loadRemoteApps = async (peerObj: PeerInfo | null, incSys: boolean) => {
     if (!peerObj || !window.duo?.listPeerInstalledApps) return;
     setLoadingRemote(true);
     setErrorText('');
+    setSuccessText('');
     try {
       const res = await window.duo.listPeerInstalledApps(peerObj.remoteIp, peerObj.meshProxyPort || 19843, incSys);
       if (res.ok) {
@@ -114,36 +173,62 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
     onClose();
   };
 
-  const handleExtractFromAndroid = async () => {
+  const executeExtract = async (targetPeerIds: string[], saveOnlyPc: boolean) => {
     if (!sourcePeer || selectedPkgs.size === 0 || !window.duo?.pullAndSendPeerApp) return;
     const pkgs = Array.from(selectedPkgs);
-    // Forward to other connected peers (excluding source Android), or save locally on PC if no other targets
-    const relayTargets = effectiveTargets.filter((id) => id !== sourcePeer.peerId);
     setErrorText('');
+    setSuccessText('');
+    setShowTargetPicker(false);
+    const savedNames: string[] = [];
     try {
       for (let i = 0; i < pkgs.length; i++) {
         const pkg = pkgs[i];
         const appObj = remoteApps.find((a) => a.packageName === pkg);
-        setBusyText(`Đang trích xuất (${i + 1}/${pkgs.length}): ${appObj?.appName || pkg}...`);
+        const actionLabel = saveOnlyPc ? 'Đang tải xuống PC' : 'Đang trích xuất & gửi';
+        setBusyText(`${actionLabel} (${i + 1}/${pkgs.length}): ${appObj?.appName || pkg}...`);
         const res = await window.duo.pullAndSendPeerApp({
           sourceIp: sourcePeer.remoteIp,
           sourcePort: sourcePeer.meshProxyPort || 19843,
           packageName: pkg,
           format: extractFormat,
-          targetPeerIds: relayTargets,
+          targetPeerIds: saveOnlyPc ? [] : targetPeerIds,
         });
         if (!res.ok) {
           setErrorText(res.error || `Trích xuất ${pkg} thất bại`);
           setBusyText('');
           return;
         }
+        if (res.fileName) savedNames.push(res.fileName);
       }
       setBusyText('');
-      onClose();
+      if (saveOnlyPc) {
+        setSuccessText(`Đã tải ${savedNames.length} app xuống thư mục Downloads/DUO: ${savedNames.join(', ')}`);
+      } else {
+        const extraPc = includePcDownload ? ' và lưu tại Downloads/DUO' : '';
+        setSuccessText(`Đã trích xuất & gửi ${savedNames.length} app tới ${targetPeerIds.length} thiết bị${extraPc}.`);
+      }
     } catch (e) {
       setErrorText(e instanceof Error ? e.message : String(e));
       setBusyText('');
     }
+  };
+
+  const handleOpenSendTargetPicker = () => {
+    if (!sourcePeer || selectedPkgs.size === 0) return;
+    const preselected = effectiveTargets.filter((id) => id !== sourcePeer.peerId);
+    setChosenTargetPeerIds(new Set(preselected));
+    setIncludePcDownload(false);
+    setErrorText('');
+    setShowTargetPicker(true);
+  };
+
+  const handleConfirmSendTargets = () => {
+    const targets = Array.from(chosenTargetPeerIds);
+    if (targets.length === 0 && !includePcDownload) {
+      setErrorText('Vui lòng tích chọn ít nhất 1 thiết bị nhận hoặc chọn tải xuống PC.');
+      return;
+    }
+    void executeExtract(targets, targets.length === 0 && includePcDownload);
   };
 
   return (
@@ -166,7 +251,8 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: 'min(680px, 95vw)',
+          position: 'relative',
+          width: 'min(700px, 95vw)',
           maxHeight: '86vh',
           background: 'var(--bg-surface)',
           color: 'var(--ink-primary)',
@@ -177,6 +263,7 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
           display: 'flex',
           flexDirection: 'column',
           gap: 12,
+          overflow: 'hidden',
         }}
       >
         {/* Header */}
@@ -230,18 +317,28 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
           </div>
         )}
 
-        {/* Tabs */}
-        <div className="segmented" style={{ alignSelf: 'flex-start' }}>
-          <button className={tab === 'local' ? 'active' : ''} onClick={() => setTab('local')}>
-            Bộ cài App trên PC ({localPackages.length})
-          </button>
-          <button
-            className={tab === 'android' ? 'active' : ''}
-            onClick={() => setTab('android')}
-            disabled={androidPeers.length === 0}
-          >
-            Trích xuất từ Android ({androidPeers.length})
-          </button>
+        {/* Tabs + Orange Loading Spinner next to "Trích xuất từ Android" */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div className="segmented">
+            <button className={tab === 'local' ? 'active' : ''} onClick={() => setTab('local')}>
+              Bộ cài App trên PC ({localPackages.length})
+            </button>
+            <button
+              className={tab === 'android' ? 'active' : ''}
+              onClick={() => setTab('android')}
+              disabled={androidPeers.length === 0}
+            >
+              Trích xuất từ Android ({androidPeers.length})
+            </button>
+          </div>
+          {tab === 'android' && loadingRemote && (
+            <Loader2
+              size={18}
+              color="#EA6526"
+              className="duo-spin"
+              aria-label="Đang tải danh sách ứng dụng..."
+            />
+          )}
         </div>
 
         {tab === 'local' ? (
@@ -375,7 +472,7 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
                 disabled={loadingRemote}
                 onClick={() => void loadRemoteApps(sourcePeer, includeSystem)}
               >
-                <RefreshCw size={11} />
+                <RefreshCw size={11} className={loadingRemote ? 'duo-spin' : undefined} />
                 <span>Tải lại</span>
               </button>
             </div>
@@ -393,8 +490,9 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
 
             <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>
               {loadingRemote ? (
-                <div style={{ padding: 28, textAlign: 'center', fontSize: 12, color: 'var(--ink-muted)' }}>
-                  Đang đọc danh sách ứng dụng trên {sourcePeer?.deviceName}...
+                <div style={{ padding: 28, textAlign: 'center', fontSize: 12, color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+                  <Loader2 size={15} color="#EA6526" className="duo-spin" />
+                  <span>Đang đọc danh sách ứng dụng trên {sourcePeer?.deviceName}...</span>
                 </div>
               ) : filteredRemote.length === 0 ? (
                 <div style={{ padding: 28, textAlign: 'center', fontSize: 12, color: 'var(--ink-muted)' }}>
@@ -444,6 +542,14 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
                         >
                           {checked && <Check size={11} strokeWidth={3} />}
                         </span>
+                        {sourcePeer && (
+                          <RemoteAppIcon
+                            ip={sourcePeer.remoteIp}
+                            port={sourcePeer.meshProxyPort || 19843}
+                            packageName={app.packageName}
+                            appName={app.appName}
+                          />
+                        )}
                         <div style={{ minWidth: 0 }}>
                           <div style={{ fontSize: 12, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {app.appName}
@@ -477,14 +583,35 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
           </div>
         )}
 
-        {busyText && <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--accent)' }}>{busyText}</div>}
+        {busyText && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 11.5, fontWeight: 600, color: 'var(--accent)' }}>
+            <Loader2 size={14} color="#EA6526" className="duo-spin" />
+            <span>{busyText}</span>
+          </div>
+        )}
+        {successText && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: 11.5, fontWeight: 600, color: '#16A34A', background: 'rgba(22,163,74,0.10)', border: '1px solid rgba(22,163,74,0.35)', borderRadius: 10, padding: '7px 10px' }}>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{successText}</span>
+            <button
+              type="button"
+              className="btn-pill btn-light"
+              style={{ height: 24, padding: '0 9px', fontSize: 10.5, flexShrink: 0 }}
+              onClick={() => void window.duo?.openDownloadsFolder?.()}
+            >
+              <FolderOpen size={11} />
+              <span>Mở thư mục</span>
+            </button>
+          </div>
+        )}
         {errorText && <div style={{ fontSize: 11.5, fontWeight: 600, color: '#DC2626' }}>{errorText}</div>}
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-            Đích gửi: {effectiveTargets.length} thiết bị DUO
+            {tab === 'android'
+              ? `Đã chọn ${selectedPkgs.size} ứng dụng từ ${sourcePeer?.deviceName || 'Android'}`
+              : `Đích gửi: ${effectiveTargets.length} thiết bị DUO`}
           </span>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button type="button" className="btn-pill btn-light" disabled={Boolean(busyText)} onClick={onClose}>
               Hủy
             </button>
@@ -499,18 +626,227 @@ export const SendAppModal: React.FC<SendAppModalProps> = ({
                 <span>Gửi {localPackages.length} gói App</span>
               </button>
             ) : (
-              <button
-                type="button"
-                className="btn-pill btn-accent"
-                disabled={selectedPkgs.size === 0 || Boolean(busyText)}
-                onClick={() => void handleExtractFromAndroid()}
-              >
-                <Send size={13} />
-                <span>Trích xuất & Gửi ({selectedPkgs.size})</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn-pill btn-light"
+                  disabled={selectedPkgs.size === 0 || Boolean(busyText)}
+                  onClick={() => void executeExtract([], true)}
+                  title="Chỉ tải tệp cài đặt xuống thư mục Downloads/DUO trên PC"
+                >
+                  <Download size={13} />
+                  <span>Tải xuống PC ({selectedPkgs.size})</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-pill btn-accent"
+                  disabled={selectedPkgs.size === 0 || Boolean(busyText)}
+                  onClick={handleOpenSendTargetPicker}
+                >
+                  <Send size={13} />
+                  <span>Trích xuất & Gửi ({selectedPkgs.size})</span>
+                </button>
+              </>
             )}
           </div>
         </div>
+
+        {/* Confirm Target Devices Dialog ("Trích xuất & Gửi") */}
+        {showTargetPicker && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 20,
+              background: 'rgba(11,11,11,0.62)',
+              backdropFilter: 'blur(4px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 18,
+            }}
+            onClick={() => setShowTargetPicker(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: 'min(440px, 100%)',
+                background: 'var(--bg-surface)',
+                color: 'var(--ink-primary)',
+                border: '1px solid var(--border-hairline)',
+                borderRadius: 18,
+                padding: 18,
+                boxShadow: '0 20px 56px rgba(0,0,0,0.4)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 700 }}>Chọn thiết bị nhận ({selectedPkgs.size} ứng dụng)</div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                    Tích chọn các thiết bị bạn muốn gửi rồi bấm Đồng ý.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn-pill btn-light"
+                  style={{ width: 26, height: 26, padding: 0, justifyContent: 'center' }}
+                  onClick={() => setShowTargetPicker(false)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--ink-muted)', textTransform: 'uppercase' }}>
+                  Danh sách đích ({chosenTargetPeerIds.size + (includePcDownload ? 1 : 0)} đã chọn)
+                </span>
+                {candidateForwardPeers.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-pill btn-light"
+                    style={{ height: 24, padding: '0 9px', fontSize: 10.5 }}
+                    onClick={() => {
+                      const allSelected = candidateForwardPeers.every((p) => chosenTargetPeerIds.has(p.peerId));
+                      if (allSelected) {
+                        setChosenTargetPeerIds(new Set());
+                      } else {
+                        setChosenTargetPeerIds(new Set(candidateForwardPeers.map((p) => p.peerId)));
+                      }
+                    }}
+                  >
+                    {candidateForwardPeers.every((p) => chosenTargetPeerIds.has(p.peerId)) ? 'Bỏ chọn hết' : 'Chọn tất cả'}
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 240, overflowY: 'auto' }}>
+                {/* Option: save locally on PC */}
+                <div
+                  onClick={() => setIncludePcDownload((v) => !v)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 9,
+                    padding: '8px 11px',
+                    borderRadius: 11,
+                    background: includePcDownload ? 'rgba(217,93,36,0.12)' : 'var(--bg-canvas)',
+                    border: `1px solid ${includePcDownload ? 'var(--accent)' : 'var(--border-hairline)'}`,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 16,
+                      height: 16,
+                      borderRadius: 4,
+                      background: includePcDownload ? 'var(--accent)' : 'var(--bg-surface)',
+                      border: includePcDownload ? 'none' : '1px solid var(--border-hairline)',
+                      color: '#FFFFFF',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {includePcDownload && <Check size={11} strokeWidth={3} />}
+                  </span>
+                  <Laptop size={14} color="var(--accent)" />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700 }}>PC này (Tải xuống Downloads/DUO)</div>
+                    <div style={{ fontSize: 10, color: 'var(--ink-secondary)' }}>Lưu trực tiếp bộ cài trên máy tính</div>
+                  </div>
+                </div>
+
+                {candidateForwardPeers.length === 0 ? (
+                  <div style={{ padding: '12px 10px', textAlign: 'center', fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                    Không có thiết bị khác đang kết nối (chỉ có thể tải xuống PC).
+                  </div>
+                ) : (
+                  candidateForwardPeers.map((p) => {
+                    const isPicked = chosenTargetPeerIds.has(p.peerId);
+                    return (
+                      <div
+                        key={p.peerId}
+                        onClick={() => {
+                          setChosenTargetPeerIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(p.peerId)) next.delete(p.peerId);
+                            else next.add(p.peerId);
+                            return next;
+                          });
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 9,
+                          padding: '8px 11px',
+                          borderRadius: 11,
+                          background: isPicked ? 'rgba(217,93,36,0.12)' : 'var(--bg-canvas)',
+                          border: `1px solid ${isPicked ? 'var(--accent)' : 'var(--border-hairline)'}`,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 16,
+                            height: 16,
+                            borderRadius: 4,
+                            background: isPicked ? 'var(--accent)' : 'var(--bg-surface)',
+                            border: isPicked ? 'none' : '1px solid var(--border-hairline)',
+                            color: '#FFFFFF',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {isPicked && <Check size={11} strokeWidth={3} />}
+                        </span>
+                        {p.os === 'windows' ? (
+                          <Laptop size={14} color="var(--accent)" />
+                        ) : (
+                          <Smartphone size={14} color="var(--accent)" />
+                        )}
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 12, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {p.deviceName}
+                          </div>
+                          <div style={{ fontSize: 10, color: 'var(--ink-secondary)' }}>
+                            {p.os === 'windows' ? 'Windows PC' : 'Android'} · {p.remoteIp}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn-pill btn-light"
+                  onClick={() => setShowTargetPicker(false)}
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  className="btn-pill btn-accent"
+                  disabled={chosenTargetPeerIds.size === 0 && !includePcDownload}
+                  onClick={handleConfirmSendTargets}
+                >
+                  <Send size={13} />
+                  <span>
+                    Đồng ý ({chosenTargetPeerIds.size > 0 ? `Gửi ${chosenTargetPeerIds.size} máy` : 'Tải PC'})
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

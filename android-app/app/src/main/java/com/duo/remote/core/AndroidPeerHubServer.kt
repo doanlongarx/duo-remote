@@ -1481,6 +1481,26 @@ class AndroidPeerHubServer(
                 return
             }
 
+            if (method == "GET" && path == "/api/apps/icon") {
+                val pkg = parseQueryParam(fullTarget, "pkg")
+                val pngBytes = if (pkg.isNotBlank()) AppPackageManager.getAppIconPngBytes(context, pkg, 72) else null
+                if (pngBytes == null || pngBytes.isEmpty()) {
+                    out.write("HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.flush()
+                    return
+                }
+                val hdr = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: image/png\r\n" +
+                    "Cache-Control: public, max-age=3600\r\n" +
+                    "Access-Control-Allow-Origin: *\r\n" +
+                    "Content-Length: ${pngBytes.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(hdr.toByteArray(Charsets.ISO_8859_1))
+                out.write(pngBytes)
+                out.flush()
+                return
+            }
+
             if (method == "GET" && path == "/api/apps/extract") {
                 val pkg = parseQueryParam(fullTarget, "pkg")
                 val fmtRaw = parseQueryParam(fullTarget, "format")

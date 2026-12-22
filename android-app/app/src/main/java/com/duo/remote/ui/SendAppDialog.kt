@@ -1,5 +1,6 @@
 package com.duo.remote.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -39,7 +40,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -303,6 +307,37 @@ fun SendAppDialog(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (checked) Icon(Icons.Rounded.Check, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(12.dp))
+                                    }
+                                    var appIcon by remember(app.packageName) { mutableStateOf<ImageBitmap?>(null) }
+                                    LaunchedEffect(app.packageName) {
+                                        appIcon = withContext(Dispatchers.IO) {
+                                            AppPackageManager.getAppIconBitmap(ctx, app.packageName, 72)?.asImageBitmap()
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(DuoColors.Surface)
+                                            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(7.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val bmp = appIcon
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp,
+                                                contentDescription = app.appName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp))
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Rounded.Android,
+                                                contentDescription = null,
+                                                tint = DuoColors.Accent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(

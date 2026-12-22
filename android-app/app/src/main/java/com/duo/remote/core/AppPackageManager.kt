@@ -6,15 +6,19 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import android.util.LruCache
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -70,6 +74,39 @@ data class ExtractedAppBundle(
  * and natively installs received APK, APKS, XAPK, APKM bundles (plus inspects AAB bundles).
  */
 object AppPackageManager {
+    private val iconPngCache = object : LruCache<String, ByteArray>(256) {}
+
+    fun getAppIconBitmap(context: Context, packageName: String, sizePx: Int = 72): Bitmap? {
+        if (packageName.isBlank()) return null
+        val target = sizePx.coerceIn(32, 192)
+        return runCatching {
+            val drawable = context.packageManager.getApplicationIcon(packageName)
+            val bmp = Bitmap.createBitmap(target, target, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            drawable.setBounds(0, 0, target, target)
+            drawable.draw(canvas)
+            bmp
+        }.getOrNull()
+    }
+
+    fun getAppIconPngBytes(context: Context, packageName: String, sizePx: Int = 72): ByteArray? {
+        if (packageName.isBlank()) return null
+        val cacheKey = "${packageName}@${sizePx}"
+        iconPngCache.get(cacheKey)?.let { return it }
+        val bmp = getAppIconBitmap(context, packageName, sizePx) ?: return null
+        return runCatching {
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, baos)
+            val bytes = baos.toByteArray()
+            bmp.recycle()
+            if (bytes.isNotEmpty()) {
+                iconPngCache.put(cacheKey, bytes)
+                bytes
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
 
     fun listInstalledApps(context: Context, includeSystem: Boolean = false): List<InstalledAppItem> {
         val pm = context.packageManager

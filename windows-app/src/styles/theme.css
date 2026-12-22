@@ -1220,3 +1220,16 @@ input[type='range'].duo-slider::-webkit-slider-thumb {
 :root[data-theme='dark'] .deck-circle-light .segmented button.active span {
   color: #0b0b0b !important;
 }
+
+@keyframes duo-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.duo-spin {
+  animation: duo-spin 0.85s linear infinite;
+}
