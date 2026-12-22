@@ -329,13 +329,21 @@ object AppPackageManager {
      * - AAB: Inspects archive and explains clearly that unsigned Play Store bundles cannot be installed directly on Android
      */
     fun installPackageUri(context: Context, uri: Uri, fileName: String): String {
+        return installPackageUriForQueue(context, uri, fileName).second
+    }
+
+    /**
+     * Same as [installPackageUri], but returns `first = true` strictly when a PackageInstaller.Session
+     * was committed and a result callback will arrive in [AppInstallReceiver].
+     */
+    fun installPackageUriForQueue(context: Context, uri: Uri, fileName: String): Pair<Boolean, String> {
         val format = AppPackageClassifier.detectFormatByFileName(fileName)
-            ?: return "Không nhận diện được định dạng gói cài đặt: $fileName"
+            ?: return false to "Không nhận diện được định dạng gói cài đặt: $fileName"
 
         if (format == AppPackageFormat.AAB) {
             val summary = inspectZipSummary(context, uri)
             DuoLogger.info("files", "Inspected AAB bundle: $fileName", summary)
-            return "Tệp .AAB là gói nhà phát triển (Android App Bundle) chưa ký để nộp Google Play, Android không cài trực tiếp được ($summary). Hãy chuyển sang .APK / .APKS / .XAPK / .APKM để cài."
+            return false to "Tệp .AAB là gói nhà phát triển (Android App Bundle) chưa ký để nộp Google Play, Android không cài trực tiếp được ($summary). Hãy chuyển sang .APK / .APKS / .XAPK / .APKM để cài."
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
@@ -346,13 +354,13 @@ object AppPackageManager {
                 }
                 context.startActivity(permIntent)
             }
-            return "Cần cấp quyền 'Cài đặt ứng dụng không xác định' cho DUO trước khi cài $fileName"
+            return false to "Cần cấp quyền 'Cài đặt ứng dụng không xác định' cho DUO trước khi cài $fileName"
         }
 
         if (format == AppPackageFormat.APK) {
             return runCatching {
                 installSingleApkViaSession(context, uri, fileName)
-                "Đang mở trình cài đặt gói APK: $fileName"
+                true to "Đang mở trình cài đặt gói APK: $fileName"
             }.getOrElse { err ->
                 DuoLogger.warn("files", "PackageInstaller single APK fallback to ACTION_VIEW: ${err.message}")
                 val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -360,12 +368,14 @@ object AppPackageManager {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(viewIntent)
-                "Đang mở cài đặt APK: $fileName"
+                false to "Đang mở cài đặt APK: $fileName"
             }
         }
 
         // Split bundle: APKS / XAPK / APKM
-        return installSplitBundleViaSession(context, uri, fileName, format)
+        val msg = installSplitBundleViaSession(context, uri, fileName, format)
+        val committed = msg.startsWith("Đang cài đặt gói ")
+        return committed to msg
     }
 
     private fun installSingleApkViaSession(context: Context, uri: Uri, fileName: String) {

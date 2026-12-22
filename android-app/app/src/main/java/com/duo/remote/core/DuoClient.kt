@@ -3054,9 +3054,7 @@ class DuoClient(private val context: Context) {
         }
     }
 
-    fun openTransferFile(record: TransferRecord): String {
-        val ext = record.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
-        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+    fun resolveTransferUri(record: TransferRecord): Uri? {
         val candidates = mutableListOf<Uri>()
 
         if (record.localUri.isNotBlank()) {
@@ -3104,7 +3102,41 @@ class DuoClient(private val context: Context) {
             }
         }
 
-        val targetUri = candidates.firstOrNull()
+        return candidates.firstOrNull()
+    }
+
+    fun installTransferAppsSequentially(records: List<TransferRecord>): String {
+        val items = mutableListOf<InstallQueueItem>()
+        var skippedAab = 0
+        var missingFile = 0
+        for (rec in records) {
+            val fmt = AppPackageClassifier.detectFormatByFileName(rec.name) ?: continue
+            if (fmt == AppPackageFormat.AAB) {
+                skippedAab++
+                continue
+            }
+            val uri = resolveTransferUri(rec)
+            if (uri == null) {
+                missingFile++
+                continue
+            }
+            items.add(InstallQueueItem(id = rec.id, fileName = rec.name, uri = uri))
+        }
+        if (items.isEmpty()) {
+            return when {
+                skippedAab > 0 -> "Các tệp đã chọn là .AAB (không cài trực tiếp được trên Android)."
+                missingFile > 0 -> "Không tìm thấy tệp bộ cài trên thiết bị."
+                else -> "Chưa tích chọn ứng dụng hợp lệ nào để cài đặt."
+            }
+        }
+        val baseMsg = AppInstallQueue.enqueueAndStart(context, items)
+        return if (skippedAab > 0) "$baseMsg (bỏ qua $skippedAab file .AAB)" else baseMsg
+    }
+
+    fun openTransferFile(record: TransferRecord): String {
+        val ext = record.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+        val targetUri = resolveTransferUri(record)
         if (targetUri != null) {
             // Native DUO Package Installer for APK / APKS / XAPK / APKM (and AAB inspection)
             if (AppPackageClassifier.isAppPackageFileName(record.name)) {

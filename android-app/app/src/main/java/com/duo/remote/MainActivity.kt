@@ -1206,6 +1206,7 @@ private fun DuoAndroidApp(
                         onPickStorageFolder = onPickStorageFolder,
                         onResetStorageFolder = { client.setCustomDownloadLocation(null, "Download/DUO") },
                         onOpenTransfer = { record -> client.openTransferFile(record) },
+                        onInstallAppsBatch = { records -> client.installTransferAppsSequentially(records) },
                         onShareTransfer = { record -> client.shareTransferWithApps(record) },
                         onDeleteTransfers = { ids -> client.deleteTransferFiles(ids, deleteLocalFile = true) },
                         onClearAllTransfers = { client.clearAllTransfers(deleteLocalFiles = true) }

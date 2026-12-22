@@ -44,6 +44,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.duo.remote.core.AppInstallQueue
 import com.duo.remote.core.AppPackageClassifier
 import com.duo.remote.core.AppPackageFormat
 import com.duo.remote.core.BluetoothScanTarget
@@ -123,6 +126,7 @@ fun FilesScreen(
     onPickStorageFolder: () -> Unit = {},
     onResetStorageFolder: () -> Unit = {},
     onOpenTransfer: (TransferRecord) -> String = { "" },
+    onInstallAppsBatch: (List<TransferRecord>) -> String = { "" },
     onShareTransfer: (TransferRecord) -> String = { "" },
     onDeleteTransfers: (List<String>) -> Unit = {},
     onClearAllTransfers: () -> Unit = {}
@@ -133,6 +137,9 @@ fun FilesScreen(
     var slideSelectArmed by remember { mutableStateOf(false) }
     var slideAnchorIdx by remember { mutableIntStateOf(-1) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var checkedInstallOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+    val checkedInstallIds = remember(checkedInstallOrder) { checkedInstallOrder.toSet() }
+    val installQueueState by AppInstallQueue.state.collectAsState()
     var selectedTargetIps by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showSendAppDialog by remember { mutableStateOf(false) }
     var sortBy by remember { mutableStateOf("date") } // name | date | type | size
@@ -146,6 +153,17 @@ fun FilesScreen(
             else -> compareBy<TransferRecord>({ it.modifiedAt }, { it.name.lowercase() })
         }
         if (sortAsc) transfers.sortedWith(cmp) else transfers.sortedWith(cmp.reversed())
+    }
+
+    val installableApps = remember(sortedTransfers) {
+        sortedTransfers.filter { rec ->
+            val fmt = AppPackageClassifier.detectFormatByFileName(rec.name)
+            rec.status == "done" && fmt != null && fmt != AppPackageFormat.AAB
+        }
+    }
+    LaunchedEffect(installableApps) {
+        val validIds = installableApps.map { it.id }.toSet()
+        checkedInstallOrder = checkedInstallOrder.filter { it in validIds }
     }
 
     val duoTargets = remember(state.connected, state.hostIp, state.hostPort, state.hostName, state.remoteOs, discoveredHosts) {
@@ -678,6 +696,91 @@ fun FilesScreen(
                         }
                     }
 
+                    // Batch App Install Toolbar (shown when installable APK/APKS/XAPK/APKM files exist in history or queue is active)
+                    if (!selectionMode && (installableApps.isNotEmpty() || installQueueState.active)) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (DuoColors.isDark) Color(0xFF2C2420) else Color(0xFFFFF4EE))
+                                .border(1.dp, DuoColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (installQueueState.active) {
+                                Text(
+                                    text = installQueueState.lastMessage.ifBlank {
+                                        "Đang cài ${installQueueState.currentIndex}/${installQueueState.total}: ${installQueueState.currentName}"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = DuoColors.Accent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(DuoColors.Surface)
+                                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                                        .duoInteractive(CircleShape) { AppInstallQueue.cancel() }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text("Hủy hàng chờ", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                                }
+                            } else {
+                                val allAppsChecked = installableApps.isNotEmpty() && checkedInstallIds.size == installableApps.size
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(DuoColors.Surface)
+                                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                                        .duoInteractive(CircleShape) {
+                                            checkedInstallOrder = if (allAppsChecked) emptyList()
+                                            else installableApps.map { it.id }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        if (allAppsChecked) "Bỏ chọn app" else "Chọn tất cả app (${installableApps.size})",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = DuoColors.InkPrimary
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (checkedInstallIds.isNotEmpty()) DuoColors.Accent else DuoColors.Hairline)
+                                        .duoInteractive(CircleShape, enabled = checkedInstallIds.isNotEmpty()) {
+                                            val byId = sortedTransfers.associateBy { it.id }
+                                            val ordered = checkedInstallOrder.mapNotNull { byId[it] }
+                                            if (ordered.isNotEmpty()) {
+                                                selectionNote = onInstallAppsBatch(ordered)
+                                                checkedInstallOrder = emptyList()
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.InstallMobile,
+                                        contentDescription = null,
+                                        tint = if (checkedInstallIds.isNotEmpty()) DuoColors.OnAccent else DuoColors.InkMuted,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = if (checkedInstallIds.isNotEmpty()) "Cài đặt ứng dụng (${checkedInstallIds.size})" else "Cài đặt ứng dụng",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (checkedInstallIds.isNotEmpty()) DuoColors.OnAccent else DuoColors.InkMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Multi-Select / Delete Toolbar (shown on Hold-OK or when files exist & selectionMode active)
                     if (selectionMode && transfers.isNotEmpty()) {
                         FlowRow(
@@ -763,7 +866,10 @@ fun FilesScreen(
                                 val frac = if (item.size > 0L) (item.transferred.toFloat() / item.size.toFloat()).coerceIn(0f, 1f) else 0f
                                 val rowFr = rowFocusRequesters.getOrPut(item.id) { FocusRequester() }
                                 val isChecked = item.id in selectedIds
-                                val isHighlighted = isChecked || selectedTransferId == item.id
+                                val rowPkgFmt = AppPackageClassifier.detectFormatByFileName(item.name)
+                                val isInstallableAppRow = item.status == "done" && rowPkgFmt != null && rowPkgFmt != AppPackageFormat.AAB
+                                val isInstallChecked = item.id in checkedInstallIds
+                                val isHighlighted = isChecked || isInstallChecked || selectedTransferId == item.id
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -827,6 +933,8 @@ fun FilesScreen(
                                                 } else {
                                                     selectedIds = if (isChecked) selectedIds - item.id else selectedIds + item.id
                                                 }
+                                            } else if (isInstallableAppRow && checkedInstallIds.isNotEmpty()) {
+                                                checkedInstallOrder = if (isInstallChecked) checkedInstallOrder - item.id else checkedInstallOrder + item.id
                                             } else {
                                                 selectedTransferId = item.id
                                                 val msg = onOpenTransfer(item)
@@ -857,6 +965,22 @@ fun FilesScreen(
                                                 ) {
                                                     if (isChecked) {
                                                         Icon(Icons.Default.Check, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(14.dp))
+                                                    }
+                                                }
+                                            } else if (isInstallableAppRow) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(24.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(if (isInstallChecked) DuoColors.Accent else DuoColors.Surface)
+                                                        .border(1.5.dp, if (isInstallChecked) DuoColors.Accent else DuoColors.Hairline, RoundedCornerShape(6.dp))
+                                                        .duoInteractive(RoundedCornerShape(6.dp)) {
+                                                            checkedInstallOrder = if (isInstallChecked) checkedInstallOrder - item.id else checkedInstallOrder + item.id
+                                                        },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (isInstallChecked) {
+                                                        Icon(Icons.Default.Check, contentDescription = "Chọn cài đặt", tint = DuoColors.OnAccent, modifier = Modifier.size(14.dp))
                                                     }
                                                 }
                                             } else {

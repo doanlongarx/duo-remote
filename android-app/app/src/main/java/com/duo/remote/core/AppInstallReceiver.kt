@@ -39,14 +39,17 @@ class AppInstallReceiver : BroadcastReceiver() {
                 val label = pkgName.ifBlank { "ứng dụng" }
                 DuoLogger.info("files", "Đã cài đặt thành công: $label")
                 Toast.makeText(context, "DUO: Đã cài đặt thành công $label", Toast.LENGTH_SHORT).show()
+                AppInstallQueue.onInstallResult(context, success = true, aborted = false, detail = label)
             }
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
                 DuoLogger.info("files", "Người dùng đã hủy cài đặt ($pkgName)")
+                AppInstallQueue.onInstallResult(context, success = false, aborted = true, detail = "Đã hủy")
             }
             else -> {
                 DuoLogger.warn("files", "Cài đặt thất bại (status=$status, pkg=$pkgName): $message")
                 val shortMsg = message.ifBlank { "Mã lỗi $status" }
                 Toast.makeText(context, "Cài đặt thất bại: $shortMsg", Toast.LENGTH_LONG).show()
+                AppInstallQueue.onInstallResult(context, success = false, aborted = false, detail = shortMsg)
             }
         }
     }
