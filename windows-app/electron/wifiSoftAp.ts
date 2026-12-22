@@ -23,29 +23,153 @@ export interface WifiDirectApSnapshot {
 const SOFTAP_PS_SCRIPT = `
 param([string]$Ssid, [string]$Pass)
 $ErrorActionPreference = 'Stop'
-[Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher, Windows.Devices.WiFiDirect, ContentType = WindowsRuntime] | Out-Null
-[Windows.Security.Credentials.PasswordCredential, Windows.Security.Credentials, ContentType = WindowsRuntime] | Out-Null
 
-$pub = New-Object Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher
-$pub.Advertisement.IsAutonomousGroupOwnerEnabled = $true
-$pub.Advertisement.LegacySettings.IsEnabled = $true
-$pub.Advertisement.LegacySettings.Ssid = $Ssid
-$cred = New-Object Windows.Security.Credentials.PasswordCredential
-$cred.Password = $Pass
-$pub.Advertisement.LegacySettings.Passphrase = $cred
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1'
+})[0]
+$asTaskAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
+})[0]
 
-$pub.Start()
-Start-Sleep -Milliseconds 1100
-$ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like '192.168.137.*' } | Select-Object -First 1 -ExpandProperty IPAddress)
-if (-not $ip) { $ip = '192.168.137.1' }
-[Console]::Out.WriteLine("READY|" + $pub.Status + "|" + $pub.Advertisement.LegacySettings.Ssid + "|" + $ip)
+function Await-WinRtOp($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    return $netTask.Result
+}
+
+function Await-WinRtAction($WinRtTask) {
+    $netTask = $asTaskAction.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+}
+
+function Wait-SoftApIp([int]$MaxTries = 14) {
+    for ($i = 0; $i -lt $MaxTries; $i++) {
+        $ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like '192.168.137.*' } | Select-Object -First 1 -ExpandProperty IPAddress)
+        if ($ip) { return $ip }
+        Start-Sleep -Milliseconds 250
+    }
+    return '192.168.137.1'
+}
+
+$mode = ''
+$tm = $null
+$origCfg = $null
+$pub = $null
+$listener = $null
+$actualSsid = ''
+$actualPass = ''
+$tetherErr = ''
+
+# --- TIER 1: Windows Mobile Hotspot (NetworkOperatorTetheringManager) ---
+# Broadcasts exact custom SSID on universal 2.4 GHz band + full DHCP (works online AND offline via saved profiles!)
+try {
+    [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Networking.NetworkOperators.TetheringWiFiBand, Windows.Networking.NetworkOperators, ContentType = WindowsRuntime] | Out-Null
+
+    $profiles = New-Object System.Collections.ArrayList
+    $inet = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+    if ($inet) { [void]$profiles.Add($inet) }
+    foreach ($p in ([Windows.Networking.Connectivity.NetworkInformation]::GetConnectionProfiles())) {
+        if ($p -and (-not $inet -or $p.ProfileName -ne $inet.ProfileName)) {
+            [void]$profiles.Add($p)
+        }
+    }
+
+    foreach ($prof in $profiles) {
+        try {
+            $candTm = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($prof)
+            if (-not $candTm) { continue }
+            $savedOrig = $candTm.GetCurrentAccessPointConfiguration()
+            $cfg = $candTm.GetCurrentAccessPointConfiguration()
+            $cfg.Ssid = $Ssid
+            $cfg.Passphrase = $Pass
+            try {
+                $cfg.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::TwoPointFourGigahertz
+                Await-WinRtAction ($candTm.ConfigureAccessPointAsync($cfg))
+            } catch {
+                $cfg.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::Auto
+                Await-WinRtAction ($candTm.ConfigureAccessPointAsync($cfg))
+            }
+            $res = Await-WinRtOp ($candTm.StartTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
+            if ($res.Status.ToString() -eq 'Success' -or $candTm.TetheringOperationalState.ToString() -eq 'On') {
+                $tm = $candTm
+                $origCfg = $savedOrig
+                $curCfg = $candTm.GetCurrentAccessPointConfiguration()
+                $actualSsid = $curCfg.Ssid
+                $actualPass = $curCfg.Passphrase
+                $mode = 'mobile_hotspot'
+                break
+            } else {
+                $tetherErr = "Tethering $($res.Status): $($res.AdditionalErrorMessage)"
+                try { Await-WinRtAction ($candTm.ConfigureAccessPointAsync($savedOrig)) } catch {}
+            }
+        } catch {
+            $tetherErr = $_.Exception.Message
+        }
+    }
+} catch {
+    $tetherErr = $_.Exception.Message
+}
+
+# --- TIER 2 FALLBACK: Wi-Fi Direct Legacy AP (with ConnectionListener + Intensive + REAL Windows-assigned SSID/Pass) ---
+if (-not $mode) {
+    [Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher, Windows.Devices.WiFiDirect, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Devices.WiFiDirect.WiFiDirectConnectionListener, Windows.Devices.WiFiDirect, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Devices.WiFiDirect.WiFiDirectAdvertisementListenStateDiscoverability, Windows.Devices.WiFiDirect, ContentType = WindowsRuntime] | Out-Null
+
+    $pub = New-Object Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher
+    $pub.Advertisement.IsAutonomousGroupOwnerEnabled = $true
+    $pub.Advertisement.ListenStateDiscoverability = [Windows.Devices.WiFiDirect.WiFiDirectAdvertisementListenStateDiscoverability]::Intensive
+    $pub.Advertisement.LegacySettings.IsEnabled = $true
+    # IMPORTANT: Do NOT overwrite LegacySettings.Ssid with a non-P2P name because Windows ignores it on the radio
+    # while returning the fake string in PowerShell. Reading Windows' native LegacySettings gives the EXACT broadcast SSID!
+    $listener = New-Object Windows.Devices.WiFiDirect.WiFiDirectConnectionListener
+    $pub.Start()
+
+    for ($i = 0; $i -lt 24; $i++) {
+        Start-Sleep -Milliseconds 250
+        $st = $pub.Status.ToString()
+        if ($st -eq 'Started' -or $st -eq 'Aborted') { break }
+    }
+    if ($pub.Status.ToString() -ne 'Started') {
+        throw "HotspotSync failed (MobileHotspot: $tetherErr | WiFiDirect status: $($pub.Status))"
+    }
+    $actualSsid = $pub.Advertisement.LegacySettings.Ssid.Trim()
+    $actualPass = $pub.Advertisement.LegacySettings.Passphrase.Password.Trim()
+    $mode = 'wifidirect'
+}
+
+$ip = Wait-SoftApIp 14
+[Console]::Out.WriteLine("READY|" + $mode + "|" + $actualSsid + "|" + $actualPass + "|" + $ip)
 [Console]::Out.Flush()
 
+$readTask = [Console]::In.ReadLineAsync()
 while ($true) {
-    $line = [Console]::In.ReadLine()
-    if ($null -eq $line -or $line -eq 'STOP') { break }
+    if ($readTask.Wait(1500)) {
+        $line = $readTask.Result
+        if ($null -eq $line -or $line -eq 'STOP') { break }
+        $readTask = [Console]::In.ReadLineAsync()
+    }
+    if ($mode -eq 'mobile_hotspot' -and $tm -and $tm.TetheringOperationalState.ToString() -eq 'Off') {
+        break
+    }
+    if ($mode -eq 'wifidirect' -and $pub -and $pub.Status.ToString() -ne 'Started') {
+        break
+    }
 }
-try { $pub.Stop() } catch {}
+
+if ($mode -eq 'mobile_hotspot' -and $tm) {
+    try { Await-WinRtOp ($tm.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]) | Out-Null } catch {}
+    if ($origCfg) {
+        try { Await-WinRtAction ($tm.ConfigureAccessPointAsync($origCfg)) } catch {}
+    }
+}
+if ($pub) {
+    try { $pub.Stop() } catch {}
+}
 `;
 
 function detectCurrentSoftApIp(): string {
@@ -172,13 +296,13 @@ export class WindowsWifiSoftAp {
             ...this.state,
             active: false,
             starting: false,
-            error: errBuf.trim() || 'Timeout starting Wi-Fi Direct Legacy AP',
+            error: errBuf.trim() || 'Timeout starting HotspotSync (Mobile Hotspot / Wi-Fi Direct AP)',
           };
           this.onChange?.(this.state);
           await this.stop();
           finish(this.state);
         }
-      }, 9000);
+      }, 16000);
 
       child.stdout.on('data', async (chunk: Buffer) => {
         outBuf += chunk.toString('utf8');
@@ -188,19 +312,22 @@ export class WindowsWifiSoftAp {
           if (line.startsWith('READY|')) {
             clearTimeout(timeout);
             const parts = line.split('|');
-            const actualSsid = parts[2] || ssid;
-            const ip = parts[3] || detectCurrentSoftApIp();
+            const mode = parts[1] || 'mobile_hotspot';
+            const actualSsid = (parts[2] || ssid).trim();
+            const actualPass = (parts[3] || password).trim();
+            const ip = (parts[4] || detectCurrentSoftApIp()).trim();
             this.state = {
               ...this.state,
               active: true,
               starting: false,
               ssid: actualSsid,
-              password,
+              password: actualPass,
               hostIp: ip,
               error: undefined,
             };
             await this.refreshQrs();
-            duoLogger.info('network', `Direct Wi-Fi SoftAP started: ${actualSsid} (${ip})`, {
+            duoLogger.info('network', `HotspotSync (${mode}) started: ${actualSsid} (${ip})`, {
+              mode,
               webUrl: this.state.webUrl,
             });
             finish(this.state);
@@ -234,19 +361,30 @@ export class WindowsWifiSoftAp {
     const child = this.proc;
     this.proc = null;
     if (child) {
-      try {
-        child.stdin.write('STOP\n');
-        child.stdin.end();
-      } catch {
-        // ignore
-      }
-      setTimeout(() => {
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finishStop = () => {
+          if (!done) {
+            done = true;
+            resolve();
+          }
+        };
+        child.once('exit', finishStop);
         try {
-          if (!child.killed) child.kill();
+          child.stdin.write('STOP\n');
+          child.stdin.end();
         } catch {
           // ignore
         }
-      }, 600);
+        setTimeout(() => {
+          try {
+            if (!child.killed) child.kill();
+          } catch {
+            // ignore
+          }
+          finishStop();
+        }, 2500);
+      });
     }
     this.state = {
       ...this.state,
