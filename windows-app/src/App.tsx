@@ -12,11 +12,18 @@ import {
   computeVerifyFineTrim,
   defaultSpatialAudioConfig,
   ensureSpeakerConfig,
+  setSpeakerDistance,
 } from './audio/spatialAudioEngine';
 import {
   listHostMicrophones,
   runHostMicCalibration,
 } from './audio/hostMicCalibrator';
+import {
+  AcousticRangingReadyMsg,
+  AcousticRangingResponseMsg,
+  runHostPingPongRanging,
+} from './audio/hostAcousticRanger';
+import { AggregatedRangingResult } from './audio/acousticRangingDsp';
 import {
   SpatialCalibrationUiState,
   SpatialSpeakerDevice,
@@ -341,6 +348,8 @@ export const App: React.FC = () => {
   const [spatialConfig, setSpatialConfig] = useState<SpatialAudioConfig>(() => defaultSpatialAudioConfig());
   const spatialDelayDebouncerRef = useRef<SpatialDelayDebouncer | null>(null);
   const spatialCalRunningRef = useRef(false);
+  const rangingReadyWaitersRef = useRef<Map<string, (msg: AcousticRangingReadyMsg) => void>>(new Map());
+  const rangingResWaitersRef = useRef<Map<string, (msg: AcousticRangingResponseMsg) => void>>(new Map());
   const [spatialCalState, setSpatialCalState] = useState<SpatialCalibrationUiState>({
     running: false,
     mode: null,
@@ -1744,6 +1753,24 @@ export const App: React.FC = () => {
               void handleAllSyncMusicRef.current?.();
               break;
             }
+            case 'acoustic_ranging_ready': {
+              const sid = String(msg.sessionId || '');
+              const cb = rangingReadyWaitersRef.current.get(sid);
+              if (cb) {
+                rangingReadyWaitersRef.current.delete(sid);
+                cb(msg as unknown as AcousticRangingReadyMsg);
+              }
+              break;
+            }
+            case 'acoustic_ranging_pingpong_res': {
+              const sid = String(msg.sessionId || '');
+              const cb = rangingResWaitersRef.current.get(sid);
+              if (cb) {
+                rangingResWaitersRef.current.delete(sid);
+                cb(msg as unknown as AcousticRangingResponseMsg);
+              }
+              break;
+            }
             default:
               break;
           }
@@ -2720,86 +2747,22 @@ export const App: React.FC = () => {
         ...prev,
         running: true,
         mode,
-        progressText: 'Đang chuẩn bị phiên đo micro liên tục...',
+        progressText:
+          mode === 'calibrate' && spatialConfig.measureDistanceBySound
+            ? 'Đang khởi tạo đo khoảng cách sóng âm (18–20 kHz)...'
+            : 'Đang chuẩn bị phiên đo micro liên tục...',
         errorText: '',
       }));
 
-      let clientIdx = 0;
-      const spInputs = spatialDevices.map((d) => {
-        const sp = ensureSpeakerConfig(spatialConfig, d.deviceId, d.isHost, d.isHost ? -1 : clientIdx++);
-        return {
-          deviceId: d.deviceId,
-          xMeters: sp.xMeters,
-          yMeters: sp.yMeters,
-          manualTrimDb: sp.manualTrimDb,
-          micGainOffsetDb: mode === 'calibrate' ? 0 : sp.micGainOffsetDb,
-          micDelayOffsetMs: mode === 'calibrate' ? 0 : sp.micDelayOffsetMs,
-          baseSyncDelayMs: d.baseSyncDelayMs,
-          isMicCalibrated: mode === 'verify' ? Boolean(sp.lastCalibration?.stable) : false,
-        };
-      });
-      const computed = computeSpatialParams(spInputs, {
-        mode: spatialConfig.mode,
-        attenuationK: spatialConfig.attenuationK,
-        masterGainDb: spatialConfig.masterGainDb,
-        calibrationCleanMode: mode === 'calibrate',
-        calibrationBaseLevelDb: -14,
-      });
-
-      // On full calibration: stage initial hardware volumes from user-placed distances as reference.
-      // On verification ('verify'): keep the currently active calibrated ensemble volumes untouched!
+      // Save initial hardware volumes before ranging or calibration so we can cleanly restore on failure
       const savedHostVol = sourceWinVolume;
       const savedHostMuted = sourceWinMuted;
-      const savedPeerVols: Array<{ peerId: string; level: number; muted: boolean }> = [];
-      const dRefM = Math.min(...computed.map((c) => c.distanceM));
-      const stagedVolById: Record<string, number> = {};
-      let calibrationSucceeded = false;
-
-      for (let i = 0; i < spatialDevices.length; i++) {
-        const d = spatialDevices[i];
-        if (mode === 'calibrate') {
-          const targetPct = computeCalibrationHardwareVolumePct(computed[i].distanceM, dRefM);
-          stagedVolById[d.deviceId] = targetPct;
-          if (d.isHost) {
-            void window.duo?.setSystemMute?.(false);
-            void window.duo?.setSystemVolume?.(targetPct);
-          } else {
-            const pv = peerVolumes[d.deviceId] || { level: 70, muted: false };
-            savedPeerVols.push({ peerId: d.deviceId, level: pv.level, muted: pv.muted });
-            sendControl({
-              type: 'source_volume',
-              target: 'android',
-              targetPeerId: d.deviceId,
-              action: 'mute',
-              muted: false,
-            });
-            sendControl({
-              type: 'source_volume',
-              target: 'android',
-              targetPeerId: d.deviceId,
-              action: 'set',
-              level: targetPct,
-            });
-          }
-        } else {
-          const existingPct =
-            spatialConfig.speakers[d.deviceId]?.calibratedHardwareVolumePct ??
-            (d.isHost ? sourceWinVolume : peerVolumes[d.deviceId]?.level ?? 70);
-          stagedVolById[d.deviceId] = existingPct;
-        }
-      }
-      // Force fresh PTP microsecond burst on all Android peers so any CPU Doze/deep-sleep offset is cleared BEFORE sweeps!
-      sendControl({ type: 'ptp_burst_sync', broadcast: true });
-      if (mode === 'calibrate') {
-        void window.duo?.addLog?.('info', 'audio', 'Mic calibration hardware gain staged', {
-          mode,
-          dRefM,
-          stagedVolumesPct: stagedVolById,
+      const savedPeerVols: Array<{ peerId: string; level: number; muted: boolean }> = spatialDevices
+        .filter((d) => !d.isHost)
+        .map((d) => {
+          const pv = peerVolumes[d.deviceId] || { level: 70, muted: false };
+          return { peerId: d.deviceId, level: pv.level, muted: pv.muted };
         });
-        await new Promise((res) => setTimeout(res, 500));
-      } else {
-        await new Promise((res) => setTimeout(res, 450));
-      }
 
       const restoreHardwareVolumes = () => {
         void window.duo?.setSystemVolume?.(savedHostVol);
@@ -2823,6 +2786,163 @@ export const App: React.FC = () => {
           }
         }
       };
+
+      // Step A (optional): Two-Way Ping-Pong Acoustic / Near-Ultrasonic (18-20 kHz) Distance Ranging
+      let workingConfig: SpatialAudioConfig = spatialConfig;
+      const rangedById = new Map<string, AggregatedRangingResult>();
+
+      if (mode === 'calibrate' && spatialConfig.measureDistanceBySound) {
+        const secondaryPeers = spatialDevices.filter((d) => !d.isHost);
+        if (secondaryPeers.length > 0) {
+          if (wasPlaying) syncMusicEngineRef.current?.pause();
+          // Ensure Host + secondary speakers are unmuted at clean volume (75%) so ultrasonic/audible chirps reach clearly
+          void window.duo?.setSystemMute?.(false);
+          void window.duo?.setSystemVolume?.(75);
+          for (const p of secondaryPeers) {
+            sendControl({ type: 'source_volume', target: 'android', targetPeerId: p.deviceId, action: 'mute', muted: false });
+            sendControl({ type: 'source_volume', target: 'android', targetPeerId: p.deviceId, action: 'set', level: 75 });
+          }
+          await new Promise((r) => setTimeout(r, 320));
+
+          const waitForRangingReady = (sessionId: string, timeoutMs: number): Promise<AcousticRangingReadyMsg | null> =>
+            new Promise((resolve) => {
+              const t = setTimeout(() => {
+                rangingReadyWaitersRef.current.delete(sessionId);
+                resolve(null);
+              }, timeoutMs);
+              rangingReadyWaitersRef.current.set(sessionId, (m) => {
+                clearTimeout(t);
+                resolve(m);
+              });
+            });
+
+          const waitForRangingRes = (sessionId: string, timeoutMs: number): Promise<AcousticRangingResponseMsg | null> =>
+            new Promise((resolve) => {
+              const t = setTimeout(() => {
+                rangingResWaitersRef.current.delete(sessionId);
+                resolve(null);
+              }, timeoutMs);
+              rangingResWaitersRef.current.set(sessionId, (m) => {
+                clearTimeout(t);
+                resolve(m);
+              });
+            });
+
+          const rangeRun = await runHostPingPongRanging({
+            peers: secondaryPeers.map((p) => ({ deviceId: p.deviceId, name: p.name })),
+            selectedMicDeviceId: spatialConfig.selectedMicDeviceId || 'default',
+            roundsPerPeer: 3,
+            callbacks: {
+              sendRangingRequest: (payload) => sendControl(payload),
+              waitForReady: waitForRangingReady,
+              waitForResponse: waitForRangingRes,
+              onProgress: (text) => setSpatialCalState((prev) => ({ ...prev, progressText: text })),
+              onLog: (message, data) => void window.duo?.addLog?.('info', 'audio', message, data),
+            },
+          });
+
+          if (rangeRun.ok && rangeRun.results.length > 0) {
+            const nextSpeakers: SpatialAudioConfig['speakers'] = { ...workingConfig.speakers };
+            let rIdx = 0;
+            let updatedAny = false;
+            for (const d of spatialDevices) {
+              const cur = ensureSpeakerConfig(workingConfig, d.deviceId, d.isHost, d.isHost ? -1 : rIdx++);
+              const rr = rangeRun.results.find((x) => x.deviceId === d.deviceId);
+              if (rr) {
+                rangedById.set(d.deviceId, rr);
+                if (rr.ok && rr.distanceM >= 0.1) {
+                  const pos = setSpeakerDistance(cur.xMeters, cur.yMeters, rr.distanceM);
+                  nextSpeakers[d.deviceId] = {
+                    ...cur,
+                    xMeters: pos.xMeters,
+                    yMeters: pos.yMeters,
+                  };
+                  updatedAny = true;
+                }
+              }
+            }
+            if (updatedAny) {
+              workingConfig = { ...workingConfig, speakers: nextSpeakers };
+              setSpatialConfig(workingConfig);
+              void window.duo?.saveSpatialAudioConfig?.(workingConfig as unknown as Record<string, unknown>);
+            }
+          } else if (!rangeRun.ok && rangeRun.error) {
+            void window.duo?.addLog?.('warn', 'audio', 'Acoustic ranging skipped', { error: rangeRun.error });
+          }
+        }
+      }
+
+      let clientIdx = 0;
+      const spInputs = spatialDevices.map((d) => {
+        const sp = ensureSpeakerConfig(workingConfig, d.deviceId, d.isHost, d.isHost ? -1 : clientIdx++);
+        return {
+          deviceId: d.deviceId,
+          xMeters: sp.xMeters,
+          yMeters: sp.yMeters,
+          manualTrimDb: sp.manualTrimDb,
+          micGainOffsetDb: mode === 'calibrate' ? 0 : sp.micGainOffsetDb,
+          micDelayOffsetMs: mode === 'calibrate' ? 0 : sp.micDelayOffsetMs,
+          baseSyncDelayMs: d.baseSyncDelayMs,
+          isMicCalibrated: mode === 'verify' ? Boolean(sp.lastCalibration?.stable) : false,
+        };
+      });
+      const computed = computeSpatialParams(spInputs, {
+        mode: workingConfig.mode,
+        attenuationK: workingConfig.attenuationK,
+        masterGainDb: workingConfig.masterGainDb,
+        calibrationCleanMode: mode === 'calibrate',
+        calibrationBaseLevelDb: -14,
+      });
+
+      // On full calibration: stage initial hardware volumes from measured/user distances as reference.
+      // On verification ('verify'): keep the currently active calibrated ensemble volumes untouched!
+      const dRefM = Math.min(...computed.map((c) => c.distanceM));
+      const stagedVolById: Record<string, number> = {};
+      let calibrationSucceeded = false;
+
+      for (let i = 0; i < spatialDevices.length; i++) {
+        const d = spatialDevices[i];
+        if (mode === 'calibrate') {
+          const targetPct = computeCalibrationHardwareVolumePct(computed[i].distanceM, dRefM);
+          stagedVolById[d.deviceId] = targetPct;
+          if (d.isHost) {
+            void window.duo?.setSystemMute?.(false);
+            void window.duo?.setSystemVolume?.(targetPct);
+          } else {
+            sendControl({
+              type: 'source_volume',
+              target: 'android',
+              targetPeerId: d.deviceId,
+              action: 'mute',
+              muted: false,
+            });
+            sendControl({
+              type: 'source_volume',
+              target: 'android',
+              targetPeerId: d.deviceId,
+              action: 'set',
+              level: targetPct,
+            });
+          }
+        } else {
+          const existingPct =
+            workingConfig.speakers[d.deviceId]?.calibratedHardwareVolumePct ??
+            (d.isHost ? sourceWinVolume : peerVolumes[d.deviceId]?.level ?? 70);
+          stagedVolById[d.deviceId] = existingPct;
+        }
+      }
+      // Force fresh PTP microsecond burst on all Android peers so any CPU Doze/deep-sleep offset is cleared BEFORE sweeps!
+      sendControl({ type: 'ptp_burst_sync', broadcast: true });
+      if (mode === 'calibrate') {
+        void window.duo?.addLog?.('info', 'audio', 'Mic calibration hardware gain staged', {
+          mode,
+          dRefM,
+          stagedVolumesPct: stagedVolById,
+        });
+        await new Promise((res) => setTimeout(res, 500));
+      } else {
+        await new Promise((res) => setTimeout(res, 450));
+      }
 
       const res = await runHostMicCalibration({
         speakers: spatialDevices.map((d, idx) => ({
@@ -2898,10 +3018,10 @@ export const App: React.FC = () => {
       const allocatedDspDbById: Record<string, number> = {};
 
       if (mode === 'calibrate') {
-        const nextSpeakers: SpatialAudioConfig['speakers'] = { ...spatialConfig.speakers };
+        const nextSpeakers: SpatialAudioConfig['speakers'] = { ...workingConfig.speakers };
         let cIdx = 0;
         for (const d of spatialDevices) {
-          const base = ensureSpeakerConfig(spatialConfig, d.deviceId, d.isHost, d.isHost ? -1 : cIdx++);
+          const base = ensureSpeakerConfig(workingConfig, d.deviceId, d.isHost, d.isHost ? -1 : cIdx++);
           const out = res.results.find((r) => r.deviceId === d.deviceId);
           if (out && out.stable) {
             const alloc = computeEnsembleGainAllocation({
@@ -2968,7 +3088,7 @@ export const App: React.FC = () => {
             };
           }
         }
-        const nextCfg: SpatialAudioConfig = { ...spatialConfig, speakers: nextSpeakers };
+        const nextCfg: SpatialAudioConfig = { ...workingConfig, speakers: nextSpeakers };
         spatialCalRunningRef.current = false;
         setSpatialConfig(nextCfg);
         applySpatialConfigToEngine(nextCfg, { delayImmediate: true, persist: true });
@@ -3026,20 +3146,34 @@ export const App: React.FC = () => {
         }
       }
 
-      const summaryRows = res.results.map((r) => ({
-        deviceId: r.deviceId,
-        name: nameById.get(r.deviceId) || r.deviceId,
-        stable: r.stable,
-        measuredRmsDb: r.measuredRmsDb,
-        snrDb: r.snrDb,
-        residualMs: r.residualMs,
-        spreadMs: r.spreadMs,
-        gainOffsetDb: allocatedDspDbById[r.deviceId] ?? r.micGainOffsetDb,
-        delayOffsetMs: r.appliedMicDelayOffsetMs,
-        hardwareVolumePct: allocatedVolById[r.deviceId] ?? stagedVolById[r.deviceId],
-        rawDeltaDb: r.rawDeltaDb,
-        warning: r.delayWarning ? r.reason : undefined,
-      }));
+      const summaryRows = res.results.map((r) => {
+        const rr = rangedById.get(r.deviceId);
+        return {
+          deviceId: r.deviceId,
+          name: nameById.get(r.deviceId) || r.deviceId,
+          stable: r.stable,
+          measuredRmsDb: r.measuredRmsDb,
+          snrDb: r.snrDb,
+          residualMs: r.residualMs,
+          spreadMs: r.spreadMs,
+          gainOffsetDb: allocatedDspDbById[r.deviceId] ?? r.micGainOffsetDb,
+          delayOffsetMs: r.appliedMicDelayOffsetMs,
+          hardwareVolumePct: allocatedVolById[r.deviceId] ?? stagedVolById[r.deviceId],
+          rawDeltaDb: r.rawDeltaDb,
+          measuredDistanceM: rr?.ok ? rr.distanceM : undefined,
+          distanceSpreadCm: rr?.ok ? rr.spreadCm : undefined,
+          distanceBand:
+            rr?.ok ? (rr.bandUsed === 'ultrasonic' ? '18–20kHz' : '7–11kHz') : undefined,
+          distanceNote: rr && !rr.ok ? rr.reason : undefined,
+          warning: r.delayWarning ? r.reason : undefined,
+        };
+      });
+
+      const rangedOkCount = Array.from(rangedById.values()).filter((x) => x.ok).length;
+      const rangedSummarySuffix =
+        mode === 'calibrate' && spatialConfig.measureDistanceBySound && rangedById.size > 0
+          ? ` · Đo sóng âm ${rangedOkCount}/${rangedById.size} loa`
+          : '';
 
       setSpatialCalState((prev) => ({
         ...prev,
@@ -3048,7 +3182,7 @@ export const App: React.FC = () => {
         progressText:
           mode === 'verify'
             ? `Hoàn tất đo xác nhận (ồn nền ${res.noiseFloorDb.toFixed(1)} dBFS)`
-            : `Hoàn tất hiệu chỉnh Micro Host (ồn nền ${res.noiseFloorDb.toFixed(1)} dBFS)`,
+            : `Hoàn tất hiệu chỉnh Micro Host${rangedSummarySuffix} (ồn nền ${res.noiseFloorDb.toFixed(1)} dBFS)`,
         errorText: '',
         noiseFloorDb: res.noiseFloorDb,
         summaryRows,

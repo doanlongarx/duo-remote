@@ -412,6 +412,7 @@ export interface SpatialAudioConfig {
   stabilitySpreadThresholdMs: number;
   selectedMicDeviceId: string;
   speakerCardTransparencyPct?: number;
+  measureDistanceBySound?: boolean;
   speakers: Record<string, SpatialSpeakerConfig>;
 }
 

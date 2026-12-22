@@ -32,6 +32,7 @@ data class SpatialAudioConfig(
     val stabilitySpreadThresholdMs: Double = 5.0,
     val selectedMicDeviceId: String = "default",
     val speakerCardTransparencyPct: Int = 50,
+    val measureDistanceBySound: Boolean = false,
     val speakers: Map<String, SpatialSpeakerConfig> = emptyMap()
 )
 
@@ -73,6 +74,7 @@ object SpatialAudioStore {
         root.put("stabilitySpreadThresholdMs", config.stabilitySpreadThresholdMs.coerceIn(1.0, 20.0))
         root.put("selectedMicDeviceId", config.selectedMicDeviceId.ifBlank { "default" })
         root.put("speakerCardTransparencyPct", config.speakerCardTransparencyPct.coerceIn(0, 100))
+        root.put("measureDistanceBySound", config.measureDistanceBySound)
 
         val spObj = JSONObject()
         config.speakers.forEach { (id, sp) ->
@@ -141,6 +143,7 @@ object SpatialAudioStore {
             stabilitySpreadThresholdMs = root.optDouble("stabilitySpreadThresholdMs", 5.0).coerceIn(1.0, 20.0),
             selectedMicDeviceId = root.optString("selectedMicDeviceId", "default").ifBlank { "default" },
             speakerCardTransparencyPct = root.optInt("speakerCardTransparencyPct", 50).coerceIn(0, 100),
+            measureDistanceBySound = root.optBoolean("measureDistanceBySound", false),
             speakers = spMap
         )
     }

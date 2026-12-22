@@ -64,6 +64,7 @@ export interface PureSpatialAudioConfig {
   stabilitySpreadThresholdMs: number;
   selectedMicDeviceId: string;
   speakerCardTransparencyPct?: number;
+  measureDistanceBySound?: boolean;
   speakers: Record<string, PureSpatialSpeakerConfig>;
 }
 
@@ -284,6 +285,7 @@ export function defaultSpatialAudioConfig(): PureSpatialAudioConfig {
     stabilitySpreadThresholdMs: DEFAULT_STABILITY_SPREAD_THRESHOLD_MS,
     selectedMicDeviceId: 'default',
     speakerCardTransparencyPct: DEFAULT_SPEAKER_CARD_TRANSPARENCY_PCT,
+    measureDistanceBySound: false,
     speakers: {},
   };
 }

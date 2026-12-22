@@ -33,6 +33,7 @@ import com.duo.remote.network.HotspotSyncState
 import com.duo.remote.network.LocalHotspotManager
 import com.duo.remote.network.NetMeshEngine
 import com.duo.remote.network.WifiDirectManager
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
@@ -334,6 +336,9 @@ class DuoClient(private val context: Context) {
         },
         onIdentifyHostDisplay = { overlay ->
             showIdentifyOverlay(overlay)
+        },
+        onAcousticRangingMessage = { msg ->
+            handleIncomingAcousticRangingMessage(msg)
         },
         onHostLayoutChanged = { nodes ->
             if (!_state.value.connected) {
@@ -1593,10 +1598,74 @@ class DuoClient(private val context: Context) {
         onScreenBlankChanged?.invoke(false)
     }
 
+    private val rangingReadyWaiters = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private val rangingReadyCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+    private val rangingResWaiters = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private val rangingResCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+
+    fun handleIncomingAcousticRangingMessage(json: JSONObject) {
+        val type = json.optString("type")
+        val sid = json.optString("sessionId")
+        if (sid.isBlank()) return
+        when (type) {
+            "acoustic_ranging_ready" -> {
+                val w = rangingReadyWaiters.remove(sid)
+                if (w != null) w.complete(json)
+                else {
+                    if (rangingReadyCache.size > 32) rangingReadyCache.clear()
+                    rangingReadyCache[sid] = json
+                }
+            }
+            "acoustic_ranging_pingpong_res" -> {
+                val w = rangingResWaiters.remove(sid)
+                if (w != null) w.complete(json)
+                else {
+                    if (rangingResCache.size > 32) rangingResCache.clear()
+                    rangingResCache[sid] = json
+                }
+            }
+        }
+    }
+
+    suspend fun awaitAcousticRangingReady(sessionId: String, timeoutMs: Long): JSONObject? {
+        rangingReadyCache.remove(sessionId)?.let { return it }
+        val d = CompletableDeferred<JSONObject>()
+        rangingReadyWaiters[sessionId] = d
+        rangingReadyCache.remove(sessionId)?.let {
+            rangingReadyWaiters.remove(sessionId)
+            return it
+        }
+        val res = withTimeoutOrNull(timeoutMs) { d.await() }
+        rangingReadyWaiters.remove(sessionId)
+        return res
+    }
+
+    suspend fun awaitAcousticRangingResponse(sessionId: String, timeoutMs: Long): JSONObject? {
+        rangingResCache.remove(sessionId)?.let { return it }
+        val d = CompletableDeferred<JSONObject>()
+        rangingResWaiters[sessionId] = d
+        rangingResCache.remove(sessionId)?.let {
+            rangingResWaiters.remove(sessionId)
+            return it
+        }
+        val res = withTimeoutOrNull(timeoutMs) { d.await() }
+        rangingResWaiters.remove(sessionId)
+        return res
+    }
+
     fun sendControl(json: JSONObject) {
+        val type = json.optString("type")
+        val targetPeerId = json.optString("targetPeerId", "")
+        if (targetPeerId.isNotBlank() && (
+                type == "acoustic_ranging_pingpong_req" ||
+                type == "spatial_calibration_sweep" ||
+                type == "spatial_audio_params"
+            )
+        ) {
+            if (peerHubServer.sendControlToPeer(targetPeerId, json)) return
+        }
         val ctrlPeerId = _state.value.activeHostControlPeerId
         if (ctrlPeerId != null) {
-            val type = json.optString("type")
             if (type == "mouse_move" || type == "mouse_button" || type == "mouse_scroll" ||
                 type == "key" || type == "text" || type == "touch" ||
                 type == "android_action" || type == "win_shortcut" ||
@@ -3687,6 +3756,23 @@ class DuoClient(private val context: Context) {
                         }
                     }
                 }
+            }
+            "acoustic_ranging_pingpong_req" -> {
+                val reqCopy = JSONObject(json.toString())
+                Thread({
+                    com.duo.remote.media.AcousticRangingResponder.handlePingPongRequest(
+                        context = context,
+                        req = reqCopy,
+                        deviceId = stablePeerId,
+                        sendControl = { reply -> sendControl(reply) }
+                    )
+                }, "DUO-AcousticRangingResponder").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+            "acoustic_ranging_ready", "acoustic_ranging_pingpong_res" -> {
+                handleIncomingAcousticRangingMessage(json)
             }
             "spatial_calibration_sweep" -> {
                 val version = json.optInt("version", 1)

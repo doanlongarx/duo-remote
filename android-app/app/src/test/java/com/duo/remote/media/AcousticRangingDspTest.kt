@@ -1,0 +1,154 @@
+package com.duo.remote.media
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.floor
+
+class AcousticRangingDspTest {
+
+    private fun addDelayedSignal(dst: FloatArray, src: FloatArray, delaySamples: Double, gain: Float) {
+        val base = floor(delaySamples).toInt()
+        val frac = (delaySamples - base).toFloat()
+        for (i in src.indices) {
+            val i0 = base + i
+            val i1 = i0 + 1
+            val v = src[i] * gain
+            if (i0 in dst.indices) dst[i0] += v * (1f - frac)
+            if (i1 in dst.indices) dst[i1] += v * frac
+        }
+    }
+
+    private fun addNoise(buf: FloatArray, amp: Float, seedStart: Long) {
+        var s = seedStart
+        for (i in buf.indices) {
+            s = (s * 1664525L + 1013904223L) and 0xFFFFFFFFL
+            val u = (s.toDouble() / 0xFFFFFFFFL.toDouble()) * 2.0 - 1.0
+            buf[i] += (u * amp).toFloat()
+        }
+    }
+
+    private fun simulatePingPong(
+        trueDistM: Double,
+        hostSr: Int = 48000,
+        peerSr: Int = 48000,
+        fLow: Double = AcousticRangingDsp.ULTRASONIC_F_LOW_HZ,
+        fHigh: Double = AcousticRangingDsp.ULTRASONIC_F_HIGH_HZ
+    ): PingPongDistanceResult {
+        val chirpSec = 0.065
+        val c = AcousticRangingDsp.SPEED_OF_SOUND_M_S
+        val dAA = 0.08
+        val dBB = 0.08
+
+        val hostMicStart = 0.025
+        val peerMicStart = 0.175
+        val pingEmit = 0.265
+        val pongEmit = 0.795
+
+        val tPingAtHost = pingEmit + dAA / c
+        val tPingAtPeer = pingEmit + trueDistM / c
+        val tPongAtPeer = pongEmit + dBB / c
+        val tPongAtHost = pongEmit + trueDistM / c
+
+        val hostRec = FloatArray((hostSr * 1.4).toInt())
+        val peerRec = FloatArray((peerSr * 1.4).toInt())
+
+        val pingH = AcousticRangingDsp.generateLinearChirp(hostSr, chirpSec, fLow, fHigh, 0.85f)
+        val pongH = AcousticRangingDsp.generateLinearChirp(hostSr, chirpSec, fHigh, fLow, 0.85f)
+        val pingP = AcousticRangingDsp.generateLinearChirp(peerSr, chirpSec, fLow, fHigh, 0.85f)
+        val pongP = AcousticRangingDsp.generateLinearChirp(peerSr, chirpSec, fHigh, fLow, 0.85f)
+
+        addDelayedSignal(hostRec, pingH, (tPingAtHost - hostMicStart) * hostSr, 0.9f)
+        addDelayedSignal(hostRec, pongH, (tPongAtHost - hostMicStart) * hostSr, 0.25f)
+        addDelayedSignal(peerRec, pingP, (tPingAtPeer - peerMicStart) * peerSr, 0.25f)
+        addDelayedSignal(peerRec, pongP, (tPongAtPeer - peerMicStart) * peerSr, 0.9f)
+
+        // Add room echo (+8ms) and background noise
+        addDelayedSignal(hostRec, pongH, (tPongAtHost + 0.008 - hostMicStart) * hostSr, 0.11f)
+        addDelayedSignal(peerRec, pingP, (tPingAtPeer + 0.008 - peerMicStart) * peerSr, 0.11f)
+        addNoise(hostRec, 0.014f, 111L)
+        addNoise(peerRec, 0.014f, 222L)
+
+        val hPing = AcousticRangingDsp.findChirpArrivalSample(hostRec, pingH, hostSr, fLow, fHigh)
+        val hPong = AcousticRangingDsp.findChirpArrivalSample(
+            hostRec, pongH, hostSr, fLow, fHigh,
+            searchStart = (hPing.sampleIdx + hostSr * 0.12).toInt()
+        )
+        val pPong = AcousticRangingDsp.findChirpArrivalSample(
+            peerRec, pongP, peerSr, fLow, fHigh,
+            searchStart = (peerSr * 0.4).toInt()
+        )
+        val pPing = AcousticRangingDsp.findChirpArrivalSample(
+            peerRec, pingP, peerSr, fLow, fHigh,
+            searchStart = 0,
+            searchEnd = (pPong.sampleIdx - peerSr * 0.04).toInt()
+        )
+
+        return AcousticRangingDsp.computePingPongDistanceMeters(
+            deltaASamples = hPong.sampleIdx - hPing.sampleIdx,
+            deltaBSamples = pPong.sampleIdx - pPing.sampleIdx,
+            sampleRate = hostSr,
+            snrHostPingDb = hPing.snrDb,
+            snrHostPongDb = hPong.snrDb,
+            snrPeerPingDb = pPing.snrDb,
+            snrPeerPongDb = pPong.snrDb,
+            dSelfHostM = dAA,
+            dSelfPeerM = dBB,
+            peerSampleRate = peerSr
+        )
+    }
+
+    @Test
+    fun ultrasonicPingPongCancelsAsymmetricBufferLatenciesWithin2Cm() {
+        for (dist in listOf(0.50, 1.45, 3.20)) {
+            val res = simulatePingPong(dist)
+            assertTrue("Expected ok for $dist m, got ${res.reason}", res.ok)
+            val errCm = abs(res.distanceM - dist) * 100.0
+            assertTrue("Expected < 2.0 cm error for $dist m, got $errCm cm", errCm < 2.0)
+        }
+    }
+
+    @Test
+    fun mismatchedSampleRatesAndAudibleFallbackStayWithin2Cm() {
+        val res = simulatePingPong(
+            trueDistM = 2.15,
+            hostSr = 44100,
+            peerSr = 48000,
+            fLow = AcousticRangingDsp.AUDIBLE_FALLBACK_F_LOW_HZ,
+            fHigh = AcousticRangingDsp.AUDIBLE_FALLBACK_F_HIGH_HZ
+        )
+        assertTrue(res.ok)
+        val errCm = abs(res.distanceM - 2.15) * 100.0
+        assertTrue("Expected < 2.0 cm error, got $errCm cm", errCm < 2.0)
+    }
+
+    @Test
+    fun lowSnrRejectedAndOutlierFilteredInAggregation() {
+        val lowSnr = AcousticRangingDsp.computePingPongDistanceMeters(
+            deltaASamples = 24000.0,
+            deltaBSamples = 23600.0,
+            sampleRate = 48000,
+            snrHostPingDb = 24.0,
+            snrHostPongDb = 4.0,
+            snrPeerPingDb = 20.0,
+            snrPeerPongDb = 25.0
+        )
+        assertFalse(lowSnr.ok)
+
+        val agg = AcousticRangingDsp.aggregateRangingRounds(
+            deviceId = "and-1",
+            name = "MNA-AL00",
+            rounds = listOf(
+                PingPongDistanceResult(true, 1.60, 420.0, 21.0) to "ultrasonic",
+                PingPongDistanceResult(true, 3.10, 820.0, 12.0) to "ultrasonic",
+                PingPongDistanceResult(true, 1.62, 426.0, 23.0) to "ultrasonic"
+            )
+        )
+        assertTrue(agg.ok)
+        assertEquals(2, agg.validRounds)
+        assertEquals("ultrasonic", agg.bandUsed)
+        assertTrue(abs(agg.distanceM - 1.61) <= 0.015)
+    }
+}

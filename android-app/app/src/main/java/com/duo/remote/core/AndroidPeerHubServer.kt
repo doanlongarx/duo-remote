@@ -78,6 +78,7 @@ class AndroidPeerHubServer(
     private val onIncomingInstallerOffer: (InstallerPushOffer) -> Unit = {},
     private val onInstallerDecisionReceived: (deviceName: String, accepted: Boolean, status: String, error: String) -> Unit = { _, _, _, _ -> },
     private val onIdentifyHostDisplay: (IdentifyOverlayState) -> Unit = {},
+    private val onAcousticRangingMessage: (JSONObject) -> Unit = {},
     private val onHostLayoutChanged: (List<DisplayNode>) -> Unit = {},
     private val openDownloadStreamProvider: ((String) -> Pair<OutputStream, String>)? = null,
     private val onInstallerServeProgress: (active: Boolean, percent: Int, fileName: String, targetIp: String) -> Unit = { _, _, _, _ -> },
@@ -725,6 +726,12 @@ class AndroidPeerHubServer(
             }
             "music_all_sync_request", "ptp_burst_sync" -> {
                 broadcastControl(JSONObject().put("type", "ptp_burst_sync").put("broadcast", true))
+            }
+            "acoustic_ranging_ready", "acoustic_ranging_pingpong_res" -> {
+                if (!json.has("deviceId") || json.optString("deviceId").isBlank()) {
+                    json.put("deviceId", client.peerId)
+                }
+                onAcousticRangingMessage(json)
             }
             "hello" -> {
                 val remotePid = json.optString("peerId", "").trim()

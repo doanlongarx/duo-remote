@@ -57,6 +57,10 @@ export interface SpatialCalibrationUiState {
     delayOffsetMs?: number;
     hardwareVolumePct?: number;
     rawDeltaDb?: number;
+    measuredDistanceM?: number;
+    distanceSpreadCm?: number;
+    distanceBand?: string;
+    distanceNote?: string;
     warning?: string;
   }>;
 }
@@ -778,6 +782,46 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
             ))}
           </select>
 
+          <label
+            title="Dùng sóng âm cận siêu âm 18–20 kHz (đo 2 chiều ping-pong triệt tiêu độ trễ đệm Android/Windows, sai số ~1–5 cm) để tự đo khoảng cách các loa phụ trước khi cân bằng âm"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              height: 30,
+              padding: '0 10px',
+              borderRadius: 999,
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: calibrationState?.running ? 'not-allowed' : 'pointer',
+              userSelect: 'none',
+              background: config.measureDistanceBySound ? 'rgba(255,95,31,0.12)' : 'var(--bg-surface)',
+              border: `1px solid ${config.measureDistanceBySound ? 'var(--accent)' : 'var(--border-hairline)'}`,
+              color: 'var(--ink-primary)',
+              opacity: calibrationState?.running ? 0.6 : 1,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(config.measureDistanceBySound)}
+              disabled={Boolean(calibrationState?.running)}
+              onChange={(e) =>
+                onChangeConfig(
+                  { ...config, measureDistanceBySound: e.target.checked },
+                  { delayImmediate: false }
+                )
+              }
+              style={{
+                width: 13,
+                height: 13,
+                margin: 0,
+                accentColor: 'var(--accent)',
+                cursor: calibrationState?.running ? 'not-allowed' : 'pointer',
+              }}
+            />
+            <span>Xác định khoảng cách bằng sóng âm</span>
+          </label>
+
           <button
             type="button"
             className="btn-pill btn-accent"
@@ -850,6 +894,11 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
               >
                 <span style={{ fontWeight: 700, fontFamily: 'inherit' }}>{row.name}</span>
                 <span>
+                  {typeof row.measuredDistanceM === 'number'
+                    ? `${row.measuredDistanceM.toFixed(2)} m${typeof row.distanceSpreadCm === 'number' ? ` (±${row.distanceSpreadCm.toFixed(1)}cm` : ''}${row.distanceBand ? ` · ${row.distanceBand}` : ''}${typeof row.distanceSpreadCm === 'number' ? ')' : ''} · `
+                    : row.distanceNote
+                      ? `[${row.distanceNote}] · `
+                      : ''}
                   {typeof row.hardwareVolumePct === 'number' ? `Vol ${row.hardwareVolumePct}% · ` : ''}
                   RMS {row.measuredRmsDb.toFixed(1)} dB · SNR {row.snrDb.toFixed(1)} dB
                   {typeof row.rawDeltaDb === 'number'

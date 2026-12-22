@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Mic
@@ -83,6 +84,10 @@ data class SpatialCalibrationRowUi(
     val measuredRmsDb: Double,
     val snrDb: Double,
     val residualMs: Double,
+    val measuredDistanceM: Double? = null,
+    val distanceSpreadCm: Double? = null,
+    val distanceBand: String? = null,
+    val distanceNote: String? = null,
     val warning: String? = null
 )
 
@@ -616,6 +621,53 @@ fun SpatialSpeakerArrangement(
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
+                        .background(if (config.measureDistanceBySound) DuoColors.Accent.copy(alpha = 0.14f) else DuoColors.Surface)
+                        .border(
+                            1.dp,
+                            if (config.measureDistanceBySound) DuoColors.Accent else DuoColors.Hairline,
+                            CircleShape
+                        )
+                        .duoInteractive(CircleShape, enabled = !calibrationState.running) {
+                            onChangeConfig(
+                                config.copy(measureDistanceBySound = !config.measureDistanceBySound),
+                                false
+                            )
+                        }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (config.measureDistanceBySound) DuoColors.Accent else Color.Transparent)
+                            .border(
+                                1.2.dp,
+                                if (config.measureDistanceBySound) DuoColors.Accent else DuoColors.InkSecondary,
+                                RoundedCornerShape(4.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (config.measureDistanceBySound) {
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = DuoColors.OnAccent,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        "Xác định khoảng cách bằng sóng âm",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DuoColors.InkPrimary
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
                         .background(DuoColors.Accent)
                         .duoInteractive(CircleShape, enabled = !calibrationState.running && devices.isNotEmpty()) { onRunCalibration() }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -675,8 +727,17 @@ fun SpatialSpeakerArrangement(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(r.name, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                    val distPrefix = when {
+                        r.measuredDistanceM != null ->
+                            "${String.format("%.2f", r.measuredDistanceM)}m" +
+                                (if (r.distanceSpreadCm != null) " (±${String.format("%.1f", r.distanceSpreadCm)}cm" else "") +
+                                (if (r.distanceBand != null) " · ${r.distanceBand}" else "") +
+                                (if (r.distanceSpreadCm != null) ")" else "") + " · "
+                        !r.distanceNote.isNullOrBlank() -> "[${r.distanceNote}] · "
+                        else -> ""
+                    }
                     Text(
-                        "RMS ${String.format("%.1f", r.measuredRmsDb)}dB · SNR ${String.format("%.1f", r.snrDb)}dB · ${if (r.residualMs >= 0) "+" else ""}${String.format("%.2f", r.residualMs)}ms",
+                        "${distPrefix}RMS ${String.format("%.1f", r.measuredRmsDb)}dB · SNR ${String.format("%.1f", r.snrDb)}dB · ${if (r.residualMs >= 0) "+" else ""}${String.format("%.2f", r.residualMs)}ms",
                         fontSize = 9.5.sp,
                         color = if (r.stable && r.warning == null) DuoColors.InkSecondary else Color(0xFFDC2626)
                     )

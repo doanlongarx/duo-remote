@@ -1,0 +1,200 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  AUDIBLE_FALLBACK_F_HIGH_HZ,
+  AUDIBLE_FALLBACK_F_LOW_HZ,
+  ULTRASONIC_F_HIGH_HZ,
+  ULTRASONIC_F_LOW_HZ,
+  aggregateRangingRounds,
+  computePingPongDistanceMeters,
+  findChirpArrivalSample,
+  generateLinearChirp,
+} from '../src/audio/acousticRangingDsp.ts';
+import { SPEED_OF_SOUND_M_S } from '../src/audio/spatialAudioEngine.ts';
+
+function addDelayedSignal(
+  dst: Float32Array,
+  src: Float32Array,
+  delaySamples: number,
+  gain: number
+): void {
+  // Fractional linear interpolation so sub-sample true delays are preserved
+  const base = Math.floor(delaySamples);
+  const frac = delaySamples - base;
+  for (let i = 0; i < src.length; i++) {
+    const idx0 = base + i;
+    const idx1 = idx0 + 1;
+    const v = src[i] * gain;
+    if (idx0 >= 0 && idx0 < dst.length) dst[idx0] += v * (1 - frac);
+    if (idx1 >= 0 && idx1 < dst.length) dst[idx1] += v * frac;
+  }
+}
+
+function addDeterministicNoise(buf: Float32Array, amplitude: number, seedStart = 1337): void {
+  let s = seedStart >>> 0;
+  for (let i = 0; i < buf.length; i++) {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    const u = (s / 0xffffffff) * 2 - 1;
+    buf[i] += u * amplitude;
+  }
+}
+
+/**
+ * Full physical acoustic ping-pong simulator with realistic asymmetric Android & Windows
+ * playback/capture latencies, independent device clock offsets, room wall echo, and noise.
+ */
+function simulatePingPong(opts: {
+  trueDistanceM: number;
+  hostSr?: number;
+  peerSr?: number;
+  fLowHz?: number;
+  fHighHz?: number;
+  hostPlayLatencyMs?: number;
+  hostMicLatencyMs?: number;
+  peerPlayLatencyMs?: number;
+  peerMicLatencyMs?: number;
+  dSelfHostM?: number;
+  dSelfPeerM?: number;
+  noiseAmp?: number;
+  addWallEcho?: boolean;
+}) {
+  const hostSr = opts.hostSr ?? 48000;
+  const peerSr = opts.peerSr ?? 48000;
+  const fLowHz = opts.fLowHz ?? ULTRASONIC_F_LOW_HZ;
+  const fHighHz = opts.fHighHz ?? ULTRASONIC_F_HIGH_HZ;
+  const chirpSec = 0.065;
+  const dSelfHostM = opts.dSelfHostM ?? 0.08;
+  const dSelfPeerM = opts.dSelfPeerM ?? 0.08;
+
+  // True physical time axis (seconds, common world clock)
+  // Host mic starts at t = 0.000 s (with hostMicLatencyMs internal capture delay)
+  // Peer mic starts at t = 0.130 s (unsynchronized clock + peerMicLatencyMs capture delay)
+  const hostMicStartWorldSec = 0.0 + (opts.hostMicLatencyMs ?? 22) / 1000;
+  const peerMicStartWorldSec = 0.13 + (opts.peerMicLatencyMs ?? 39) / 1000;
+
+  // Host triggers Ping at world t = 0.200 s; speaker emits after Windows playback latency (+55 ms)
+  const pingEmitWorldSec = 0.2 + (opts.hostPlayLatencyMs ?? 55) / 1000;
+  // Peer triggers Pong at world t = 0.680 s; speaker emits after Android playback latency (+115 ms)
+  const pongEmitWorldSec = 0.68 + (opts.peerPlayLatencyMs ?? 115) / 1000;
+
+  // Acoustic arrival times at Host Mic and Peer Mic
+  const tPingAtHostMic = pingEmitWorldSec + dSelfHostM / SPEED_OF_SOUND_M_S;
+  const tPingAtPeerMic = pingEmitWorldSec + opts.trueDistanceM / SPEED_OF_SOUND_M_S;
+  const tPongAtPeerMic = pongEmitWorldSec + dSelfPeerM / SPEED_OF_SOUND_M_S;
+  const tPongAtHostMic = pongEmitWorldSec + opts.trueDistanceM / SPEED_OF_SOUND_M_S;
+
+  const hostRec = new Float32Array(Math.round(hostSr * 1.4));
+  const peerRec = new Float32Array(Math.round(peerSr * 1.4));
+
+  const pingHostWave = generateLinearChirp(hostSr, chirpSec, fLowHz, fHighHz, 0.85);
+  const pongHostWave = generateLinearChirp(hostSr, chirpSec, fHighHz, fLowHz, 0.85);
+  const pingPeerWave = generateLinearChirp(peerSr, chirpSec, fLowHz, fHighHz, 0.85);
+  const pongPeerWave = generateLinearChirp(peerSr, chirpSec, fHighHz, fLowHz, 0.85);
+
+  // Place direct arrivals
+  addDelayedSignal(hostRec, pingHostWave, (tPingAtHostMic - hostMicStartWorldSec) * hostSr, 0.9);
+  addDelayedSignal(hostRec, pongHostWave, (tPongAtHostMic - hostMicStartWorldSec) * hostSr, 0.25);
+  addDelayedSignal(peerRec, pingPeerWave, (tPingAtPeerMic - peerMicStartWorldSec) * peerSr, 0.25);
+  addDelayedSignal(peerRec, pongPeerWave, (tPongAtPeerMic - peerMicStartWorldSec) * peerSr, 0.9);
+
+  // Optional room wall echo (+8 ms later, 45% of direct path)
+  if (opts.addWallEcho) {
+    addDelayedSignal(hostRec, pongHostWave, (tPongAtHostMic + 0.008 - hostMicStartWorldSec) * hostSr, 0.11);
+    addDelayedSignal(peerRec, pingPeerWave, (tPingAtPeerMic + 0.008 - peerMicStartWorldSec) * peerSr, 0.11);
+  }
+
+  addDeterministicNoise(hostRec, opts.noiseAmp ?? 0.012, 101);
+  addDeterministicNoise(peerRec, opts.noiseAmp ?? 0.012, 202);
+
+  // Run exact production detectors on both ends
+  const hostPing = findChirpArrivalSample(hostRec, pingHostWave, hostSr, fLowHz, fHighHz);
+  const hostPong = findChirpArrivalSample(
+    hostRec,
+    pongHostWave,
+    hostSr,
+    fLowHz,
+    fHighHz,
+    Math.round(hostPing.sampleIdx + hostSr * 0.12),
+    hostRec.length
+  );
+  const peerPong = findChirpArrivalSample(peerRec, pongPeerWave, peerSr, fLowHz, fHighHz, Math.round(peerSr * 0.4), peerRec.length);
+  const peerPing = findChirpArrivalSample(peerRec, pingPeerWave, peerSr, fLowHz, fHighHz, 0, Math.round(peerPong.sampleIdx - peerSr * 0.04));
+
+  const deltaASamples = hostPong.sampleIdx - hostPing.sampleIdx;
+  const deltaBSamples = peerPong.sampleIdx - peerPing.sampleIdx;
+
+  return computePingPongDistanceMeters({
+    deltaASamples,
+    deltaBSamples,
+    sampleRate: hostSr,
+    peerSampleRate: peerSr,
+    dSelfHostM,
+    dSelfPeerM,
+    snrHostPingDb: hostPing.snrDb,
+    snrHostPongDb: hostPong.snrDb,
+    snrPeerPingDb: peerPing.snrDb,
+    snrPeerPongDb: peerPong.snrDb,
+    band: fLowHz >= 16000 ? 'ultrasonic' : 'audible',
+  });
+}
+
+test('Near-ultrasonic 18-20 kHz two-way ping-pong cancels asymmetric Windows/Android buffer delays within 2 cm', () => {
+  for (const trueDist of [0.5, 1.45, 3.2]) {
+    const out = simulatePingPong({
+      trueDistanceM: trueDist,
+      hostPlayLatencyMs: 63,
+      hostMicLatencyMs: 24,
+      peerPlayLatencyMs: 128,
+      peerMicLatencyMs: 41,
+      addWallEcho: true,
+      noiseAmp: 0.015,
+    });
+    assert.equal(out.ok, true, `Expected ok for ${trueDist} m, got ${out.reason}`);
+    const errCm = Math.abs(out.distanceM - trueDist) * 100;
+    assert.ok(errCm < 2.0, `Expected < 2.0 cm error for ${trueDist} m, got ${errCm.toFixed(2)} cm (est=${out.distanceM.toFixed(4)} m)`);
+  }
+});
+
+test('Audible 7-11 kHz fallback and mismatched 44.1 kHz Host / 48 kHz Peer sample rates stay within 2 cm', () => {
+  const out = simulatePingPong({
+    trueDistanceM: 2.15,
+    hostSr: 44100,
+    peerSr: 48000,
+    fLowHz: AUDIBLE_FALLBACK_F_LOW_HZ,
+    fHighHz: AUDIBLE_FALLBACK_F_HIGH_HZ,
+    hostPlayLatencyMs: 48,
+    peerPlayLatencyMs: 95,
+    addWallEcho: true,
+  });
+  assert.equal(out.ok, true, `Expected ok for mismatched SR, got ${out.reason}`);
+  const errCm = Math.abs(out.distanceM - 2.15) * 100;
+  assert.ok(errCm < 2.0, `Expected < 2.0 cm error for 44.1k/48k, got ${errCm.toFixed(2)} cm (est=${out.distanceM.toFixed(4)} m)`);
+});
+
+test('Low SNR ultrasonic signal fails cleanly so Host triggers automatic 7-11 kHz fallback', () => {
+  const out = computePingPongDistanceMeters({
+    deltaASamples: 24000,
+    deltaBSamples: 23500,
+    sampleRate: 48000,
+    snrHostPingDb: 28,
+    snrHostPongDb: 5.2,
+    snrPeerPingDb: 18,
+    snrPeerPongDb: 30,
+    band: 'ultrasonic',
+  });
+  assert.equal(out.ok, false);
+  assert.ok(out.minSnrDb < 8.5);
+});
+
+test('aggregateRangingRounds rejects single-round multipath outlier and computes clean 1 cm distance', () => {
+  const agg = aggregateRangingRounds('and-1', 'HTC 5G Hub', [
+    { out: { ok: true, distanceM: 1.42, roundTripSamples: 380, minSnrDb: 22 }, band: 'ultrasonic' },
+    { out: { ok: true, distanceM: 2.85, roundTripSamples: 780, minSnrDb: 14 }, band: 'ultrasonic' }, // outlier
+    { out: { ok: true, distanceM: 1.44, roundTripSamples: 386, minSnrDb: 24 }, band: 'ultrasonic' },
+  ]);
+  assert.equal(agg.ok, true);
+  assert.equal(agg.validRounds, 2);
+  assert.equal(agg.bandUsed, 'ultrasonic');
+  assert.ok(Math.abs(agg.distanceM - 1.43) <= 0.015);
+  assert.ok(agg.spreadCm <= 2.5);
+});

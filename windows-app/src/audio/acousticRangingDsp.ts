@@ -1,0 +1,402 @@
+export const SPEED_OF_SOUND_M_S = 343.0;
+
+function nextPow2(n: number): number {
+  let p = 1;
+  while (p < n) p <<= 1;
+  return p;
+}
+
+function fftRadix2(re: Float64Array, im: Float64Array, inverse: boolean): void {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; (j & bit) !== 0; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      const tr = re[i]; re[i] = re[j]; re[j] = tr;
+      const ti = im[i]; im[i] = im[j]; im[j] = ti;
+    }
+  }
+  const sign = inverse ? 1 : -1;
+  for (let len = 2; len <= n; len <<= 1) {
+    const half = len >> 1;
+    const ang = (sign * 2 * Math.PI) / len;
+    const wRe = Math.cos(ang);
+    const wIm = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let curRe = 1;
+      let curIm = 0;
+      for (let j = 0; j < half; j++) {
+        const uRe = re[i + j];
+        const uIm = im[i + j];
+        const vRe = re[i + j + half] * curRe - im[i + j + half] * curIm;
+        const vIm = re[i + j + half] * curIm + im[i + j + half] * curRe;
+        re[i + j] = uRe + vRe;
+        im[i + j] = uIm + vIm;
+        re[i + j + half] = uRe - vRe;
+        im[i + j + half] = uIm - vIm;
+        const nextRe = curRe * wRe - curIm * wIm;
+        curIm = curRe * wIm + curIm * wRe;
+        curRe = nextRe;
+      }
+    }
+  }
+  if (inverse) {
+    for (let i = 0; i < n; i++) {
+      re[i] /= n;
+      im[i] /= n;
+    }
+  }
+}
+
+export const ULTRASONIC_F_LOW_HZ = 18000;
+export const ULTRASONIC_F_HIGH_HZ = 20000;
+export const AUDIBLE_FALLBACK_F_LOW_HZ = 7000;
+export const AUDIBLE_FALLBACK_F_HIGH_HZ = 11000;
+export const DEFAULT_CHIRP_DURATION_MS = 65;
+export const DEFAULT_SELF_OFFSET_M = 0.08; // ~8 cm speaker-to-mic spacing on laptop/phone
+export const MIN_RANGING_SNR_DB = 8.5;
+
+export interface ChirpArrivalResult {
+  sampleIdx: number; // sub-sample fractional index in recording
+  snrDb: number;
+  peakEnv: number;
+}
+
+export interface PingPongRoundInput {
+  deltaASamples: number; // t_A_rx - t_A_self (measured on Host recording)
+  deltaBSamples: number; // t_B_self - t_B_rx (measured on Peer recording)
+  sampleRate: number; // Host mic sampleRate (e.g. 48000 or 44100)
+  peerSampleRate?: number; // Peer mic sampleRate (defaults to sampleRate)
+  dSelfHostM?: number;
+  dSelfPeerM?: number;
+  snrHostPingDb: number;
+  snrHostPongDb: number;
+  snrPeerPingDb: number;
+  snrPeerPongDb: number;
+  band: 'ultrasonic' | 'audible';
+}
+
+export interface PingPongDistanceOutput {
+  ok: boolean;
+  distanceM: number;
+  roundTripSamples: number;
+  minSnrDb: number;
+  reason?: string;
+}
+
+export interface AggregatedRangingResult {
+  ok: boolean;
+  deviceId: string;
+  name: string;
+  distanceM: number;
+  spreadCm: number;
+  validRounds: number;
+  bandUsed: 'ultrasonic' | 'audible' | 'none';
+  minSnrDb: number;
+  reason?: string;
+}
+
+/**
+ * Generates a Hann-windowed linear FM chirp (up-chirp when fStart < fEnd, down-chirp when fStart > fEnd).
+ * Up-chirp (Host Ping) & Down-chirp (Peer Pong) are nearly orthogonal so cross-correlation never confuses them.
+ */
+export function generateLinearChirp(
+  sampleRate: number,
+  durationSec: number,
+  fStartHz: number,
+  fEndHz: number,
+  amplitude = 0.85
+): Float32Array {
+  const n = Math.max(64, Math.round(sampleRate * durationSec));
+  const out = new Float32Array(n);
+  const k = (fEndHz - fStartHz) / Math.max(1e-6, durationSec);
+  const denom = Math.max(1, n - 1);
+  for (let i = 0; i < n; i++) {
+    const t = i / sampleRate;
+    const phase = 2 * Math.PI * (fStartHz * t + 0.5 * k * t * t);
+    const hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / denom));
+    out[i] = Math.sin(phase) * hann * amplitude;
+  }
+  return out;
+}
+
+/**
+ * Zero-phase 2nd-order biquad bandpass filter (forward + backward pass) centered on [fLowHz, fHighHz].
+ * Strips low-frequency room rumble/voice/fan noise without introducing any group delay shift!
+ */
+export function bandpassFilterZeroPhase(
+  signal: Float32Array,
+  sampleRate: number,
+  fLowHz: number,
+  fHighHz: number
+): Float32Array {
+  const n = signal.length;
+  if (n < 8) return signal.slice();
+  const nyq = sampleRate * 0.49;
+  const lo = Math.max(200, Math.min(fLowHz, nyq - 200));
+  const hi = Math.max(lo + 200, Math.min(fHighHz, nyq));
+  const f0 = Math.sqrt(lo * hi);
+  const bw = Math.max(300, hi - lo);
+  const w0 = (2 * Math.PI * f0) / sampleRate;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const q = Math.max(0.5, f0 / bw);
+  const alpha = sinW0 / (2 * q);
+
+  const b0 = alpha;
+  const b1 = 0;
+  const b2 = -alpha;
+  const a0 = 1 + alpha;
+  const a1 = -2 * cosW0;
+  const a2 = 1 - alpha;
+
+  const nb0 = b0 / a0;
+  const nb1 = b1 / a0;
+  const nb2 = b2 / a0;
+  const na1 = a1 / a0;
+  const na2 = a2 / a0;
+
+  // Forward pass
+  const fwd = new Float32Array(n);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < n; i++) {
+    const x0 = signal[i];
+    const y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+    fwd[i] = y0;
+    x2 = x1; x1 = x0; y2 = y1; y1 = y0;
+  }
+  // Backward pass (cancels phase delay -> strictly zero phase shift!)
+  const out = new Float32Array(n);
+  x1 = 0; x2 = 0; y1 = 0; y2 = 0;
+  for (let i = n - 1; i >= 0; i--) {
+    const x0 = fwd[i];
+    const y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+    out[i] = y0;
+    x2 = x1; x1 = x0; y2 = y1; y1 = y0;
+  }
+  return out;
+}
+
+/**
+ * FFT matched-filter + smoothed analytic envelope + first-arrival peak detector with 3-point parabolic
+ * sub-sample refinement. Locking onto the envelope (rather than raw 19 kHz carrier oscillation) avoids
+ * half-wavelength carrier phase jitter while preserving ~0.2 sample (~1.5 mm) precision!
+ */
+export function findChirpArrivalSample(
+  recording: Float32Array,
+  chirpRef: Float32Array,
+  sampleRate: number,
+  fLowHz: number,
+  fHighHz: number,
+  searchStart = 0,
+  searchEnd = recording.length,
+  firstPeakRatio = 0.55
+): ChirpArrivalResult {
+  const s0 = Math.max(0, Math.min(recording.length, Math.floor(searchStart)));
+  const s1 = Math.max(s0, Math.min(recording.length, Math.floor(searchEnd)));
+  const segLen = s1 - s0;
+  const refLen = chirpRef.length;
+  if (segLen < refLen || refLen < 32) {
+    return { sampleIdx: s0, snrDb: -120, peakEnv: 0 };
+  }
+
+  const bandMargin = Math.min(600, (fHighHz - fLowHz) * 0.35);
+  const filteredSeg = bandpassFilterZeroPhase(
+    recording.subarray(s0, s1),
+    sampleRate,
+    fLowHz - bandMargin,
+    fHighHz + bandMargin
+  );
+
+  const nFft = nextPow2(segLen + refLen);
+  const rRe = new Float64Array(nFft);
+  const rIm = new Float64Array(nFft);
+  const fRe = new Float64Array(nFft);
+  const fIm = new Float64Array(nFft);
+
+  for (let i = 0; i < segLen; i++) rRe[i] = filteredSeg[i];
+  for (let i = 0; i < refLen; i++) fRe[i] = chirpRef[i];
+
+  fftRadix2(rRe, rIm, false);
+  fftRadix2(fRe, fIm, false);
+
+  // Cross-correlation in frequency domain: IFFT(R * conj(F))
+  for (let i = 0; i < nFft; i++) {
+    const a = rRe[i], b = rIm[i];
+    const c = fRe[i], d = -fIm[i];
+    rRe[i] = a * c - b * d;
+    rIm[i] = a * d + b * c;
+  }
+  fftRadix2(rRe, rIm, true);
+
+  const validLen = Math.max(1, segLen - refLen + 1);
+  // Compute zero-phase symmetric local RMS envelope (half-window = 6 samples ~ 0.125 ms)
+  // smooths out 19 kHz carrier cycles cleanly while keeping direct-path leading edge razor-sharp!
+  const halfWin = 6;
+  const env = new Float64Array(validLen);
+  const sqPrefix = new Float64Array(validLen + 1);
+  for (let i = 0; i < validLen; i++) {
+    const v = rRe[i];
+    sqPrefix[i + 1] = sqPrefix[i] + v * v;
+  }
+  let maxEnv = 0;
+  let maxIdx = 0;
+  let envSumSq = 0;
+  for (let i = 0; i < validLen; i++) {
+    const a = Math.max(0, i - halfWin);
+    const b = Math.min(validLen, i + halfWin + 1);
+    const e = Math.sqrt((sqPrefix[b] - sqPrefix[a]) / (b - a));
+    env[i] = e;
+    envSumSq += e * e;
+    if (e > maxEnv) {
+      maxEnv = e;
+      maxIdx = i;
+    }
+  }
+  if (maxEnv <= 1e-12) {
+    return { sampleIdx: s0, snrDb: -120, peakEnv: 0 };
+  }
+
+  // First-arrival direct-path lock: scan up to 25 ms before global max for earliest local maximum >= firstPeakRatio * maxEnv
+  const threshold = maxEnv * firstPeakRatio;
+  const lookbackSamples = Math.min(maxIdx, Math.round(sampleRate * 0.025));
+  let chosenIdx = maxIdx;
+  const scanStart = Math.max(1, maxIdx - lookbackSamples);
+  for (let i = scanStart; i < validLen - 1; i++) {
+    if (env[i] >= threshold && env[i] >= env[i - 1] && env[i] >= env[i + 1]) {
+      chosenIdx = i;
+      break;
+    }
+  }
+
+  // 3-point parabolic sub-sample interpolation around chosenIdx
+  let frac = 0;
+  if (chosenIdx > 0 && chosenIdx < validLen - 1) {
+    const y0 = env[chosenIdx - 1];
+    const y1 = env[chosenIdx];
+    const y2 = env[chosenIdx + 1];
+    const denom = y0 - 2 * y1 + y2;
+    if (Math.abs(denom) > 1e-12) {
+      frac = Math.max(-0.5, Math.min(0.5, (0.5 * (y0 - y2)) / denom));
+    }
+  }
+
+  // Noise floor outside ±25 ms exclusion window around chosenIdx
+  const excl = Math.round(sampleRate * 0.025);
+  let noiseSq = 0;
+  let noiseCount = 0;
+  for (let i = 0; i < validLen; i++) {
+    if (Math.abs(i - chosenIdx) > excl) {
+      noiseSq += env[i] * env[i];
+      noiseCount++;
+    }
+  }
+  const noiseRms = noiseCount > 16 ? Math.sqrt(noiseSq / noiseCount) : Math.sqrt(envSumSq / validLen);
+  const snrDb = 20 * Math.log10(Math.max(1e-12, env[chosenIdx]) / Math.max(1e-12, noiseRms));
+
+  return {
+    sampleIdx: s0 + chosenIdx + frac,
+    snrDb,
+    peakEnv: env[chosenIdx],
+  };
+}
+
+/**
+ * Exact BeepBeep Two-Way Ping-Pong Distance Formula (cancels 100% of Android & Windows audio buffer
+ * latencies, HAL delays, and clock/network offsets!):
+ *
+ *   d = (c * ((deltaA - deltaB) / sampleRate) + dSelfHost + dSelfPeer) / 2
+ *
+ * where:
+ *   deltaA = t_A_rx - t_A_self   (samples between Host's own Ping and Peer's Pong on Host mic)
+ *   deltaB = t_B_self - t_B_rx   (samples between Host's Ping and Peer's own Pong on Peer mic)
+ */
+export function computePingPongDistanceMeters(input: PingPongRoundInput): PingPongDistanceOutput {
+  const srHost = Math.max(8000, input.sampleRate);
+  const srPeer = Math.max(8000, input.peerSampleRate ?? input.sampleRate);
+  const dAA = input.dSelfHostM ?? DEFAULT_SELF_OFFSET_M;
+  const dBB = input.dSelfPeerM ?? DEFAULT_SELF_OFFSET_M;
+  const minSnrDb = Math.min(
+    input.snrHostPingDb,
+    input.snrHostPongDb,
+    input.snrPeerPingDb,
+    input.snrPeerPongDb
+  );
+
+  const tofRoundTripSec = input.deltaASamples / srHost - input.deltaBSamples / srPeer;
+  const roundTripSamples = tofRoundTripSec * srHost;
+
+  if (minSnrDb < MIN_RANGING_SNR_DB) {
+    return {
+      ok: false,
+      distanceM: 0,
+      roundTripSamples,
+      minSnrDb,
+      reason: `SNR sóng âm thấp (${minSnrDb.toFixed(1)} dB < ${MIN_RANGING_SNR_DB} dB)`,
+    };
+  }
+
+  const distanceM = (SPEED_OF_SOUND_M_S * tofRoundTripSec + dAA + dBB) / 2;
+
+  if (!Number.isFinite(distanceM) || distanceM < 0.08 || distanceM > 10.5) {
+    return {
+      ok: false,
+      distanceM: 0,
+      roundTripSamples,
+      minSnrDb,
+      reason: `Khoảng cách đo bất thường (${distanceM.toFixed(2)} m)`,
+    };
+  }
+
+  return {
+    ok: true,
+    distanceM,
+    roundTripSamples,
+    minSnrDb,
+  };
+}
+
+export function aggregateRangingRounds(
+  deviceId: string,
+  name: string,
+  rounds: Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }>
+): AggregatedRangingResult {
+  const valid = rounds.filter((r) => r.out.ok);
+  if (valid.length === 0) {
+    const bestErr = rounds[rounds.length - 1]?.out.reason || 'Không thu được phản hồi sóng âm';
+    const bestSnr = rounds.length > 0 ? Math.max(...rounds.map((r) => r.out.minSnrDb)) : -120;
+    return {
+      ok: false,
+      deviceId,
+      name,
+      distanceM: 0,
+      spreadCm: 0,
+      validRounds: 0,
+      bandUsed: 'none',
+      minSnrDb: bestSnr,
+      reason: bestErr,
+    };
+  }
+
+  const sorted = [...valid].sort((a, b) => a.out.distanceM - b.out.distanceM);
+  const rawMedian = sorted[Math.floor(sorted.length / 2)].out.distanceM;
+  // Reject outliers > 15 cm away from median
+  const inliers = sorted.filter((r) => Math.abs(r.out.distanceM - rawMedian) <= 0.15);
+  const kept = inliers.length > 0 ? inliers : sorted;
+  const mid = kept[Math.floor(kept.length / 2)];
+  const avgDist = kept.reduce((s, r) => s + r.out.distanceM, 0) / kept.length;
+  const spreadM = kept.length > 1 ? kept[kept.length - 1].out.distanceM - kept[0].out.distanceM : 0;
+  const bandUsed = kept.some((r) => r.band === 'ultrasonic') ? 'ultrasonic' : 'audible';
+
+  return {
+    ok: true,
+    deviceId,
+    name,
+    distanceM: Math.round(avgDist * 100) / 100, // 1 cm resolution
+    spreadCm: Math.round(spreadM * 1000) / 10,
+    validRounds: kept.length,
+    bandUsed,
+    minSnrDb: mid.out.minSnrDb,
+  };
+}

@@ -2145,8 +2145,13 @@ export class DuoHubServer {
             return;
           }
 
-          // Versioned Spatial Audio parameters & PTP burst sync (Host -> Client, safely ignored by older clients)
-          if (type === 'spatial_audio_params' || type === 'spatial_calibration_sweep' || type === 'ptp_burst_sync') {
+          // Versioned Spatial Audio parameters, PTP burst sync & Acoustic Ping-Pong Ranging (Host -> Client)
+          if (
+            type === 'spatial_audio_params' ||
+            type === 'spatial_calibration_sweep' ||
+            type === 'ptp_burst_sync' ||
+            type === 'acoustic_ranging_pingpong_req'
+          ) {
             const targetId = msg.targetPeerId ? String(msg.targetPeerId) : '';
             if (type === 'spatial_audio_params') {
               duoLogger.info('audio', 'Spatial audio applied', {
@@ -2406,6 +2411,15 @@ export class DuoHubServer {
           type: 'music_all_sync_request',
           fromPeerId: peer.info.peerId,
           deviceName: peer.info.deviceName,
+        });
+        break;
+      case 'acoustic_ranging_ready':
+      case 'acoustic_ranging_pingpong_res':
+        this.sendToLocal({
+          ...msg,
+          type: msg.type,
+          fromPeerId: peer.info.peerId,
+          deviceId: String(msg.deviceId || peer.info.peerId),
         });
         break;
       case 'hello':
