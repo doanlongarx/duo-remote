@@ -5,6 +5,7 @@ import { SyncMusicEngine, SyncMusicTelemetry } from './codecs/syncMusicEngine';
 import {
   DEFAULT_GAIN_RAMP_MS,
   SpatialDelayDebouncer,
+  classifySpeakerPositionRole,
   computeCalibrationHardwareVolumePct,
   computeEnsembleGainAllocation,
   computeSpatialParams,
@@ -295,6 +296,7 @@ export const App: React.FC = () => {
   const [softApState, setSoftApState] = useState<WifiDirectApSnapshot | null>(null);
   const [hasExternalNetwork, setHasExternalNetwork] = useState<boolean>(true);
   const [hotspotSyncPromptOpen, setHotspotSyncPromptOpen] = useState<boolean>(false);
+  const [screenOffOverlay, setScreenOffOverlay] = useState<boolean>(false);
   const [hotspotSyncBusy, setHotspotSyncBusy] = useState<boolean>(false);
   const hotspotPromptDismissedRef = useRef<boolean>(false);
   const [allSyncing, setAllSyncing] = useState<boolean>(false);
@@ -2181,6 +2183,7 @@ export const App: React.FC = () => {
           channels: 2,
           broadcast: true,
         });
+        applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
         setLiveBridgeDirection('win_to_android');
       } catch (err) {
         console.error('[DUO] Failed to start Windows audio bridge:', err);
@@ -2630,11 +2633,15 @@ export const App: React.FC = () => {
               acousticDelayMs: c.acousticDelayMs,
             });
           } else {
+            const peerIdx = Math.max(0, spatialDevices.filter((x) => !x.isHost).findIndex((x) => x.deviceId === c.deviceId));
+            const spCfg = ensureSpeakerConfig(next, c.deviceId, false, peerIdx);
+            const speakerRole = classifySpeakerPositionRole(spCfg.xMeters, spCfg.yMeters);
             sendControl({
               type: 'spatial_audio_params',
               version: 1,
               targetPeerId: c.deviceId,
               deviceId: c.deviceId,
+              speakerRole,
               distanceM: c.distanceM,
               finalGainDb: c.finalGainDb,
               linearGain: c.linearGain,
@@ -3240,6 +3247,11 @@ export const App: React.FC = () => {
           setSpatialConfig(next);
           void window.duo?.saveSpatialAudioConfig?.(next);
         }}
+        onOpenGuide={() => {
+          setGuideInitialStep(0);
+          setShowGuide(true);
+          if (peer) sendControl({ type: 'get_custom_keys' });
+        }}
       />
 
       <NetworkSpeedModal
@@ -3301,11 +3313,8 @@ export const App: React.FC = () => {
         networkSpeed={networkSpeed}
         onOpenNetworkSpeed={() => setNetworkSpeedOpen(true)}
         battery={hostBattery}
-        onOpenGuide={() => {
-          setGuideInitialStep(0);
-          setShowGuide(true);
-          if (peer) sendControl({ type: 'get_custom_keys' });
-        }}
+        screenOffActive={screenOffOverlay}
+        onToggleScreenOff={() => setScreenOffOverlay((v) => !v)}
         projectMode={projectMode}
         onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
         onOpenSendInstaller={() => setShowSendInstallerModal(true)}
@@ -4215,6 +4224,45 @@ export const App: React.FC = () => {
                   </button>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Screen-Off Audio Mode Pure Black Overlay */}
+      {screenOffOverlay && (
+        <div
+          onClick={() => setScreenOffOverlay(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99998,
+            background: '#000000',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            userSelect: 'none',
+          }}
+        >
+          <div
+            style={{
+              padding: '28px 44px',
+              borderRadius: 24,
+              background: '#000000',
+              border: '2px solid #D95D24',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 8,
+              textAlign: 'center',
+            }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 700, color: '#D95D24', letterSpacing: '0.08em' }}>
+              CHẾ ĐỘ TẮT MÀN HÌNH · PHÁT ÂM THANH NỀN
+            </div>
+            <div style={{ fontSize: 12, color: '#A8A8B2' }}>
+              Âm thanh & kết nối DUO vẫn đang chạy bình thường · Chạm vào màn hình để bật lại
             </div>
           </div>
         </div>

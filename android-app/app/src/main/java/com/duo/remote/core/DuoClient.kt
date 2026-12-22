@@ -144,6 +144,7 @@ data class DuoUiState(
     val projectMode: String = "source_only",
     val projectDirection: String = "win_to_android",
     val screenBlanked: Boolean = false,
+    val speakerPositionRole: String = "",
     val isActingAsHost: Boolean = false,
     val activeHostControlPeerId: String? = null
 )
@@ -3646,6 +3647,7 @@ class DuoClient(private val context: Context) {
                 val version = json.optInt("version", 1)
                 if (version >= 1) {
                     val deviceId = json.optString("deviceId", Build.MODEL ?: "android")
+                    val speakerRole = json.optString("speakerRole", "").trim()
                     val finalGainDb = json.optDouble("finalGainDb", 0.0)
                     val linearGain = json.optDouble("linearGain", 1.0).toFloat()
                     val totalDelayMs = json.optDouble("totalDelayMs", 0.0)
@@ -3657,10 +3659,13 @@ class DuoClient(private val context: Context) {
                         gainRampMs = rampMs,
                         bypassLimiterFlag = bypassLimiter
                     )
+                    if (speakerRole.isNotBlank()) {
+                        _state.value = _state.value.copy(speakerPositionRole = speakerRole)
+                    }
                     DuoLogger.info(
                         "audio",
                         "Spatial audio applied",
-                        "deviceId=$deviceId finalGainDb=${String.format("%.2f", finalGainDb)} totalDelayMs=${String.format("%.2f", totalDelayMs)}"
+                        "deviceId=$deviceId role=$speakerRole finalGainDb=${String.format("%.2f", finalGainDb)} totalDelayMs=${String.format("%.2f", totalDelayMs)}"
                     )
                 }
             }

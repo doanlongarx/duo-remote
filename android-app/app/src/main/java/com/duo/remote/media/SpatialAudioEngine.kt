@@ -139,18 +139,35 @@ object SpatialAudioEngine {
     fun defaultSpeakerPosition(isHost: Boolean, clientIndex: Int): Pair<Double, Double> {
         if (isHost) return 0.0 to 1.0
         val ring = listOf(
-            -1.2 to 1.2,
-            1.2 to 1.2,
-            -1.2 to -1.2,
-            1.2 to -1.2,
-            -2.0 to 0.0,
-            2.0 to 0.0
+            -1.2 to 1.2,  // Front Left
+            1.2 to 1.2,   // Front Right
+            -1.8 to 0.0,  // Surround Left
+            1.8 to 0.0,   // Surround Right
+            -1.2 to -1.2, // Rear Left
+            1.2 to -1.2   // Rear Right
         )
         return if (clientIndex in ring.indices) {
             ring[clientIndex]
         } else {
             val angle = (clientIndex * Math.PI * 2.0) / 6.0
             snapMeters(kotlin.math.cos(angle) * 2.0) to snapMeters(kotlin.math.sin(angle) * 2.0)
+        }
+    }
+
+    /**
+     * Standard 7.0 surround speaker role classifier from 2D coordinates relative to listener at (0, 0).
+     * Mirrors windows-app/src/audio/spatialAudioEngine.ts identically (+Y = Front, -X = Left, +X = Right).
+     */
+    fun classifySpeakerPositionRole(xMeters: Double, yMeters: Double): String {
+        val x = if (xMeters.isFinite()) xMeters else 0.0
+        val y = if (yMeters.isFinite()) yMeters else 1.0
+        val angleDeg = Math.toDegrees(kotlin.math.atan2(x, y))
+        val absAngle = abs(angleDeg)
+        return when {
+            absAngle <= 18.0 -> "Centre"
+            absAngle <= 65.0 -> if (angleDeg < 0.0) "Front Left" else "Front Right"
+            absAngle <= 120.0 -> if (angleDeg < 0.0) "Surround Left" else "Surround Right"
+            else -> if (angleDeg < 0.0) "Rear Left" else "Rear Right"
         }
     }
 

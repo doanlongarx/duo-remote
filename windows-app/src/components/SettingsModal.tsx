@@ -6,6 +6,7 @@ import {
   FileText,
   FolderOpen,
   Globe,
+  HelpCircle,
   Monitor,
   Moon,
   MousePointer,
@@ -57,6 +58,7 @@ interface SettingsModalProps {
   onToggleStartup?: (enabled: boolean) => void;
   spatialCardTransparencyPct?: number;
   onChangeSpatialCardTransparency?: (pct: number) => void;
+  onOpenGuide?: () => void;
 }
 
 interface WinPermissionRow {
@@ -101,6 +103,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleStartup,
   spatialCardTransparencyPct = 50,
   onChangeSpatialCardTransparency,
+  onOpenGuide,
 }) => {
   if (!open) return null;
 
@@ -220,21 +223,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            className="win-btn"
-            style={{
-              width: 32,
-              height: 32,
-              borderRadius: '50%',
-              border: '1px solid var(--border-hairline)',
-              background: '#FFFFFF',
-            }}
-            onClick={onClose}
-            title={t.dismiss}
-          >
-            <X size={15} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {onOpenGuide && (
+              <button
+                type="button"
+                className="btn-pill"
+                style={{
+                  height: 32,
+                  padding: '0 12px',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  border: '1px solid var(--border-hairline)',
+                  background: '#0B0B0D',
+                  color: '#FFFFFF',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+                onClick={() => {
+                  onClose();
+                  onOpenGuide();
+                }}
+                title={t.guideTooltip}
+              >
+                <HelpCircle size={14} color="#D95D24" />
+                <span>Hướng dẫn</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="win-btn"
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: '50%',
+                border: '1px solid var(--border-hairline)',
+                background: '#FFFFFF',
+              }}
+              onClick={onClose}
+              title={t.dismiss}
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
 
         {/* Settings Tab Strip */}
@@ -483,11 +514,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
                   <button
                     type="button"
-                    className="btn-pill btn-dark"
-                    style={{ height: 40, padding: '0 18px', fontSize: 12.5 }}
+                    className="btn-pill"
+                    style={{
+                      height: 40,
+                      padding: '0 18px',
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      background: '#000000',
+                      color: '#D95D24',
+                      border: '1px solid #D95D24',
+                    }}
                     onClick={onCheckUpdate}
                   >
-                    <RefreshCw size={13} />
+                    <RefreshCw size={13} color="#D95D24" />
                     <span>Kiểm tra bản mới</span>
                   </button>
                   {updateInfo?.updateAvailable && (

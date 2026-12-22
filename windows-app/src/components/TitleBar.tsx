@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Battery, BatteryCharging, Gauge, HelpCircle, Minus, Monitor, Send, Settings, Square, X } from 'lucide-react';
+import { Battery, BatteryCharging, Gauge, Minus, Monitor, MonitorOff, Send, Settings, Square, X } from 'lucide-react';
 import { DuoStrings } from '../i18n';
 import { NavSection, NetworkSpeedSnapshot, OnlineUpdateInfo, PeerInfo, ProjectMode, WindowsBatterySnapshot } from '../types';
 import { speedColorForScore } from './NetworkSpeedModal';
@@ -16,7 +16,8 @@ interface TitleBarProps {
   networkSpeed: NetworkSpeedSnapshot;
   onOpenNetworkSpeed: () => void;
   battery: WindowsBatterySnapshot;
-  onOpenGuide: () => void;
+  onToggleScreenOff: () => void;
+  screenOffActive?: boolean;
   projectMode: ProjectMode;
   onOpenProjectDrawer: () => void;
   onOpenSendInstaller: () => void;
@@ -37,7 +38,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   networkSpeed,
   onOpenNetworkSpeed,
   battery,
-  onOpenGuide,
+  onToggleScreenOff,
+  screenOffActive = false,
   projectMode,
   onOpenProjectDrawer,
   onOpenSendInstaller,
@@ -134,17 +136,18 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <Gauge size={15} color={gaugeColor} strokeWidth={2.1} />
         </button>
 
-        {/* Visual Quick Guide Re-open Button */}
+        {/* Screen-Off Audio Mode Button (replaces (?) Guide which moved into Settings) */}
         <button
           className="win-btn"
           style={{
-            border: '1px solid var(--border-hairline)',
-            background: 'var(--bg-surface)',
+            border: `1px solid ${screenOffActive ? '#D95D24' : 'var(--border-hairline)'}`,
+            background: screenOffActive ? '#0B0B0B' : 'var(--bg-surface)',
+            color: screenOffActive ? '#D95D24' : 'var(--ink-primary)',
           }}
-          onClick={onOpenGuide}
-          title={t.guideTooltip}
+          onClick={onToggleScreenOff}
+          title="Chế độ tắt màn hình (vẫn chạy nền & phát nhạc)"
         >
-          <HelpCircle size={14} strokeWidth={1.8} />
+          <MonitorOff size={14} strokeWidth={1.9} />
         </button>
 
         <button

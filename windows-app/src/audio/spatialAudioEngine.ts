@@ -10,6 +10,31 @@ export const DEFAULT_DELAY_DEBOUNCE_MS = 220;
 export const DEFAULT_STABILITY_SPREAD_THRESHOLD_MS = 5;
 export const DEFAULT_SPEAKER_CARD_TRANSPARENCY_PCT = 50;
 
+export type SpeakerPositionRole =
+  | 'Centre'
+  | 'Front Left'
+  | 'Front Right'
+  | 'Surround Left'
+  | 'Surround Right'
+  | 'Rear Left'
+  | 'Rear Right';
+
+/**
+ * Standard 7.0 surround speaker role classifier from 2D coordinates relative to listener at (0, 0).
+ * Coordinate frame: +Y = straight ahead (front), -Y = behind (rear), -X = left, +X = right.
+ */
+export function classifySpeakerPositionRole(xMeters: number, yMeters: number): SpeakerPositionRole {
+  const x = Number.isFinite(xMeters) ? xMeters : 0;
+  const y = Number.isFinite(yMeters) ? yMeters : 1;
+  // Azimuth in degrees: 0° = Front (+Y), -90° = Left (-X), +90° = Right (+X), ±180° = Rear (-Y)
+  const angleDeg = (Math.atan2(x, y) * 180) / Math.PI;
+  const absAngle = Math.abs(angleDeg);
+  if (absAngle <= 18) return 'Centre';
+  if (absAngle <= 65) return angleDeg < 0 ? 'Front Left' : 'Front Right';
+  if (absAngle <= 120) return angleDeg < 0 ? 'Surround Left' : 'Surround Right';
+  return angleDeg < 0 ? 'Rear Left' : 'Rear Right';
+}
+
 export interface PureSpatialCalibrationResult {
   measuredAtMs: number;
   stable: boolean;

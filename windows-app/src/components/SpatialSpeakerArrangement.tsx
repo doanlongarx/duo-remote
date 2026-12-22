@@ -19,6 +19,7 @@ import {
   MAX_DISTANCE_M,
   MIN_DISTANCE_M,
   clamp,
+  classifySpeakerPositionRole,
   computeSpatialParams,
   ensureSpeakerConfig,
   metersToPixels,
@@ -585,6 +586,7 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
         {resolvedSpeakers.map(({ device, cfg }) => {
           const p = metersToPixels(cfg.xMeters, cfg.yMeters, viewport);
           const comp = computedById.get(device.deviceId);
+          const speakerRole = classifySpeakerPositionRole(cfg.xMeters, cfg.yMeters);
           const isDragging = draggingId === device.deviceId;
           const clampedLeft = clamp(p.px, 74, Math.max(74, canvasSize.width - 74));
           const clampedTop = clamp(p.py, 52, Math.max(52, canvasSize.height - 52));
@@ -642,6 +644,21 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
                 >
                   {device.name}
                 </span>
+              </div>
+
+              <div
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 800,
+                  color: '#D95D24',
+                  letterSpacing: 0.25,
+                  lineHeight: 1.15,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {speakerRole}
               </div>
 
               <div

@@ -21,9 +21,12 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,14 +54,15 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Monitor
 import androidx.compose.material.icons.rounded.Speed
@@ -145,6 +149,8 @@ class MainActivity : ComponentActivity() {
     private var pendingFilePickAction: ((List<Uri>) -> Unit)? = null
     private var pendingFolderPickAction: ((Uri) -> Unit)? = null
     private var currentRotationIndex = 0 // 0, 1, 2, 3
+    private var screenOffModeState = mutableStateOf(false)
+    private var screenDimmedForSecondOnly = false
 
     private val projectionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -196,6 +202,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         hideSystemStatusBars()
+        // Never allow Android TV (MiTV-AFKR0) or EMUI/HarmonyOS (MNA-AL00) to sleep while DUO is open
+        // unless the user explicitly enables Screen-Off Audio Mode!
+        applyWindowKeepAwakeState()
         // Keep CPU & Wi-Fi awake via foreground service while DUO is open (continues running even when screen turns off).
         DuoBackgroundService.syncState(
             applicationContext,
@@ -350,6 +359,11 @@ class MainActivity : ComponentActivity() {
                             setTaskLockedInRecents(false)
                             moveTaskToBack(true)
                         },
+                        screenOffMode = screenOffModeState.value,
+                        onToggleScreenOffMode = { enable ->
+                            screenOffModeState.value = enable
+                            applyWindowKeepAwakeState()
+                        },
                         onSetRecentsLock = { _ ->
                             // Never exclude DUO from Recents on Android 12+ / Huawei EMUI (causes process freeze/vanish).
                             setTaskLockedInRecents(false)
@@ -429,15 +443,27 @@ class MainActivity : ComponentActivity() {
         client.notifyOrientationChanged(currentRotationIndex)
     }
 
-    private fun applyScreenDimMode(blank: Boolean) {
+    private fun applyWindowKeepAwakeState() {
         val lp = window.attributes
-        lp.screenBrightness = if (blank) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        window.attributes = lp
-        if (blank) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
+        val userOff = screenOffModeState.value
+        if (userOff) {
+            // Allow physical screen timeout / sleep while DuoBackgroundService keeps audio running in background
+            lp.screenBrightness = 0.01f
+            window.attributes = lp
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            runCatching { window.decorView.keepScreenOn = false }
+        } else {
+            // Keep screen permanently awake on MiTV-AFKR0 (prevents TV screensaver) & MNA-AL00 while DUO is open
+            lp.screenBrightness = if (screenDimmedForSecondOnly) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            window.attributes = lp
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            runCatching { window.decorView.keepScreenOn = true }
         }
+    }
+
+    private fun applyScreenDimMode(blank: Boolean) {
+        screenDimmedForSecondOnly = blank
+        applyWindowKeepAwakeState()
     }
 
     @Suppress("DEPRECATION")
@@ -517,6 +543,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemStatusBars()
+        applyWindowKeepAwakeState()
         client.setForegroundState(true)
         client.refreshExternalNetworkNow()
     }
@@ -593,6 +620,8 @@ private fun DuoAndroidApp(
     onPickFolderToScanPackages: ((Uri) -> Unit) -> Unit = {},
     onLaunchPackageInstallerForUris: (List<Uri>) -> Unit = {},
     onRunInBackground: () -> Unit,
+    screenOffMode: Boolean = false,
+    onToggleScreenOffMode: (Boolean) -> Unit = {},
     onSetRecentsLock: (Boolean) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -874,21 +903,25 @@ private fun DuoAndroidApp(
                             )
                         }
 
-                        // Quick Visual Guide Button (?)
+                        // Screen-Off Audio Mode Button (replaces (?) Guide which moved into Settings)
                         Box(
                             modifier = Modifier
                                 .size(28.dp)
                                 .clip(CircleShape)
-                                .background(DuoColors.Surface)
-                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .background(if (screenOffMode) Color(0xFF000000) else DuoColors.Surface)
+                                .border(
+                                    1.dp,
+                                    if (screenOffMode) DuoColors.Accent else DuoColors.Hairline,
+                                    CircleShape
+                                )
                                 .then(topBarDownModifier)
-                                .duoInteractive(CircleShape) { client.prefsStore.reopenOnboarding() },
+                                .duoInteractive(CircleShape) { onToggleScreenOffMode(!screenOffMode) },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Rounded.HelpOutline,
-                                contentDescription = strings.guideKicker,
-                                tint = DuoColors.InkPrimary,
+                                Icons.Rounded.Bedtime,
+                                contentDescription = "Chế độ tắt màn hình (vẫn phát nhạc nền)",
+                                tint = if (screenOffMode) DuoColors.Accent else DuoColors.InkPrimary,
                                 modifier = Modifier.size(15.dp)
                             )
                         }
@@ -1559,16 +1592,47 @@ private fun DuoAndroidApp(
                                 color = DuoColors.InkPrimary
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(DuoColors.Surface)
-                                .border(1.dp, DuoColors.Hairline, CircleShape)
-                                .duoInteractive(CircleShape) { showSettingsDialog = false },
-                            contentAlignment = Alignment.Center
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Đóng", tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF0B0B0D))
+                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) {
+                                        showSettingsDialog = false
+                                        client.prefsStore.reopenOnboarding()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.HelpOutline,
+                                    contentDescription = strings.guideKicker,
+                                    tint = DuoColors.Accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Hướng dẫn",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Surface)
+                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) { showSettingsDialog = false },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Đóng", tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
+                            }
                         }
                     }
 
@@ -1685,9 +1749,13 @@ private fun DuoAndroidApp(
                                                 },
                                                 modifier = Modifier.weight(1f).height(42.dp).duoFocusRing(CircleShape),
                                                 shape = CircleShape,
-                                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
+                                                border = BorderStroke(1.dp, DuoColors.Accent),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFF000000),
+                                                    contentColor = DuoColors.Accent
+                                                )
                                             ) {
-                                                Text("Kiểm tra bản mới", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                                Text("Kiểm tra bản mới", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
                                             }
                                             if (updateInfo?.updateAvailable == true && !updateInfo?.apkDownloadUrl.isNullOrBlank()) {
                                                 Button(
@@ -1708,13 +1776,16 @@ private fun DuoAndroidApp(
                                                     },
                                                     modifier = Modifier.weight(1f).height(42.dp).duoFocusRing(CircleShape),
                                                     shape = CircleShape,
-                                                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent)
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = DuoColors.Accent,
+                                                        contentColor = DuoColors.OnAccent
+                                                    )
                                                 ) {
                                                     Text(
                                                         if (downloadingUpdate) "Đang tải..." else "Tải & Cài v${updateInfo?.latestVersion}",
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = Color.White
+                                                        color = DuoColors.OnAccent
                                                     )
                                                 }
                                             }
@@ -2157,20 +2228,20 @@ private fun DuoAndroidApp(
             }
         }
 
-        // 3-Second Identify Display Overlay (shows huge display number + custom alias even in Fullscreen Monitor mode!)
+        // 3-Second Identify Display Overlay (solid BLACK background so text is always crisp in Darkmode & Lightmode!)
         val idOverlay = identifyOverlay
         if (idOverlay != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xCC0B0B0B)),
+                    .background(Color(0xE6000000)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(28.dp))
-                        .background(DuoColors.InkPrimary)
-                        .border(2.dp, DuoColors.Accent, RoundedCornerShape(28.dp))
+                        .background(Color(0xFF000000))
+                        .border(2.5.dp, DuoColors.Accent, RoundedCornerShape(28.dp))
                         .padding(horizontal = 48.dp, vertical = 32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2193,6 +2264,108 @@ private fun DuoAndroidApp(
                         color = Color(0xFFCBC6BE)
                     )
                 }
+            }
+        }
+
+        // Auto Black Screen + Orange-Framed Speaker HUD when acting as a Secondary Speaker for Host in Music/Audio mode
+        val isSecondarySpeakerPlaying = state.connected &&
+            !state.isActingAsHost &&
+            !state.streamActive &&
+            (state.musicPlaying || state.liveAudioDirection == "win_to_android")
+        var speakerHudDismissed by remember { mutableStateOf(false) }
+        LaunchedEffect(isSecondarySpeakerPlaying) {
+            if (isSecondarySpeakerPlaying) {
+                speakerHudDismissed = false
+            }
+        }
+        val resolvedSpeakerRole = remember(state.speakerPositionRole, state.displaySlot) {
+            if (state.speakerPositionRole.isNotBlank()) {
+                state.speakerPositionRole
+            } else {
+                val idx = (state.displaySlot - 2).coerceAtLeast(0)
+                val (dx, dy) = com.duo.remote.media.SpatialAudioEngine.defaultSpeakerPosition(false, idx)
+                com.duo.remote.media.SpatialAudioEngine.classifySpeakerPositionRole(dx, dy)
+            }
+        }
+
+        if (isSecondarySpeakerPlaying && !speakerHudDismissed && !screenOffMode && idOverlay == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF000000))
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() }
+                    ) { speakerHudDismissed = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Color(0xFF000000))
+                        .border(2.5.dp, DuoColors.Accent, RoundedCornerShape(28.dp))
+                        .padding(horizontal = 44.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "${state.displaySlot}",
+                        fontSize = 92.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White
+                    )
+                    Text(
+                        text = resolvedSpeakerRole,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = DuoColors.Accent
+                    )
+                    Text(
+                        text = android.os.Build.MODEL ?: "Loa phụ DUO",
+                        fontSize = 13.sp,
+                        color = Color(0xFFB4B4BE)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xFF141418))
+                                .border(1.dp, Color(0xFF33333D), CircleShape)
+                                .duoInteractive(CircleShape) { onToggleScreenOffMode(true) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(13.dp))
+                                Text("Tắt màn hình", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Manual Screen-Off Audio Mode Pure Blackout Overlay (allows physical screen timeout while audio keeps playing)
+        if (screenOffMode && idOverlay == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF000000))
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() }
+                    ) { onToggleScreenOffMode(false) },
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Text(
+                    text = "Chế độ tắt màn hình · Đang phát nhạc nền · Chạm để bật lại",
+                    fontSize = 10.5.sp,
+                    color = Color(0xFF44444C),
+                    modifier = Modifier.padding(bottom = 26.dp)
+                )
             }
         }
 

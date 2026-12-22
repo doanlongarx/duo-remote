@@ -526,6 +526,14 @@ fun SpatialSpeakerArrangement(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Text(
+                        SpatialAudioEngine.classifySpeakerPositionRole(sp.xMeters, sp.yMeters),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = DuoColors.Accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
                             "${String.format("%.1f", comp?.distanceM ?: 1.0)} m",
