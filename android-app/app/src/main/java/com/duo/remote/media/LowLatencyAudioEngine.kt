@@ -141,7 +141,7 @@ class LowLatencyAudioEngine {
             lastSampleR = 0
         }
 
-        track.setVolume(playbackVolume)
+        track.setVolume(1.0f)
         track.play()
         audioTrack = track
         playbackRunning = true
@@ -213,6 +213,17 @@ class LowLatencyAudioEngine {
                 val active = audioTrack ?: break
                 if (toWrite > 0) {
                     if (applyFadeIn) applyLinearFadeIn(outBuf, toWrite)
+                    val vol = playbackVolume
+                    if (vol < 0.999f) {
+                        var i = 0
+                        while (i + 1 < toWrite) {
+                            val s = ((outBuf[i].toInt() and 0xFF) or (outBuf[i + 1].toInt() shl 8)).toShort()
+                            val scaled = (s * vol).toInt().coerceIn(-32768, 32767)
+                            outBuf[i] = (scaled and 0xFF).toByte()
+                            outBuf[i + 1] = ((scaled ushr 8) and 0xFF).toByte()
+                            i += 2
+                        }
+                    }
                     // Remember last stereo sample for click-free fade-out if next tick underruns
                     lastSampleL = readShortLE(outBuf, toWrite - 4)
                     lastSampleR = readShortLE(outBuf, toWrite - 2)
@@ -356,7 +367,8 @@ class LowLatencyAudioEngine {
 
     fun setVolume(vol: Float) {
         playbackVolume = vol.coerceIn(0f, 1f)
-        runCatching { audioTrack?.setVolume(playbackVolume) }
+        // Applied directly to PCM16 samples so AudioPlaybackCapture / REMOTE_SUBMIX sees it too
+        runCatching { audioTrack?.setVolume(1.0f) }
     }
 
     @Synchronized

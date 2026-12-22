@@ -155,7 +155,10 @@ class SampleAccurateAudioEngine(
     fun setVolume(vol: Float) {
         val v = vol.coerceIn(0f, 1f)
         volume = v
-        runCatching { audioTrack?.setVolume(v) }
+        // Apply volume directly inside PCM samples instead of AudioTrack.setVolume()
+        // so AudioPlaybackCapture / REMOTE_SUBMIX (e.g. USB DAC Audio Bridge on MiBox)
+        // receives the exact music slider level without double-attenuating normal speakers.
+        runCatching { audioTrack?.setVolume(1.0f) }
     }
 
     /**
@@ -251,7 +254,7 @@ class SampleAccurateAudioEngine(
         }
 
         val track = builder.build()
-        track.setVolume(volume)
+        track.setVolume(1.0f)
         track.play()
         audioTrack = track
         trackSampleRate = sr
@@ -300,6 +303,8 @@ class SampleAccurateAudioEngine(
             var lastDacLatencyMs = totalGetLatencyMs
             var lastL = 0f
             var lastR = 0f
+            var curVolume = volume
+            val volRampCoef = (1.0 - kotlin.math.exp(-4.6 / (sr * 0.025).coerceAtLeast(1.0))).toFloat()
 
             while (threadRunning) {
                 val nowHostUs = ptpClock.hostNowUs()
@@ -504,7 +509,8 @@ class SampleAccurateAudioEngine(
                                 activeBypassLimiter = sweepBypassLimiter
                             } else {
                                 spatialCurGain += (spatialTargetGain - spatialCurGain) * spatialRampCoef
-                                activeGain = spatialCurGain.toDouble()
+                                curVolume += (volume - curVolume) * volRampCoef
+                                activeGain = spatialCurGain.toDouble() * curVolume.toDouble()
                                 activeBypassLimiter = bypassLimiter
                             }
                             var oL = l.toDouble() * activeGain
