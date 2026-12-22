@@ -495,6 +495,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         hideSystemStatusBars()
         client.setForegroundState(true)
+        client.refreshExternalNetworkNow()
     }
 
     override fun onPause() {
@@ -504,7 +505,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemStatusBars()
+        if (hasFocus) {
+            hideSystemStatusBars()
+            if (::client.isInitialized) client.refreshExternalNetworkNow()
+        }
     }
 
     private fun hideSystemStatusBars() {
@@ -1439,6 +1443,21 @@ private fun DuoAndroidApp(
                         }
                     }
                     if (!hotspotState.active && !hotspotState.error.isNullOrBlank()) {
+                        if (hotspotState.error!!.contains("quyền", ignoreCase = true) ||
+                            hotspotState.error!!.contains("Permission", ignoreCase = true)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onRequestRuntimePermissions()
+                                    client.startHotspotSync()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
+                                shape = CircleShape,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Cấp quyền Vị trí / Wi-Fi & Thử lại", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         Button(
                             onClick = { client.openSystemHotspotSettings() },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282830), contentColor = Color.White),

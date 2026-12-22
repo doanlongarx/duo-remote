@@ -179,25 +179,72 @@ class LocalHotspotManager(private val context: Context) {
     }
 
     companion object {
+        internal fun isExternalInternetNetwork(
+            hasWifi: Boolean,
+            hasCellular: Boolean,
+            hasEthernet: Boolean,
+            hasInternet: Boolean,
+            isNotRestricted: Boolean,
+            isNotVpn: Boolean,
+            isNotSuspended: Boolean,
+            hasUsableIpv4: Boolean
+        ): Boolean {
+            val isExternalTransport = hasWifi || hasCellular || hasEthernet
+            return isExternalTransport &&
+                hasInternet &&
+                isNotRestricted &&
+                isNotVpn &&
+                isNotSuspended &&
+                hasUsableIpv4
+        }
+
         fun hasExternalNetwork(context: Context): Boolean {
             return runCatching {
                 val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                     ?: return false
-                val networks = cm.allNetworks
-                for (net in networks) {
-                    val caps = cm.getNetworkCapabilities(net) ?: continue
-                    val isExternalTransport =
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-                    if (!isExternalTransport) continue
-                    // Ignore dummy VPN-only or unconfigured interfaces
-                    val lp = cm.getLinkProperties(net)
-                    val hasIpv4 = lp?.linkAddresses?.any { la ->
+
+                fun checkNetwork(net: android.net.Network): Boolean {
+                    val caps = cm.getNetworkCapabilities(net) ?: return false
+                    val hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    val hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    val hasEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    val isNotRestricted = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                    val isNotVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    val isNotSuspended = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+                    } else {
+                        true
+                    }
+                    val lp = cm.getLinkProperties(net) ?: return false
+                    val hasUsableIpv4 = lp.linkAddresses.any { la ->
                         val a = la.address
                         a is Inet4Address && !a.isLoopbackAddress && !(a.hostAddress ?: "").startsWith("169.254.")
-                    } ?: true
-                    if (hasIpv4) return true
+                    }
+                    return isExternalInternetNetwork(
+                        hasWifi = hasWifi,
+                        hasCellular = hasCellular,
+                        hasEthernet = hasEthernet,
+                        hasInternet = hasInternet,
+                        isNotRestricted = isNotRestricted,
+                        isNotVpn = isNotVpn,
+                        isNotSuspended = isNotSuspended,
+                        hasUsableIpv4 = hasUsableIpv4
+                    )
+                }
+
+                // 1. Fast path: check active default network first
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val active = cm.activeNetwork
+                    if (active != null && checkNetwork(active)) return true
+                }
+                // 2. Scan all registered networks, strictly requiring NET_CAPABILITY_INTERNET & NOT_RESTRICTED
+                //    so background VoLTE/IMS/XCAP SIM networks (active even when Mobile Data is OFF on Huawei/Xiaomi)
+                //    NEVER falsely report the phone as online!
+                @Suppress("DEPRECATION")
+                val networks = cm.allNetworks
+                for (net in networks) {
+                    if (checkNetwork(net)) return true
                 }
                 false
             }.getOrDefault(false)

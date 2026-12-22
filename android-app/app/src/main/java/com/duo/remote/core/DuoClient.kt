@@ -232,6 +232,7 @@ class DuoClient(private val context: Context) {
     private val _hasExternalNetwork = MutableStateFlow(LocalHotspotManager.hasExternalNetwork(context))
     val hasExternalNetwork: StateFlow<Boolean> = _hasExternalNetwork.asStateFlow()
     private var networkMonitorJob: Job? = null
+    private var externalNetCallback: android.net.ConnectivityManager.NetworkCallback? = null
     val netMesh = NetMeshEngine(context)
     val appUpdater = AppUpdater(context)
     val prefsStore = DuoPreferencesStore(context)
@@ -4376,16 +4377,41 @@ class DuoClient(private val context: Context) {
         }.getOrDefault(60)
     }
 
+    fun refreshExternalNetworkNow() {
+        val ext = LocalHotspotManager.hasExternalNetwork(context)
+        if (_hasExternalNetwork.value != ext) {
+            _hasExternalNetwork.value = ext
+            DuoLogger.info("network", "External network state changed: hasExternalNetwork=$ext")
+        }
+    }
+
     private fun startExternalNetworkMonitor() {
         networkMonitorJob?.cancel()
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            externalNetCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    refreshExternalNetworkNow()
+                }
+                override fun onLost(network: android.net.Network) {
+                    refreshExternalNetworkNow()
+                }
+                override fun onCapabilitiesChanged(
+                    network: android.net.Network,
+                    networkCapabilities: android.net.NetworkCapabilities
+                ) {
+                    refreshExternalNetworkNow()
+                }
+            }
+            if (runCatching { cm.registerDefaultNetworkCallback(cb) }.isSuccess) {
+                externalNetCallback = cb
+            }
+        }
         networkMonitorJob = scope.launch {
             while (isActive) {
-                val ext = LocalHotspotManager.hasExternalNetwork(context)
-                if (_hasExternalNetwork.value != ext) {
-                    _hasExternalNetwork.value = ext
-                    DuoLogger.info("network", "External network state changed: hasExternalNetwork=$ext")
-                }
-                delay(3500L)
+                refreshExternalNetworkNow()
+                delay(2000L)
             }
         }
     }
@@ -4454,6 +4480,11 @@ class DuoClient(private val context: Context) {
 
     fun release() {
         networkMonitorJob?.cancel()
+        externalNetCallback?.let { cb ->
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        externalNetCallback = null
         disconnect()
         multiDisplayManager.releaseAll()
         peerHubServer.stop()
