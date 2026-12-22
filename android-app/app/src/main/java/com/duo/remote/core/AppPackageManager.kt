@@ -11,6 +11,8 @@ import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.LruCache
 import androidx.core.content.FileProvider
@@ -67,6 +69,27 @@ data class ExtractedAppBundle(
     val format: AppPackageFormat,
     val apkCount: Int,
     val obbCount: Int
+)
+
+data class InspectedPackageInfo(
+    val uri: Uri,
+    val displayName: String,
+    val sizeBytes: Long,
+    val format: AppPackageFormat?,
+    val apkCount: Int = 0,
+    val obbCount: Int = 0,
+    val summary: String = "",
+    val valid: Boolean = format != null
+)
+
+data class ScannedStoragePackage(
+    val id: String,
+    val uri: Uri,
+    val name: String,
+    val folderPath: String,
+    val sizeBytes: Long,
+    val modifiedAt: Long,
+    val format: AppPackageFormat
 )
 
 /**
@@ -323,28 +346,194 @@ object AppPackageManager {
     }
 
     /**
+     * Resolves display name + byte size from a content:// or file:// Uri.
+     */
+    fun queryUriDisplayInfo(context: Context, uri: Uri, fallbackName: String = ""): Pair<String, Long> {
+        var name = fallbackName
+        var size = -1L
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (nIdx >= 0) c.getString(nIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                        if (sIdx >= 0 && !c.isNull(sIdx)) size = c.getLong(sIdx)
+                    }
+                }
+            }
+        } else if (uri.scheme.equals("file", ignoreCase = true)) {
+            uri.path?.let { p ->
+                val f = File(p)
+                if (name.isBlank()) name = f.name
+                if (f.exists()) size = f.length()
+            }
+        }
+        if (name.isBlank()) {
+            name = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')?.ifBlank { "package.apk" }
+                ?: "package.apk"
+        }
+        return name to size.coerceAtLeast(0L)
+    }
+
+    /**
+     * Inspects any content:// or file:// URI (even without a filename extension) to detect
+     * APK / APKS / XAPK / APKM / AAB and summarize its contents before installing.
+     */
+    fun inspectPackageUri(context: Context, uri: Uri, nameHint: String = ""): InspectedPackageInfo {
+        val (displayName, sizeBytes) = queryUriDisplayInfo(context, uri, nameHint)
+        val byName = AppPackageClassifier.detectFormatByFileName(displayName)
+
+        val entryNames = mutableListOf<String>()
+        var hasRootManifest = false
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { ins ->
+                ZipInputStream(BufferedInputStream(ins, 64 * 1024)).use { zis ->
+                    var e = zis.nextEntry
+                    while (e != null && entryNames.size < 600) {
+                        val norm = e.name.replace('\\', '/').trimStart('/')
+                        entryNames.add(norm)
+                        if (norm.equals("AndroidManifest.xml", ignoreCase = true)) hasRootManifest = true
+                        zis.closeEntry()
+                        e = zis.nextEntry
+                    }
+                }
+            }
+        }
+
+        val cls = AppPackageClassifier.classifyArchiveEntries(entryNames)
+        val detectedFormat: AppPackageFormat? = when {
+            cls.isAabBundle -> AppPackageFormat.AAB
+            byName != null -> byName
+            cls.hasXapkManifest && cls.apkEntries.isNotEmpty() -> AppPackageFormat.XAPK
+            cls.hasApkmInfo && cls.apkEntries.isNotEmpty() -> AppPackageFormat.APKM
+            cls.apkEntries.isNotEmpty() -> AppPackageFormat.APKS
+            hasRootManifest -> AppPackageFormat.APK
+            else -> null
+        }
+
+        val summary = when (detectedFormat) {
+            AppPackageFormat.APK -> "Gói cài đặt Android đơn lẻ (APK)"
+            AppPackageFormat.APKS -> "Gói Split APK (${cls.apkEntries.size.coerceAtLeast(1)} tệp APK)"
+            AppPackageFormat.XAPK -> "Gói XAPK (${cls.apkEntries.size.coerceAtLeast(1)} APK${if (cls.obbEntries.isNotEmpty()) " + ${cls.obbEntries.size} OBB" else ""})"
+            AppPackageFormat.APKM -> "Gói APKMirror (${cls.apkEntries.size.coerceAtLeast(1)} Split APK)"
+            AppPackageFormat.AAB -> "Android App Bundle (AAB) · DUO tự biên dịch aapt2 & ký v1/v2/v3 để cài trực tiếp"
+            else -> "Không phải gói ứng dụng Android hợp lệ (chỉ hỗ trợ APK / APKS / XAPK / APKM / AAB)"
+        }
+
+        return InspectedPackageInfo(
+            uri = uri,
+            displayName = displayName,
+            sizeBytes = sizeBytes,
+            format = detectedFormat,
+            apkCount = if (detectedFormat == AppPackageFormat.APK) 1 else cls.apkEntries.size,
+            obbCount = cls.obbEntries.size,
+            summary = summary,
+            valid = detectedFormat != null
+        )
+    }
+
+    /**
+     * Recursively scans a user-picked SAF folder (ACTION_OPEN_DOCUMENT_TREE) up to [maxDepth]
+     * and returns every APK / APKS / XAPK / APKM / AAB package found inside.
+     */
+    fun scanDirectoryTreeForPackages(
+        context: Context,
+        treeUri: Uri,
+        maxDepth: Int = 3,
+        maxResults: Int = 300
+    ): List<ScannedStoragePackage> {
+        val out = mutableListOf<ScannedStoragePackage>()
+        val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return out
+        val cr = context.contentResolver
+
+        fun walk(parentDocId: String, relFolder: String, depth: Int) {
+            if (depth > maxDepth || out.size >= maxResults) return
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val cols = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED
+            )
+            runCatching {
+                cr.query(childrenUri, cols, null, null, null)?.use { c ->
+                    while (c.moveToNext() && out.size < maxResults) {
+                        val docId = c.getString(0) ?: continue
+                        val name = c.getString(1) ?: continue
+                        val mime = c.getString(2) ?: ""
+                        val size = if (!c.isNull(3)) c.getLong(3) else 0L
+                        val mod = if (!c.isNull(4)) c.getLong(4) else 0L
+
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            if (!name.startsWith(".")) {
+                                val nextRel = if (relFolder.isBlank()) name else "$relFolder/$name"
+                                walk(docId, nextRel, depth + 1)
+                            }
+                        } else {
+                            val fmt = AppPackageClassifier.detectFormatByFileName(name)
+                            if (fmt != null) {
+                                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                                out.add(
+                                    ScannedStoragePackage(
+                                        id = docId,
+                                        uri = docUri,
+                                        name = name,
+                                        folderPath = relFolder.ifBlank { "/" },
+                                        sizeBytes = size,
+                                        modifiedAt = mod,
+                                        format = fmt
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        walk(rootDocId, "", 0)
+        return out.sortedWith(compareByDescending<ScannedStoragePackage> { it.modifiedAt }.thenBy { it.name.lowercase(Locale.ROOT) })
+    }
+
+    /**
      * Installs any supported Android app package directly on the receiving device:
      * - APK: PackageInstaller.Session (or ACTION_VIEW fallback)
      * - APKS / XAPK / APKM: Unpacks splits (+ OBB for XAPK), filters compatible CPU ABI, commits single PackageInstaller.Session
-     * - AAB: Inspects archive and explains clearly that unsigned Play Store bundles cannot be installed directly on Android
+     * - AAB: Converts on-device via bundled libaapt2.so + signs with apksig (v1/v2/v3) -> commits PackageInstaller.Session
      */
-    fun installPackageUri(context: Context, uri: Uri, fileName: String): String {
-        return installPackageUriForQueue(context, uri, fileName).second
+    fun installPackageUri(
+        context: Context,
+        uri: Uri,
+        fileName: String,
+        onProgress: (String) -> Unit = {}
+    ): String {
+        return installPackageUriForQueue(context, uri, fileName, onProgress).second
     }
 
     /**
      * Same as [installPackageUri], but returns `first = true` strictly when a PackageInstaller.Session
      * was committed and a result callback will arrive in [AppInstallReceiver].
      */
-    fun installPackageUriForQueue(context: Context, uri: Uri, fileName: String): Pair<Boolean, String> {
-        val format = AppPackageClassifier.detectFormatByFileName(fileName)
-            ?: return false to "Không nhận diện được định dạng gói cài đặt: $fileName"
-
-        if (format == AppPackageFormat.AAB) {
-            val summary = inspectZipSummary(context, uri)
-            DuoLogger.info("files", "Inspected AAB bundle: $fileName", summary)
-            return false to "Tệp .AAB là gói nhà phát triển (Android App Bundle) chưa ký để nộp Google Play, Android không cài trực tiếp được ($summary). Hãy chuyển sang .APK / .APKS / .XAPK / .APKM để cài."
-        }
+    fun installPackageUriForQueue(
+        context: Context,
+        uri: Uri,
+        fileName: String,
+        onProgress: (String) -> Unit = {}
+    ): Pair<Boolean, String> {
+        val inspected = if (AppPackageClassifier.detectFormatByFileName(fileName) == null) {
+            inspectPackageUri(context, uri, fileName)
+        } else null
+        val resolvedName = inspected?.displayName?.ifBlank { fileName } ?: fileName
+        val format = AppPackageClassifier.detectFormatByFileName(resolvedName) ?: inspected?.format
+            ?: return false to "Không nhận diện được định dạng gói cài đặt: $resolvedName"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             runCatching {
@@ -354,13 +543,18 @@ object AppPackageManager {
                 }
                 context.startActivity(permIntent)
             }
-            return false to "Cần cấp quyền 'Cài đặt ứng dụng không xác định' cho DUO trước khi cài $fileName"
+            return false to "Cần cấp quyền 'Cài đặt ứng dụng không xác định' cho DUO trước khi cài $resolvedName"
+        }
+
+        if (format == AppPackageFormat.AAB) {
+            return installAabBundleViaSession(context, uri, resolvedName, onProgress)
         }
 
         if (format == AppPackageFormat.APK) {
+            onProgress("Đang nạp gói APK: $resolvedName...")
             return runCatching {
-                installSingleApkViaSession(context, uri, fileName)
-                true to "Đang mở trình cài đặt gói APK: $fileName"
+                installSingleApkViaSession(context, uri, resolvedName)
+                true to "Đang mở trình cài đặt gói APK: $resolvedName"
             }.getOrElse { err ->
                 DuoLogger.warn("files", "PackageInstaller single APK fallback to ACTION_VIEW: ${err.message}")
                 val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -368,14 +562,53 @@ object AppPackageManager {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(viewIntent)
-                false to "Đang mở cài đặt APK: $fileName"
+                false to "Đang mở cài đặt APK: $resolvedName"
             }
         }
 
         // Split bundle: APKS / XAPK / APKM
-        val msg = installSplitBundleViaSession(context, uri, fileName, format)
+        onProgress("Đang giải nén gói ${format.label}: $resolvedName...")
+        val msg = installSplitBundleViaSession(context, uri, resolvedName, format)
         val committed = msg.startsWith("Đang cài đặt gói ")
         return committed to msg
+    }
+
+    private fun installAabBundleViaSession(
+        context: Context,
+        uri: Uri,
+        fileName: String,
+        onProgress: (String) -> Unit
+    ): Pair<Boolean, String> {
+        val workDir = File(context.cacheDir, "duo_aab_${System.currentTimeMillis()}").apply { mkdirs() }
+        return try {
+            val signedApk = AabPackageConverter.convertAabUriToSignedApk(
+                context = context,
+                uri = uri,
+                fileName = fileName,
+                workDir = workDir,
+                onProgress = onProgress
+            )
+            onProgress("Đang gửi APK đã biên dịch từ AAB tới hệ thống cài đặt...")
+            val pi = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            if (signedApk.length() > 0L) params.setSize(signedApk.length())
+            val sessionId = pi.createSession(params)
+            pi.openSession(sessionId).use { session ->
+                FileInputStream(signedApk).use { fis ->
+                    session.openWrite("base.apk", 0, signedApk.length()).use { outs ->
+                        fis.copyTo(outs, 256 * 1024)
+                        session.fsync(outs)
+                    }
+                }
+                commitSession(context, session, sessionId)
+            }
+            true to "Đang cài đặt gói AAB (đã biên dịch sang APK): $fileName..."
+        } catch (t: Throwable) {
+            DuoLogger.warn("files", "Failed to convert/install AAB $fileName: ${t.message}")
+            false to "Lỗi cài gói AAB ($fileName): ${t.message ?: "Không thể chuyển đổi AAB"}"
+        } finally {
+            runCatching { workDir.deleteRecursively() }
+        }
     }
 
     private fun installSingleApkViaSession(context: Context, uri: Uri, fileName: String) {
@@ -447,7 +680,8 @@ object AppPackageManager {
 
             val cls = AppPackageClassifier.classifyArchiveEntries(entryNames)
             if (cls.isAabBundle && extractedApks.isEmpty()) {
-                return "Tệp này là gói AAB (Android App Bundle) chưa tách APK, không thể cài trực tiếp trên Android."
+                val (_, aabMsg) = installAabBundleViaSession(context, uri, fileName) {}
+                return aabMsg
             }
             if (extractedApks.isEmpty()) {
                 return "Không tìm thấy file .apk nào bên trong gói ${format.label} ($fileName)."

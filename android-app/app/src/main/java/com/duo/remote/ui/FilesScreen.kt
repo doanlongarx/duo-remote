@@ -1,5 +1,6 @@
 package com.duo.remote.ui
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,15 +15,25 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.duo.remote.core.AppPackageManager
+import com.duo.remote.core.ScannedStoragePackage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -127,6 +138,9 @@ fun FilesScreen(
     onResetStorageFolder: () -> Unit = {},
     onOpenTransfer: (TransferRecord) -> String = { "" },
     onInstallAppsBatch: (List<TransferRecord>) -> String = { "" },
+    onPickPackagesFromStorage: () -> Unit = {},
+    onScanFolderForPackages: ((Uri) -> Unit) -> Unit = {},
+    onInstallPackageUrisBatch: (List<Uri>) -> String = { "" },
     onShareTransfer: (TransferRecord) -> String = { "" },
     onDeleteTransfers: (List<String>) -> Unit = {},
     onClearAllTransfers: () -> Unit = {}
@@ -142,6 +156,12 @@ fun FilesScreen(
     val installQueueState by AppInstallQueue.state.collectAsState()
     var selectedTargetIps by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showSendAppDialog by remember { mutableStateOf(false) }
+    var showFolderPackagesDialog by remember { mutableStateOf(false) }
+    var scanningFolder by remember { mutableStateOf(false) }
+    var scannedFolderLabel by remember { mutableStateOf("") }
+    var scannedPackages by remember { mutableStateOf<List<ScannedStoragePackage>>(emptyList()) }
+    var checkedScannedOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+    val ctx = LocalContext.current
     var sortBy by remember { mutableStateOf("date") } // name | date | type | size
     var sortAsc by remember { mutableStateOf(false) }
 
@@ -158,7 +178,7 @@ fun FilesScreen(
     val installableApps = remember(sortedTransfers) {
         sortedTransfers.filter { rec ->
             val fmt = AppPackageClassifier.detectFormatByFileName(rec.name)
-            rec.status == "done" && fmt != null && fmt != AppPackageFormat.AAB
+            rec.status == "done" && fmt != null
         }
     }
     LaunchedEffect(installableApps) {
@@ -339,6 +359,66 @@ fun FilesScreen(
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = DuoColors.OnAccent
+                            )
+                        }
+                    }
+                    // System Package Installer entry points: install APK / APKS / XAPK / APKM / AAB directly from any phone folder/storage
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xFF1F1F26))
+                                .border(1.dp, DuoColors.Accent, CircleShape)
+                                .duoInteractive(CircleShape) { onPickPackagesFromStorage() }
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Rounded.InstallMobile, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "Cài gói từ bộ nhớ (APK/APKS/XAPK/APKM/AAB)",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xFF1F1F26))
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) {
+                                    onScanFolderForPackages { treeUri ->
+                                        val seg = treeUri.lastPathSegment?.substringAfter(':', treeUri.lastPathSegment ?: "")?.trim().orEmpty()
+                                        scannedFolderLabel = seg.ifBlank { "Thư mục đã chọn" }
+                                        scannedPackages = emptyList()
+                                        checkedScannedOrder = emptyList()
+                                        scanningFolder = true
+                                        showFolderPackagesDialog = true
+                                        uiScope.launch {
+                                            val found = withContext(Dispatchers.IO) {
+                                                AppPackageManager.scanDirectoryTreeForPackages(ctx, treeUri)
+                                            }
+                                            scannedPackages = found
+                                            scanningFolder = false
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "Quét thư mục cài App",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1
                             )
                         }
                     }
@@ -1137,6 +1217,217 @@ fun FilesScreen(
                 ) {
                     sendCard(Modifier.fillMaxWidth())
                     listCard(Modifier.fillMaxWidth().height(if (transfers.isEmpty()) 180.dp else 360.dp))
+                }
+            }
+        }
+    }
+
+    if (showFolderPackagesDialog) {
+        val checkedSet = checkedScannedOrder.toSet()
+        Dialog(
+            onDismissRequest = { showFolderPackagesDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.94f)
+                    .widthIn(max = 560.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xFF16161A))
+                    .border(1.5.dp, DuoColors.Accent, RoundedCornerShape(22.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Gói cài đặt trong thư mục",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "$scannedFolderLabel · Hỗ trợ APK / APKS / XAPK / APKM / AAB",
+                            fontSize = 11.sp,
+                            color = Color(0xFFA8A8B4),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF282832))
+                            .duoInteractive(CircleShape) { showFolderPackagesDialog = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Đóng", tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                }
+
+                if (scanningFolder) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 22.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(color = DuoColors.Accent, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text("Đang quét gói cài đặt trong thư mục...", fontSize = 12.5.sp, color = Color.White)
+                    }
+                } else if (scannedPackages.isEmpty()) {
+                    Text(
+                        text = "Không tìm thấy tệp APK / APKS / XAPK / APKM / AAB nào trong thư mục này.",
+                        fontSize = 12.5.sp,
+                        color = Color(0xFFB8B8C4)
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Tìm thấy ${scannedPackages.size} gói · Đã chọn ${checkedScannedOrder.size}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFD4D4DC)
+                        )
+                        val allChecked = checkedScannedOrder.size == scannedPackages.size
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xFF282832))
+                                .duoInteractive(CircleShape) {
+                                    checkedScannedOrder = if (allChecked) emptyList() else scannedPackages.map { it.id }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (allChecked) "Bỏ chọn hết" else "Chọn tất cả",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        itemsIndexed(scannedPackages, key = { _, it -> it.id }) { _, pkg ->
+                            val isChecked = pkg.id in checkedSet
+                            val orderNum = if (isChecked) checkedScannedOrder.indexOf(pkg.id) + 1 else 0
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isChecked) Color(0xFF261E18) else Color(0xFF1F1F26))
+                                    .border(
+                                        1.dp,
+                                        if (isChecked) DuoColors.Accent else Color(0xFF32323D),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .duoInteractive(RoundedCornerShape(14.dp)) {
+                                        checkedScannedOrder = if (isChecked) {
+                                            checkedScannedOrder.filterNot { it == pkg.id }
+                                        } else {
+                                            checkedScannedOrder + pkg.id
+                                        }
+                                    }
+                                    .padding(11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (isChecked) DuoColors.Accent else Color(0xFF141418))
+                                        .border(1.5.dp, if (isChecked) DuoColors.Accent else Color(0xFF555564), RoundedCornerShape(6.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isChecked) {
+                                        Text("$orderNum", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pkg.name,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${pkg.folderPath} · ${formatFileBytes(pkg.sizeBytes)}",
+                                        fontSize = 10.5.sp,
+                                        color = Color(0xFFA8A8B4),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(DuoColors.Accent)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = pkg.format.label,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DuoColors.OnAccent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { showFolderPackagesDialog = false },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282832), contentColor = Color.White),
+                        shape = CircleShape,
+                        modifier = Modifier.weight(0.85f)
+                    ) {
+                        Text("Đóng", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = {
+                            val byId = scannedPackages.associateBy { it.id }
+                            val orderedUris = checkedScannedOrder.mapNotNull { byId[it]?.uri }
+                            if (orderedUris.isNotEmpty()) {
+                                selectionNote = onInstallPackageUrisBatch(orderedUris)
+                                showFolderPackagesDialog = false
+                            }
+                        },
+                        enabled = !scanningFolder && checkedScannedOrder.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1.35f)
+                    ) {
+                        Text(
+                            text = if (checkedScannedOrder.size > 1) "Cài lần lượt ${checkedScannedOrder.size} gói" else "Cài đặt ứng dụng",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

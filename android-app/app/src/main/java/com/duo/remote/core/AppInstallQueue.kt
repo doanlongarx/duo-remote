@@ -163,7 +163,13 @@ object AppInstallQueue {
 
         Thread({
             val (committed, msg) = runCatching {
-                AppPackageManager.installPackageUriForQueue(appCtx, next.uri, next.fileName)
+                AppPackageManager.installPackageUriForQueue(appCtx, next.uri, next.fileName) { progressText ->
+                    synchronized(lock) {
+                        if (currentItem?.id == next.id && _state.value.active) {
+                            _state.value = _state.value.copy(lastMessage = "[$idx/$total] $progressText")
+                        }
+                    }
+                }
             }.getOrElse { err ->
                 false to "Lỗi mở gói ${next.fileName}: ${err.message ?: "Không xác định"}"
             }

@@ -143,6 +143,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var client: DuoClient
     private var pendingProjectionCallback: (() -> Unit)? = null
     private var pendingFilePickAction: ((List<Uri>) -> Unit)? = null
+    private var pendingFolderPickAction: ((Uri) -> Unit)? = null
     private var currentRotationIndex = 0 // 0, 1, 2, 3
 
     private val projectionLauncher =
@@ -171,12 +172,18 @@ class MainActivity : ComponentActivity() {
 
     private val folderPickerLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            val act = pendingFolderPickAction
+            pendingFolderPickAction = null
             if (uri != null) {
-                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
-                val seg = uri.lastPathSegment?.substringAfter(':', uri.lastPathSegment ?: "")?.trim().orEmpty()
-                val label = seg.ifBlank { "Thư mục đã chọn" }
-                client.setCustomDownloadLocation(uri, label)
+                if (act != null) {
+                    act(uri)
+                } else {
+                    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
+                    val seg = uri.lastPathSegment?.substringAfter(':', uri.lastPathSegment ?: "")?.trim().orEmpty()
+                    val label = seg.ifBlank { "Thư mục đã chọn" }
+                    client.setCustomDownloadLocation(uri, label)
+                }
             }
         }
 
@@ -321,7 +328,23 @@ class MainActivity : ComponentActivity() {
                             filePickerLauncher.launch(arrayOf("*/*"))
                         },
                         onPickStorageFolder = {
+                            pendingFolderPickAction = null
                             folderPickerLauncher.launch(null)
+                        },
+                        onPickFolderToScanPackages = { onPicked ->
+                            pendingFolderPickAction = onPicked
+                            folderPickerLauncher.launch(null)
+                        },
+                        onLaunchPackageInstallerForUris = { uris ->
+                            if (uris.isNotEmpty()) {
+                                val pkgIntent = Intent(this@MainActivity, PackageInstallerActivity::class.java).apply {
+                                    action = Intent.ACTION_SEND_MULTIPLE
+                                    type = "*/*"
+                                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                startActivity(pkgIntent)
+                            }
                         },
                         onRunInBackground = {
                             setTaskLockedInRecents(false)
@@ -567,6 +590,8 @@ private fun DuoAndroidApp(
     onRequestRuntimePermissions: () -> Unit,
     onPickFiles: (((List<Uri>) -> Unit)?) -> Unit,
     onPickStorageFolder: () -> Unit,
+    onPickFolderToScanPackages: ((Uri) -> Unit) -> Unit = {},
+    onLaunchPackageInstallerForUris: (List<Uri>) -> Unit = {},
     onRunInBackground: () -> Unit,
     onSetRecentsLock: (Boolean) -> Unit
 ) {
@@ -1223,6 +1248,13 @@ private fun DuoAndroidApp(
                         onResetStorageFolder = { client.setCustomDownloadLocation(null, "Download/DUO") },
                         onOpenTransfer = { record -> client.openTransferFile(record) },
                         onInstallAppsBatch = { records -> client.installTransferAppsSequentially(records) },
+                        onPickPackagesFromStorage = {
+                            onPickFiles { uris -> onLaunchPackageInstallerForUris(uris) }
+                        },
+                        onScanFolderForPackages = { onScannedUri ->
+                            onPickFolderToScanPackages(onScannedUri)
+                        },
+                        onInstallPackageUrisBatch = { uris -> client.installPackageUrisSequentially(uris) },
                         onShareTransfer = { record -> client.shareTransferWithApps(record) },
                         onDeleteTransfers = { ids -> client.deleteTransferFiles(ids, deleteLocalFile = true) },
                         onClearAllTransfers = { client.clearAllTransfers(deleteLocalFiles = true) }

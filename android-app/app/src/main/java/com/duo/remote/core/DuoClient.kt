@@ -3116,14 +3116,9 @@ class DuoClient(private val context: Context) {
 
     fun installTransferAppsSequentially(records: List<TransferRecord>): String {
         val items = mutableListOf<InstallQueueItem>()
-        var skippedAab = 0
         var missingFile = 0
         for (rec in records) {
-            val fmt = AppPackageClassifier.detectFormatByFileName(rec.name) ?: continue
-            if (fmt == AppPackageFormat.AAB) {
-                skippedAab++
-                continue
-            }
+            AppPackageClassifier.detectFormatByFileName(rec.name) ?: continue
             val uri = resolveTransferUri(rec)
             if (uri == null) {
                 missingFile++
@@ -3132,14 +3127,26 @@ class DuoClient(private val context: Context) {
             items.add(InstallQueueItem(id = rec.id, fileName = rec.name, uri = uri))
         }
         if (items.isEmpty()) {
-            return when {
-                skippedAab > 0 -> "Các tệp đã chọn là .AAB (không cài trực tiếp được trên Android)."
-                missingFile > 0 -> "Không tìm thấy tệp bộ cài trên thiết bị."
-                else -> "Chưa tích chọn ứng dụng hợp lệ nào để cài đặt."
+            return if (missingFile > 0) {
+                "Không tìm thấy tệp bộ cài trên thiết bị."
+            } else {
+                "Chưa tích chọn ứng dụng hợp lệ nào để cài đặt."
             }
         }
-        val baseMsg = AppInstallQueue.enqueueAndStart(context, items)
-        return if (skippedAab > 0) "$baseMsg (bỏ qua $skippedAab file .AAB)" else baseMsg
+        return AppInstallQueue.enqueueAndStart(context, items)
+    }
+
+    fun installPackageUrisSequentially(uris: List<Uri>): String {
+        if (uris.isEmpty()) return "Chưa chọn tệp bộ cài nào."
+        val items = uris.mapIndexed { idx, uri ->
+            val (name, _) = AppPackageManager.queryUriDisplayInfo(context, uri)
+            InstallQueueItem(
+                id = "ext-${System.currentTimeMillis()}-$idx",
+                fileName = name,
+                uri = uri
+            )
+        }
+        return AppInstallQueue.enqueueAndStart(context, items)
     }
 
     fun openTransferFile(record: TransferRecord): String {

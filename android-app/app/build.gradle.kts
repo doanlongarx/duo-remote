@@ -54,6 +54,12 @@ android {
         compose = true
         buildConfig = true
     }
+    packaging {
+        jniLibs {
+            // Ensure bundled libaapt2.so is extracted to nativeLibraryDir with +x for on-device AAB->APK conversion
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {
@@ -72,6 +78,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.github.tdlibx:td:1.8.56")
+    implementation("com.android.tools.build:apksig:8.7.3")
     implementation(files("libs/duo_bonding.aar"))
     testImplementation("junit:junit:4.13.2")
 }
