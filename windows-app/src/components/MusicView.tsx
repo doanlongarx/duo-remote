@@ -2,10 +2,12 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Bluetooth,
   CheckCircle2,
   Disc3,
   FolderPlus,
   HardDriveDownload,
+  Loader2,
   Music,
   Pause,
   Play,
@@ -17,11 +19,12 @@ import {
   SkipForward,
   Volume2,
   VolumeX,
+  Wifi,
   X,
 } from 'lucide-react';
 import { DuoStrings } from '../i18n';
 import { SyncMusicTelemetry } from '../codecs/syncMusicEngine';
-import { AudioOutputTarget, AudioQualityMode, MusicTrack, PeerInfo, SpatialAudioConfig } from '../types';
+import { AudioOutputTarget, AudioQualityMode, MusicTrack, PeerInfo, SpatialAudioConfig, WifiDirectApSnapshot } from '../types';
 import { DeviceVolumePanel, PeerVolumeMap } from './DeviceVolumePanel';
 import {
   SpatialCalibrationUiState,
@@ -81,6 +84,14 @@ interface MusicViewProps {
   onRunSpatialCalibration?: () => void;
   onRunSpatialVerification?: () => void;
   spatialCalibrationState?: SpatialCalibrationUiState;
+  onAllSync?: () => void;
+  allSyncing?: boolean;
+  allSyncStatus?: string;
+  hasExternalNetwork?: boolean;
+  softAp?: WifiDirectApSnapshot | null;
+  onStartSoftAp?: () => Promise<void>;
+  onStopSoftAp?: () => Promise<void>;
+  onOpenBluetoothAudioSettings?: () => void;
 }
 
 type MusicSortKey = 'quality' | 'name' | 'size' | 'album';
@@ -151,9 +162,19 @@ export const MusicView: React.FC<MusicViewProps> = ({
   onRunSpatialCalibration,
   onRunSpatialVerification,
   spatialCalibrationState,
+  onAllSync,
+  allSyncing = false,
+  allSyncStatus = '',
+  hasExternalNetwork = true,
+  softAp = null,
+  onStartSoftAp,
+  onStopSoftAp,
+  onOpenBluetoothAudioSettings,
 }) => {
   const [tab, setTab] = useState<'windows' | 'android'>('windows');
   const [showSpatial, setShowSpatial] = useState(true);
+  const [showOfflineMultiroomModal, setShowOfflineMultiroomModal] = useState(false);
+  const [offlineModeTab, setOfflineModeTab] = useState<'hotspot' | 'auracast'>('hotspot');
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<MusicSortKey>('quality');
   const [sortAsc, setSortAsc] = useState(false);
@@ -234,6 +255,31 @@ export const MusicView: React.FC<MusicViewProps> = ({
             <span className="total">04</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {onAllSync && (
+              <button
+                type="button"
+                className="btn-pill btn-accent"
+                style={{ height: 30, padding: '0 12px', fontSize: 11.5, fontWeight: 700 }}
+                disabled={allSyncing}
+                onClick={onAllSync}
+                title="Căn lại độ trễ toàn bộ thiết bị ngay lập tức để triệt tiêu lệch nhịp / vang (echo)"
+              >
+                {allSyncing ? <Loader2 size={13} className="duo-spin" /> : <Radio size={13} />}
+                <span>{allSyncing ? 'Đang All Sync...' : 'All Sync'}</span>
+              </button>
+            )}
+            {!hasExternalNetwork && (
+              <button
+                type="button"
+                className="btn-pill btn-dark"
+                style={{ height: 30, padding: '0 12px', fontSize: 11.5, fontWeight: 700 }}
+                onClick={() => setShowOfflineMultiroomModal(true)}
+                title="Phát nhạc tới nhiều thiết bị khi không có Internet, Wi-Fi, 4G/5G hay mạng dây"
+              >
+                <Wifi size={13} />
+                <span>Phát nhạc đa phòng offline</span>
+              </button>
+            )}
             {spatialConfig && onChangeSpatialConfig && onResetSpatialLayout && onResetSpatialMicCalibration && (
               <button
                 type="button"
@@ -257,6 +303,11 @@ export const MusicView: React.FC<MusicViewProps> = ({
               <option value="cd_48">Quality: CD 16-bit / 48 kHz</option>
             </select>
           </div>
+          {allSyncStatus && (
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--accent)', textAlign: 'right' }}>
+              {allSyncStatus}
+            </div>
+          )}
         </div>
       </div>
 
@@ -723,6 +774,267 @@ export const MusicView: React.FC<MusicViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Offline Multi-room Audio Modal (visible when triggered offline: Bluetooth Auracast + HotspotAudio) */}
+      {showOfflineMultiroomModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99980,
+            background: 'rgba(0,0,0,0.68)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+          onClick={() => setShowOfflineMultiroomModal(false)}
+        >
+          <div
+            style={{
+              width: 560,
+              maxWidth: '100%',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              background: '#161619',
+              color: '#FFFFFF',
+              border: '1px solid #35353D',
+              borderRadius: 20,
+              padding: 20,
+              boxShadow: '0 24px 60px rgba(0,0,0,0.55)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 10,
+                    background: '#D95D24',
+                    color: '#0B0B0B',
+                    display: 'grid',
+                    placeItems: 'center',
+                  }}
+                >
+                  <Radio size={17} />
+                </div>
+                <div>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: '#FFFFFF' }}>
+                    Phát nhạc đa phòng offline
+                  </div>
+                  <div style={{ fontSize: 11.5, color: '#B0B0BA' }}>
+                    Hoạt động không cần Internet, Wi-Fi, 4G/5G hay mạng dây
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setShowOfflineMultiroomModal(false)}
+                style={{ width: 32, height: 32, color: '#FFFFFF', background: '#26262C' }}
+                title="Đóng"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {/* 2 Mode Selector Tabs */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: 8,
+                padding: 4,
+                borderRadius: 12,
+                background: '#0F0F12',
+                border: '1px solid #2A2A32',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setOfflineModeTab('hotspot')}
+                style={{
+                  border: 'none',
+                  borderRadius: 9,
+                  padding: '9px 12px',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  background: offlineModeTab === 'hotspot' ? '#D95D24' : 'transparent',
+                  color: offlineModeTab === 'hotspot' ? '#0B0B0B' : '#FFFFFF',
+                }}
+              >
+                <Wifi size={14} />
+                HotspotAudio
+              </button>
+              <button
+                type="button"
+                onClick={() => setOfflineModeTab('auracast')}
+                style={{
+                  border: 'none',
+                  borderRadius: 9,
+                  padding: '9px 12px',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  background: offlineModeTab === 'auracast' ? '#D95D24' : 'transparent',
+                  color: offlineModeTab === 'auracast' ? '#0B0B0B' : '#FFFFFF',
+                }}
+              >
+                <Bluetooth size={14} />
+                Bluetooth Auracast (LE Audio)
+              </button>
+            </div>
+
+            {offlineModeTab === 'hotspot' ? (
+              <div
+                style={{
+                  background: '#1E1E24',
+                  border: '1px solid #2E2E37',
+                  borderRadius: 14,
+                  padding: 14,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div style={{ fontSize: 12.5, color: '#E4E4EA', lineHeight: 1.5 }}>
+                  <strong>HotspotAudio</strong> tạo điểm phát Wi-Fi cục bộ (<em>HotspotSync</em>) ngay trên máy này để các thiết bị DUO khác kết nối và phát nhạc đồng bộ <strong>y hệt mục Truyền âm thanh</strong> (hỗ trợ Hi-Res PTP, Bố trí loa 2D và nút <strong>All Sync</strong>).
+                </div>
+
+                {softAp?.active ? (
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: 14,
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      background: '#121216',
+                      border: '1px solid rgba(217,93,36,0.55)',
+                      borderRadius: 12,
+                      padding: 12,
+                    }}
+                  >
+                    {softAp.wifiQrDataUrl && (
+                      <div style={{ background: '#FFFFFF', padding: 8, borderRadius: 10, flexShrink: 0 }}>
+                        <img
+                          src={softAp.wifiQrDataUrl}
+                          alt="Wi-Fi QR HotspotAudio"
+                          style={{ width: 124, height: 124, display: 'block' }}
+                        />
+                      </div>
+                    )}
+                    <div style={{ flex: 1, minWidth: 200, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5 }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#4ADE80', fontWeight: 700 }}>
+                        <CheckCircle2 size={14} />
+                        HotspotAudio đang phát
+                      </div>
+                      <div>
+                        <span style={{ color: '#A0A0AA' }}>Tên Wi-Fi (SSID): </span>
+                        <strong style={{ fontFamily: 'var(--font-mono)', color: '#FFFFFF' }}>{softAp.ssid}</strong>
+                      </div>
+                      <div>
+                        <span style={{ color: '#A0A0AA' }}>Mật khẩu: </span>
+                        <strong style={{ fontFamily: 'var(--font-mono)', color: '#FFFFFF' }}>{softAp.password}</strong>
+                      </div>
+                      <div>
+                        <span style={{ color: '#A0A0AA' }}>Địa chỉ Host: </span>
+                        <strong style={{ fontFamily: 'var(--font-mono)', color: '#FFFFFF' }}>{softAp.hostIp}:19840</strong>
+                      </div>
+                      <div style={{ fontSize: 11, color: '#A0A0AA' }}>
+                        Quét mã QR hoặc kết nối Wi-Fi trên các thiết bị khác rồi chọn phát nhạc ngay tại DUO.
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12, color: '#A6A6B2' }}>
+                    {softAp?.error
+                      ? `Lỗi Hotspot: ${softAp.error}`
+                      : 'Nhấn nút bên dưới để tự động bật HotspotAudio (HotspotSync) trên thiết bị Host này.'}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+                  {softAp?.active ? (
+                    <button
+                      type="button"
+                      className="btn-pill btn-dark"
+                      style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
+                      onClick={() => void onStopSoftAp?.()}
+                    >
+                      Tắt HotspotAudio
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-pill btn-accent"
+                      style={{ height: 34, padding: '0 16px', fontSize: 12.5, fontWeight: 700, color: '#0B0B0B' }}
+                      onClick={() => void onStartSoftAp?.()}
+                    >
+                      <Wifi size={14} />
+                      Bật HotspotAudio (HotspotSync)
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div
+                style={{
+                  background: '#1E1E24',
+                  border: '1px solid #2E2E37',
+                  borderRadius: 14,
+                  padding: 14,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div style={{ fontSize: 12.5, color: '#E4E4EA', lineHeight: 1.55 }}>
+                  <strong>Bluetooth Auracast (LE Audio)</strong> cho phép thiết bị đời mới (Bluetooth 5.2+ LE Audio Broadcast) phát sóng âm thanh tới <strong>không giới hạn</strong> tai nghe, loa hoặc điện thoại hỗ trợ Auracast cùng lúc mà không cần mạng Wi-Fi hay ghép đôi từng chiếc.
+                </div>
+                <div
+                  style={{
+                    background: '#121216',
+                    border: '1px solid #2A2A32',
+                    borderRadius: 10,
+                    padding: 10,
+                    fontSize: 11.5,
+                    color: '#C0C0CA',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  • Trên Windows 11 (24H2+ có card Bluetooth LE Audio): mở <strong>Bluetooth &amp; devices → Audio / LE Audio Broadcast</strong> để phát sóng Auracast.<br />
+                  • Các thiết bị nhận hỗ trợ Auracast chỉ cần mở danh sách sóng Auracast (Audio Sharing) để nghe chung tức thì.
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-pill btn-accent"
+                    style={{ height: 34, padding: '0 16px', fontSize: 12.5, fontWeight: 700, color: '#0B0B0B' }}
+                    onClick={() => onOpenBluetoothAudioSettings?.()}
+                  >
+                    <Bluetooth size={14} />
+                    Mở cài đặt Bluetooth Auracast (LE Audio)
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

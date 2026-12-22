@@ -63,6 +63,8 @@ class PtpClockEngine {
     private var clientRunning = false
     private var clientThread: Thread? = null
 
+    fun isUdpClientRunning(): Boolean = clientRunning
+
     @Volatile
     private var serverRunning = false
     private var serverSocket: DatagramSocket? = null

@@ -12,6 +12,8 @@ import {
   ensureAndroidAccessibilityViaAdb,
   executeAndroidPowerViaAdb,
   forwardPortToHost,
+  getAllUsbPortMappings,
+  getUsbPortMapping,
   injectAndroidInputViaAdb,
   installApkOverUsbAdb,
   rotateAndroidScreenViaAdb,
@@ -512,7 +514,8 @@ export class DuoHubServer {
     const peers = this.getPeers();
     await Promise.all(
       peers.map(async (p) => {
-        if (!p.remoteIp || p.remoteIp === '127.0.0.1' || p.remoteIp === 'global-relay') return;
+        if (!p.remoteIp || p.remoteIp === 'global-relay') return;
+        if (p.remoteIp === '127.0.0.1' && p.transport !== 'usb') return;
         const port = p.os === 'android' ? p.meshProxyPort || 19843 : HUB_PORT;
         try {
           const res = await fetch(`http://${p.remoteIp}:${port}/api/logs?limit=250`, {
@@ -734,13 +737,64 @@ export class DuoHubServer {
         this.mdnsServer.start();
         this.ptpClockServer.start();
         this.usbMonitor.start();
+        this.startNetworkConnectivityMonitor();
         resolve();
       });
     });
   }
 
+  private netStatusTimer: NodeJS.Timeout | null = null;
+  private lastHasExternalNetwork: boolean | null = null;
+
+  public getNetworkConnectivitySnapshot(): {
+    hasExternalNetwork: boolean;
+    softApActive: boolean;
+    activeInterfaces: string[];
+  } {
+    const softApActive = Boolean(this.softAp?.getSnapshot().active);
+    const activeInterfaces: string[] = [];
+    const nics = os.networkInterfaces();
+    for (const [name, list] of Object.entries(nics)) {
+      if (!list) continue;
+      if (/wintun|loopback|vethernet|wsl|hyper-v|vmware|virtualbox|duo-vps|tailscale|zerotier/i.test(name)) {
+        continue;
+      }
+      for (const entry of list) {
+        if (entry.family !== 'IPv4' || entry.internal) continue;
+        const ip = entry.address;
+        if (ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
+        // 192.168.137.x is our own Windows HotspotSync / ICS SoftAP subnet — not an external router/WAN!
+        if (ip.startsWith('192.168.137.')) continue;
+        if (ip.startsWith('10.250.') || ip.startsWith('10.251.')) continue;
+        activeInterfaces.push(`${name} (${ip})`);
+      }
+    }
+    return {
+      hasExternalNetwork: activeInterfaces.length > 0,
+      softApActive,
+      activeInterfaces,
+    };
+  }
+
+  private startNetworkConnectivityMonitor(): void {
+    if (this.netStatusTimer) return;
+    const emitIfChanged = (force = false) => {
+      const snap = this.getNetworkConnectivitySnapshot();
+      if (force || this.lastHasExternalNetwork !== snap.hasExternalNetwork) {
+        this.lastHasExternalNetwork = snap.hasExternalNetwork;
+        this.sendToLocal({ type: 'network_status', ...snap });
+      }
+    };
+    setTimeout(() => emitIfChanged(true), 1200);
+    this.netStatusTimer = setInterval(() => emitIfChanged(false), 3500);
+  }
+
   public stop(): void {
     if (this.beaconTimer) clearInterval(this.beaconTimer);
+    if (this.netStatusTimer) {
+      clearInterval(this.netStatusTimer);
+      this.netStatusTimer = null;
+    }
     try {
       this.udpSocket?.close();
     } catch {
@@ -2347,6 +2401,13 @@ export class DuoHubServer {
         return;
       }
 
+      case 'music_all_sync_request':
+        this.sendToLocal({
+          type: 'music_all_sync_request',
+          fromPeerId: peer.info.peerId,
+          deviceName: peer.info.deviceName,
+        });
+        break;
       case 'hello':
         {
           const incomingName = String(msg.deviceName || '').trim();
@@ -2369,8 +2430,20 @@ export class DuoHubServer {
         if (typeof msg.refreshRate === 'number' && msg.refreshRate >= 30 && msg.refreshRate <= 240) {
           peer.info.refreshRate = Math.round(msg.refreshRate);
         }
-        peer.info.androidHttpPort = Number(msg.androidHttpPort || ANDROID_MEDIA_PORT);
-        peer.info.meshProxyPort = Number(msg.meshProxyPort || ANDROID_MESH_PROXY_PORT);
+        if (peer.info.transport === 'usb' && peer.info.os === 'android') {
+          const mapped =
+            getUsbPortMapping(msg.usbSerial ? String(msg.usbSerial) : peer.info.deviceName) ||
+            getAllUsbPortMappings().find((m) =>
+              !Array.from(this.peers.values()).some(
+                (other) => other.info.peerId !== peer.info.peerId && other.info.meshProxyPort === m.localHubPort
+              )
+            );
+          peer.info.androidHttpPort = mapped?.localMediaPort || Number(msg.androidHttpPort || ANDROID_MEDIA_PORT);
+          peer.info.meshProxyPort = mapped?.localHubPort || Number(msg.meshProxyPort || ANDROID_MESH_PROXY_PORT);
+        } else {
+          peer.info.androidHttpPort = Number(msg.androidHttpPort || ANDROID_MEDIA_PORT);
+          peer.info.meshProxyPort = Number(msg.meshProxyPort || ANDROID_MESH_PROXY_PORT);
+        }
         if (Array.isArray(msg.netInterfaces)) {
           peer.info.netInterfaces = msg.netInterfaces.map(String);
         }
@@ -2418,7 +2491,9 @@ export class DuoHubServer {
       case 'net_telemetry':
         if (Array.isArray(msg.interfaces)) peer.info.netInterfaces = msg.interfaces.map(String);
         if (typeof msg.estimatedMbps === 'number') peer.info.estimatedMbps = Math.round(msg.estimatedMbps);
-        if (typeof msg.proxyPort === 'number') peer.info.meshProxyPort = msg.proxyPort;
+        if (typeof msg.proxyPort === 'number' && peer.info.transport !== 'usb') {
+          peer.info.meshProxyPort = msg.proxyPort;
+        }
         this.netMesh.upsertPeerNode({
           peerId: peer.info.peerId,
           name: peer.info.deviceName,

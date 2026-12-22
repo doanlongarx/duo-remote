@@ -4,6 +4,7 @@ import {
   isDuoInstalledViaAdb,
   listAdbDevices,
   pushFileAndPromptInstallViaUsbAdb,
+  releaseUsbPortMapping,
   wakeAndroidViaAdb,
 } from './adbBridge';
 import { duoLogger } from './duoLogger';
@@ -80,10 +81,11 @@ export class UsbHotplugMonitor {
       const usbOnly = devices.filter((d) => d.state === 'device' && !d.serial.includes(':'));
       const activeSet = new Set(usbOnly.map((d) => d.serial));
 
-      // Remove unplugged devices so replugging prompts freshly
+      // Remove unplugged devices so replugging prompts freshly and frees their USB port allocation
       for (const prev of Array.from(this.knownUsbSerials)) {
         if (!activeSet.has(prev)) {
           this.knownUsbSerials.delete(prev);
+          releaseUsbPortMapping(prev);
         }
       }
 

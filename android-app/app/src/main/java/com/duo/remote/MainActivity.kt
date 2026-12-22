@@ -587,6 +587,18 @@ private fun DuoAndroidApp(
 
     val state by client.state.collectAsState()
     val wifiDirectState by client.wifiDirect.state.collectAsState()
+    val hotspotState by client.hotspotState.collectAsState()
+    val hasExternalNetwork by client.hasExternalNetwork.collectAsState()
+    var hotspotPromptDismissed by rememberSaveable { mutableStateOf(false) }
+    var hotspotPromptOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(hasExternalNetwork, hotspotState.active) {
+        if (!hasExternalNetwork && !hotspotState.active && !hotspotPromptDismissed) {
+            hotspotPromptOpen = true
+        } else if (hasExternalNetwork) {
+            hotspotPromptDismissed = false
+            if (!hotspotState.active) hotspotPromptOpen = false
+        }
+    }
     val authSession by client.authManager.session.collectAsState()
     val savedRelayUrl by client.authManager.savedRelayUrl.collectAsState()
     val savedRemoteId by client.authManager.savedDeviceId.collectAsState()
@@ -1218,6 +1230,11 @@ private fun DuoAndroidApp(
                         windowsTracks = windowsTracks,
                         androidTracks = androidTracks,
                         spatialCardTransparencyPct = spatialCardTransparencyPct,
+                        hasExternalNetwork = hasExternalNetwork,
+                        hotspotState = hotspotState,
+                        onStartHotspotSync = { client.startHotspotSync() },
+                        onStopHotspotSync = { client.stopHotspotSync() },
+                        onOpenHotspotSettings = { client.openSystemHotspotSettings() },
                         onRunInBackground = onRunInBackground
                     )
                 }
@@ -1297,6 +1314,142 @@ private fun DuoAndroidApp(
                 }
             }
         }
+        }
+
+        if (hotspotPromptOpen) {
+            Dialog(
+                onDismissRequest = {
+                    hotspotPromptDismissed = true
+                    hotspotPromptOpen = false
+                },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .widthIn(max = 500.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF161619))
+                        .border(1.5.dp, DuoColors.Accent, RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Không có mạng — Bật HotspotSync?",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF282830))
+                                .duoInteractive(CircleShape) {
+                                    hotspotPromptDismissed = true
+                                    hotspotPromptOpen = false
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Đóng", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                    Text(
+                        text = "DUO phát hiện máy hiện không có Internet, Wi-Fi, 4G/5G hay mạng dây. Bật HotspotSync để thiết bị Host này tự tạo Wi-Fi cục bộ cho các thiết bị khác kết nối và dùng đầy đủ mọi tính năng (điều khiển, chiếu màn hình, gửi tệp, gửi App, Truyền âm thanh...).",
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = Color(0xFFD4D4DC)
+                    )
+                    if (hotspotState.active) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF101014))
+                                .border(1.dp, DuoColors.Accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("HotspotSync đang phát", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4ADE80))
+                            Text("SSID: ${hotspotState.ssid}", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text("Mật khẩu: ${hotspotState.password}", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text("IP Host: ${hotspotState.hostIp}:19843", fontSize = 11.5.sp, color = Color(0xFFB4B4BE))
+                        }
+                    } else if (!hotspotState.error.isNullOrBlank()) {
+                        Text(
+                            text = hotspotState.error!!,
+                            fontSize = 11.5.sp,
+                            color = Color(0xFFFCA5A5)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (hotspotState.active) {
+                            Button(
+                                onClick = { client.stopHotspotSync() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282830), contentColor = Color.White),
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Tắt Hotspot", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = {
+                                    hotspotPromptDismissed = true
+                                    hotspotPromptOpen = false
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Dùng DUO ngay", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    hotspotPromptDismissed = true
+                                    hotspotPromptOpen = false
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282830), contentColor = Color.White),
+                                shape = CircleShape,
+                                modifier = Modifier.weight(0.85f)
+                            ) {
+                                Text("Để sau", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = { client.startHotspotSync() },
+                                enabled = !hotspotState.starting,
+                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1.25f)
+                            ) {
+                                Text(
+                                    if (hotspotState.starting) "Đang tạo..." else "Bật HotspotSync",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                    if (!hotspotState.active && !hotspotState.error.isNullOrBlank()) {
+                        Button(
+                            onClick = { client.openSystemHotspotSettings() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282830), contentColor = Color.White),
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Mở Cài đặt Điểm phát sóng hệ thống", fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            }
         }
 
         if (showSettingsDialog) {

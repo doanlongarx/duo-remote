@@ -998,6 +998,21 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:getSoftApStatus', () => hubServer?.getSoftApStatus() || null);
   ipcMain.handle('duo:startSoftAp', () => hubServer?.startSoftAp() || null);
   ipcMain.handle('duo:stopSoftAp', () => hubServer?.stopSoftAp() || null);
+  ipcMain.handle('duo:getNetworkStatus', () =>
+    hubServer?.getNetworkConnectivitySnapshot() || {
+      hasExternalNetwork: true,
+      softApActive: false,
+      activeInterfaces: [],
+    }
+  );
+  ipcMain.handle('duo:openBluetoothAudioSettings', async () => {
+    try {
+      await shell.openExternal('ms-settings:bluetooth');
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
   ipcMain.handle('duo:triggerUsbScan', () => hubServer?.triggerManualUsbScan() || []);
   ipcMain.handle('duo:installUsbApk', (_ev, serial: string) =>
     hubServer?.installUsbApk(serial) || { ok: false, error: 'Hub unavailable' }

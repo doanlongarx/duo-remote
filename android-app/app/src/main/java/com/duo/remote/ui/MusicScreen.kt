@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -35,8 +36,13 @@ import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -67,12 +73,14 @@ import com.duo.remote.core.DuoLogger
 import com.duo.remote.core.DuoUiState
 import com.duo.remote.core.TrackInfo
 import com.duo.remote.media.AndroidCalSpeaker
+import com.duo.remote.media.AuracastController
 import com.duo.remote.media.HostMicCalibrator
 import com.duo.remote.media.SpatialAudioConfig
 import com.duo.remote.media.SpatialAudioEngine
 import com.duo.remote.media.SpatialAudioStore
 import com.duo.remote.media.SpatialComputeOptions
 import com.duo.remote.media.SpatialSpeakerInput
+import com.duo.remote.network.HotspotSyncState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -98,12 +106,22 @@ fun MusicScreen(
     windowsTracks: List<TrackInfo>,
     androidTracks: List<TrackInfo>,
     spatialCardTransparencyPct: Int = 50,
+    hasExternalNetwork: Boolean = true,
+    hotspotState: HotspotSyncState = HotspotSyncState(),
+    onStartHotspotSync: () -> Unit = {},
+    onStopHotspotSync: () -> Unit = {},
+    onOpenHotspotSettings: () -> Unit = {},
     onRunInBackground: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf("windows") }
     var searchQuery by remember { mutableStateOf("") }
     var sortBy by remember { mutableStateOf("quality") } // quality | name | size | album
     var sortAsc by remember { mutableStateOf(false) }
+    var allSyncStatus by remember { mutableStateOf("") }
+    var allSyncJob by remember { mutableStateOf<Job?>(null) }
+    var showOfflineMultiroomDialog by remember { mutableStateOf(false) }
+    var offlineModeTab by remember { mutableStateOf("hotspot") } // hotspot | auracast
+    var auracastStatusMsg by remember { mutableStateOf("") }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var spatialConfig by remember { mutableStateOf(SpatialAudioStore.load(ctx)) }
@@ -355,20 +373,88 @@ fun MusicScreen(
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         EditorialIndexRule("04", "04")
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (showSpatialCard) DuoColors.Accent else DuoColors.Surface)
-                                .border(1.dp, if (showSpatialCard) DuoColors.Accent else DuoColors.Hairline, CircleShape)
-                                .duoInteractive(CircleShape) { showSpatialCard = !showSpatialCard }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Accent)
+                                    .duoInteractive(CircleShape) {
+                                        val msg = client.triggerAllSync {
+                                            applySpatialConfig(spatialConfig, delayImmediate = true)
+                                        }
+                                        allSyncStatus = msg
+                                        allSyncJob?.cancel()
+                                        allSyncJob = scope.launch {
+                                            delay(4200L)
+                                            allSyncStatus = ""
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(Icons.Default.Sync, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        "All Sync",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DuoColors.OnAccent,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (!hasExternalNetwork) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF1F1F26))
+                                        .border(1.dp, DuoColors.Accent, CircleShape)
+                                        .duoInteractive(CircleShape) { showOfflineMultiroomDialog = true }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(Icons.Default.Radio, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(13.dp))
+                                        Text(
+                                            "Phát nhạc đa phòng offline",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (showSpatialCard) DuoColors.Accent else DuoColors.Surface)
+                                    .border(1.dp, if (showSpatialCard) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) { showSpatialCard = !showSpatialCard }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    if (showSpatialCard) "Thu gọn Bố trí loa 2D & Micro" else "Mở Bố trí loa 2D & Micro Host",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (showSpatialCard) DuoColors.OnAccent else DuoColors.InkPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (allSyncStatus.isNotBlank()) {
                             Text(
-                                if (showSpatialCard) "Thu gọn Bố trí loa 2D & Micro" else "Mở Bố trí loa 2D & Micro Host",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (showSpatialCard) DuoColors.OnAccent else DuoColors.InkPrimary,
-                                maxLines = 1
+                                text = allSyncStatus,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DuoColors.Accent
                             )
                         }
                     }
@@ -389,22 +475,94 @@ fun MusicScreen(
                         }
                         EditorialIndexRule("04", "04")
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape)
-                            .background(if (showSpatialCard) DuoColors.Accent else DuoColors.Surface)
-                            .border(1.dp, if (showSpatialCard) DuoColors.Accent else DuoColors.Hairline, CircleShape)
-                            .duoInteractive(CircleShape) { showSpatialCard = !showSpatialCard }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(DuoColors.Accent)
+                                .duoInteractive(CircleShape) {
+                                    val msg = client.triggerAllSync {
+                                        applySpatialConfig(spatialConfig, delayImmediate = true)
+                                    }
+                                    allSyncStatus = msg
+                                    allSyncJob?.cancel()
+                                    allSyncJob = scope.launch {
+                                        delay(4200L)
+                                        allSyncStatus = ""
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(Icons.Default.Sync, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(13.dp))
+                                Text(
+                                    "All Sync",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = DuoColors.OnAccent,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(if (showSpatialCard) DuoColors.Accent else DuoColors.Surface)
+                                .border(1.dp, if (showSpatialCard) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { showSpatialCard = !showSpatialCard }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (showSpatialCard) "Thu gọn Loa 2D" else "Mở Loa 2D",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (showSpatialCard) DuoColors.OnAccent else DuoColors.InkPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (!hasExternalNetwork) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .background(Color(0xFF1F1F26))
+                                .border(1.dp, DuoColors.Accent, CircleShape)
+                                .duoInteractive(CircleShape) { showOfflineMultiroomDialog = true }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.Radio, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
+                                Text(
+                                    "Phát nhạc đa phòng offline (Auracast / HotspotAudio)",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    if (allSyncStatus.isNotBlank()) {
                         Text(
-                            if (showSpatialCard) "Thu gọn Bố trí loa 2D & Micro Host" else "Mở Bố trí loa 2D & Micro Host",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (showSpatialCard) DuoColors.OnAccent else DuoColors.InkPrimary,
-                            maxLines = 1
+                            text = allSyncStatus,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DuoColors.Accent
                         )
                     }
                 }
@@ -982,6 +1140,225 @@ fun MusicScreen(
                     }
                     controlsColumn(Modifier.fillMaxWidth())
                     libraryColumn(Modifier.fillMaxWidth().height(if (tracks.isEmpty()) 200.dp else 420.dp))
+                }
+            }
+        }
+
+        if (showOfflineMultiroomDialog) {
+            val auracastCap = remember(showOfflineMultiroomDialog, offlineModeTab) {
+                AuracastController.inspectCapability(ctx)
+            }
+            Dialog(
+                onDismissRequest = { showOfflineMultiroomDialog = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.94f)
+                        .widthIn(max = 540.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF161619))
+                        .border(1.dp, Color(0xFF34343D), RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(DuoColors.Accent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Radio, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(16.dp))
+                            }
+                            Column {
+                                Text("Phát nhạc đa phòng offline", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                Text("Không cần Internet, Wi-Fi, 4G/5G hay mạng dây", fontSize = 11.sp, color = Color(0xFFA8A8B4))
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF282830))
+                                .duoInteractive(CircleShape) { showOfflineMultiroomDialog = false },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Đóng", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                    }
+
+                    // 2 Offline Mode Tabs: HotspotAudio | Bluetooth Auracast (LE Audio)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0E0E12))
+                            .border(1.dp, Color(0xFF2A2A32), RoundedCornerShape(12.dp))
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val isHotspot = offlineModeTab == "hotspot"
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (isHotspot) DuoColors.Accent else Color.Transparent)
+                                .duoInteractive(RoundedCornerShape(9.dp)) { offlineModeTab = "hotspot" }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(Icons.Default.Wifi, contentDescription = null, tint = if (isHotspot) DuoColors.OnAccent else Color.White, modifier = Modifier.size(14.dp))
+                                Text("HotspotAudio", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isHotspot) DuoColors.OnAccent else Color.White)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (!isHotspot) DuoColors.Accent else Color.Transparent)
+                                .duoInteractive(RoundedCornerShape(9.dp)) { offlineModeTab = "auracast" }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(Icons.Default.Bluetooth, contentDescription = null, tint = if (!isHotspot) DuoColors.OnAccent else Color.White, modifier = Modifier.size(14.dp))
+                                Text("Auracast (LE Audio)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = if (!isHotspot) DuoColors.OnAccent else Color.White)
+                            }
+                        }
+                    }
+
+                    if (offlineModeTab == "hotspot") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF1F1F26))
+                                .border(1.dp, Color(0xFF2F2F39), RoundedCornerShape(14.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "HotspotAudio dùng HotspotSync tạo mạng Wi-Fi cục bộ ngay trên máy này. Cách hoạt động giống hệt mục Truyền âm thanh (Hi-Res PTP, Bố trí loa 2D và All Sync).",
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                color = Color(0xFFE0E0E8)
+                            )
+                            if (hotspotState.active) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xFF111116))
+                                        .border(1.dp, DuoColors.Accent.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("HotspotAudio đang phát", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4ADE80))
+                                    Text("SSID: ${hotspotState.ssid}", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                    Text("Mật khẩu: ${hotspotState.password}", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                    Text("Host IP: ${hotspotState.hostIp}:19843", fontSize = 11.5.sp, color = Color(0xFFB4B4BE))
+                                }
+                                Button(
+                                    onClick = onStopHotspotSync,
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2C2C35), contentColor = Color.White),
+                                    shape = CircleShape,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Tắt HotspotAudio", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                if (!hotspotState.error.isNullOrBlank()) {
+                                    Text(hotspotState.error!!, fontSize = 11.5.sp, color = Color(0xFFFCA5A5))
+                                }
+                                Button(
+                                    onClick = onStartHotspotSync,
+                                    enabled = !hotspotState.starting,
+                                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
+                                    shape = CircleShape,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        if (hotspotState.starting) "Đang bật HotspotAudio..." else "Bật HotspotAudio (HotspotSync)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Button(
+                                    onClick = onOpenHotspotSettings,
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2C2C35), contentColor = Color.White),
+                                    shape = CircleShape,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Mở Cài đặt Điểm phát sóng", fontSize = 11.5.sp)
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF1F1F26))
+                                .border(1.dp, Color(0xFF2F2F39), RoundedCornerShape(14.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Bluetooth Auracast (LE Audio) cho phép thiết bị đời mới phát sóng âm thanh tới không giới hạn loa/tai nghe/điện thoại hỗ trợ Auracast cùng lúc mà không cần mạng hay ghép đôi từng chiếc.",
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                color = Color(0xFFE0E0E8)
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF111116))
+                                    .border(1.dp, Color(0xFF2E2E38), RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (auracastCap.broadcastSourceSupported) "Hỗ trợ phát sóng Auracast (LE Audio)" else "Trạng thái phần cứng Auracast",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (auracastCap.broadcastSourceSupported) Color(0xFF4ADE80) else DuoColors.Accent
+                                )
+                                Text(
+                                    text = auracastCap.statusText,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = Color(0xFFC8C8D2)
+                                )
+                            }
+                            if (auracastStatusMsg.isNotBlank()) {
+                                Text(auracastStatusMsg, fontSize = 11.sp, color = DuoColors.Accent)
+                            }
+                            Button(
+                                onClick = {
+                                    auracastStatusMsg = AuracastController.openAuracastSettings(ctx, "DUO Auracast")
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
+                                shape = CircleShape,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Bluetooth, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Mở phát / nhận Auracast (LE Audio)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -274,6 +274,13 @@ contextBridge.exposeInMainWorld('duo', {
   getSoftApStatus: (): Promise<unknown> => ipcRenderer.invoke('duo:getSoftApStatus'),
   startSoftAp: (): Promise<unknown> => ipcRenderer.invoke('duo:startSoftAp'),
   stopSoftAp: (): Promise<unknown> => ipcRenderer.invoke('duo:stopSoftAp'),
+  getNetworkStatus: (): Promise<{
+    hasExternalNetwork: boolean;
+    softApActive: boolean;
+    activeInterfaces: string[];
+  }> => ipcRenderer.invoke('duo:getNetworkStatus'),
+  openBluetoothAudioSettings: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('duo:openBluetoothAudioSettings'),
   triggerUsbScan: (): Promise<unknown[]> => ipcRenderer.invoke('duo:triggerUsbScan'),
   installUsbApk: (serial: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('duo:installUsbApk', serial),

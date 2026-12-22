@@ -832,6 +832,12 @@ export interface DuoBridgeApi {
   getSoftApStatus?: () => Promise<WifiDirectApSnapshot | null>;
   startSoftAp?: () => Promise<WifiDirectApSnapshot | null>;
   stopSoftAp?: () => Promise<WifiDirectApSnapshot | null>;
+  getNetworkStatus?: () => Promise<{
+    hasExternalNetwork: boolean;
+    softApActive: boolean;
+    activeInterfaces: string[];
+  }>;
+  openBluetoothAudioSettings?: () => Promise<{ ok: boolean; error?: string }>;
   triggerUsbScan?: () => Promise<UsbAttachEvent[]>;
   installUsbApk?: (serial: string) => Promise<{ ok: boolean; error?: string }>;
   openFloatingControlWindow?: (peerIds?: string[]) => Promise<{ ok: boolean }>;

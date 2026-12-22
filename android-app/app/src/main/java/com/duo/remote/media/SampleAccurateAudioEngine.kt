@@ -61,6 +61,7 @@ class SampleAccurateAudioEngine(
     @Volatile private var spatialDelayUs = 0L
     @Volatile private var bypassLimiter = false
     @Volatile private var highestWrittenFrame = -1L
+    @Volatile private var hardLockEpoch = 0
 
     private fun isCalibrationSweepActive(): Boolean = isPlaying && activeGen >= 999_001
 
@@ -75,7 +76,8 @@ class SampleAccurateAudioEngine(
         startFramePos: Long,
         totalTrackFrames: Long,
         originHostUs: Long,
-        vol: Float
+        vol: Float,
+        forceHardLock: Boolean = false
     ) {
         val cleanSr = sr.coerceIn(22050, 192000)
         synchronized(lock) {
@@ -89,6 +91,9 @@ class SampleAccurateAudioEngine(
             totalFrames = totalTrackFrames.coerceAtLeast(0L)
             syncOriginHostUs = originHostUs
             isPlaying = true
+            if (forceHardLock) {
+                hardLockEpoch++
+            }
         }
         setVolume(vol)
         ensureRenderLoop(cleanSr)
@@ -284,6 +289,7 @@ class SampleAccurateAudioEngine(
             var lastLoggedMs = 0L
 
             var curGen = -1
+            var curHardLockEpoch = 0
             var readCursor = 0.0
             var cursorInit = false
             var integralErr = 0.0
@@ -372,16 +378,19 @@ class SampleAccurateAudioEngine(
                 val snapOriginUs: Long
                 val snapStartFrame: Long
                 val snapTotalFrames: Long
+                val snapHardLockEpoch: Int
                 synchronized(lock) {
                     snapGen = activeGen
                     snapPlaying = isPlaying
                     snapOriginUs = syncOriginHostUs
                     snapStartFrame = startFrame
                     snapTotalFrames = totalFrames
+                    snapHardLockEpoch = hardLockEpoch
                 }
 
-                if (snapGen != curGen) {
+                if (snapGen != curGen || snapHardLockEpoch != curHardLockEpoch) {
                     curGen = snapGen
+                    curHardLockEpoch = snapHardLockEpoch
                     cursorInit = false
                     integralErr = 0.0
                     ratio = 1.0

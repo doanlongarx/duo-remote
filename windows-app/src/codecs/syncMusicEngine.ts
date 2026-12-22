@@ -701,10 +701,10 @@ export class SyncMusicEngine {
     this.rescheduleFromFrame(resumeFrame, true);
   }
 
-  private rescheduleFromFrame(frame: number, shouldPlay: boolean): void {
+  private rescheduleFromFrame(frame: number, shouldPlay: boolean, forceHardLock = false): void {
     if (!this.activeOpts || !this.decodedL) return;
     const myGen = ++this.trackGen;
-    const leadUs = this.activeOpts.broadcastRemote ? 320_000 : 80_000;
+    const leadUs = this.activeOpts.broadcastRemote ? (forceHardLock ? 380_000 : 320_000) : 80_000;
     const syncOriginHostUs = Math.round(this.hostNowUs() + leadUs);
     this.startFrame = frame;
     this.currentCursorFrame = frame;
@@ -751,11 +751,36 @@ export class SyncMusicEngine {
         durationMs: Math.round((this.totalFrames * 1000) / this.sampleRate),
         syncOriginHostUs,
         volume: this.activeOpts.volume,
+        forceHardLock,
         broadcast: true,
       });
       this.startPcmStreamer(myGen);
     }
     this.emitTelemetry();
+  }
+
+  /**
+   * "All Sync": refreshes host/peer microsecond PTP clocks, re-applies spatial delays,
+   * and atomically re-locks EVERY speaker (Windows + all Androids) onto one shared future sample timestamp,
+   * eliminating drift and echo without restarting the track.
+   */
+  public async allSyncResync(opts: {
+    onBurstPtp: () => void;
+    onPushSpatial: () => void;
+  }): Promise<boolean> {
+    this.calibratePerfClock();
+    opts.onBurstPtp();
+    this.pushClockSample();
+    opts.onPushSpatial();
+    await new Promise((r) => setTimeout(r, 280));
+    this.calibratePerfClock();
+    this.pushClockSample();
+    if (!this.activeOpts || !this.decodedL) return false;
+    const targetFrame = Math.min(this.totalFrames, Math.max(0, Math.round(this.currentCursorFrame)));
+    if (this.isPlaying) {
+      this.rescheduleFromFrame(targetFrame, true, true);
+    }
+    return true;
   }
 
   public setVolume(v: number): void {

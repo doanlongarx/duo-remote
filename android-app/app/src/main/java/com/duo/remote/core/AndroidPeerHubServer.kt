@@ -714,7 +714,18 @@ class AndroidPeerHubServer(
 
         when (type) {
             "ping" -> client.sendText(JSONObject().put("type", "pong").put("t", json.optLong("t")).put("serverNow", System.currentTimeMillis()).toString())
-            "clock_sync_req" -> client.sendText(JSONObject().put("type", "clock_sync_res").put("t0", json.optLong("t0")).put("serverNow", System.currentTimeMillis()).toString())
+            "clock_sync_req" -> {
+                val res = JSONObject()
+                    .put("type", "clock_sync_res")
+                    .put("t0", json.optLong("t0"))
+                    .put("serverNow", System.currentTimeMillis())
+                    .put("hostMonoUs", System.nanoTime() / 1000L)
+                if (json.has("t1Us")) res.put("t1Us", json.optLong("t1Us"))
+                client.sendText(res.toString())
+            }
+            "music_all_sync_request", "ptp_burst_sync" -> {
+                broadcastControl(JSONObject().put("type", "ptp_burst_sync").put("broadcast", true))
+            }
             "hello" -> {
                 val remotePid = json.optString("peerId", "").trim()
                 if (remotePid.isNotBlank() && remotePid == peerIdProvider()) {

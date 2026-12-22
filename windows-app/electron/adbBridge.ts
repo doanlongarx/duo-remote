@@ -20,7 +20,64 @@ const CANDIDATE_ADB_PATHS = [
 
 let resolvedAdbPath: string | null = null;
 const bridgedSerials = new Set<string>();
+const usbPortAllocations = new Map<string, { localMediaPort: number; localHubPort: number; model: string }>();
 const serialCache = new Map<string, { serial: string; ts: number }>();
+
+export interface UsbPortMapping {
+  serial: string;
+  model: string;
+  localMediaPort: number;
+  localHubPort: number;
+}
+
+function allocateUsbPortsForSerial(serial: string, model: string): UsbPortMapping {
+  const existing = usbPortAllocations.get(serial);
+  if (existing) {
+    if (model) existing.model = model;
+    return { serial, ...existing };
+  }
+  const usedHub = new Set(Array.from(usbPortAllocations.values()).map((v) => v.localHubPort));
+  const usedMedia = new Set(Array.from(usbPortAllocations.values()).map((v) => v.localMediaPort));
+  let localMediaPort = 19841;
+  let localHubPort = 19843;
+  if (usedMedia.has(localMediaPort) || usedHub.has(localHubPort)) {
+    let slot = 0;
+    while (usedMedia.has(29841 + slot * 2) || usedHub.has(29842 + slot * 2)) {
+      slot++;
+    }
+    localMediaPort = 29841 + slot * 2;
+    localHubPort = 29842 + slot * 2;
+  }
+  const entry = { localMediaPort, localHubPort, model: model || serial };
+  usbPortAllocations.set(serial, entry);
+  return { serial, ...entry };
+}
+
+export function getAllUsbPortMappings(): UsbPortMapping[] {
+  return Array.from(usbPortAllocations.entries()).map(([serial, v]) => ({ serial, ...v }));
+}
+
+export function getUsbPortMapping(serialOrModel?: string): UsbPortMapping | null {
+  if (!serialOrModel) {
+    const first = usbPortAllocations.entries().next();
+    return first.done ? null : { serial: first.value[0], ...first.value[1] };
+  }
+  const exact = usbPortAllocations.get(serialOrModel);
+  if (exact) return { serial: serialOrModel, ...exact };
+  const norm = serialOrModel.toLowerCase().replace(/[^a-z0-9]/g, '');
+  for (const [serial, v] of usbPortAllocations.entries()) {
+    const mNorm = v.model.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (mNorm && norm && (mNorm.includes(norm) || norm.includes(mNorm))) {
+      return { serial, ...v };
+    }
+  }
+  return null;
+}
+
+export function releaseUsbPortMapping(serial: string): void {
+  usbPortAllocations.delete(serial);
+  bridgedSerials.delete(serial);
+}
 const adbTouchState = new Map<string, { downX: number; downY: number; downTs: number }>();
 const adbInputQueues = new Map<string, Promise<unknown>>();
 const adbInputPendingCount = new Map<string, number>();
@@ -116,7 +173,7 @@ export async function enableUsbBridge(
   serial?: string,
   hubPort = 19840,
   androidMediaPort = 19841
-): Promise<{ ok: boolean; serial?: string; error?: string }> {
+): Promise<{ ok: boolean; serial?: string; localMediaPort?: number; localHubPort?: number; error?: string }> {
   try {
     const devices = await listAdbDevices();
     const online = devices.filter((d) => d.state === 'device');
@@ -124,13 +181,22 @@ export async function enableUsbBridge(
     if (!target) {
       return { ok: false, error: 'No authorized Android USB device detected. Enable USB Debugging on Android.' };
     }
+    const alloc = allocateUsbPortsForSerial(target.serial, target.model);
+    // Reverse PC Hub (:19840) + Web/PWA (:8080) so Android connects directly over USB/Type-C
     await runAdb(['-s', target.serial, 'reverse', `tcp:${hubPort}`, `tcp:${hubPort}`]);
-    await runAdb(['-s', target.serial, 'forward', `tcp:${androidMediaPort}`, `tcp:${androidMediaPort}`]);
-    await runAdb(['-s', target.serial, 'forward', 'tcp:19843', 'tcp:19843']); // Android NetMesh Proxy over USB!
+    await runAdb(['-s', target.serial, 'reverse', 'tcp:8080', 'tcp:8080']).catch(() => undefined);
+    // Forward dedicated unique localhost ports per USB device (supports MULTIPLE USB devices simultaneously!)
+    await runAdb(['-s', target.serial, 'forward', `tcp:${alloc.localMediaPort}`, `tcp:${androidMediaPort}`]);
+    await runAdb(['-s', target.serial, 'forward', `tcp:${alloc.localHubPort}`, 'tcp:19843']);
     bridgedSerials.add(target.serial);
     // Also auto-enable DUO Accessibility Service so remote touch/nav works immediately!
     void ensureAndroidAccessibilityViaAdb(target.serial);
-    return { ok: true, serial: target.serial };
+    return {
+      ok: true,
+      serial: target.serial,
+      localMediaPort: alloc.localMediaPort,
+      localHubPort: alloc.localHubPort,
+    };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -140,8 +206,12 @@ export async function disableUsbBridge(serial?: string): Promise<void> {
   try {
     const args = serial ? ['-s', serial, 'reverse', '--remove-all'] : ['reverse', '--remove-all'];
     await runAdb(args);
-    if (serial) bridgedSerials.delete(serial);
-    else bridgedSerials.clear();
+    if (serial) {
+      releaseUsbPortMapping(serial);
+    } else {
+      bridgedSerials.clear();
+      usbPortAllocations.clear();
+    }
   } catch {
     // ignore
   }

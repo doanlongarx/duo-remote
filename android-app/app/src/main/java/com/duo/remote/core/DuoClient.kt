@@ -29,6 +29,8 @@ import com.duo.remote.media.SampleAccurateAudioEngine
 import com.duo.remote.media.hires.DsdHiResPlayer
 import com.duo.remote.media.hires.StreamCacheManager
 import com.duo.remote.network.AndroidNetTelemetry
+import com.duo.remote.network.HotspotSyncState
+import com.duo.remote.network.LocalHotspotManager
 import com.duo.remote.network.NetMeshEngine
 import com.duo.remote.network.WifiDirectManager
 import kotlinx.coroutines.CoroutineScope
@@ -225,6 +227,11 @@ class DuoClient(private val context: Context) {
     val streamCache = StreamCacheManager(context, fileHttp, maxMb = 1024)
     val dsdPlayer = DsdHiResPlayer()
     val wifiDirect = WifiDirectManager(context)
+    val hotspotManager = LocalHotspotManager(context)
+    val hotspotState: StateFlow<HotspotSyncState> = hotspotManager.state
+    private val _hasExternalNetwork = MutableStateFlow(LocalHotspotManager.hasExternalNetwork(context))
+    val hasExternalNetwork: StateFlow<Boolean> = _hasExternalNetwork.asStateFlow()
+    private var networkMonitorJob: Job? = null
     val netMesh = NetMeshEngine(context)
     val appUpdater = AppUpdater(context)
     val prefsStore = DuoPreferencesStore(context)
@@ -715,6 +722,7 @@ class DuoClient(private val context: Context) {
         refreshAndroidMusic()
         startMusicTicker()
         refreshNetTelemetry()
+        startExternalNetworkMonitor()
         scope.launch {
             DuoAccessibilityService.isServiceEnabled.collect { enabled ->
                 if (_state.value.connected) {
@@ -3177,7 +3185,10 @@ class DuoClient(private val context: Context) {
                 val t1Us = json.optLong("t1Us", 0L)
                 val t2Us = json.optLong("t2Us", 0L)
                 val t3Us = json.optLong("t3Us", 0L)
-                if (t1Us > 0L && t2Us > 0L && t3Us > 0L && !ptpClock.stats.locked) {
+                val isUsbOrWsOnly = !ptpClock.isUdpClientRunning() ||
+                    _state.value.hostIp == "127.0.0.1" ||
+                    _state.value.transport.contains("USB", ignoreCase = true)
+                if (t1Us > 0L && t2Us > 0L && t3Us > 0L && (isUsbOrWsOnly || !ptpClock.stats.locked)) {
                     val t4Us = ptpClock.localMonoUs()
                     val rttUs = (t4Us - t1Us) - (t3Us - t2Us)
                     val offsetUs = ((t2Us - t1Us) + (t3Us - t4Us)) / 2L
@@ -3572,6 +3583,7 @@ class DuoClient(private val context: Context) {
                 val startFrame = json.optLong("startFrame", 0L)
                 val totalFrames = json.optLong("totalFrames", 0L)
                 val originHostUs = json.optLong("syncOriginHostUs", 0L)
+                val forceHardLock = json.optBoolean("forceHardLock", false)
                 val durMs = json.optInt("durationMs", 0)
                 val vol = json.optDouble("volume", _state.value.musicVolume.toDouble()).toFloat()
                 val track = TrackInfo(
@@ -3605,7 +3617,15 @@ class DuoClient(private val context: Context) {
                     musicSyncLagReason = "",
                     ptpRttUs = ptpClock.stats.rttUs
                 )
-                sampleSyncEngine.configureSession(trackGen, sr, startFrame, totalFrames, originHostUs, vol)
+                sampleSyncEngine.configureSession(
+                    trackGen = trackGen,
+                    sr = sr,
+                    startFramePos = startFrame,
+                    totalTrackFrames = totalFrames,
+                    originHostUs = originHostUs,
+                    vol = vol,
+                    forceHardLock = forceHardLock
+                )
                 syncBackgroundRuntime(_state.value, _transfers.value)
             }
             "music_sync_pcm_pause" -> {
@@ -3640,6 +3660,19 @@ class DuoClient(private val context: Context) {
                 val curHostIp = _state.value.hostIp
                 if (curHostIp.isNotBlank() && curHostIp != "127.0.0.1" && !curHostIp.contains("://")) {
                     ptpClock.triggerBurstRecalibration(curHostIp, DuoProtocol.PTP_PORT)
+                } else if (_state.value.connected) {
+                    // USB/Type-C or WS-only transport: burst 10 sub-ms microsecond clock_sync_req packets over WebSocket!
+                    scope.launch {
+                        repeat(10) {
+                            sendControl(
+                                JSONObject()
+                                    .put("type", "clock_sync_req")
+                                    .put("t0", System.currentTimeMillis())
+                                    .put("t1Us", ptpClock.localMonoUs())
+                            )
+                            delay(25)
+                        }
+                    }
                 }
             }
             "spatial_calibration_sweep" -> {
@@ -3950,7 +3983,8 @@ class DuoClient(private val context: Context) {
                     )
                 }
                 tick++
-                delay(1500)
+                val isUsb = _state.value.hostIp == "127.0.0.1" || _state.value.transport.contains("USB", ignoreCase = true)
+                delay(if (isUsb) 650L else 1500L)
             }
         }
     }
@@ -4342,12 +4376,90 @@ class DuoClient(private val context: Context) {
         }.getOrDefault(60)
     }
 
+    private fun startExternalNetworkMonitor() {
+        networkMonitorJob?.cancel()
+        networkMonitorJob = scope.launch {
+            while (isActive) {
+                val ext = LocalHotspotManager.hasExternalNetwork(context)
+                if (_hasExternalNetwork.value != ext) {
+                    _hasExternalNetwork.value = ext
+                    DuoLogger.info("network", "External network state changed: hasExternalNetwork=$ext")
+                }
+                delay(3500L)
+            }
+        }
+    }
+
+    fun startHotspotSync(onResult: ((HotspotSyncState) -> Unit)? = null) {
+        hotspotManager.startHotspotSync { st ->
+            if (st.active) {
+                runCatching { peerHubServer.start() }
+                runCatching { androidMusicServer.start() }
+                runCatching { discovery.start() }
+                _state.value = _state.value.copy(isActingAsHost = true)
+            }
+            onResult?.invoke(st)
+        }
+    }
+
+    fun stopHotspotSync() {
+        hotspotManager.stopHotspotSync()
+    }
+
+    fun openSystemHotspotSettings() {
+        hotspotManager.openSystemHotspotSettings()
+    }
+
+    /**
+     * "All Sync": Forces immediate sub-millisecond PTP re-lock + phase snap across all connected
+     * DUO devices so every speaker plays in unison with zero echo.
+     */
+    fun triggerAllSync(onSpatialReapply: (() -> Unit)? = null): String {
+        val st = _state.value
+        val curHostIp = st.hostIp
+        // 1. Burst PTP recalibration on this device (UDP over LAN/Hotspot, or microsecond WS burst over USB)
+        if (curHostIp.isNotBlank() && curHostIp != "127.0.0.1" && !curHostIp.contains("://")) {
+            ptpClock.triggerBurstRecalibration(curHostIp, DuoProtocol.PTP_PORT)
+        } else if (st.connected) {
+            scope.launch {
+                repeat(10) {
+                    sendControl(
+                        JSONObject()
+                            .put("type", "clock_sync_req")
+                            .put("t0", System.currentTimeMillis())
+                            .put("t1Us", ptpClock.localMonoUs())
+                    )
+                    delay(25)
+                }
+            }
+        }
+        // 2. If connected as Client to Windows/Android Host -> ask Host to hard-lock all speakers from current frame
+        if (st.connected) {
+            sendControl(JSONObject().put("type", "music_all_sync_request"))
+        }
+        // 3. If acting as Android Host (or HotspotAudio Host) -> burst PTP across all connected peer clients
+        if (peerHubServer.getConnectedClients().isNotEmpty()) {
+            peerHubServer.broadcastControl(JSONObject().put("type", "ptp_burst_sync").put("broadcast", true))
+        }
+        onSpatialReapply?.invoke()
+        DuoLogger.info("audio", "All Sync triggered from Android", "connected=${st.connected} peers=${peerHubServer.getConnectedClients().size}")
+        return if (st.connected) {
+            "Đã gửi lệnh All Sync tới Host & căn lại độ trễ toàn bộ loa (0 echo)"
+        } else if (peerHubServer.getConnectedClients().isNotEmpty()) {
+            "Đã gửi xung All Sync căn lại đồng bộ ${peerHubServer.getConnectedClients().size} thiết bị"
+        } else {
+            "Đã căn lại đồng hồ & pha phát âm thanh cục bộ"
+        }
+    }
+
     fun release() {
+        networkMonitorJob?.cancel()
         disconnect()
         multiDisplayManager.releaseAll()
         peerHubServer.stop()
         discovery.stop()
         androidMusicServer.stop()
+        hotspotManager.stopHotspotSync()
         wifiDirect.release()
         netMesh.release()
         dsdPlayer.stop()

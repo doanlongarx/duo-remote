@@ -293,6 +293,14 @@ export const App: React.FC = () => {
   const [usbAttachEvent, setUsbAttachEvent] = useState<UsbAttachEvent | null>(null);
   const [usbModeChooserPeer, setUsbModeChooserPeer] = useState<PeerInfo | null>(null);
   const [softApState, setSoftApState] = useState<WifiDirectApSnapshot | null>(null);
+  const [hasExternalNetwork, setHasExternalNetwork] = useState<boolean>(true);
+  const [hotspotSyncPromptOpen, setHotspotSyncPromptOpen] = useState<boolean>(false);
+  const [hotspotSyncBusy, setHotspotSyncBusy] = useState<boolean>(false);
+  const hotspotPromptDismissedRef = useRef<boolean>(false);
+  const [allSyncing, setAllSyncing] = useState<boolean>(false);
+  const [allSyncStatus, setAllSyncStatus] = useState<string>('');
+  const allSyncTimerRef = useRef<number | null>(null);
+  const handleAllSyncMusicRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     if (!installerSendProgress) return;
@@ -1089,7 +1097,7 @@ export const App: React.FC = () => {
 
     const loadInitial = async () => {
       if (!window.duo) return;
-      const [hInfo, aState, qr, disp, tList, mus, adb, upd, osLoc, vdd, initLogs, sysVol, dispLayout] = await Promise.all([
+      const initResults = await Promise.all([
         window.duo.getHostInfo(),
         window.duo.getAuthState(),
         window.duo.getPairingQr(),
@@ -1103,8 +1111,16 @@ export const App: React.FC = () => {
         window.duo.getLogs ? window.duo.getLogs({ limit: 400 }) : Promise.resolve([]),
         window.duo.getSystemVolume ? window.duo.getSystemVolume() : Promise.resolve({ level: 80, muted: false, ok: false }),
         window.duo.getDisplayLayout ? window.duo.getDisplayLayout().catch(() => []) : Promise.resolve([]),
+        window.duo.getNetworkStatus ? window.duo.getNetworkStatus().catch(() => ({ hasExternalNetwork: true })) : Promise.resolve({ hasExternalNetwork: true }),
       ]);
+      const [hInfo, aState, qr, disp, tList, mus, adb, upd, osLoc, vdd, initLogs, sysVol, dispLayout, netSnap] = initResults;
       if (!alive) return;
+      if (netSnap && typeof netSnap.hasExternalNetwork === 'boolean') {
+        setHasExternalNetwork(netSnap.hasExternalNetwork);
+        if (!netSnap.hasExternalNetwork && !hInfo?.softAp?.active && !hotspotPromptDismissedRef.current) {
+          setHotspotSyncPromptOpen(true);
+        }
+      }
       if (Array.isArray(dispLayout) && dispLayout.length > 0) setDisplayNodes(dispLayout);
       if (osLoc) setSystemLocale(osLoc);
       if (vdd) setVddStatus(vdd);
@@ -1689,6 +1705,21 @@ export const App: React.FC = () => {
             }
             case 'softap_state': {
               if (msg.softAp) setSoftApState(msg.softAp as WifiDirectApSnapshot);
+              break;
+            }
+            case 'network_status': {
+              const ext = Boolean(msg.hasExternalNetwork);
+              setHasExternalNetwork(ext);
+              if (!ext && !hotspotPromptDismissedRef.current) {
+                setHotspotSyncPromptOpen(true);
+              } else if (ext) {
+                // Reset dismissal when external network returns so next offline event prompts cleanly
+                hotspotPromptDismissedRef.current = false;
+              }
+              break;
+            }
+            case 'music_all_sync_request': {
+              void handleAllSyncMusicRef.current?.();
               break;
             }
             default:
@@ -2992,6 +3023,54 @@ export const App: React.FC = () => {
     [applySpatialConfigToEngine, host?.deviceId, isPlaying, sendControl, spatialConfig, spatialDevices]
   );
 
+  const handleAllSyncMusic = useCallback(async () => {
+    if (allSyncing) return;
+    setAllSyncing(true);
+    setAllSyncStatus('Đang hiệu chỉnh PTP & căn lại độ trễ toàn bộ loa...');
+    if (allSyncTimerRef.current !== null) clearTimeout(allSyncTimerRef.current);
+    try {
+      const sse = syncMusicEngineRef.current;
+      if (sse && currentTrack && sse.hasLoadedTrack(currentTrack.id)) {
+        const res = await sse.allSyncResync({
+          onBurstPtp: () => sendControl({ type: 'ptp_burst_sync', broadcast: true }),
+          onPushSpatial: () => applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false }),
+        });
+        setAllSyncStatus(
+          res.ok
+            ? `Đã căn đồng bộ toàn bộ thiết bị @ ${res.resyncedAtSec.toFixed(1)}s (0 echo)`
+            : 'Đã gửi xung PTP căn lại đồng bộ toàn bộ thiết bị'
+        );
+      } else {
+        sendControl({ type: 'ptp_burst_sync', broadcast: true });
+        applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
+        if (currentTrack && isPlaying) {
+          const posMs = Math.max(0, Math.round((audioElRef.current?.currentTime ?? positionSec) * 1000));
+          await window.duo?.syncPlayMusic?.({
+            trackId: currentTrack.id,
+            source: currentTrack.source,
+            title: currentTrack.title,
+            artist: currentTrack.artist,
+            posMs,
+            streamBase: currentTrack.streamUrl,
+            sampleRateHz: currentTrack.sampleRateHz,
+            bitDepth: currentTrack.bitDepth,
+            formatBadge: currentTrack.formatBadge,
+          });
+        }
+        setAllSyncStatus('Đã căn lại độ trễ đồng bộ trên toàn bộ thiết bị');
+      }
+    } catch (err) {
+      setAllSyncStatus(`Lỗi All Sync: ${(err as Error).message}`);
+    } finally {
+      setAllSyncing(false);
+      allSyncTimerRef.current = window.setTimeout(() => setAllSyncStatus(''), 4500);
+    }
+  }, [allSyncing, applySpatialConfigToEngine, currentTrack, isPlaying, positionSec, sendControl, spatialConfig]);
+
+  useEffect(() => {
+    handleAllSyncMusicRef.current = handleAllSyncMusic;
+  }, [handleAllSyncMusic]);
+
   useEffect(() => {
     if (spatialDevices.length > 0) {
       applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
@@ -3936,11 +4015,183 @@ export const App: React.FC = () => {
                 onRunSpatialCalibration={() => void handleRunSpatialCalibration('calibrate')}
                 onRunSpatialVerification={() => void handleRunSpatialCalibration('verify')}
                 spatialCalibrationState={spatialCalState}
+                onAllSync={() => void handleAllSyncMusic()}
+                allSyncing={allSyncing}
+                allSyncStatus={allSyncStatus}
+                hasExternalNetwork={hasExternalNetwork}
+                softAp={softApState}
+                onStartSoftAp={async () => {
+                  const snap = await window.duo?.startSoftAp?.();
+                  if (snap) setSoftApState(snap);
+                }}
+                onStopSoftAp={async () => {
+                  const snap = await window.duo?.stopSoftAp?.();
+                  if (snap) setSoftApState(snap);
+                }}
+                onOpenBluetoothAudioSettings={() => void window.duo?.openBluetoothAudioSettings?.()}
               />
             )}
           </>
         )}
       </main>
+
+      {/* HotspotSync Offline Startup Prompt Modal */}
+      {hotspotSyncPromptOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99985,
+            background: 'rgba(0,0,0,0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+        >
+          <div
+            style={{
+              width: 500,
+              maxWidth: '100%',
+              background: '#161619',
+              color: '#FFFFFF',
+              border: '1.5px solid #D95D24',
+              borderRadius: 20,
+              padding: 20,
+              boxShadow: '0 24px 60px rgba(0,0,0,0.58)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ fontSize: 15, fontWeight: 700, color: '#FFFFFF' }}>
+                Không có mạng — Bật HotspotSync?
+              </div>
+              <button
+                type="button"
+                className="btn-pill btn-dark"
+                style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                onClick={() => {
+                  hotspotPromptDismissedRef.current = true;
+                  setHotspotSyncPromptOpen(false);
+                }}
+              >
+                Để sau
+              </button>
+            </div>
+            <div style={{ fontSize: 12.5, color: '#D4D4DC', lineHeight: 1.55 }}>
+              DUO phát hiện thiết bị hiện không có kết nối Internet, Wi-Fi, 4G/5G hay mạng dây. Bạn có muốn bật tính năng <strong>HotspotSync</strong> để máy Host tự tạo mạng Wi-Fi cục bộ cho các thiết bị khác kết nối và dùng đầy đủ mọi tính năng (điều khiển Android, chiếu Windows, gửi tệp, gửi App, Truyền âm thanh...)?
+            </div>
+
+            {softApState?.active && (
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 14,
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  background: '#111114',
+                  border: '1px solid rgba(217,93,36,0.55)',
+                  borderRadius: 12,
+                  padding: 12,
+                }}
+              >
+                {softApState.wifiQrDataUrl && (
+                  <div style={{ background: '#FFFFFF', padding: 8, borderRadius: 10, flexShrink: 0 }}>
+                    <img
+                      src={softApState.wifiQrDataUrl}
+                      alt="HotspotSync Wi-Fi QR"
+                      style={{ width: 120, height: 120, display: 'block' }}
+                    />
+                  </div>
+                )}
+                <div style={{ flex: 1, minWidth: 180, display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+                  <div style={{ color: '#4ADE80', fontWeight: 700 }}>HotspotSync đã sẵn sàng</div>
+                  <div>
+                    <span style={{ color: '#A0A0AA' }}>SSID: </span>
+                    <strong style={{ fontFamily: 'var(--font-mono)' }}>{softApState.ssid}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: '#A0A0AA' }}>Mật khẩu: </span>
+                    <strong style={{ fontFamily: 'var(--font-mono)' }}>{softApState.password}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: '#A0A0AA' }}>IP Host: </span>
+                    <strong style={{ fontFamily: 'var(--font-mono)' }}>{softApState.hostIp}:19840</strong>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {softApState?.error && !softApState.active && (
+              <div style={{ fontSize: 12, color: '#FCA5A5' }}>
+                Lỗi bật HotspotSync: {softApState.error}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+              {softApState?.active ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn-pill btn-dark"
+                    style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
+                    onClick={async () => {
+                      const snap = await window.duo?.stopSoftAp?.();
+                      if (snap) setSoftApState(snap);
+                    }}
+                  >
+                    Tắt HotspotSync
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-pill btn-accent"
+                    style={{ height: 34, padding: '0 16px', fontSize: 12.5, fontWeight: 700, color: '#0B0B0B' }}
+                    onClick={() => {
+                      hotspotPromptDismissedRef.current = true;
+                      setHotspotSyncPromptOpen(false);
+                    }}
+                  >
+                    Bắt đầu dùng DUO
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn-pill btn-dark"
+                    style={{ height: 34, padding: '0 14px', fontSize: 12.5 }}
+                    onClick={() => {
+                      hotspotPromptDismissedRef.current = true;
+                      setHotspotSyncPromptOpen(false);
+                    }}
+                  >
+                    Không bật
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-pill btn-accent"
+                    disabled={hotspotSyncBusy}
+                    style={{ height: 34, padding: '0 16px', fontSize: 12.5, fontWeight: 700, color: '#0B0B0B' }}
+                    onClick={async () => {
+                      setHotspotSyncBusy(true);
+                      try {
+                        const snap = await window.duo?.startSoftAp?.();
+                        if (snap) setSoftApState(snap);
+                      } finally {
+                        setHotspotSyncBusy(false);
+                      }
+                    }}
+                  >
+                    {hotspotSyncBusy ? 'Đang tạo HotspotSync...' : 'Bật HotspotSync'}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 2-Second Gray Top-Center File Received Notification Toast */}
       {fileReceivedToast && (
