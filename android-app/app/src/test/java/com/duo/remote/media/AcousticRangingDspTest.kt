@@ -141,14 +141,30 @@ class AcousticRangingDspTest {
             deviceId = "and-1",
             name = "MNA-AL00",
             rounds = listOf(
-                PingPongDistanceResult(true, 1.60, 420.0, 21.0) to "ultrasonic",
-                PingPongDistanceResult(true, 3.10, 820.0, 12.0) to "ultrasonic",
-                PingPongDistanceResult(true, 1.62, 426.0, 23.0) to "ultrasonic"
+                PingPongDistanceResult(true, 2.68, 726.0, 21.0) to "ultrasonic",
+                PingPongDistanceResult(true, 3.81, 1042.0, 18.0) to "ultrasonic",
+                PingPongDistanceResult(true, 3.82, 1045.0, 19.0) to "ultrasonic",
+                PingPongDistanceResult(true, 2.71, 734.0, 22.0) to "ultrasonic"
             )
         )
         assertTrue(agg.ok)
         assertEquals(2, agg.validRounds)
         assertEquals("ultrasonic", agg.bandUsed)
-        assertTrue(abs(agg.distanceM - 1.61) <= 0.015)
+        assertTrue(abs(agg.distanceM - 2.695) <= 0.02)
+    }
+
+    @Test
+    fun directPathLockBeatsStrongerWallReflection() {
+        val sr = 48000
+        val fLow = AcousticRangingDsp.ULTRASONIC_F_LOW_HZ
+        val fHigh = AcousticRangingDsp.ULTRASONIC_F_HIGH_HZ
+        val chirp = AcousticRangingDsp.generateLinearChirp(sr, 0.065, fLow, fHigh, 0.85f)
+        val rec = FloatArray(sr)
+        val trueSample = 9600.0
+        addDelayedSignal(rec, chirp, trueSample, 0.20f)
+        addDelayedSignal(rec, chirp, trueSample + sr * 0.0065, 0.44f)
+        addNoise(rec, 0.008f, 777L)
+        val arrival = AcousticRangingDsp.findChirpArrivalSample(rec, chirp, sr, fLow, fHigh)
+        assertTrue("Expected direct-path lock within 3 samples, got ${abs(arrival.sampleIdx - trueSample)}", abs(arrival.sampleIdx - trueSample) < 3.0)
     }
 }

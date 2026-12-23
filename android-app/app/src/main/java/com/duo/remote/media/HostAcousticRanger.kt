@@ -115,11 +115,11 @@ object HostAcousticRanger {
         }
 
         val results = mutableListOf<AcousticRangingDsp.AggregatedRangingResult>()
-        val pongDelayMs = 550
-        val recordDurationMs = 1550
+        val pongDelayMs = 440
+        val recordDurationMs = 1220
         val chirpMs = AcousticRangingDsp.DEFAULT_CHIRP_DURATION_MS
         val chirpSec = chirpMs / 1000.0
-        val targetRounds = roundsPerPeer.coerceIn(1, 5)
+        val targetRounds = roundsPerPeer.coerceIn(1, 7)
 
         try {
             if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
@@ -176,8 +176,8 @@ object HostAcousticRanger {
                 playMonoChirp(pingPlay, sr)
 
                 val resMsg = awaitResponse(sessionId, 3800L)
-                val neededEnd = pingSentSample + (sr * 145) / 100
-                val deadline = System.currentTimeMillis() + 1800L
+                val neededEnd = pingSentSample + (sr * 118) / 100
+                val deadline = System.currentTimeMillis() + 1600L
                 while (totalSamples.get() < neededEnd && System.currentTimeMillis() < deadline) {
                     delay(25)
                 }
@@ -188,20 +188,25 @@ object HostAcousticRanger {
                 }
 
                 val sliceStart = (pingSentSample - (sr * 5) / 100).coerceAtLeast(0)
-                val sliceEnd = minOf(totalSamples.get(), pingSentSample + (sr * 155) / 100)
+                val sliceEnd = minOf(totalSamples.get(), pingSentSample + (sr * 135) / 100)
                 val hostSlice = sliceChunks(chunks, sliceStart, sliceEnd)
 
                 val pingRef = AcousticRangingDsp.generateLinearChirp(sr, chirpSec, fLow, fHigh, 0.85f)
                 val pongRef = AcousticRangingDsp.generateLinearChirp(sr, chirpSec, fHigh, fLow, 0.85f)
 
-                val selfEnd = minOf(hostSlice.size, (sr * 52) / 100)
+                val selfEnd = minOf(hostSlice.size, (sr * 42) / 100)
                 val hostSelfPing = AcousticRangingDsp.findChirpArrivalSample(hostSlice, pingRef, sr, fLow, fHigh, 0, selfEnd)
-                val pongStart = (hostSelfPing.sampleIdx + sr * 0.12).toInt().coerceIn(0, hostSlice.size)
-                val hostRxPong = AcousticRangingDsp.findChirpArrivalSample(hostSlice, pongRef, sr, fLow, fHigh, pongStart, hostSlice.size)
 
-                val deltaA = hostRxPong.sampleIdx - hostSelfPing.sampleIdx
                 val deltaB = resMsg.optDouble("deltaBSamples", 0.0)
                 val peerSr = resMsg.optInt("sampleRate", sr).coerceAtLeast(8000)
+                val deltaBInHost = deltaB * (sr.toDouble() / peerSr.toDouble())
+                val minPhysStart = (hostSelfPing.sampleIdx + sr * 0.18).toInt().coerceAtLeast(0)
+                val expectedPong = hostSelfPing.sampleIdx + deltaBInHost
+                val pongStart = maxOf(minPhysStart, (expectedPong - sr * 0.045).toInt()).coerceIn(0, hostSlice.size)
+                val pongEnd = maxOf(pongStart + pongRef.size + 64, (expectedPong + sr * 0.145).toInt()).coerceIn(pongStart, hostSlice.size)
+                val hostRxPong = AcousticRangingDsp.findChirpArrivalSample(hostSlice, pongRef, sr, fLow, fHigh, pongStart, pongEnd)
+
+                val deltaA = hostRxPong.sampleIdx - hostSelfPing.sampleIdx
 
                 val out = AcousticRangingDsp.computePingPongDistanceMeters(
                     deltaASamples = deltaA,
@@ -221,7 +226,7 @@ object HostAcousticRanger {
                 val collected = mutableListOf<Pair<PingPongDistanceResult, String>>()
                 var skippedReason: String? = null
 
-                onProgress("Đo khoảng cách sóng âm (18–20 kHz): ${peer.name} (${idx + 1}/${peers.size})...")
+                onProgress("Đo khoảng cách sóng âm (16.5–20 kHz): ${peer.name} (${idx + 1}/${peers.size})...")
                 val (skip1, reason1, out1) = runOneRound(peer, band, 1)
                 if (skip1) {
                     skippedReason = reason1
@@ -242,7 +247,7 @@ object HostAcousticRanger {
                     collected.add(out1 to band)
                     for (r in 2..targetRounds) {
                         delay(150)
-                        onProgress("Đo sóng âm (18–20 kHz): ${peer.name} · lượt $r/$targetRounds...")
+                        onProgress("Đo sóng âm (16.5–20 kHz): ${peer.name} · lượt $r/$targetRounds...")
                         val (sk, rs, o) = runOneRound(peer, band, r)
                         if (sk) {
                             skippedReason = rs

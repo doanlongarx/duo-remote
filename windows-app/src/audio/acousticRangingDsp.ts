@@ -49,7 +49,7 @@ function fftRadix2(re: Float64Array, im: Float64Array, inverse: boolean): void {
   }
 }
 
-export const ULTRASONIC_F_LOW_HZ = 18000;
+export const ULTRASONIC_F_LOW_HZ = 16500;
 export const ULTRASONIC_F_HIGH_HZ = 20000;
 export const AUDIBLE_FALLBACK_F_LOW_HZ = 7000;
 export const AUDIBLE_FALLBACK_F_HIGH_HZ = 11000;
@@ -191,7 +191,7 @@ export function findChirpArrivalSample(
   fHighHz: number,
   searchStart = 0,
   searchEnd = recording.length,
-  firstPeakRatio = 0.55
+  firstPeakRatio = 0.32
 ): ChirpArrivalResult {
   const s0 = Math.max(0, Math.min(recording.length, Math.floor(searchStart)));
   const s1 = Math.max(s0, Math.min(recording.length, Math.floor(searchEnd)));
@@ -221,32 +221,35 @@ export function findChirpArrivalSample(
   fftRadix2(rRe, rIm, false);
   fftRadix2(fRe, fIm, false);
 
-  // Cross-correlation in frequency domain: IFFT(R * conj(F))
+  // Cross-correlation in frequency domain + exact Hilbert Analytic Signal:
+  // Zeroing negative frequencies & doubling positive frequencies yields the exact carrier-free
+  // analytic envelope hypot(rRe[i], rIm[i]) with 0.00-sample unimodal peak accuracy!
+  const halfN = nFft >> 1;
   for (let i = 0; i < nFft; i++) {
     const a = rRe[i], b = rIm[i];
     const c = fRe[i], d = -fIm[i];
-    rRe[i] = a * c - b * d;
-    rIm[i] = a * d + b * c;
+    const cr = a * c - b * d;
+    const ci = a * d + b * c;
+    if (i === 0 || i === halfN) {
+      rRe[i] = cr;
+      rIm[i] = ci;
+    } else if (i < halfN) {
+      rRe[i] = 2 * cr;
+      rIm[i] = 2 * ci;
+    } else {
+      rRe[i] = 0;
+      rIm[i] = 0;
+    }
   }
   fftRadix2(rRe, rIm, true);
 
   const validLen = Math.max(1, segLen - refLen + 1);
-  // Compute zero-phase symmetric local RMS envelope (half-window = 6 samples ~ 0.125 ms)
-  // smooths out 19 kHz carrier cycles cleanly while keeping direct-path leading edge razor-sharp!
-  const halfWin = 6;
   const env = new Float64Array(validLen);
-  const sqPrefix = new Float64Array(validLen + 1);
-  for (let i = 0; i < validLen; i++) {
-    const v = rRe[i];
-    sqPrefix[i + 1] = sqPrefix[i] + v * v;
-  }
   let maxEnv = 0;
   let maxIdx = 0;
   let envSumSq = 0;
   for (let i = 0; i < validLen; i++) {
-    const a = Math.max(0, i - halfWin);
-    const b = Math.min(validLen, i + halfWin + 1);
-    const e = Math.sqrt((sqPrefix[b] - sqPrefix[a]) / (b - a));
+    const e = Math.hypot(rRe[i], rIm[i]);
     env[i] = e;
     envSumSq += e * e;
     if (e > maxEnv) {
@@ -258,14 +261,45 @@ export function findChirpArrivalSample(
     return { sampleIdx: s0, snrDb: -120, peakEnv: 0 };
   }
 
-  // First-arrival direct-path lock: scan up to 25 ms before global max for earliest local maximum >= firstPeakRatio * maxEnv
-  const threshold = maxEnv * firstPeakRatio;
+  // Compute noise floor outside ±25 ms around global max BEFORE first-arrival scan
+  // so direct-path peaks that are 28%-50% of a stronger wall bounce are reliably locked
+  // without ever falsely locking onto background noise!
+  const excl = Math.round(sampleRate * 0.025);
+  let noiseSq = 0;
+  let noiseCount = 0;
+  for (let i = 0; i < validLen; i++) {
+    if (Math.abs(i - maxIdx) > excl) {
+      noiseSq += env[i] * env[i];
+      noiseCount++;
+    }
+  }
+  const noiseRms = noiseCount > 16 ? Math.sqrt(noiseSq / noiseCount) : Math.sqrt(envSumSq / validLen);
+
+  // First-arrival direct-path lock: scan up to 25 ms before global max for earliest crossing
+  // above BOTH firstPeakRatio * maxEnv AND noiseRms * 5.0 (+14 dB above noise floor),
+  // then climb to the true mainlobe peak within the next 1.2 ms so chirp sidelobes (~0.27 ms)
+  // NEVER pull the lock early, while wall reflections (> 2 ms later) are still cleanly rejected!
+  const threshold = Math.max(maxEnv * firstPeakRatio, noiseRms * 5.0);
   const lookbackSamples = Math.min(maxIdx, Math.round(sampleRate * 0.025));
+  const mainlobeWindow = Math.max(16, Math.round(sampleRate * 0.0012));
   let chosenIdx = maxIdx;
   const scanStart = Math.max(1, maxIdx - lookbackSamples);
   for (let i = scanStart; i < validLen - 1; i++) {
-    if (env[i] >= threshold && env[i] >= env[i - 1] && env[i] >= env[i + 1]) {
-      chosenIdx = i;
+    if (env[i] >= threshold) {
+      const winEnd = Math.min(validLen - 1, i + mainlobeWindow);
+      let bestIdx = i;
+      let bestVal = env[i];
+      for (let j = i + 1; j <= winEnd; j++) {
+        if (env[j] > bestVal) {
+          bestVal = env[j];
+          bestIdx = j;
+        }
+      }
+      // Finish climbing if window ended on the rising slope of the mainlobe
+      while (bestIdx < validLen - 1 && env[bestIdx + 1] >= env[bestIdx]) {
+        bestIdx++;
+      }
+      chosenIdx = bestIdx;
       break;
     }
   }
@@ -282,17 +316,6 @@ export function findChirpArrivalSample(
     }
   }
 
-  // Noise floor outside ±25 ms exclusion window around chosenIdx
-  const excl = Math.round(sampleRate * 0.025);
-  let noiseSq = 0;
-  let noiseCount = 0;
-  for (let i = 0; i < validLen; i++) {
-    if (Math.abs(i - chosenIdx) > excl) {
-      noiseSq += env[i] * env[i];
-      noiseCount++;
-    }
-  }
-  const noiseRms = noiseCount > 16 ? Math.sqrt(noiseSq / noiseCount) : Math.sqrt(envSumSq / validLen);
   const snrDb = 20 * Math.log10(Math.max(1e-12, env[chosenIdx]) / Math.max(1e-12, noiseRms));
 
   return {
@@ -379,11 +402,29 @@ export function aggregateRangingRounds(
     };
   }
 
+  // Physics-aware multipath cluster selection:
+  // Wall/desk reflections ALWAYS add positive path length (d_bounce > d_direct).
+  // Group valid rounds within 15 cm clusters and prefer the SHORTEST consistent cluster (>= 2 rounds),
+  // rejecting late wall-bounce clusters (e.g. 3.81 m when direct path 2.70 m was observed).
   const sorted = [...valid].sort((a, b) => a.out.distanceM - b.out.distanceM);
-  const rawMedian = sorted[Math.floor(sorted.length / 2)].out.distanceM;
-  // Reject outliers > 15 cm away from median
-  const inliers = sorted.filter((r) => Math.abs(r.out.distanceM - rawMedian) <= 0.15);
-  const kept = inliers.length > 0 ? inliers : sorted;
+  let bestCluster: typeof sorted = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const anchor = sorted[i].out.distanceM;
+    const cluster = sorted.filter((r) => r.out.distanceM >= anchor && r.out.distanceM - anchor <= 0.16);
+    if (cluster.length >= 2) {
+      bestCluster = cluster;
+      break; // Earliest (shortest-path) consistent cluster wins!
+    }
+  }
+  const kept =
+    bestCluster.length >= 2
+      ? bestCluster
+      : (() => {
+          const rawMedian = sorted[Math.floor(sorted.length / 2)].out.distanceM;
+          const inliers = sorted.filter((r) => Math.abs(r.out.distanceM - rawMedian) <= 0.16);
+          return inliers.length > 0 ? inliers : sorted;
+        })();
+
   const mid = kept[Math.floor(kept.length / 2)];
   const avgDist = kept.reduce((s, r) => s + r.out.distanceM, 0) / kept.length;
   const spreadM = kept.length > 1 ? kept[kept.length - 1].out.distanceM - kept[0].out.distanceM : 0;

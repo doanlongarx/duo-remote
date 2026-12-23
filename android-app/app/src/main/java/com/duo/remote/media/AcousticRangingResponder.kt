@@ -5,7 +5,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -52,6 +54,32 @@ object AcousticRangingResponder {
             return
         }
 
+        // Fast hardware mic check: Android TV boxes (e.g. MiTV-AFKR0) have no built-in mic
+        // and would otherwise hang inside AudioRecord.read() waiting for a voice remote button!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val inputs = am?.getDevices(AudioManager.GET_DEVICES_INPUTS).orEmpty()
+            val hasPhysicalMic = inputs.any { dev ->
+                dev.type == AudioDeviceInfo.TYPE_BUILTIN_MIC ||
+                    dev.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    dev.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    dev.type == AudioDeviceInfo.TYPE_LINE_ANALOG
+            }
+            if (!hasPhysicalMic) {
+                DuoLogger.info("audio", "Acoustic ranging skipped: no physical mic on this device (TV/Soundbar)")
+                sendControl(
+                    JSONObject()
+                        .put("type", "acoustic_ranging_ready")
+                        .put("sessionId", sessionId)
+                        .put("deviceId", deviceId)
+                        .put("ok", false)
+                        .put("reason", "Không có Micro (TV/Bộ dàn — chạm số mét để nhập tay)")
+                )
+                return
+            }
+        }
+
         val minBuf = AudioRecord.getMinBufferSize(
             sr,
             AudioFormat.CHANNEL_IN_MONO,
@@ -91,19 +119,32 @@ object AcousticRangingResponder {
                 val warmOk = runCatching {
                     cand.startRecording()
                     val warm = ShortArray(960)
-                    val n = cand.read(warm, 0, warm.size)
-                    var nonZero = false
-                    for (i in 0 until n) {
-                        if (warm[i].toInt() != 0) {
-                            nonZero = true
-                            break
-                        }
+                    var readCount = -1
+                    val probeThread = Thread({
+                        readCount = runCatching { cand.read(warm, 0, warm.size) }.getOrDefault(-1)
+                    }, "DUO-MicProbe").apply {
+                        isDaemon = true
+                        start()
                     }
-                    if (!nonZero && src != MediaRecorder.AudioSource.MIC) {
-                        cand.stop()
-                        cand.release()
+                    probeThread.join(550L)
+                    if (probeThread.isAlive || readCount <= 0) {
+                        runCatching { cand.stop() }
+                        runCatching { cand.release() }
                         false
-                    } else true
+                    } else {
+                        var nonZero = false
+                        for (i in 0 until readCount) {
+                            if (warm[i].toInt() != 0) {
+                                nonZero = true
+                                break
+                            }
+                        }
+                        if (!nonZero && src != MediaRecorder.AudioSource.MIC) {
+                            cand.stop()
+                            cand.release()
+                            false
+                        } else true
+                    }
                 }.getOrDefault(false)
                 if (warmOk) {
                     recorder = cand

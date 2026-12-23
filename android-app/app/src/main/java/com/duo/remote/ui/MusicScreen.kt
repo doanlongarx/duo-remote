@@ -240,8 +240,8 @@ fun MusicScreen(
         spatialCalState = SpatialCalibrationUiState(
             running = true,
             mode = mode,
-            progressText = if (mode == "calibrate" && spatialConfig.measureDistanceBySound) {
-                "Đang khởi tạo đo khoảng cách sóng âm (18–20 kHz)..."
+            progressText = if (mode == "distance" || (mode == "calibrate" && spatialConfig.measureDistanceBySound)) {
+                "Đang khởi tạo đo khoảng cách sóng âm (16.5–20 kHz)..."
             } else {
                 "Đang khởi tạo micro..."
             }
@@ -250,14 +250,14 @@ fun MusicScreen(
             var workingCfg = spatialConfig
             val rangedById = HashMap<String, com.duo.remote.media.AcousticRangingDsp.AggregatedRangingResult>()
 
-            if (mode == "calibrate" && workingCfg.measureDistanceBySound) {
+            if (mode == "distance" || (mode == "calibrate" && workingCfg.measureDistanceBySound)) {
                 val secondaryPeers = spatialDevices.filter { it.deviceId != "local-android" }
                 if (secondaryPeers.isNotEmpty()) {
                     if (state.musicPlaying) client.toggleMusicPlayPause()
                     val rangeRun = com.duo.remote.media.HostAcousticRanger.run(
                         context = ctx,
                         peers = secondaryPeers.map { com.duo.remote.media.HostAcousticRanger.PeerTarget(it.deviceId, it.name) },
-                        roundsPerPeer = 3,
+                        roundsPerPeer = 5,
                         sendRequest = { req -> client.sendControl(req) },
                         awaitReady = { sid, ms -> client.awaitAcousticRangingReady(sid, ms) },
                         awaitResponse = { sid, ms -> client.awaitAcousticRangingResponse(sid, ms) },
@@ -280,10 +280,37 @@ fun MusicScreen(
                         }
                         if (updatedAny) {
                             workingCfg = workingCfg.copy(speakers = nextSpeakers)
-                            spatialConfig = workingCfg
-                            SpatialAudioStore.save(ctx, workingCfg)
+                            applySpatialConfig(workingCfg, delayImmediate = true)
                         }
+                    } else if (!rangeRun.ok && mode == "distance") {
+                        spatialCalState = SpatialCalibrationUiState(errorText = rangeRun.error ?: "Đo khoảng cách thất bại")
+                        return@launch
                     }
+                }
+                if (mode == "distance") {
+                    val distRows = secondaryPeers.map { p ->
+                        val rr = rangedById[p.deviceId]
+                        SpatialCalibrationRowUi(
+                            deviceId = p.deviceId,
+                            name = p.name,
+                            stable = rr?.ok == true,
+                            measuredRmsDb = 0.0,
+                            snrDb = rr?.minSnrDb ?: 0.0,
+                            residualMs = 0.0,
+                            measuredDistanceM = if (rr?.ok == true) rr.distanceM else null,
+                            distanceSpreadCm = if (rr?.ok == true) rr.spreadCm else null,
+                            distanceBand = if (rr?.ok == true) (if (rr.bandUsed == "ultrasonic") "16.5–20kHz" else "7–11kHz") else null,
+                            distanceNote = if (rr != null && !rr.ok) rr.reason else null,
+                            distanceOnly = true
+                        )
+                    }
+                    val okCnt = distRows.count { it.stable }
+                    spatialCalState = SpatialCalibrationUiState(
+                        progressText = "Hoàn tất đo khoảng cách sóng âm: $okCnt/${secondaryPeers.size} loa",
+                        errorText = if (secondaryPeers.isEmpty()) "Chưa có thiết bị loa phụ nào đang kết nối." else "",
+                        rows = distRows
+                    )
+                    return@launch
                 }
             }
 
@@ -361,7 +388,7 @@ fun MusicScreen(
                     residualMs = it.residualMs,
                     measuredDistanceM = if (rr?.ok == true) rr.distanceM else null,
                     distanceSpreadCm = if (rr?.ok == true) rr.spreadCm else null,
-                    distanceBand = if (rr?.ok == true) (if (rr.bandUsed == "ultrasonic") "18–20kHz" else "7–11kHz") else null,
+                    distanceBand = if (rr?.ok == true) (if (rr.bandUsed == "ultrasonic") "16.5–20kHz" else "7–11kHz") else null,
                     distanceNote = if (rr != null && !rr.ok) rr.reason else null,
                     warning = if (it.delayWarning) it.reason else null
                 )
@@ -666,7 +693,7 @@ fun MusicScreen(
                             applySpatialConfig(spatialConfig.copy(speakers = cleared), delayImmediate = true)
                         },
                         onRunCalibration = { runCalibration("calibrate") },
-                        onRunVerification = { runCalibration("verify") },
+                        onRunVerification = { runCalibration("distance") },
                         calibrationState = spatialCalState
                     )
                 }

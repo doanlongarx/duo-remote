@@ -29,7 +29,7 @@ data class PingPongDistanceResult(
  */
 object AcousticRangingDsp {
     const val SPEED_OF_SOUND_M_S = 343.0
-    const val ULTRASONIC_F_LOW_HZ = 18000.0
+    const val ULTRASONIC_F_LOW_HZ = 16500.0
     const val ULTRASONIC_F_HIGH_HZ = 20000.0
     const val AUDIBLE_FALLBACK_F_LOW_HZ = 7000.0
     const val AUDIBLE_FALLBACK_F_HIGH_HZ = 11000.0
@@ -179,7 +179,7 @@ object AcousticRangingDsp {
         fHighHz: Double,
         searchStart: Int = 0,
         searchEnd: Int = recording.size,
-        firstPeakRatio: Double = 0.55
+        firstPeakRatio: Double = 0.32
     ): ChirpArrivalResult {
         val s0 = searchStart.coerceIn(0, recording.size)
         val s1 = searchEnd.coerceIn(s0, recording.size)
@@ -205,31 +205,38 @@ object AcousticRangingDsp {
         fftRadix2(rRe, rIm, false)
         fftRadix2(fRe, fIm, false)
 
+        val halfN = nFft shr 1
         for (i in 0 until nFft) {
             val a = rRe[i]
             val b = rIm[i]
             val c = fRe[i]
             val d = -fIm[i]
-            rRe[i] = a * c - b * d
-            rIm[i] = a * d + b * c
+            val cr = a * c - b * d
+            val ci = a * d + b * c
+            when {
+                i == 0 || i == halfN -> {
+                    rRe[i] = cr
+                    rIm[i] = ci
+                }
+                i < halfN -> {
+                    rRe[i] = 2.0 * cr
+                    rIm[i] = 2.0 * ci
+                }
+                else -> {
+                    rRe[i] = 0.0
+                    rIm[i] = 0.0
+                }
+            }
         }
         fftRadix2(rRe, rIm, true)
 
         val validLen = max(1, segLen - refLen + 1)
-        val halfWin = 6
-        val sqPrefix = DoubleArray(validLen + 1)
-        for (i in 0 until validLen) {
-            val v = rRe[i]
-            sqPrefix[i + 1] = sqPrefix[i] + v * v
-        }
         val env = DoubleArray(validLen)
         var maxEnv = 0.0
         var maxIdx = 0
         var envSumSq = 0.0
         for (i in 0 until validLen) {
-            val a = max(0, i - halfWin)
-            val b = min(validLen, i + halfWin + 1)
-            val e = sqrt((sqPrefix[b] - sqPrefix[a]) / (b - a).toDouble())
+            val e = kotlin.math.hypot(rRe[i], rIm[i])
             env[i] = e
             envSumSq += e * e
             if (e > maxEnv) {
@@ -241,13 +248,37 @@ object AcousticRangingDsp {
             return ChirpArrivalResult(s0.toDouble(), -120.0, 0.0)
         }
 
-        val threshold = maxEnv * firstPeakRatio
+        val excl = (sampleRate * 0.025).toInt()
+        var noiseSq = 0.0
+        var noiseCount = 0
+        for (i in 0 until validLen) {
+            if (abs(i - maxIdx) > excl) {
+                noiseSq += env[i] * env[i]
+                noiseCount++
+            }
+        }
+        val noiseRms = if (noiseCount > 16) sqrt(noiseSq / noiseCount) else sqrt(envSumSq / validLen)
+
+        val threshold = max(maxEnv * firstPeakRatio, noiseRms * 5.0)
         val lookback = min(maxIdx, (sampleRate * 0.025).toInt())
+        val mainlobeWindow = max(16, (sampleRate * 0.0012).toInt())
         var chosenIdx = maxIdx
         val scanStart = max(1, maxIdx - lookback)
         for (i in scanStart until validLen - 1) {
-            if (env[i] >= threshold && env[i] >= env[i - 1] && env[i] >= env[i + 1]) {
-                chosenIdx = i
+            if (env[i] >= threshold) {
+                val winEnd = min(validLen - 1, i + mainlobeWindow)
+                var bestIdx = i
+                var bestVal = env[i]
+                for (j in i + 1..winEnd) {
+                    if (env[j] > bestVal) {
+                        bestVal = env[j]
+                        bestIdx = j
+                    }
+                }
+                while (bestIdx < validLen - 1 && env[bestIdx + 1] >= env[bestIdx]) {
+                    bestIdx++
+                }
+                chosenIdx = bestIdx
                 break
             }
         }
@@ -263,16 +294,6 @@ object AcousticRangingDsp {
             }
         }
 
-        val excl = (sampleRate * 0.025).toInt()
-        var noiseSq = 0.0
-        var noiseCount = 0
-        for (i in 0 until validLen) {
-            if (abs(i - chosenIdx) > excl) {
-                noiseSq += env[i] * env[i]
-                noiseCount++
-            }
-        }
-        val noiseRms = if (noiseCount > 16) sqrt(noiseSq / noiseCount) else sqrt(envSumSq / validLen)
         val snrDb = 20.0 * log10(max(1e-12, env[chosenIdx]) / max(1e-12, noiseRms))
 
         return ChirpArrivalResult(
@@ -360,9 +381,22 @@ object AcousticRangingDsp {
             )
         }
         val sorted = valid.sortedBy { it.first.distanceM }
-        val rawMedian = sorted[sorted.size / 2].first.distanceM
-        val inliers = sorted.filter { abs(it.first.distanceM - rawMedian) <= 0.15 }
-        val kept = if (inliers.isNotEmpty()) inliers else sorted
+        var bestCluster: List<Pair<PingPongDistanceResult, String>> = emptyList()
+        for (i in sorted.indices) {
+            val anchor = sorted[i].first.distanceM
+            val cluster = sorted.filter { it.first.distanceM >= anchor && (it.first.distanceM - anchor) <= 0.16 }
+            if (cluster.size >= 2) {
+                bestCluster = cluster
+                break
+            }
+        }
+        val kept = if (bestCluster.size >= 2) {
+            bestCluster
+        } else {
+            val rawMedian = sorted[sorted.size / 2].first.distanceM
+            val inliers = sorted.filter { abs(it.first.distanceM - rawMedian) <= 0.16 }
+            if (inliers.isNotEmpty()) inliers else sorted
+        }
         val mid = kept[kept.size / 2]
         val avgDist = kept.sumOf { it.first.distanceM } / kept.size
         val spreadM = if (kept.size > 1) kept.last().first.distanceM - kept.first().first.distanceM else 0.0

@@ -2786,7 +2786,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleRunSpatialCalibration = useCallback(
-    async (mode: 'calibrate' | 'verify') => {
+    async (mode: 'calibrate' | 'distance' | 'verify') => {
       if (spatialDevices.length === 0) return;
       // CRITICAL: Ensure SyncMusicEngine exists BEFORE opening the mic so anchorHostUs
       // and every scheduled tTriggerHostUs share ONE identical monotonic clock epoch!
@@ -2800,8 +2800,8 @@ export const App: React.FC = () => {
         running: true,
         mode,
         progressText:
-          mode === 'calibrate' && spatialConfig.measureDistanceBySound
-            ? 'Đang khởi tạo đo khoảng cách sóng âm (18–20 kHz)...'
+          mode === 'distance' || (mode === 'calibrate' && spatialConfig.measureDistanceBySound)
+            ? 'Đang khởi tạo đo khoảng cách sóng âm (16.5–20 kHz)...'
             : 'Đang chuẩn bị phiên đo micro liên tục...',
         errorText: '',
       }));
@@ -2839,20 +2839,20 @@ export const App: React.FC = () => {
         }
       };
 
-      // Step A (optional): Two-Way Ping-Pong Acoustic / Near-Ultrasonic (18-20 kHz) Distance Ranging
+      // Step A: Two-Way Ping-Pong Acoustic / Near-Ultrasonic (16.5-20 kHz) Distance Ranging
       let workingConfig: SpatialAudioConfig = spatialConfig;
       const rangedById = new Map<string, AggregatedRangingResult>();
 
-      if (mode === 'calibrate' && spatialConfig.measureDistanceBySound) {
+      if (mode === 'distance' || (mode === 'calibrate' && spatialConfig.measureDistanceBySound)) {
         const secondaryPeers = spatialDevices.filter((d) => !d.isHost);
         if (secondaryPeers.length > 0) {
           if (wasPlaying) syncMusicEngineRef.current?.pause();
-          // Ensure Host + secondary speakers are unmuted at clean volume (75%) so ultrasonic/audible chirps reach clearly
+          // Ensure Host + secondary speakers are unmuted at clean volume (78%) so ultrasonic/audible chirps reach clearly
           void window.duo?.setSystemMute?.(false);
-          void window.duo?.setSystemVolume?.(75);
+          void window.duo?.setSystemVolume?.(78);
           for (const p of secondaryPeers) {
             sendControl({ type: 'source_volume', target: 'android', targetPeerId: p.deviceId, action: 'mute', muted: false });
-            sendControl({ type: 'source_volume', target: 'android', targetPeerId: p.deviceId, action: 'set', level: 75 });
+            sendControl({ type: 'source_volume', target: 'android', targetPeerId: p.deviceId, action: 'set', level: 78 });
           }
           await new Promise((r) => setTimeout(r, 320));
 
@@ -2883,7 +2883,7 @@ export const App: React.FC = () => {
           const rangeRun = await runHostPingPongRanging({
             peers: secondaryPeers.map((p) => ({ deviceId: p.deviceId, name: p.name })),
             selectedMicDeviceId: spatialConfig.selectedMicDeviceId || 'default',
-            roundsPerPeer: 3,
+            roundsPerPeer: 5,
             callbacks: {
               sendRangingRequest: (payload) => sendControl(payload),
               waitForReady: waitForRangingReady,
@@ -2916,11 +2916,57 @@ export const App: React.FC = () => {
             if (updatedAny) {
               workingConfig = { ...workingConfig, speakers: nextSpeakers };
               setSpatialConfig(workingConfig);
-              void window.duo?.saveSpatialAudioConfig?.(workingConfig as unknown as Record<string, unknown>);
+              applySpatialConfigToEngine(workingConfig, { delayImmediate: true, persist: true });
             }
           } else if (!rangeRun.ok && rangeRun.error) {
             void window.duo?.addLog?.('warn', 'audio', 'Acoustic ranging skipped', { error: rangeRun.error });
+            if (mode === 'distance') {
+              spatialCalRunningRef.current = false;
+              restoreHardwareVolumes();
+              if (wasPlaying) syncMusicEngineRef.current?.resume();
+              setSpatialCalState((prev) => ({
+                ...prev,
+                running: false,
+                mode: null,
+                progressText: '',
+                errorText: rangeRun.error || 'Đo khoảng cách sóng âm thất bại',
+              }));
+              return;
+            }
           }
+        }
+
+        if (mode === 'distance') {
+          spatialCalRunningRef.current = false;
+          restoreHardwareVolumes();
+          if (wasPlaying) syncMusicEngineRef.current?.resume();
+          const distRows = secondaryPeers.map((p) => {
+            const rr = rangedById.get(p.deviceId);
+            return {
+              deviceId: p.deviceId,
+              name: p.name,
+              stable: Boolean(rr?.ok),
+              measuredRmsDb: 0,
+              snrDb: rr?.minSnrDb ?? 0,
+              residualMs: 0,
+              spreadMs: 0,
+              measuredDistanceM: rr?.ok ? rr.distanceM : undefined,
+              distanceSpreadCm: rr?.ok ? rr.spreadCm : undefined,
+              distanceBand: rr?.ok ? (rr.bandUsed === 'ultrasonic' ? '16.5–20kHz' : '7–11kHz') : undefined,
+              distanceNote: rr && !rr.ok ? rr.reason : undefined,
+              distanceOnly: true,
+            };
+          });
+          const okCnt = distRows.filter((r) => r.stable).length;
+          setSpatialCalState((prev) => ({
+            ...prev,
+            running: false,
+            mode: null,
+            progressText: `Hoàn tất đo khoảng cách sóng âm: ${okCnt}/${secondaryPeers.length} loa`,
+            errorText: secondaryPeers.length === 0 ? 'Chưa có thiết bị loa phụ nào đang kết nối.' : '',
+            summaryRows: distRows,
+          }));
+          return;
         }
       }
 
@@ -3215,7 +3261,7 @@ export const App: React.FC = () => {
           measuredDistanceM: rr?.ok ? rr.distanceM : undefined,
           distanceSpreadCm: rr?.ok ? rr.spreadCm : undefined,
           distanceBand:
-            rr?.ok ? (rr.bandUsed === 'ultrasonic' ? '18–20kHz' : '7–11kHz') : undefined,
+            rr?.ok ? (rr.bandUsed === 'ultrasonic' ? '16.5–20kHz' : '7–11kHz') : undefined,
           distanceNote: rr && !rr.ok ? rr.reason : undefined,
           warning: r.delayWarning ? r.reason : undefined,
         };
@@ -4235,7 +4281,7 @@ export const App: React.FC = () => {
                 onResetSpatialMicCalibration={handleResetSpatialMicCalibration}
                 onRefreshMics={() => void handleRefreshMics()}
                 onRunSpatialCalibration={() => void handleRunSpatialCalibration('calibrate')}
-                onRunSpatialVerification={() => void handleRunSpatialCalibration('verify')}
+                onRunSpatialVerification={() => void handleRunSpatialCalibration('distance')}
                 spatialCalibrationState={spatialCalState}
                 onAllSync={() => void handleAllSyncMusic()}
                 allSyncing={allSyncing}

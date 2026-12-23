@@ -6,6 +6,7 @@ import {
   Minus,
   Plus,
   RotateCcw,
+  Ruler,
   ShieldCheck,
   Smartphone,
   Speaker,
@@ -40,7 +41,7 @@ export interface SpatialSpeakerDevice {
 
 export interface SpatialCalibrationUiState {
   running: boolean;
-  mode: 'calibrate' | 'verify' | null;
+  mode: 'calibrate' | 'distance' | 'verify' | null;
   progressText: string;
   errorText: string;
   noiseFloorDb?: number;
@@ -61,6 +62,7 @@ export interface SpatialCalibrationUiState {
     distanceSpreadCm?: number;
     distanceBand?: string;
     distanceNote?: string;
+    distanceOnly?: boolean;
     warning?: string;
   }>;
 }
@@ -837,11 +839,12 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
             type="button"
             className="btn-pill btn-dark"
             style={{ height: 30, padding: '0 11px', fontSize: 11, fontWeight: 600 }}
-            disabled={Boolean(calibrationState?.running) || devices.length === 0}
+            disabled={Boolean(calibrationState?.running) || devices.length < 2}
             onClick={onRunVerification}
+            title="Đo khoảng cách bằng sóng âm 2 chiều (16.5–20 kHz) tới từng loa phụ và tự cập nhật sơ đồ 2D"
           >
-            <ShieldCheck size={12} />
-            <span>{calibrationState?.running && calibrationState.mode === 'verify' ? 'Đang xác nhận...' : 'Đo xác nhận'}</span>
+            <Ruler size={12} />
+            <span>{calibrationState?.running && calibrationState.mode === 'distance' ? 'Đang đo khoảng cách...' : 'Đo khoảng cách'}</span>
           </button>
 
           <button
@@ -894,20 +897,36 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
               >
                 <span style={{ fontWeight: 700, fontFamily: 'inherit' }}>{row.name}</span>
                 <span>
-                  {typeof row.measuredDistanceM === 'number'
-                    ? `${row.measuredDistanceM.toFixed(2)} m${typeof row.distanceSpreadCm === 'number' ? ` (±${row.distanceSpreadCm.toFixed(1)}cm` : ''}${row.distanceBand ? ` · ${row.distanceBand}` : ''}${typeof row.distanceSpreadCm === 'number' ? ')' : ''} · `
-                    : row.distanceNote
-                      ? `[${row.distanceNote}] · `
-                      : ''}
-                  {typeof row.hardwareVolumePct === 'number' ? `Vol ${row.hardwareVolumePct}% · ` : ''}
-                  RMS {row.measuredRmsDb.toFixed(1)} dB · SNR {row.snrDb.toFixed(1)} dB
-                  {typeof row.rawDeltaDb === 'number'
-                    ? ` · Δ${row.rawDeltaDb >= 0 ? '+' : ''}${row.rawDeltaDb.toFixed(1)}dB`
-                    : ''}
-                  {' · '}
-                  {row.residualMs >= 0 ? '+' : ''}
-                  {row.residualMs.toFixed(2)} ms
-                  {row.warning ? ` · ⚠ ${row.warning}` : row.stable ? ' · ✓ Cân bằng' : ' · Không ổn định'}
+                  {row.distanceOnly ? (
+                    typeof row.measuredDistanceM === 'number' ? (
+                      <>
+                        {row.measuredDistanceM.toFixed(2)} m
+                        {typeof row.distanceSpreadCm === 'number' ? ` (±${row.distanceSpreadCm.toFixed(1)} cm` : ''}
+                        {row.distanceBand ? ` · ${row.distanceBand}` : ''}
+                        {typeof row.distanceSpreadCm === 'number' ? ')' : ''}
+                        {` · SNR ${row.snrDb.toFixed(1)} dB · ✓ Đã cập nhật 2D`}
+                      </>
+                    ) : (
+                      <>⚠ {row.distanceNote || 'Không đo được — chạm số mét trên sơ đồ để nhập tay'}</>
+                    )
+                  ) : (
+                    <>
+                      {typeof row.measuredDistanceM === 'number'
+                        ? `${row.measuredDistanceM.toFixed(2)} m${typeof row.distanceSpreadCm === 'number' ? ` (±${row.distanceSpreadCm.toFixed(1)}cm` : ''}${row.distanceBand ? ` · ${row.distanceBand}` : ''}${typeof row.distanceSpreadCm === 'number' ? ')' : ''} · `
+                        : row.distanceNote
+                          ? `[${row.distanceNote}] · `
+                          : ''}
+                      {typeof row.hardwareVolumePct === 'number' ? `Vol ${row.hardwareVolumePct}% · ` : ''}
+                      RMS {row.measuredRmsDb.toFixed(1)} dB · SNR {row.snrDb.toFixed(1)} dB
+                      {typeof row.rawDeltaDb === 'number'
+                        ? ` · Δ${row.rawDeltaDb >= 0 ? '+' : ''}${row.rawDeltaDb.toFixed(1)}dB`
+                        : ''}
+                      {' · '}
+                      {row.residualMs >= 0 ? '+' : ''}
+                      {row.residualMs.toFixed(2)} ms
+                      {row.warning ? ` · ⚠ ${row.warning}` : row.stable ? ' · ✓ Cân bằng' : ' · Không ổn định'}
+                    </>
+                  )}
                 </span>
               </div>
             ))}

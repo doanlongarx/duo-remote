@@ -186,15 +186,33 @@ test('Low SNR ultrasonic signal fails cleanly so Host triggers automatic 7-11 kH
   assert.ok(out.minSnrDb < 8.5);
 });
 
-test('aggregateRangingRounds rejects single-round multipath outlier and computes clean 1 cm distance', () => {
-  const agg = aggregateRangingRounds('and-1', 'HTC 5G Hub', [
-    { out: { ok: true, distanceM: 1.42, roundTripSamples: 380, minSnrDb: 22 }, band: 'ultrasonic' },
-    { out: { ok: true, distanceM: 2.85, roundTripSamples: 780, minSnrDb: 14 }, band: 'ultrasonic' }, // outlier
-    { out: { ok: true, distanceM: 1.44, roundTripSamples: 386, minSnrDb: 24 }, band: 'ultrasonic' },
+test('aggregateRangingRounds rejects single-round multipath outlier and prefers shortest consistent cluster', () => {
+  const agg = aggregateRangingRounds('and-1', 'MNA-AL00', [
+    { out: { ok: true, distanceM: 2.68, roundTripSamples: 726, minSnrDb: 21 }, band: 'ultrasonic' },
+    { out: { ok: true, distanceM: 3.81, roundTripSamples: 1042, minSnrDb: 18 }, band: 'ultrasonic' }, // wall bounce
+    { out: { ok: true, distanceM: 3.82, roundTripSamples: 1045, minSnrDb: 19 }, band: 'ultrasonic' }, // wall bounce
+    { out: { ok: true, distanceM: 2.71, roundTripSamples: 734, minSnrDb: 22 }, band: 'ultrasonic' },
   ]);
   assert.equal(agg.ok, true);
   assert.equal(agg.validRounds, 2);
   assert.equal(agg.bandUsed, 'ultrasonic');
-  assert.ok(Math.abs(agg.distanceM - 1.43) <= 0.015);
-  assert.ok(agg.spreadCm <= 2.5);
+  assert.ok(Math.abs(agg.distanceM - 2.695) <= 0.02, `Expected ~2.695 m, got ${agg.distanceM}`);
+  assert.ok(agg.spreadCm <= 3.5);
+});
+
+test('Direct-path lock recovers 2.69 m within 2 cm even when wall reflection (+6.5 ms) is 2.2x stronger', () => {
+  const sr = 48000;
+  const fLow = ULTRASONIC_F_LOW_HZ;
+  const fHigh = ULTRASONIC_F_HIGH_HZ;
+  const chirp = generateLinearChirp(sr, 0.065, fLow, fHigh, 0.85);
+  const rec = new Float32Array(sr);
+  const trueSample = 9600; // 200 ms
+  // Weak direct arrival (0.20) + 2.2x stronger wall reflection (0.44) arriving +6.5 ms later
+  addDelayedSignal(rec, chirp, trueSample, 0.20);
+  addDelayedSignal(rec, chirp, trueSample + Math.round(sr * 0.0065), 0.44);
+  addDeterministicNoise(rec, 0.008, 777);
+
+  const arrival = findChirpArrivalSample(rec, chirp, sr, fLow, fHigh);
+  const sampleErr = Math.abs(arrival.sampleIdx - trueSample);
+  assert.ok(sampleErr < 3.0, `Expected direct-path lock within 3 samples (~2 cm), got ${sampleErr.toFixed(2)} samples`);
 });
