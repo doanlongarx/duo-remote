@@ -146,7 +146,7 @@ fun ProjectDialog(
                         modifier = Modifier
                             .weight(1f)
                             .clip(CircleShape)
-                            .background(if (sel) DuoColors.InkPrimary else Color.Transparent)
+                            .background(if (sel) DuoColors.ActivePillBg else Color.Transparent)
                             .duoInteractive(CircleShape) { onChangeDirection(dir) }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
@@ -154,8 +154,8 @@ fun ProjectDialog(
                         Text(
                             text = label,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (sel) Color.White else DuoColors.InkSecondary
+                            fontWeight = FontWeight.Bold,
+                            color = if (sel) DuoColors.OnActivePill else DuoColors.InkPrimary
                         )
                     }
                 }
@@ -169,10 +169,10 @@ fun ProjectDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (active) DuoColors.InkPrimary else DuoColors.Surface)
+                        .background(if (active) DuoColors.ActivePillBg else DuoColors.Surface)
                         .border(
                             width = if (active) 1.5.dp else 1.dp,
-                            color = if (active) DuoColors.InkPrimary else DuoColors.Hairline,
+                            color = if (active) DuoColors.Accent else DuoColors.Hairline,
                             shape = RoundedCornerShape(16.dp)
                         )
                         .duoInteractive(RoundedCornerShape(16.dp), enabled = enabled) {
@@ -195,7 +195,7 @@ fun ProjectDialog(
                                 text = item.title,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (active) Color.White else DuoColors.InkPrimary
+                                color = if (active) DuoColors.OnActivePill else DuoColors.InkPrimary
                             )
                             if (active) {
                                 Icon(
@@ -210,7 +210,11 @@ fun ProjectDialog(
                             text = item.desc,
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
-                            color = if (active) Color(0xFFB8B4AC) else DuoColors.InkSecondary
+                            color = if (active) {
+                                if (DuoColors.isDark) Color(0xFF44413C) else Color(0xFFB8B4AC)
+                            } else {
+                                DuoColors.InkSecondary
+                            }
                         )
                     }
                 }
@@ -222,8 +226,10 @@ fun ProjectDialog(
 @Composable
 private fun ProjectSchematicCanvas(mode: String, active: Boolean) {
     val accent = DuoColors.Accent
-    val mainStroke = if (active) Color.White else DuoColors.InkPrimary
-    val mutedStroke = if (active) Color(0x4DFFFFFF) else Color(0xFFCFC9BE)
+    val mainStroke = if (active) DuoColors.OnActivePill else DuoColors.InkPrimary
+    val mutedStroke = if (active) {
+        if (DuoColors.isDark) Color(0x550A0A0A) else Color(0x4DFFFFFF)
+    } else Color(0xFF7F7B74)
     val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 4f))
 
     Canvas(modifier = Modifier.width(54.dp).height(34.dp)) {

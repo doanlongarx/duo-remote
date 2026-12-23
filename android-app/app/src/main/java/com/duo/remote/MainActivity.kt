@@ -813,11 +813,14 @@ private fun DuoAndroidApp(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = if (isPortrait) 10.dp else 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (isPortrait) 5.dp else 8.dp)
+                    ) {
                         val isLocalMusicHost = state.musicPlaying &&
                             state.currentTrack?.source == "android" &&
                             (!state.connected || state.currentTrack?.streamPath?.contains(client.stablePeerId) == true)
@@ -829,19 +832,26 @@ private fun DuoAndroidApp(
                         )
                         Text(
                             text = "DUO",
-                            fontSize = 14.sp,
+                            fontSize = if (isPortrait) 13.sp else 14.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 2.6.sp,
+                            letterSpacing = if (isPortrait) 1.6.sp else 2.6.sp,
+                            maxLines = 1,
+                            softWrap = false,
                             color = DuoColors.InkPrimary
                         )
                         Text(
                             text = "v${AppUpdater.CURRENT_VERSION}",
-                            fontSize = 10.sp,
+                            fontSize = if (isPortrait) 9.sp else 10.sp,
+                            maxLines = 1,
+                            softWrap = false,
                             color = DuoColors.InkMuted
                         )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (isPortrait) 5.dp else 6.dp)
+                    ) {
                         val topBarDownModifier = Modifier.focusProperties {
                             when (tab) {
                                 0 -> down = connectEntryFocus
@@ -852,7 +862,7 @@ private fun DuoAndroidApp(
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (state.projectMode != "source_only") DuoColors.InkPrimary else DuoColors.Surface)
+                                .background(if (state.projectMode != "source_only") DuoColors.ActivePillBg else DuoColors.Surface)
                                 .border(
                                     1.dp,
                                     if (state.projectMode != "source_only") DuoColors.Accent else DuoColors.Hairline,
@@ -863,14 +873,14 @@ private fun DuoAndroidApp(
                                     projectDirectionDraft = state.projectDirection
                                     showProjectDialog = true
                                 }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                .padding(horizontal = if (isPortrait) 7.dp else 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.Monitor,
                                 contentDescription = strings.projectTitle,
-                                tint = DuoColors.Accent,
+                                tint = if (state.projectMode != "source_only") DuoColors.OnActivePill else DuoColors.Accent,
                                 modifier = Modifier.size(14.dp)
                             )
                             if (!isPortrait) {
@@ -878,7 +888,7 @@ private fun DuoAndroidApp(
                                     text = strings.projectBtn,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (state.projectMode != "source_only") Color.White else DuoColors.InkPrimary
+                                    color = if (state.projectMode != "source_only") DuoColors.OnActivePill else DuoColors.InkPrimary
                                 )
                             }
                         }
@@ -1332,13 +1342,13 @@ private fun DuoAndroidApp(
                             0 to ("01" to strings.navConnect),
                             1 to ("02" to strings.navDisplay),
                             2 to ("03" to strings.navFiles),
-                            3 to ("04" to strings.navMusic)
+                            3 to ("04" to if (narrowPortrait && strings.navMusic.length > 10) "Âm thanh" else strings.navMusic)
                         ).forEach { (idx, pair) ->
                             val active = tab == idx
                             Row(
                                 modifier = (if (narrowPortrait) Modifier.weight(1f) else Modifier)
                                     .clip(CircleShape)
-                                    .background(if (active) DuoColors.InkPrimary else Color.Transparent)
+                                    .background(if (active) DuoColors.ActivePillBg else Color.Transparent)
                                     .onPreviewKeyEvent { ev ->
                                         if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && (tab == 0 || tab == 2)) {
                                             tabFocusEpoch++
@@ -1351,7 +1361,7 @@ private fun DuoAndroidApp(
                                         if (idx == 0 || idx == 2) tabFocusEpoch++
                                     }
                                     .padding(
-                                        horizontal = if (ultraCompact) 4.dp else if (narrowPortrait) 6.dp else 14.dp,
+                                        horizontal = if (ultraCompact) 4.dp else if (narrowPortrait) 4.dp else 14.dp,
                                         vertical = 8.dp
                                     ),
                                 horizontalArrangement = Arrangement.Center,
@@ -1370,12 +1380,12 @@ private fun DuoAndroidApp(
                                 }
                                 Text(
                                     text = pair.second,
-                                    fontSize = if (ultraCompact) 8.5.sp else if (narrowPortrait) 9.5.sp else 12.sp,
+                                    fontSize = if (ultraCompact) 10.sp else if (narrowPortrait) 11.sp else 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
-                                    color = if (active) DuoColors.Surface else DuoColors.InkSecondary
+                                    color = if (active) DuoColors.OnActivePill else DuoColors.InkPrimary
                                 )
                             }
                         }

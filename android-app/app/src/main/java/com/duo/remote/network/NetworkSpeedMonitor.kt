@@ -279,21 +279,32 @@ fun NetworkSpeedDialog(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("ĐÁNH GIÁ CHẤT LƯỢNG MẠNG", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkMuted, letterSpacing = 1.sp)
+                    Text(
+                        text = "CHẤT LƯỢNG MẠNG",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.InkMuted,
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f)
+                    )
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(activeColor)
-                            .padding(horizontal = 11.dp, vertical = 4.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = if (snapshot.testing) "Đang đo..." else snapshot.ratingLabel,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            maxLines = 1,
+                            softWrap = false,
+                            color = Color(0xFF0A0A0A)
                         )
                     }
                 }
@@ -301,25 +312,33 @@ fun NetworkSpeedDialog(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.Top
                 ) {
                     SPEED_TIER_LABELS.forEachIndexed { idx, label ->
                         val reached = idx <= snapshot.ratingTier && !snapshot.testing
-                        val dotCol = if (reached) SPEED_DOT_PALETTE[idx] else Color(0xFFDAD6CE)
+                        val dotCol = if (reached) SPEED_DOT_PALETTE[idx] else Color(0xFF44413C)
                         Column(
                             modifier = Modifier.weight(1f),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Box(
-                                modifier = Modifier
-                                    .size(if (idx == snapshot.ratingTier && !snapshot.testing) 16.dp else 12.dp)
-                                    .clip(CircleShape)
-                                    .background(dotCol)
-                            )
+                                modifier = Modifier.size(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (idx == snapshot.ratingTier && !snapshot.testing) 15.dp else 11.dp)
+                                        .clip(CircleShape)
+                                        .background(dotCol)
+                                )
+                            }
                             Text(
                                 text = label,
-                                fontSize = 9.5.sp,
+                                fontSize = 9.sp,
+                                lineHeight = 11.sp,
+                                maxLines = 2,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                 fontWeight = if (idx == snapshot.ratingTier && !snapshot.testing) FontWeight.Bold else FontWeight.Medium,
                                 color = if (idx == snapshot.ratingTier && !snapshot.testing) activeColor else DuoColors.InkSecondary
                             )
@@ -336,7 +355,7 @@ fun NetworkSpeedDialog(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SpeedMetricCard(Modifier.weight(1f), "Ping", "${snapshot.pingMs} ms", DuoColors.InkPrimary)
                 SpeedMetricCard(Modifier.weight(1f), "Jitter", String.format(Locale.US, "%.1f ms", snapshot.jitterMs), DuoColors.InkPrimary)
-                SpeedMetricCard(Modifier.weight(1f), "Packet loss", String.format(Locale.US, "%.1f %%", snapshot.packetLossPct), DuoColors.InkPrimary)
+                SpeedMetricCard(Modifier.weight(1f), "Mất gói", String.format(Locale.US, "%.1f%%", snapshot.packetLossPct), DuoColors.InkPrimary)
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SpeedMetricCard(Modifier.weight(1f), "RSSI (dBm)", snapshot.rssiDbm?.let { "$it dBm" } ?: "LAN / N/A", DuoColors.InkPrimary)
@@ -351,15 +370,25 @@ fun NetworkSpeedDialog(
                     .height(44.dp)
                     .duoFocusRing(CircleShape),
                 shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = if (snapshot.testing) DuoColors.InkSecondary else DuoColors.Accent)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (snapshot.testing) DuoColors.Subtle else DuoColors.Accent,
+                    contentColor = if (snapshot.testing) DuoColors.InkPrimary else DuoColors.OnAccent
+                )
             ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                Icon(
+                    Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = if (snapshot.testing) DuoColors.InkPrimary else DuoColors.OnAccent
+                )
                 androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
                 Text(
-                    text = if (snapshot.testing) "Đang kiểm tra tốc độ Internet..." else "Kiểm tra lại tốc độ",
+                    text = if (snapshot.testing) "Đang kiểm tra tốc độ..." else "Kiểm tra lại tốc độ",
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    maxLines = 1,
+                    softWrap = false,
+                    color = if (snapshot.testing) DuoColors.InkPrimary else DuoColors.OnAccent
                 )
             }
         }
@@ -378,10 +407,10 @@ private fun SpeedMetricCard(
             .clip(RoundedCornerShape(14.dp))
             .background(DuoColors.Surface)
             .border(1.dp, DuoColors.Hairline, RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Text(label, fontSize = 10.5.sp, color = DuoColors.InkSecondary, fontWeight = FontWeight.Medium)
-        Text(value, fontSize = 14.5.sp, color = accentColor, fontWeight = FontWeight.Bold)
+        Text(label, fontSize = 10.sp, color = DuoColors.InkSecondary, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+        Text(value, fontSize = 13.5.sp, color = accentColor, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
     }
 }

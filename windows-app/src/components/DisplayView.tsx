@@ -180,6 +180,45 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
   const [selectedArrangeId, setSelectedArrangeId] = useState('windows-host');
   const [viewOnlyLocked, setViewOnlyLocked] = useState(false);
+  const [lockedViewTransform, setLockedViewTransform] = useState<{ scale: number; panX: number; panY: number }>({
+    scale: 1,
+    panX: 0,
+    panY: 0,
+  });
+  const lockedViewRef = useRef(lockedViewTransform);
+  lockedViewRef.current = lockedViewTransform;
+  const lockPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const lockPinchRef = useRef<{ dist: number; midX: number; midY: number } | null>(null);
+  const lockPanRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!viewOnlyLocked) {
+      setLockedViewTransform({ scale: 1, panX: 0, panY: 0 });
+      lockPointersRef.current.clear();
+      lockPinchRef.current = null;
+      lockPanRef.current = null;
+    }
+  }, [viewOnlyLocked]);
+
+  const applyLockedZoomPan = (nextScaleRaw: number, focalX: number, focalY: number, dPanX = 0, dPanY = 0) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const cur = lockedViewRef.current;
+    const s1 = Math.max(1, Math.min(5, nextScaleRaw));
+    const dx = focalX - (rect.left + rect.width / 2);
+    const dy = focalY - (rect.top + rect.height / 2);
+    const ratio = s1 / Math.max(0.01, cur.scale);
+    let nextPanX = dx - (dx - cur.panX) * ratio + dPanX;
+    let nextPanY = dy - (dy - cur.panY) * ratio + dPanY;
+    const maxPanX = (rect.width * (s1 - 1)) / 2;
+    const maxPanY = (rect.height * (s1 - 1)) / 2;
+    nextPanX = Math.max(-maxPanX, Math.min(maxPanX, nextPanX));
+    nextPanY = Math.max(-maxPanY, Math.min(maxPanY, nextPanY));
+    const next = s1 <= 1.01 ? { scale: 1, panX: 0, panY: 0 } : { scale: s1, panX: nextPanX, panY: nextPanY };
+    lockedViewRef.current = next;
+    setLockedViewTransform(next);
+  };
   const [localBatteryPct, setLocalBatteryPct] = useState<number | null>(null);
   const [localBatteryCharging, setLocalBatteryCharging] = useState(false);
 
@@ -308,7 +347,24 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
     btn === 2 ? 'right' : btn === 1 ? 'middle' : 'left';
 
   const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isControllingRemotePc || viewOnlyLocked) return;
+    if (!isControllingRemotePc) return;
+    if (viewOnlyLocked) {
+      ev.preventDefault();
+      try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      lockPointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (lockPointersRef.current.size === 2) {
+        const pts = Array.from(lockPointersRef.current.values());
+        lockPinchRef.current = {
+          dist: Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+          midX: (pts[0].x + pts[1].x) / 2,
+          midY: (pts[0].y + pts[1].y) / 2,
+        };
+        lockPanRef.current = null;
+      } else if (lockPointersRef.current.size === 1) {
+        lockPanRef.current = { x: ev.clientX, y: ev.clientY };
+      }
+      return;
+    }
     ev.currentTarget.focus();
     const { x, y } = getNormalizedCoords(ev);
     ev.preventDefault();
@@ -320,7 +376,34 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   };
 
   const handlePointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isControllingRemotePc || viewOnlyLocked) return;
+    if (!isControllingRemotePc) return;
+    if (viewOnlyLocked) {
+      if (!lockPointersRef.current.has(ev.pointerId)) return;
+      lockPointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (lockPointersRef.current.size >= 2) {
+        const pts = Array.from(lockPointersRef.current.values());
+        const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const prev = lockPinchRef.current;
+        if (prev) {
+          applyLockedZoomPan(
+            lockedViewRef.current.scale * (dist / Math.max(1, prev.dist)),
+            midX,
+            midY,
+            midX - prev.midX,
+            midY - prev.midY
+          );
+        }
+        lockPinchRef.current = { dist, midX, midY };
+      } else if (lockPanRef.current && lockedViewRef.current.scale > 1.01) {
+        const dx = ev.clientX - lockPanRef.current.x;
+        const dy = ev.clientY - lockPanRef.current.y;
+        lockPanRef.current = { x: ev.clientX, y: ev.clientY };
+        applyLockedZoomPan(lockedViewRef.current.scale, ev.clientX, ev.clientY, dx, dy);
+      }
+      return;
+    }
     const now = performance.now();
     if (now - lastMoveTsRef.current < 14) return;
     lastMoveTsRef.current = now;
@@ -329,21 +412,51 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   };
 
   const handlePointerUp = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    if (viewOnlyLocked) {
+      lockPointersRef.current.delete(ev.pointerId);
+      try { ev.currentTarget.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+      if (lockPointersRef.current.size < 2) lockPinchRef.current = null;
+      if (lockPointersRef.current.size === 1) {
+        const remaining = Array.from(lockPointersRef.current.values())[0];
+        lockPanRef.current = { x: remaining.x, y: remaining.y };
+      } else {
+        lockPanRef.current = null;
+      }
+      return;
+    }
     if (!pointerDownRef.current) return;
     pointerDownRef.current = false;
     try { ev.currentTarget.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
-    if (!isControllingRemotePc || viewOnlyLocked) return;
+    if (!isControllingRemotePc) return;
     const { x, y } = getNormalizedCoords(ev);
     onSendRemotePcControl({ type: 'mouse_button', button: activeMouseBtnRef.current, action: 'up', x, y });
   };
 
   const handleWheel = (ev: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!isControllingRemotePc || viewOnlyLocked) return;
+    if (!isControllingRemotePc) return;
+    if (viewOnlyLocked) {
+      ev.preventDefault();
+      const zoomFactor = Math.exp(-ev.deltaY * 0.0018);
+      applyLockedZoomPan(lockedViewRef.current.scale * zoomFactor, ev.clientX, ev.clientY);
+      return;
+    }
     ev.preventDefault();
     const { x, y } = getNormalizedCoords(ev);
     const dx = Math.abs(ev.deltaX) > 2 ? (ev.deltaX > 0 ? -1 : 1) : 0;
     const dy = Math.abs(ev.deltaY) > 2 ? (ev.deltaY > 0 ? -1 : 1) : 0;
     onSendRemotePcControl({ type: 'mouse_scroll', dx: dx * 2, dy: dy * 2, x, y });
+  };
+
+  const handleDoubleClick = (ev: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!isControllingRemotePc || !viewOnlyLocked) return;
+    ev.preventDefault();
+    if (lockedViewRef.current.scale > 1.05) {
+      const reset = { scale: 1, panX: 0, panY: 0 };
+      lockedViewRef.current = reset;
+      setLockedViewTransform(reset);
+    } else {
+      applyLockedZoomPan(2.4, ev.clientX, ev.clientY);
+    }
   };
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLCanvasElement>) => {
@@ -855,6 +968,13 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               telemetry.width > 0 && telemetry.height > 0
                 ? `${telemetry.width} / ${telemetry.height}`
                 : undefined,
+            cursor: viewOnlyLocked ? (lockedViewTransform.scale > 1.01 ? 'grab' : 'zoom-in') : undefined,
+            touchAction: 'none',
+            transform: viewOnlyLocked
+              ? `translate(${lockedViewTransform.panX}px, ${lockedViewTransform.panY}px) scale(${lockedViewTransform.scale})`
+              : undefined,
+            transformOrigin: 'center center',
+            willChange: viewOnlyLocked ? 'transform' : undefined,
           }}
           onContextMenu={(e) => e.preventDefault()}
           onPointerDown={handlePointerDown}
@@ -862,8 +982,34 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onWheel={handleWheel}
+          onDoubleClick={handleDoubleClick}
           onKeyDown={handleKeyDown}
         />
+
+        {isControllingRemotePc && viewOnlyLocked && lockedViewTransform.scale > 1.02 && (
+          <button
+            type="button"
+            className="hud-pill"
+            onClick={() => {
+              const reset = { scale: 1, panX: 0, panY: 0 };
+              lockedViewRef.current = reset;
+              setLockedViewTransform(reset);
+            }}
+            style={{
+              position: 'absolute',
+              bottom: 14,
+              left: 14,
+              zIndex: 25,
+              cursor: 'pointer',
+              background: 'rgba(13, 13, 15, 0.9)',
+              border: '1px solid #EA6526',
+              color: '#FF8A3D',
+              fontWeight: 700,
+            }}
+          >
+            {lockedViewTransform.scale.toFixed(1)}× · Đặt lại
+          </button>
+        )}
 
         {/* KVM Client Status Banner when an Android/Windows Host is driving THIS Windows PC via KVM */}
         {isControllingRemotePc && remotePcSession?.projectMode === 'kvm' && (

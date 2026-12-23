@@ -145,60 +145,65 @@ fun LogsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Column {
-                EditorialKicker("LIVE DIAGNOSTICS · PORT 19843/API/LOGS")
+            EditorialKicker("LIVE DIAGNOSTICS · :19843/API/LOGS")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     text = "${strings.navLogs} (${filtered.size})",
-                    fontSize = 20.sp,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    color = DuoColors.InkPrimary
+                    color = DuoColors.InkPrimary,
+                    maxLines = 1,
+                    softWrap = false
                 )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(DuoColors.Surface)
-                        .border(1.dp, DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) {
-                            val text = filtered.take(150).joinToString("\n") { e ->
-                                "[${timeFmt.format(Date(e.ts))}] [${e.level.uppercase()}] [${e.category}] ${e.message}${if (e.detail.isNotBlank()) " | ${e.detail}" else ""}"
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) {
+                                val text = filtered.take(150).joinToString("\n") { e ->
+                                    "[${timeFmt.format(Date(e.ts))}] [${e.level.uppercase()}] [${e.category}] ${e.message}${if (e.detail.isNotBlank()) " | ${e.detail}" else ""}"
+                                }
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("DUO Logs", text))
+                                copiedBanner = true
                             }
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("DUO Logs", text))
-                            copiedBanner = true
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
-                    Text(if (copiedBanner) "Copied" else "Copy", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(DuoColors.Surface)
-                        .border(1.dp, DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) {
-                            DuoLogger.clear()
-                            copiedBanner = false
-                            feedbackBanner = null
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Text("Clear", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = DuoColors.InkPrimary, modifier = Modifier.size(12.dp))
+                        Text(if (copiedBanner) "Copied" else "Copy", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) {
+                                DuoLogger.clear()
+                                copiedBanner = false
+                                feedbackBanner = null
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = DuoColors.InkPrimary, modifier = Modifier.size(13.dp))
+                        Text("Clear", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                    }
                 }
             }
         }
@@ -854,16 +859,18 @@ private fun LogFilterChip(label: String, active: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(CircleShape)
-            .background(if (active) DuoColors.InkPrimary else DuoColors.Surface)
-            .border(1.dp, if (active) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
+            .background(if (active) DuoColors.ActivePillBg else DuoColors.Surface)
+            .border(1.dp, if (active) DuoColors.Accent else DuoColors.Hairline, CircleShape)
             .duoInteractive(CircleShape) { onClick() }
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 11.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
             fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (active) DuoColors.OnInkPrimary else DuoColors.InkSecondary
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            color = if (active) DuoColors.OnActivePill else DuoColors.InkPrimary
         )
     }
 }

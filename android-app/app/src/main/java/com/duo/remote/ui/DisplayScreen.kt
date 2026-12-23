@@ -70,6 +70,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +80,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import kotlin.math.exp
+import kotlin.math.hypot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -151,6 +155,9 @@ fun DisplayScreen(
     var stageFocused by remember { mutableStateOf(false) }
     var viewOnlyLocked by remember { mutableStateOf(false) }
     var showViewOnlyBanner by remember { mutableStateOf(false) }
+    var lockedZoom by remember { mutableFloatStateOf(1f) }
+    var lockedPanX by remember { mutableFloatStateOf(0f) }
+    var lockedPanY by remember { mutableFloatStateOf(0f) }
     // Local viewer screen rotation override (0 = auto/system, 1 = forced landscape, 2 = forced portrait).
     // Rotates the DUO viewer UI directly via Activity.requestedOrientation without needing system Auto-Rotate!
     var viewerOrientationOverride by remember { mutableIntStateOf(0) }
@@ -169,6 +176,11 @@ fun DisplayScreen(
             showViewOnlyBanner = false
         } else {
             showViewOnlyBanner = false
+            if (!viewOnlyLocked) {
+                lockedZoom = 1f
+                lockedPanX = 0f
+                lockedPanY = 0f
+            }
         }
     }
     DisposableEffect(hostActivity) {
@@ -345,14 +357,16 @@ fun DisplayScreen(
 
             val iconButtonsRow: @Composable () -> Unit = {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(if (isPortraitScreen) 8.dp else 6.dp),
+                    modifier = if (isPortraitScreen) Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()) else Modifier,
+                    horizontalArrangement = if (isPortraitScreen) Arrangement.spacedBy(6.dp) else Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val btnSize = if (isPortraitScreen) 32.dp else 34.dp
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(btnSize)
                             .clip(CircleShape)
-                            .background(if (showArrangement) DuoColors.InkPrimary else DuoColors.Canvas)
+                            .background(if (showArrangement) DuoColors.ActivePillBg else DuoColors.Canvas)
                             .border(1.dp, if (showArrangement) DuoColors.Accent else DuoColors.Hairline, CircleShape)
                             .duoInteractive(CircleShape) {
                                 showArrangement = !showArrangement
@@ -363,14 +377,14 @@ fun DisplayScreen(
                         Icon(
                             Icons.Default.GridView,
                             contentDescription = "Arrange Displays",
-                            tint = if (showArrangement) DuoColors.OnInkPrimary else DuoColors.InkPrimary,
+                            tint = if (showArrangement) DuoColors.OnActivePill else DuoColors.InkPrimary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
 
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(btnSize)
                             .clip(CircleShape)
                             .background(DuoColors.Canvas)
                             .border(1.dp, DuoColors.Hairline, CircleShape)
@@ -387,7 +401,7 @@ fun DisplayScreen(
 
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(btnSize)
                             .clip(CircleShape)
                             .background(if (viewOnlyLocked) DuoColors.Accent else DuoColors.Canvas)
                             .border(1.dp, if (viewOnlyLocked) DuoColors.Accent else DuoColors.Hairline, CircleShape)
@@ -404,7 +418,7 @@ fun DisplayScreen(
 
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(btnSize)
                             .clip(CircleShape)
                             .background(if (viewerOrientationOverride != 0) DuoColors.Accent else DuoColors.Canvas)
                             .border(1.dp, if (viewerOrientationOverride != 0) DuoColors.Accent else DuoColors.Hairline, CircleShape)
@@ -421,24 +435,24 @@ fun DisplayScreen(
 
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(btnSize)
                             .clip(CircleShape)
-                            .background(if (showBatteryOverlay) DuoColors.InkPrimary else DuoColors.Canvas)
-                            .border(1.dp, if (showBatteryOverlay) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
+                            .background(if (showBatteryOverlay) DuoColors.ActivePillBg else DuoColors.Canvas)
+                            .border(1.dp, if (showBatteryOverlay) DuoColors.ActivePillBg else DuoColors.Hairline, CircleShape)
                             .duoInteractive(CircleShape) { client.setShowBatteryOverlay(!showBatteryOverlay) },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             if (batteryCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
                             contentDescription = "Toggle Battery % Overlay",
-                            tint = if (showBatteryOverlay) DuoColors.OnInkPrimary else DuoColors.InkMuted,
+                            tint = if (showBatteryOverlay) DuoColors.OnActivePill else DuoColors.InkMuted,
                             modifier = Modifier.size(16.dp)
                         )
                     }
 
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(btnSize)
                             .clip(CircleShape)
                             .background(DuoColors.Canvas)
                             .border(1.dp, DuoColors.Hairline, CircleShape)
@@ -614,9 +628,15 @@ fun DisplayScreen(
             }
 
             if (state.streamActive && state.streamDirection == "win_to_android") {
-                Box(modifier = fittedModifier) {
+                Box(modifier = fittedModifier.clipToBounds()) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
+                        update = { sv ->
+                            sv.scaleX = lockedZoom
+                            sv.scaleY = lockedZoom
+                            sv.translationX = lockedPanX
+                            sv.translationY = lockedPanY
+                        },
                         factory = { ctx ->
                             // Direct zero-copy Hardware Overlay SurfaceView: eliminates TextureView/HWUI GPU copy
                             // jank on Android TVs like MiTV-MOEU0 (MT9689/Mali-G52, 92% jank -> smooth HWC scanout!)
@@ -640,10 +660,69 @@ fun DisplayScreen(
                                 })
 
                                 val activeMouseButtons = mutableSetOf<String>()
+                                var lockPinchPrevDist = 0f
+                                var lockPinchPrevMidX = 0f
+                                var lockPinchPrevMidY = 0f
+                                var lockPanPrevX = 0f
+                                var lockPanPrevY = 0f
+                                var lockLastTapMs = 0L
+                                var lockDownRawX = 0f
+                                var lockDownRawY = 0f
+                                var lockMoved = false
+
+                                fun applyLockZoomPan(
+                                    view: android.view.View,
+                                    targetScaleRaw: Float,
+                                    focalLocalX: Float,
+                                    focalLocalY: Float,
+                                    dPanX: Float = 0f,
+                                    dPanY: Float = 0f
+                                ) {
+                                    val vw = view.width.coerceAtLeast(1).toFloat()
+                                    val vh = view.height.coerceAtLeast(1).toFloat()
+                                    val s0 = lockedZoom
+                                    val s1 = targetScaleRaw.coerceIn(1f, 5f)
+                                    val dx = focalLocalX - vw / 2f
+                                    val dy = focalLocalY - vh / 2f
+                                    val ratio = s1 / s0.coerceAtLeast(0.01f)
+                                    var nx = dx - (dx - lockedPanX) * ratio + dPanX
+                                    var ny = dy - (dy - lockedPanY) * ratio + dPanY
+                                    val maxX = (vw * (s1 - 1f)) / 2f
+                                    val maxY = (vh * (s1 - 1f)) / 2f
+                                    nx = nx.coerceIn(-maxX, maxX)
+                                    ny = ny.coerceIn(-maxY, maxY)
+                                    if (s1 <= 1.01f) {
+                                        lockedZoom = 1f
+                                        lockedPanX = 0f
+                                        lockedPanY = 0f
+                                    } else {
+                                        lockedZoom = s1
+                                        lockedPanX = nx
+                                        lockedPanY = ny
+                                    }
+                                    view.scaleX = lockedZoom
+                                    view.scaleY = lockedZoom
+                                    view.translationX = lockedPanX
+                                    view.translationY = lockedPanY
+                                }
 
                                 // ===== PHYSICAL USB/BLUETOOTH MOUSE HOVER & SCROLL WHEEL =====
                                 setOnGenericMotionListener { v, ev ->
-                                    if (latestViewOnlyLocked || !latestStreamActive || latestStreamDirection != "win_to_android") return@setOnGenericMotionListener false
+                                    if (!latestStreamActive || latestStreamDirection != "win_to_android") return@setOnGenericMotionListener false
+                                    if (latestViewOnlyLocked) {
+                                        if (ev.actionMasked == MotionEvent.ACTION_SCROLL) {
+                                            val vScroll = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                                            if (vScroll != 0f) {
+                                                // Google Maps style wheel zoom centered on cursor
+                                                val parentPtX = (ev.x - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
+                                                val parentPtY = (ev.y - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
+                                                val factor = exp((vScroll * 0.22f).toDouble()).toFloat()
+                                                applyLockZoomPan(v, lockedZoom * factor, parentPtX, parentPtY)
+                                                return@setOnGenericMotionListener true
+                                            }
+                                        }
+                                        return@setOnGenericMotionListener false
+                                    }
                                     val w = v.width.coerceAtLeast(1).toFloat()
                                     val h = v.height.coerceAtLeast(1).toFloat()
                                     val nx = (ev.x / w).coerceIn(0f, 1f)
@@ -700,7 +779,106 @@ fun DisplayScreen(
                                 var directRightClicked = false
 
                                 setOnTouchListener { v, ev ->
-                                    if (latestViewOnlyLocked || !latestStreamActive || latestStreamDirection != "win_to_android") return@setOnTouchListener false
+                                    if (!latestStreamActive || latestStreamDirection != "win_to_android") return@setOnTouchListener false
+                                    if (latestViewOnlyLocked) {
+                                        // Google Maps style 2-finger pinch-to-zoom + drag-pan + double-tap toggle while Locked!
+                                        when (ev.actionMasked) {
+                                            MotionEvent.ACTION_DOWN -> {
+                                                lockPanPrevX = ev.rawX
+                                                lockPanPrevY = ev.rawY
+                                                lockDownRawX = ev.rawX
+                                                lockDownRawY = ev.rawY
+                                                lockMoved = false
+                                                lockPinchPrevDist = 0f
+                                            }
+                                            MotionEvent.ACTION_POINTER_DOWN -> {
+                                                if (ev.pointerCount >= 2) {
+                                                    val p0x = (ev.getX(0) - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
+                                                    val p0y = (ev.getY(0) - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
+                                                    val p1x = (ev.getX(1) - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
+                                                    val p1y = (ev.getY(1) - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
+                                                    lockPinchPrevDist = hypot((p1x - p0x).toDouble(), (p1y - p0y).toDouble()).toFloat().coerceAtLeast(1f)
+                                                    lockPinchPrevMidX = (p0x + p1x) / 2f
+                                                    lockPinchPrevMidY = (p0y + p1y) / 2f
+                                                    lockMoved = true
+                                                }
+                                            }
+                                            MotionEvent.ACTION_MOVE -> {
+                                                if (ev.pointerCount >= 2) {
+                                                    val p0x = (ev.getX(0) - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
+                                                    val p0y = (ev.getY(0) - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
+                                                    val p1x = (ev.getX(1) - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
+                                                    val p1y = (ev.getY(1) - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
+                                                    val dist = hypot((p1x - p0x).toDouble(), (p1y - p0y).toDouble()).toFloat().coerceAtLeast(1f)
+                                                    val midX = (p0x + p1x) / 2f
+                                                    val midY = (p0y + p1y) / 2f
+                                                    if (lockPinchPrevDist > 1f) {
+                                                        val factor = dist / lockPinchPrevDist
+                                                        applyLockZoomPan(
+                                                            v,
+                                                            lockedZoom * factor,
+                                                            midX,
+                                                            midY,
+                                                            midX - lockPinchPrevMidX,
+                                                            midY - lockPinchPrevMidY
+                                                        )
+                                                    }
+                                                    lockPinchPrevDist = dist
+                                                    lockPinchPrevMidX = midX
+                                                    lockPinchPrevMidY = midY
+                                                    lockMoved = true
+                                                } else if (ev.pointerCount == 1) {
+                                                    val dx = ev.rawX - lockPanPrevX
+                                                    val dy = ev.rawY - lockPanPrevY
+                                                    if (hypot((ev.rawX - lockDownRawX).toDouble(), (ev.rawY - lockDownRawY).toDouble()) > 12.0) {
+                                                        lockMoved = true
+                                                    }
+                                                    lockPanPrevX = ev.rawX
+                                                    lockPanPrevY = ev.rawY
+                                                    if (lockedZoom > 1.01f) {
+                                                        applyLockZoomPan(v, lockedZoom, v.width / 2f, v.height / 2f, dx, dy)
+                                                    }
+                                                }
+                                            }
+                                            MotionEvent.ACTION_POINTER_UP -> {
+                                                lockPinchPrevDist = 0f
+                                                if (ev.pointerCount == 2) {
+                                                    val remainIdx = if (ev.actionIndex == 0) 1 else 0
+                                                    // Anchor remaining finger cleanly for continued panning
+                                                    lockPanPrevX = ev.rawX
+                                                    lockPanPrevY = ev.rawY
+                                                    if (remainIdx >= 0) {
+                                                        val rx = (ev.getX(remainIdx) - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
+                                                        val ry = (ev.getY(remainIdx) - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
+                                                        lockPinchPrevMidX = rx
+                                                        lockPinchPrevMidY = ry
+                                                    }
+                                                }
+                                            }
+                                            MotionEvent.ACTION_UP -> {
+                                                lockPinchPrevDist = 0f
+                                                if (!lockMoved) {
+                                                    val now = System.currentTimeMillis()
+                                                    if (now - lockLastTapMs < 290L) {
+                                                        val focalX = (ev.x - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
+                                                        val focalY = (ev.y - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
+                                                        if (lockedZoom > 1.08f) {
+                                                            applyLockZoomPan(v, 1f, v.width / 2f, v.height / 2f)
+                                                        } else {
+                                                            applyLockZoomPan(v, 2.4f, focalX, focalY)
+                                                        }
+                                                        lockLastTapMs = 0L
+                                                    } else {
+                                                        lockLastTapMs = now
+                                                    }
+                                                }
+                                            }
+                                            MotionEvent.ACTION_CANCEL -> {
+                                                lockPinchPrevDist = 0f
+                                            }
+                                        }
+                                        return@setOnTouchListener true
+                                    }
                                     val w = v.width.coerceAtLeast(1).toFloat()
                                     val h = v.height.coerceAtLeast(1).toFloat()
                                     val nx = (ev.x / w).coerceIn(0f, 1f)
@@ -1159,6 +1337,32 @@ fun DisplayScreen(
                 }
             }
 
+            if (viewOnlyLocked && lockedZoom > 1.02f && state.streamActive && state.streamDirection == "win_to_android") {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 12.dp, bottom = 14.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xE00D0D0F))
+                        .border(1.dp, DuoColors.Accent, CircleShape)
+                        .duoInteractive(CircleShape) {
+                            lockedZoom = 1f
+                            lockedPanX = 0f
+                            lockedPanY = 0f
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "${String.format("%.1f", lockedZoom)}× · Đặt lại",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.Accent
+                    )
+                }
+            }
+
             if (showViewOnlyBanner && viewOnlyLocked && state.streamActive && state.streamDirection == "win_to_android") {
                 Row(
                     modifier = Modifier
@@ -1603,16 +1807,16 @@ private fun QuickChip(label: String, active: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(CircleShape)
-            .background(if (active) DuoColors.InkPrimary else DuoColors.Surface)
-            .border(1.dp, if (active) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
+            .background(if (active) DuoColors.ActivePillBg else DuoColors.Surface)
+            .border(1.dp, if (active) DuoColors.ActivePillBg else DuoColors.Hairline, CircleShape)
             .duoInteractive(CircleShape) { onClick() }
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(
             text = label,
             fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (active) DuoColors.Surface else DuoColors.InkPrimary
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) DuoColors.OnActivePill else DuoColors.InkPrimary
         )
     }
 }

@@ -71,6 +71,46 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
   const [hudCollapsed, setHudCollapsed] = useState(true);
   const [dotOffset, setDotOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const dotDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
+  const [viewTransform, setViewTransform] = useState<{ scale: number; panX: number; panY: number }>({
+    scale: 1,
+    panX: 0,
+    panY: 0,
+  });
+  const viewTransformRef = useRef(viewTransform);
+  viewTransformRef.current = viewTransform;
+  const activeLockPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStateRef = useRef<{ dist: number; midX: number; midY: number } | null>(null);
+  const panDragRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Reset Google-Maps zoom/pan whenever leaving Lock (View-Only) mode
+  useEffect(() => {
+    if (!locked) {
+      setViewTransform({ scale: 1, panX: 0, panY: 0 });
+      activeLockPointersRef.current.clear();
+      pinchStateRef.current = null;
+      panDragRef.current = null;
+    }
+  }, [locked]);
+
+  const applyViewZoomPan = (nextScaleRaw: number, focalClientX: number, focalClientY: number, deltaPanX = 0, deltaPanY = 0) => {
+    const box = cellBoxRef.current;
+    if (!box) return;
+    const rect = box.getBoundingClientRect();
+    const cur = viewTransformRef.current;
+    const s1 = Math.max(1, Math.min(5, nextScaleRaw));
+    const dx = focalClientX - (rect.left + rect.width / 2);
+    const dy = focalClientY - (rect.top + rect.height / 2);
+    const ratio = s1 / Math.max(0.01, cur.scale);
+    let nextPanX = dx - (dx - cur.panX) * ratio + deltaPanX;
+    let nextPanY = dy - (dy - cur.panY) * ratio + deltaPanY;
+    const maxPanX = (rect.width * (s1 - 1)) / 2;
+    const maxPanY = (rect.height * (s1 - 1)) / 2;
+    nextPanX = Math.max(-maxPanX, Math.min(maxPanX, nextPanX));
+    nextPanY = Math.max(-maxPanY, Math.min(maxPanY, nextPanY));
+    const next = s1 <= 1.01 ? { scale: 1, panX: 0, panY: 0 } : { scale: s1, panX: nextPanX, panY: nextPanY };
+    viewTransformRef.current = next;
+    setViewTransform(next);
+  };
 
   const sendToThisPeer = (msg: Record<string, unknown>) => {
     onSendControlRef.current({ ...msg, targetPeerId: peer.peerId });
@@ -147,7 +187,23 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
   };
 
   const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (locked) return;
+    if (locked) {
+      ev.preventDefault();
+      try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      activeLockPointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (activeLockPointersRef.current.size === 2) {
+        const pts = Array.from(activeLockPointersRef.current.values());
+        pinchStateRef.current = {
+          dist: Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+          midX: (pts[0].x + pts[1].x) / 2,
+          midY: (pts[0].y + pts[1].y) / 2,
+        };
+        panDragRef.current = null;
+      } else if (activeLockPointersRef.current.size === 1) {
+        panDragRef.current = { x: ev.clientX, y: ev.clientY };
+      }
+      return;
+    }
     ev.currentTarget.focus();
     const { x, y } = getNormalizedCanvasCoords(canvasRef.current, ev.clientX, ev.clientY);
     if (ev.button === 2) {
@@ -162,7 +218,29 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
   };
 
   const handlePointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    if (locked || !pointerDownRef.current) return;
+    if (locked) {
+      if (!activeLockPointersRef.current.has(ev.pointerId)) return;
+      activeLockPointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (activeLockPointersRef.current.size >= 2) {
+        const pts = Array.from(activeLockPointersRef.current.values());
+        const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const prev = pinchStateRef.current;
+        if (prev) {
+          const factor = dist / Math.max(1, prev.dist);
+          applyViewZoomPan(viewTransformRef.current.scale * factor, midX, midY, midX - prev.midX, midY - prev.midY);
+        }
+        pinchStateRef.current = { dist, midX, midY };
+      } else if (panDragRef.current && viewTransformRef.current.scale > 1.01) {
+        const dx = ev.clientX - panDragRef.current.x;
+        const dy = ev.clientY - panDragRef.current.y;
+        panDragRef.current = { x: ev.clientX, y: ev.clientY };
+        applyViewZoomPan(viewTransformRef.current.scale, ev.clientX, ev.clientY, dx, dy);
+      }
+      return;
+    }
+    if (!pointerDownRef.current) return;
     const now = performance.now();
     if (now - lastMoveTsRef.current < 14) return;
     lastMoveTsRef.current = now;
@@ -172,10 +250,21 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
   };
 
   const handlePointerUp = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    if (locked) {
+      activeLockPointersRef.current.delete(ev.pointerId);
+      try { ev.currentTarget.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+      if (activeLockPointersRef.current.size < 2) pinchStateRef.current = null;
+      if (activeLockPointersRef.current.size === 1) {
+        const remaining = Array.from(activeLockPointersRef.current.values())[0];
+        panDragRef.current = { x: remaining.x, y: remaining.y };
+      } else {
+        panDragRef.current = null;
+      }
+      return;
+    }
     if (!pointerDownRef.current) return;
     pointerDownRef.current = false;
     try { ev.currentTarget.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
-    if (locked) return;
     const { x, y } = getNormalizedCanvasCoords(canvasRef.current, ev.clientX, ev.clientY);
     updateRipple(ev, false);
     setTimeout(() => setRipple((prev) => (prev && !prev.dragging ? null : prev)), 220);
@@ -183,12 +272,30 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
   };
 
   const handleWheel = (ev: React.WheelEvent<HTMLCanvasElement>) => {
-    if (locked) return;
+    if (locked) {
+      ev.preventDefault();
+      // Smooth Google Maps style wheel zoom centered on cursor
+      const zoomFactor = Math.exp(-ev.deltaY * 0.0018);
+      applyViewZoomPan(viewTransformRef.current.scale * zoomFactor, ev.clientX, ev.clientY);
+      return;
+    }
     ev.preventDefault();
     const { x, y } = getNormalizedCanvasCoords(canvasRef.current, ev.clientX, ev.clientY);
     const dx = Math.abs(ev.deltaX) > 2 ? (ev.deltaX > 0 ? -1 : 1) : 0;
     const dy = Math.abs(ev.deltaY) > 2 ? (ev.deltaY > 0 ? -1 : 1) : 0;
     sendToThisPeer({ type: 'mouse_scroll', dx, dy, x, y });
+  };
+
+  const handleDoubleClick = (ev: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!locked) return;
+    ev.preventDefault();
+    if (viewTransformRef.current.scale > 1.05) {
+      const reset = { scale: 1, panX: 0, panY: 0 };
+      viewTransformRef.current = reset;
+      setViewTransform(reset);
+    } else {
+      applyViewZoomPan(2.4, ev.clientX, ev.clientY);
+    }
   };
 
   return (
@@ -410,6 +517,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
           alignItems: 'center',
           justifyContent: 'center',
           background: '#090909',
+          overflow: 'hidden',
         }}
       >
         <canvas
@@ -420,15 +528,19 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
             width: '100%',
             height: '100%',
             objectFit: 'contain',
-            cursor: locked ? 'not-allowed' : 'crosshair',
+            cursor: locked ? (viewTransform.scale > 1.01 ? 'grab' : 'zoom-in') : 'crosshair',
             outline: 'none',
             touchAction: 'none',
+            transform: `translate(${viewTransform.panX}px, ${viewTransform.panY}px) scale(${viewTransform.scale})`,
+            transformOrigin: 'center center',
+            willChange: locked ? 'transform' : undefined,
           }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onWheel={handleWheel}
+          onDoubleClick={handleDoubleClick}
           onKeyDown={(ev) => {
             if (locked) return;
             handleAndroidKeyboardDown(ev, sendToThisPeer, holdTimersRef.current);
@@ -438,6 +550,34 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
             handleAndroidKeyboardUp(ev, sendToThisPeer, holdTimersRef.current);
           }}
         />
+
+        {locked && viewTransform.scale > 1.02 && (
+          <button
+            type="button"
+            onClick={() => {
+              const reset = { scale: 1, panX: 0, panY: 0 };
+              viewTransformRef.current = reset;
+              setViewTransform(reset);
+            }}
+            title="Nhấn để đặt lại thu phóng 1×"
+            style={{
+              position: 'absolute',
+              bottom: 10,
+              left: 10,
+              zIndex: 25,
+              borderRadius: 999,
+              border: '1px solid #EA6526',
+              background: 'rgba(13, 13, 15, 0.88)',
+              color: '#FF8A3D',
+              fontSize: 11,
+              fontWeight: 700,
+              padding: '4px 10px',
+              cursor: 'pointer',
+            }}
+          >
+            {viewTransform.scale.toFixed(1)}× · Đặt lại
+          </button>
+        )}
 
         {stats.w === 0 && (
           <div

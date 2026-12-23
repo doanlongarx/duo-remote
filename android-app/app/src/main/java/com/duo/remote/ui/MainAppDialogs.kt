@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -356,7 +357,7 @@ fun DuoSettingsModal(
                             text = "Hướng dẫn",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                            color = DuoColors.Accent
                         )
                     }
                     Box(
@@ -374,7 +375,9 @@ fun DuoSettingsModal(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(
@@ -387,25 +390,24 @@ fun DuoSettingsModal(
                     val selected = settingsTab == idx
                     Box(
                         modifier = Modifier
-                            .weight(1f)
                             .clip(CircleShape)
-                            .background(if (selected) DuoColors.InkPrimary else DuoColors.Surface)
+                            .background(if (selected) DuoColors.ActivePillBg else DuoColors.Surface)
                             .border(
                                 1.dp,
                                 if (selected) DuoColors.Accent else DuoColors.Hairline,
                                 CircleShape
                             )
                             .duoInteractive(CircleShape) { onChangeSettingsTab(idx) }
-                            .padding(horizontal = 4.dp, vertical = 9.dp),
+                            .padding(horizontal = 13.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (selected) DuoColors.Surface else DuoColors.InkPrimary,
+                            color = if (selected) DuoColors.OnActivePill else DuoColors.InkPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
                     }
                 }
@@ -559,7 +561,7 @@ fun DuoSettingsModal(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) DuoColors.InkPrimary else DuoColors.Surface)
+                                        .background(if (selected) DuoColors.ActivePillBg else DuoColors.Surface)
                                         .border(
                                             1.dp,
                                             if (selected) DuoColors.Accent else DuoColors.Hairline,
@@ -575,8 +577,8 @@ fun DuoSettingsModal(
                                     Text(
                                         text = opt.nativeLabel,
                                         fontSize = 13.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selected) DuoColors.Surface else DuoColors.InkPrimary
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) DuoColors.OnActivePill else DuoColors.InkPrimary
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -585,7 +587,9 @@ fun DuoSettingsModal(
                                         Text(
                                             text = opt.shortLabel,
                                             fontSize = 11.sp,
-                                            color = if (selected) Color(0xFFBDBAB4) else DuoColors.InkMuted
+                                            color = if (selected) {
+                                                if (DuoColors.isDark) Color(0xFF4A4843) else Color(0xFFBDBAB4)
+                                            } else DuoColors.InkMuted
                                         )
                                         if (selected) {
                                             Icon(
@@ -663,7 +667,7 @@ private fun DuoAppearanceSettingsTab(hostActions: DuoHostUiActions) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) DuoColors.InkPrimary else DuoColors.Canvas)
+                        .background(if (selected) DuoColors.ActivePillBg else DuoColors.Canvas)
                         .border(
                             1.dp,
                             if (selected) DuoColors.Accent else DuoColors.Hairline,
@@ -678,7 +682,8 @@ private fun DuoAppearanceSettingsTab(hostActions: DuoHostUiActions) {
                         text = title,
                         fontSize = 12.5.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) DuoColors.Surface else DuoColors.InkPrimary
+                        color = if (selected) DuoColors.OnActivePill else DuoColors.InkPrimary,
+                        modifier = Modifier.weight(1f)
                     )
                     if (selected) {
                         Icon(

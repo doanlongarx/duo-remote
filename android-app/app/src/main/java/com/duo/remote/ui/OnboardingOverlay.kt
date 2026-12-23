@@ -156,91 +156,52 @@ fun OnboardingOverlay(
                 .border(1.dp, DuoColors.Hairline, RoundedCornerShape(26.dp))
                 .verticalScroll(rememberScrollState())
         ) {
-            // Top bar with Kicker + Index + Language quick pill + Prominent Skip button
-            Row(
+            // Top bar: responsive 2-row header on portrait so Kicker, Index, F1-F12, Lang & Skip NEVER overflow!
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(DuoColors.Canvas)
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    EditorialKicker(strings.guideKicker)
-                    EditorialIndexRule(current = current.num, total = "05")
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // Quick jump to D-Pad & F1-F12 Keymap slide
                     Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (step == 4) DuoColors.InkPrimary else DuoColors.Surface)
-                            .border(1.dp, if (step == 4) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
-                            .duoInteractive(CircleShape) { step = if (step == 4) 0 else 4 }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Keyboard,
-                            contentDescription = "F1-F12 Keymap",
-                            tint = if (step == 4) DuoColors.Accent else DuoColors.InkSecondary,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        EditorialKicker(strings.guideKicker)
                         Text(
-                            text = "F1–F12",
+                            text = "${current.num}/05",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (step == 4) Color.White else DuoColors.InkPrimary
+                            fontFamily = FontFamily.Monospace,
+                            color = DuoColors.Accent,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                    // Quick language switcher button
+
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(DuoColors.Surface)
                             .border(1.dp, DuoColors.Hairline, CircleShape)
-                            .duoInteractive(CircleShape) { onOpenLanguagePicker() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Language,
-                            contentDescription = strings.languageTitle,
-                            tint = DuoColors.InkSecondary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = currentLangLabel,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = DuoColors.InkPrimary
-                        )
-                    }
-
-                    // Prominent Skip button
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(DuoColors.Surface)
-                            .border(1.dp, DuoColors.InkPrimary.copy(alpha = 0.22f), CircleShape)
                             .duoInteractive(CircleShape) { onDismiss() }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = strings.guideSkip,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
                             color = DuoColors.InkPrimary
                         )
                         Icon(
@@ -248,6 +209,63 @@ fun OnboardingOverlay(
                             contentDescription = strings.guideSkip,
                             tint = DuoColors.InkPrimary,
                             modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (step == 4) DuoColors.ActivePillBg else DuoColors.Surface)
+                            .border(1.dp, if (step == 4) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { step = if (step == 4) 0 else 4 }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Keyboard,
+                            contentDescription = "F1-F12 Keymap",
+                            tint = if (step == 4) DuoColors.OnActivePill else DuoColors.Accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "F1–F12",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            color = if (step == 4) DuoColors.OnActivePill else DuoColors.InkPrimary
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { onOpenLanguagePicker() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Language,
+                            contentDescription = strings.languageTitle,
+                            tint = DuoColors.Accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = currentLangLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            color = DuoColors.InkPrimary
                         )
                     }
                 }
@@ -303,32 +321,34 @@ fun OnboardingOverlay(
                 }
             }
 
-            // Footer: Step indicator pills + Back / Next / Start
-            Row(
+            // Footer: Stacked cleanly on portrait so Back + Next/Done NEVER squeeze into a vertical sliver!
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(0.5.dp, DuoColors.Hairline)
-                    .padding(horizontal = 22.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    horizontalArrangement = Arrangement.Center
                 ) {
                     slides.forEachIndexed { idx, _ ->
                         Box(
                             modifier = Modifier
+                                .padding(horizontal = 3.5.dp)
                                 .width(if (idx == step) 26.dp else 9.dp)
                                 .height(9.dp)
                                 .clip(CircleShape)
-                                .background(if (idx == step) DuoColors.Accent else Color(0xFFDDD8CE))
+                                .background(if (idx == step) DuoColors.Accent else Color(0xFF4A4642))
                                 .duoInteractive(CircleShape) { step = idx }
                         )
                     }
                 }
 
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -336,11 +356,20 @@ fun OnboardingOverlay(
                         OutlinedButton(
                             onClick = { step = (step - 1).coerceAtLeast(0) },
                             shape = CircleShape,
-                            modifier = Modifier.duoFocusRing(CircleShape)
+                            modifier = Modifier
+                                .weight(1f)
+                                .duoFocusRing(CircleShape)
                         ) {
-                            Icon(Icons.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.ArrowBack, contentDescription = null, tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text(strings.guideBack, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = strings.guideBack,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DuoColors.InkPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
 
@@ -348,19 +377,22 @@ fun OnboardingOverlay(
                         onClick = { if (isLast) onDismiss() else step += 1 },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isLast) DuoColors.Accent else DuoColors.InkPrimary,
-                            contentColor = Color.White
+                            containerColor = if (isLast) DuoColors.Accent else DuoColors.ActivePillBg,
+                            contentColor = if (isLast) DuoColors.OnAccent else DuoColors.OnActivePill
                         ),
                         modifier = Modifier
+                            .weight(1f)
                             .focusRequester(primaryFocusRequester)
                             .duoFocusRing(CircleShape)
                     ) {
                         Text(
                             text = if (isLast) strings.guideStart else strings.guideNext,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Icon(
                             imageVector = if (isLast) Icons.Rounded.Check else Icons.Rounded.ArrowForward,
                             contentDescription = null,
@@ -407,10 +439,10 @@ private fun GuideCopyColumn(slide: GuideSlide, modifier: Modifier = Modifier) {
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (idx == 0) DuoColors.InkPrimary else DuoColors.Canvas)
+                        .background(if (idx == 0) DuoColors.ActivePillBg else DuoColors.Canvas)
                         .border(
                             1.dp,
-                            if (idx == 0) DuoColors.InkPrimary else DuoColors.Hairline,
+                            if (idx == 0) DuoColors.ActivePillBg else DuoColors.Hairline,
                             CircleShape
                         )
                         .padding(horizontal = 11.dp, vertical = 5.dp)
@@ -418,8 +450,8 @@ private fun GuideCopyColumn(slide: GuideSlide, modifier: Modifier = Modifier) {
                     Text(
                         text = badge,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (idx == 0) Color.White else DuoColors.InkPrimary
+                        fontWeight = FontWeight.Bold,
+                        color = if (idx == 0) DuoColors.OnActivePill else DuoColors.InkPrimary
                     )
                 }
             }
@@ -451,26 +483,28 @@ private fun GuideIllustrationCanvas(step: Int, modifier: Modifier = Modifier) {
                         center = Offset(cx, cy),
                         style = Stroke(width = 2.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)))
                     )
-                    // Dark PC circle
-                    drawCircle(color = DuoColors.InkPrimary, radius = r, center = Offset(cx - r * 0.68f, cy))
+                    // Dark PC circle + crisp contrasting laptop icon
+                    val darkCircleColor = Color(0xFF1F1E24)
+                    drawCircle(color = darkCircleColor, radius = r, center = Offset(cx - r * 0.68f, cy))
+                    drawCircle(color = DuoColors.Accent, radius = r, center = Offset(cx - r * 0.68f, cy), style = Stroke(width = 2.2f))
                     // Laptop outline inside
                     val lx = cx - r * 0.68f
                     drawRoundRect(
-                        color = Color.White,
+                        color = DuoColors.Accent,
                         topLeft = Offset(lx - r * 0.42f, cy - r * 0.28f),
                         size = Size(r * 0.84f, r * 0.50f),
                         cornerRadius = CornerRadius(6f, 6f),
                         style = Stroke(width = 3.2f)
                     )
                     drawLine(
-                        color = Color.White,
+                        color = DuoColors.Accent,
                         start = Offset(lx - r * 0.54f, cy + r * 0.32f),
                         end = Offset(lx + r * 0.54f, cy + r * 0.32f),
                         strokeWidth = 3.6f,
                         cap = StrokeCap.Round
                     )
 
-                    // Pearlescent Android circle
+                    // Pearlescent Android circle + crisp BLACK phone outline
                     val rx = cx + r * 0.68f
                     drawCircle(brush = pearlescentLightCircleBrush(), radius = r, center = Offset(rx, cy))
                     drawCircle(
@@ -479,9 +513,9 @@ private fun GuideIllustrationCanvas(step: Int, modifier: Modifier = Modifier) {
                         center = Offset(rx, cy),
                         style = Stroke(width = 2f)
                     )
-                    // Phone outline inside
+                    // Phone outline inside (always black on white circle!)
                     drawRoundRect(
-                        color = DuoColors.InkPrimary,
+                        color = Color(0xFF111113),
                         topLeft = Offset(rx - r * 0.24f, cy - r * 0.42f),
                         size = Size(r * 0.48f, r * 0.84f),
                         cornerRadius = CornerRadius(9f, 9f),
@@ -721,15 +755,15 @@ fun KvmKeymapReferencePanel(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (isLearning) DuoColors.Accent else DuoColors.InkPrimary)
+                                .background(if (isLearning) DuoColors.Accent else DuoColors.ActivePillBg)
                                 .duoInteractive(CircleShape) { onStartLearnDpad(slot) }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 text = if (isLearning) "Đang chờ..." else "Học D-Pad",
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
+                                fontWeight = FontWeight.Bold,
+                                color = if (isLearning) DuoColors.OnAccent else DuoColors.OnActivePill
                             )
                         }
                         F_CUSTOM_PRESETS.forEach { (kind, act, lbl) ->
@@ -745,7 +779,7 @@ fun KvmKeymapReferencePanel(
                                 Text(
                                     text = lbl,
                                     fontSize = 10.sp,
-                                    color = if (selected) Color.White else DuoColors.InkPrimary
+                                    color = if (selected) DuoColors.OnAccent else DuoColors.InkPrimary
                                 )
                             }
                         }

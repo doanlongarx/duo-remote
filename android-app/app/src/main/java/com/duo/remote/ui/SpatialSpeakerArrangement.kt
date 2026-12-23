@@ -24,7 +24,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Remove
@@ -62,6 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.duo.remote.media.SpatialAudioConfig
 import com.duo.remote.media.SpatialAudioEngine
 import com.duo.remote.media.SpatialComputeOptions
@@ -116,7 +121,8 @@ fun SpatialSpeakerArrangement(
     onRunVerification: () -> Unit = {},
     calibrationState: SpatialCalibrationUiState = SpatialCalibrationUiState()
 ) {
-    var zoom by remember { mutableFloatStateOf(1.0f) }
+    var zoom by remember { mutableFloatStateOf(0.85f) }
+    var expandedFullscreen by remember { mutableStateOf(false) }
     var editingDistDevice by remember { mutableStateOf<Pair<SpatialSpeakerDeviceUi, SpatialSpeakerConfig>?>(null) }
     var distInput by remember { mutableStateOf("") }
 
@@ -165,207 +171,18 @@ fun SpatialSpeakerArrangement(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(DuoColors.Surface)
-            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(20.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // Header (stacks cleanly on narrow portrait)
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val narrow = maxWidth < 390.dp
-            val titleBlock: @Composable (Modifier) -> Unit = { mod ->
-                Column(modifier = mod) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Rounded.Speaker, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
-                        Text(
-                            "BỐ TRÍ LOA KHÔNG GIAN 2D (${devices.size})",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = DuoColors.InkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        "Mô hình 2D phẳng (1 ô = ${config.gridCellMeters} m, snap 0.1 m) — chưa tính độ cao",
-                        fontSize = 10.sp,
-                        color = DuoColors.InkSecondary
-                    )
-                }
-            }
-            val zoomControls: @Composable () -> Unit = {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(DuoColors.Canvas)
-                            .border(1.dp, DuoColors.Hairline, CircleShape)
-                            .duoInteractive(CircleShape) { zoom = (zoom - 0.15f).coerceIn(0.25f, 3.0f) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.ZoomOut, contentDescription = "Thu nhỏ", tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(DuoColors.Canvas)
-                            .border(1.dp, DuoColors.Hairline, CircleShape)
-                            .duoInteractive(CircleShape) { zoom = 1.0f }
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
-                    ) {
-                        Text("${(zoom * 100).roundToInt()}%", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(DuoColors.Canvas)
-                            .border(1.dp, DuoColors.Hairline, CircleShape)
-                            .duoInteractive(CircleShape) { zoom = (zoom + 0.15f).coerceIn(0.25f, 3.0f) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.ZoomIn, contentDescription = "Phóng to", tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(DuoColors.Canvas)
-                            .border(1.dp, DuoColors.Hairline, CircleShape)
-                            .duoInteractive(CircleShape) { onResetLayout() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset", tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-            if (narrow) {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    titleBlock(Modifier.fillMaxWidth())
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        zoomControls()
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    titleBlock(Modifier.weight(1f).padding(end = 8.dp))
-                    zoomControls()
-                }
-            }
-        }
+    fun fitAllSpeakers() {
+        val maxAbs = resolved.maxOfOrNull { maxOf(kotlin.math.abs(it.second.xMeters), kotlin.math.abs(it.second.yMeters)) } ?: 1.2
+        val fitZoom = ((150.0 / maxAbs.coerceAtLeast(0.8)) * config.gridCellMeters / 40.0).toFloat()
+        zoom = fitZoom.coerceIn(0.25f, 3.0f)
+    }
 
-        // Mode toggle + Master Gain
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf("auto" to "Tự động theo vị trí", "manual" to "Tinh chỉnh tay").forEach { (m, label) ->
-                val active = config.mode == m
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (active) DuoColors.Accent else DuoColors.Canvas)
-                        .border(1.dp, if (active) DuoColors.Accent else DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) { onChangeConfig(config.copy(mode = m), true) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        label,
-                        fontSize = 10.5.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = if (active) DuoColors.OnAccent else DuoColors.InkSecondary
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(DuoColors.Canvas)
-                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("Master Gain", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
-            Slider(
-                value = config.masterGainDb.toFloat(),
-                onValueChange = { onChangeConfig(config.copy(masterGainDb = (it * 2f).roundToInt() / 2.0), false) },
-                valueRange = -12f..12f,
-                modifier = Modifier.weight(1f).height(24.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = DuoColors.Accent,
-                    activeTrackColor = DuoColors.Accent,
-                    inactiveTrackColor = DuoColors.Hairline
-                )
-            )
-            Text(
-                "${if (config.masterGainDb >= 0) "+" else ""}${String.format("%.1f", config.masterGainDb)} dB",
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = DuoColors.Accent
-            )
-        }
-
-        // Zoom slider (25% - 300%) + Auto-fit button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(DuoColors.Canvas)
-                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("Zoom", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
-            Slider(
-                value = zoom,
-                onValueChange = { zoom = it.coerceIn(0.25f, 3.0f) },
-                valueRange = 0.25f..3.0f,
-                modifier = Modifier.weight(1f).height(24.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = DuoColors.Accent,
-                    activeTrackColor = DuoColors.Accent,
-                    inactiveTrackColor = DuoColors.Hairline
-                )
-            )
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(DuoColors.Surface)
-                    .border(1.dp, DuoColors.Hairline, CircleShape)
-                    .duoInteractive(CircleShape) {
-                        val maxAbs = resolved.maxOfOrNull { maxOf(kotlin.math.abs(it.second.xMeters), kotlin.math.abs(it.second.yMeters)) } ?: 1.0
-                        val fitZoom = ((110.0 / maxAbs.coerceAtLeast(0.8)) * config.gridCellMeters / 40.0).toFloat()
-                        zoom = fitZoom.coerceIn(0.25f, 3.0f)
-                    }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text("Vừa khung", fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
-            }
-        }
-
-        // Dotted 2D Spatial Grid Canvas (Neutral grey background for clean contrast in both modes)
+    val spatialCanvasContent: @Composable (Modifier, Boolean) -> Unit = { boxMod, isFs ->
         BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(260.dp)
-                .clip(RoundedCornerShape(18.dp))
+            modifier = boxMod
+                .clip(RoundedCornerShape(if (isFs) 14.dp else 18.dp))
                 .background(DuoColors.Canvas2DGrey)
-                .border(1.dp, if (DuoColors.isDark) Color(0xFF4B4B56) else Color(0xFFBDBAB3), RoundedCornerShape(18.dp))
+                .border(1.dp, if (DuoColors.isDark) Color(0xFF4B4B56) else Color(0xFFBDBAB3), RoundedCornerShape(if (isFs) 14.dp else 18.dp))
         ) {
             val density = LocalDensity.current
             val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -444,7 +261,7 @@ fun SpatialSpeakerArrangement(
                         "${String.format("%.1f", comp?.distanceM ?: 1.0)} m",
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
-                        color = DuoColors.Accent
+                        color = Color(0xFF0A0A0A)
                     )
                 }
             }
@@ -454,31 +271,58 @@ fun SpatialSpeakerArrangement(
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            centerX.roundToInt() - with(density) { 22.dp.roundToPx() },
-                            centerY.roundToInt() - with(density) { 22.dp.roundToPx() }
+                            centerX.roundToInt() - with(density) { 21.dp.roundToPx() },
+                            centerY.roundToInt() - with(density) { 21.dp.roundToPx() }
                         )
                     }
-                    .size(44.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(Color(0xFF0B0B0B))
                     .border(2.dp, DuoColors.Accent, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Rounded.Headphones, contentDescription = "Listener", tint = Color.White, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Headphones, contentDescription = "Listener", tint = Color.White, modifier = Modifier.size(15.dp))
                     Text("0,0", fontSize = 8.sp, color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
 
-            // Draggable Speaker Cards (default 50% transparency, configurable in Settings; listener node stays solid black)
+            // Floating Fullscreen Expand/Exit Button at top-right corner of 2D canvas
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xCC0D0D0F))
+                    .border(1.dp, DuoColors.Accent, CircleShape)
+                    .duoInteractive(CircleShape) { expandedFullscreen = !expandedFullscreen }
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    if (isFs) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    contentDescription = if (isFs) "Thu nhỏ" else "Phóng to toàn màn hình",
+                    tint = DuoColors.Accent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    if (isFs) "Thu gọn" else "Mở rộng",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.Accent
+                )
+            }
+
+            // Draggable Compact Speaker Cards (default 50% transparency, configurable in Settings)
             val cardTransparencyPct = config.speakerCardTransparencyPct.coerceIn(0, 100)
             val cardBgAlpha = (100 - cardTransparencyPct) / 100f
             resolved.forEach { (d, sp) ->
                 val (sx, sy) = SpatialAudioEngine.metersToPixels(sp.xMeters, sp.yMeters, view)
                 val comp = computedMap[d.deviceId]
-                val cardWdp = if (maxWidth < 360.dp) 108.dp else 120.dp
+                val cardWdp = if (maxWidth < 360.dp) 96.dp else 106.dp
                 val cardWpx = with(density) { cardWdp.roundToPx() }
-                val cardHpx = with(density) { 62.dp.roundToPx() }
+                val cardHpx = with(density) { 58.dp.roundToPx() }
                 val left = (sx.roundToInt() - cardWpx / 2).coerceIn(4, (widthPx.roundToInt() - cardWpx - 4).coerceAtLeast(4))
                 val top = (sy.roundToInt() - cardHpx / 2).coerceIn(4, (heightPx.roundToInt() - cardHpx - 4).coerceAtLeast(4))
                 val useDarkCard = DuoColors.isDark || d.isHost
@@ -489,7 +333,7 @@ fun SpatialSpeakerArrangement(
                 }
                 val cardBorderColor = when {
                     d.isHost -> DuoColors.Accent
-                    DuoColors.isDark -> Color(0x3DFFFFFF)
+                    DuoColors.isDark -> Color(0x55EA6526)
                     else -> Color(0xFFD5D0C5)
                 }
 
@@ -497,10 +341,10 @@ fun SpatialSpeakerArrangement(
                     modifier = Modifier
                         .offset { IntOffset(left, top) }
                         .width(cardWdp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(cardBgColor)
-                        .border(1.5.dp, cardBorderColor, RoundedCornerShape(12.dp))
-                        .pointerInput(d.deviceId, zoom) {
+                        .border(1.5.dp, cardBorderColor, RoundedCornerShape(10.dp))
+                        .pointerInput(d.deviceId, zoom, isFs) {
                             var curPx = sx
                             var curPy = sy
                             detectDragGestures(
@@ -517,28 +361,28 @@ fun SpatialSpeakerArrangement(
                                 }
                             )
                         }
-                        .padding(horizontal = 7.dp, vertical = 5.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.5.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         Icon(
                             if (d.os == "windows") Icons.Rounded.Computer else Icons.Rounded.Smartphone,
                             contentDescription = null,
                             tint = DuoColors.Accent,
-                            modifier = Modifier.size(11.dp)
+                            modifier = Modifier.size(10.dp)
                         )
                         Text(
                             d.name,
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (useDarkCard) Color.White else Color(0xFF0B0B0B),
+                            color = if (useDarkCard) DuoColors.InkPrimary else Color(0xFF0B0B0B),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     Text(
                         SpatialAudioEngine.classifySpeakerPositionRole(sp.xMeters, sp.yMeters),
-                        fontSize = 9.sp,
+                        fontSize = 8.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = DuoColors.Accent,
                         maxLines = 1,
@@ -546,13 +390,13 @@ fun SpatialSpeakerArrangement(
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
-                            "${String.format("%.1f", comp?.distanceM ?: 1.0)} m",
-                            fontSize = 9.sp,
-                            color = if (useDarkCard) Color(0xFFC8C5BE) else Color(0xFF55524C)
+                            "${String.format("%.1f", comp?.distanceM ?: 1.0)}m",
+                            fontSize = 8.5.sp,
+                            color = if (useDarkCard) Color(0xFFE09662) else Color(0xFF55524C)
                         )
                         Text(
                             "${if ((comp?.finalGainDb ?: 0.0) >= 0) "+" else ""}${String.format("%.1f", comp?.finalGainDb ?: 0.0)}dB",
-                            fontSize = 9.sp,
+                            fontSize = 8.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = DuoColors.Accent
                         )
@@ -564,44 +408,192 @@ fun SpatialSpeakerArrangement(
                     ) {
                         Text(
                             "${String.format("%.1f", comp?.acousticDelayMs ?: 0.0)}ms",
-                            fontSize = 8.5.sp,
-                            color = if (useDarkCard) Color(0xFFA4A19B) else Color(0xFF6B6760)
+                            fontSize = 8.sp,
+                            color = if (useDarkCard) Color(0xFFAB6F47) else Color(0xFF6B6760)
                         )
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             Box(
                                 modifier = Modifier
-                                    .size(16.dp)
+                                    .size(15.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .border(1.dp, Color(0x55888888), RoundedCornerShape(4.dp))
+                                    .border(1.dp, Color(0x66EA6526), RoundedCornerShape(4.dp))
                                     .duoInteractive(RoundedCornerShape(4.dp)) {
                                         updateSpeaker(d.deviceId, { it.copy(manualTrimDb = SpatialAudioEngine.snapMeters(it.manualTrimDb - 0.5)) }, true)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.Remove, contentDescription = null, tint = if (useDarkCard) Color.White else Color.Black, modifier = Modifier.size(10.dp))
+                                Icon(Icons.Rounded.Remove, contentDescription = null, tint = if (useDarkCard) DuoColors.InkPrimary else Color.Black, modifier = Modifier.size(9.dp))
                             }
                             Text(
                                 "${if (sp.manualTrimDb >= 0) "+" else ""}${String.format("%.1f", sp.manualTrimDb)}",
-                                fontSize = 8.5.sp,
+                                fontSize = 8.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (useDarkCard) Color.White else Color.Black
+                                color = if (useDarkCard) DuoColors.InkPrimary else Color.Black
                             )
                             Box(
                                 modifier = Modifier
-                                    .size(16.dp)
+                                    .size(15.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .border(1.dp, Color(0x55888888), RoundedCornerShape(4.dp))
+                                    .border(1.dp, Color(0x66EA6526), RoundedCornerShape(4.dp))
                                     .duoInteractive(RoundedCornerShape(4.dp)) {
                                         updateSpeaker(d.deviceId, { it.copy(manualTrimDb = SpatialAudioEngine.snapMeters(it.manualTrimDb + 0.5)) }, true)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, tint = if (useDarkCard) Color.White else Color.Black, modifier = Modifier.size(10.dp))
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = if (useDarkCard) DuoColors.InkPrimary else Color.Black, modifier = Modifier.size(9.dp))
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(DuoColors.Surface)
+            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(20.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Compact Header + Unified Single Zoom/Fit/Fullscreen/Reset Toolbar (maximizes 2D canvas size!)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(Icons.Rounded.Speaker, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(15.dp))
+                Text(
+                    "LOA KHÔNG GIAN 2D (${devices.size})",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) { zoom = (zoom - 0.15f).coerceIn(0.25f, 3.0f) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.ZoomOut, contentDescription = "Thu nhỏ", tint = DuoColors.InkPrimary, modifier = Modifier.size(14.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) { fitAllSpeakers() }
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                ) {
+                    Text("${(zoom * 100).roundToInt()}%", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) { zoom = (zoom + 0.15f).coerceIn(0.25f, 3.0f) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.ZoomIn, contentDescription = "Phóng to", tint = DuoColors.InkPrimary, modifier = Modifier.size(14.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) { onResetLayout() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset", tint = DuoColors.Accent, modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+
+        // LARGE Inline 2D Spatial Canvas (420dp tall — nearly 2x larger for effortless dragging + 1-tap Fullscreen button!)
+        spatialCanvasContent(Modifier.fillMaxWidth().height(420.dp), false)
+
+        // Compact Mode toggle + Vừa khung + Master Gain below the big 2D stage
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf("auto" to "Tự động", "manual" to "Tinh chỉnh tay").forEach { (m, label) ->
+                val active = config.mode == m
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (active) DuoColors.Accent else DuoColors.Canvas)
+                        .border(1.dp, if (active) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) { onChangeConfig(config.copy(mode = m), true) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        label,
+                        fontSize = 10.5.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) DuoColors.OnAccent else DuoColors.InkPrimary
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(DuoColors.Canvas)
+                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                    .duoInteractive(CircleShape) { fitAllSpeakers() }
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+                Text("Vừa khung", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(DuoColors.Canvas)
+                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Master Gain", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+            Slider(
+                value = config.masterGainDb.toFloat(),
+                onValueChange = { onChangeConfig(config.copy(masterGainDb = (it * 2f).roundToInt() / 2.0), false) },
+                valueRange = -12f..12f,
+                modifier = Modifier.weight(1f).height(24.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = DuoColors.Accent,
+                    activeTrackColor = DuoColors.Accent,
+                    inactiveTrackColor = DuoColors.Hairline
+                )
+            )
+            Text(
+                "${if (config.masterGainDb >= 0) "+" else ""}${String.format("%.1f", config.masterGainDb)} dB",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = DuoColors.Accent
+            )
         }
 
         // Host Mic Calibration Toolbar
@@ -690,18 +682,18 @@ fun SpatialSpeakerArrangement(
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(DuoColors.InkPrimary)
+                        .background(DuoColors.ActivePillBg)
                         .duoInteractive(CircleShape, enabled = !calibrationState.running && devices.size >= 2) { onRunVerification() }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Rounded.Straighten, contentDescription = null, tint = DuoColors.OnInkPrimary, modifier = Modifier.size(13.dp))
+                    Icon(Icons.Rounded.Straighten, contentDescription = null, tint = DuoColors.OnActivePill, modifier = Modifier.size(13.dp))
                     Text(
                         if (calibrationState.running && calibrationState.mode == "distance") "Đang đo khoảng cách..." else "Đo khoảng cách",
                         fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = DuoColors.OnInkPrimary
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.OnActivePill
                     )
                 }
                 if (devices.size >= 2) {
@@ -786,6 +778,130 @@ fun SpatialSpeakerArrangement(
                         fontSize = 9.5.sp,
                         color = if (r.stable && r.warning == null) DuoColors.InkSecondary else Color(0xFFDC2626)
                     )
+                }
+            }
+        }
+    }
+
+    if (expandedFullscreen) {
+        Dialog(
+            onDismissRequest = { expandedFullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(DuoColors.Canvas)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Speaker, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
+                        Text(
+                            "BỐ TRÍ LOA 2D (${devices.size})",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DuoColors.InkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { zoom = (zoom - 0.15f).coerceIn(0.25f, 3.0f) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.ZoomOut, contentDescription = "Thu nhỏ", tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { fitAllSpeakers() }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text("${(zoom * 100).roundToInt()}%", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { zoom = (zoom + 0.15f).coerceIn(0.25f, 3.0f) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.ZoomIn, contentDescription = "Phóng to", tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { onResetLayout() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset", tint = DuoColors.Accent, modifier = Modifier.size(15.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(DuoColors.ActivePillBg)
+                                .duoInteractive(CircleShape) { expandedFullscreen = false },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = DuoColors.OnActivePill, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+
+                // Full-height interactive 2D stage!
+                spatialCanvasContent(Modifier.fillMaxWidth().weight(1f), true)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Zoom", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                    Slider(
+                        value = zoom,
+                        onValueChange = { zoom = it.coerceIn(0.25f, 3.0f) },
+                        valueRange = 0.25f..3.0f,
+                        modifier = Modifier.weight(1f).height(26.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = DuoColors.Accent,
+                            activeTrackColor = DuoColors.Accent,
+                            inactiveTrackColor = DuoColors.Hairline
+                        )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { fitAllSpeakers() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("Vừa khung", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                    }
                 }
             }
         }

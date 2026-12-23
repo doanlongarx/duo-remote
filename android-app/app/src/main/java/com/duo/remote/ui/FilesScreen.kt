@@ -379,11 +379,12 @@ fun FilesScreen(
                         ) {
                             Icon(Icons.Rounded.InstallMobile, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
                             Text(
-                                text = "Cài gói từ bộ nhớ (APK/APKS/XAPK/APKM/AAB)",
+                                text = "Cài gói APK · APKS · XAPK · AAB",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1
+                                color = DuoColors.InkPrimary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         Row(
@@ -417,8 +418,9 @@ fun FilesScreen(
                                 text = "Quét thư mục cài App",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1
+                                color = DuoColors.InkPrimary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -584,13 +586,13 @@ fun FilesScreen(
                                     .background(DuoColors.Surface)
                                     .border(1.dp, DuoColors.Hairline, CircleShape)
                                     .duoInteractive(CircleShape) { onPickFilesBluetooth("", false) }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(12.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Gửi qua Bluetooth", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary, maxLines = 1)
+                                Text("Bluetooth", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary, maxLines = 1, softWrap = false)
                             }
                             Row(
                                 modifier = Modifier
@@ -598,13 +600,13 @@ fun FilesScreen(
                                     .clip(CircleShape)
                                     .background(DuoColors.Accent)
                                     .duoInteractive(CircleShape) { onOpenSendInstaller() }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(11.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Gửi cài DUO", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent, maxLines = 1)
+                                Text("Gửi cài DUO", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent, maxLines = 1, softWrap = false)
                             }
                             Box(
                                 modifier = Modifier

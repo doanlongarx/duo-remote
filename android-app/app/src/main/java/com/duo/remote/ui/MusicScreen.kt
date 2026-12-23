@@ -599,10 +599,10 @@ fun MusicScreen(
                 Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Top
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             EditorialKicker("Lossless Audio & Music Stream")
                             DualWeightHeadline(
                                 listOf("Lossless " to false, "Audio " to true, "Every " to false, "Room" to true),
@@ -746,14 +746,31 @@ fun MusicScreen(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Icon(Icons.Default.Radio, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
-                                Text(strings.liveAudioBridge, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    strings.liveAudioBridge,
+                                    color = DuoColors.InkPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Text("48kHz PCM", color = Color(0xFF9C9993), fontSize = 11.sp)
+                            Text(
+                                "48kHz PCM",
+                                color = DuoColors.InkMuted,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
 
                         Row(
@@ -769,15 +786,19 @@ fun MusicScreen(
                                     .duoFocusRing(CircleShape),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (state.liveAudioDirection == "win_to_android") DuoColors.Accent else Color.White,
-                                    contentColor = if (state.liveAudioDirection == "win_to_android") DuoColors.OnAccent else Color(0xFF0A0A0A)
+                                    containerColor = if (state.liveAudioDirection == "win_to_android") DuoColors.Accent else DuoColors.ActivePillBg,
+                                    contentColor = if (state.liveAudioDirection == "win_to_android") DuoColors.OnAccent else DuoColors.OnActivePill,
+                                    disabledContainerColor = DuoColors.Subtle,
+                                    disabledContentColor = DuoColors.InkMuted
                                 ),
                                 contentPadding = PaddingValues(horizontal = 8.dp)
                             ) {
                                 Text(
-                                    if (state.liveAudioDirection == "win_to_android") strings.stopPcAudio else strings.listenPcAudio,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
+                                    if (state.liveAudioDirection == "win_to_android") "Dừng nghe PC" else "Nghe từ PC",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                             Button(
@@ -885,14 +906,14 @@ fun MusicScreen(
                                     modifier = Modifier
                                         .size(40.dp)
                                         .clip(CircleShape)
-                                        .background(DuoColors.InkPrimary)
+                                        .background(DuoColors.ActivePillBg)
                                         .duoInteractive(CircleShape) { client.toggleMusicPlayPause() },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         if (state.musicPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = "Play/Pause",
-                                        tint = DuoColors.OnInkPrimary,
+                                        tint = DuoColors.OnActivePill,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1136,11 +1157,11 @@ fun MusicScreen(
                         }
                     }
 
-                    // Sort pills: Chất lượng, Name, Size, Album
-                    FlowRow(
+                    // Sort pills: Chất lượng, Name, Size, Album (clean single row)
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         listOf(
                             "quality" to "Chất lượng",
@@ -1506,15 +1527,15 @@ private fun LibraryTab(label: String, active: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(CircleShape)
-            .background(if (active) DuoColors.InkPrimary else Color.Transparent)
+            .background(if (active) DuoColors.ActivePillBg else Color.Transparent)
             .duoInteractive(CircleShape) { onClick() }
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
         Text(
             text = label,
             fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (active) DuoColors.OnInkPrimary else DuoColors.InkSecondary
+            fontWeight = FontWeight.Bold,
+            color = if (active) DuoColors.OnActivePill else DuoColors.InkPrimary
         )
     }
 }
