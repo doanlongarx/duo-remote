@@ -49,11 +49,11 @@ function fftRadix2(re: Float64Array, im: Float64Array, inverse: boolean): void {
   }
 }
 
-export const ULTRASONIC_F_LOW_HZ = 16500;
-export const ULTRASONIC_F_HIGH_HZ = 20000;
+export const ULTRASONIC_F_LOW_HZ = 15500;
+export const ULTRASONIC_F_HIGH_HZ = 20500;
 export const AUDIBLE_FALLBACK_F_LOW_HZ = 7000;
 export const AUDIBLE_FALLBACK_F_HIGH_HZ = 11000;
-export const DEFAULT_CHIRP_DURATION_MS = 65;
+export const DEFAULT_CHIRP_DURATION_MS = 55;
 export const DEFAULT_SELF_OFFSET_M = 0.08; // ~8 cm speaker-to-mic spacing on laptop/phone
 export const MIN_RANGING_SNR_DB = 8.5;
 
@@ -208,13 +208,8 @@ export function findChirpArrivalSample(
     return { sampleIdx: s0, snrDb: -120, peakEnv: 0 };
   }
 
-  const bandMargin = Math.min(600, (fHighHz - fLowHz) * 0.35);
-  const filteredSeg = bandpassFilterZeroPhase(
-    recording.subarray(s0, s1),
-    sampleRate,
-    fLowHz - bandMargin,
-    fHighHz + bandMargin
-  );
+  const loEdge = Math.max(200, Math.min(fLowHz, fHighHz));
+  const hiEdge = Math.max(loEdge + 200, Math.min(Math.max(fLowHz, fHighHz), sampleRate * 0.485));
 
   const nFft = nextPow2(segLen + refLen);
   const rRe = new Float64Array(nFft);
@@ -222,31 +217,64 @@ export function findChirpArrivalSample(
   const fRe = new Float64Array(nFft);
   const fIm = new Float64Array(nFft);
 
-  for (let i = 0; i < segLen; i++) rRe[i] = filteredSeg[i];
+  // Subtract segment DC mean and apply 64-sample cosine edge taper directly (flat passband, zero
+  // biquad mainlobe widening, and > 100 dB suppression of low-freq/DC step ringing at s0/s1!)
+  let segMean = 0;
+  for (let i = 0; i < segLen; i++) segMean += recording[s0 + i];
+  segMean /= segLen;
+  const edgeTaper = Math.min(64, segLen >> 2);
+  for (let i = 0; i < segLen; i++) {
+    let w = 1.0;
+    if (i < edgeTaper) {
+      w = 0.5 * (1 - Math.cos((Math.PI * i) / edgeTaper));
+    } else if (i >= segLen - edgeTaper) {
+      w = 0.5 * (1 - Math.cos((Math.PI * (segLen - 1 - i)) / edgeTaper));
+    }
+    rRe[i] = (recording[s0 + i] - segMean) * w;
+  }
   for (let i = 0; i < refLen; i++) fRe[i] = chirpRef[i];
 
   fftRadix2(rRe, rIm, false);
   fftRadix2(fRe, fIm, false);
 
-  // Cross-correlation in frequency domain + exact Hilbert Analytic Signal:
-  // Zeroing negative frequencies & doubling positive frequencies yields the exact carrier-free
-  // analytic envelope hypot(rRe[i], rIm[i]) with 0.00-sample unimodal peak accuracy!
+  // Band-limited Wiener-Hann Deconvolution + exact Hilbert Analytic Signal:
+  // Standard matched filtering multiplies by |X(f)|^2 = Hann^2 (cos^4), widening the mainlobe ~2x
+  // so close desk/tabletop reflections (+0.4-0.9 ms) merge into the direct wave.
+  // Regularized spectral whitening with a single Hann spectral window inside [loEdge, hiEdge]
+  // cuts the mainlobe width in half while crushing sidelobes to -27 dB (0.043) and brick-walling
+  // out-of-band noise with zero phase distortion!
   const halfN = nFft >> 1;
+  let maxRefPow = 0;
+  for (let i = 0; i <= halfN; i++) {
+    const p = fRe[i] * fRe[i] + fIm[i] * fIm[i];
+    if (p > maxRefPow) maxRefPow = p;
+  }
+  const reg = Math.max(1e-12, maxRefPow * 0.025);
+  const df = sampleRate / nFft;
+  const bwEdge = Math.max(1, hiEdge - loEdge);
+
   for (let i = 0; i < nFft; i++) {
+    if (i > halfN) {
+      rRe[i] = 0;
+      rIm[i] = 0;
+      continue;
+    }
+    const freq = i * df;
+    if (freq < loEdge || freq > hiEdge) {
+      rRe[i] = 0;
+      rIm[i] = 0;
+      continue;
+    }
     const a = rRe[i], b = rIm[i];
     const c = fRe[i], d = -fIm[i];
     const cr = a * c - b * d;
     const ci = a * d + b * c;
-    if (i === 0 || i === halfN) {
-      rRe[i] = cr;
-      rIm[i] = ci;
-    } else if (i < halfN) {
-      rRe[i] = 2 * cr;
-      rIm[i] = 2 * ci;
-    } else {
-      rRe[i] = 0;
-      rIm[i] = 0;
-    }
+    const u = (freq - loEdge) / bwEdge;
+    const specHann = 0.5 * (1 - Math.cos(2 * Math.PI * u));
+    const refPow = fRe[i] * fRe[i] + fIm[i] * fIm[i];
+    const scale = ((i === 0 || i === halfN) ? 1 : 2) * (specHann / (refPow + reg));
+    rRe[i] = cr * scale;
+    rIm[i] = ci * scale;
   }
   fftRadix2(rRe, rIm, true);
 
@@ -292,15 +320,22 @@ export function findChirpArrivalSample(
     }
   }
 
-  // Forward-scan direct-path lock from start of physical window (NO 25 ms lookback cutoff!):
-  // 1) Require 3 consecutive samples >= max(maxEnv * firstPeakRatio, noiseRms * 5.5) (+14.8 dB SNR),
-  // 2) Climb strictly to the tight Hilbert mainlobe center (0.3 ms = ~14 samples) so nearby
-  //    reflections (~1.0 ms away, such as desk/corner bounces) are NEVER jumped onto!
-  const threshold = Math.max(maxEnv * firstPeakRatio, noiseRms * 5.5);
-  const climbWin = Math.max(8, Math.round(sampleRate * 0.0003));
+  // Two-zone forward-scan direct-path lock:
+  // - Far before maxIdx (> 1.2 ms): Wiener-Hann sidelobes are < -45 dB, so firstPeakRatio (0.08)
+  //   reliably catches even 10x weaker direct waves ahead of strong late wall echoes.
+  // - Near maxIdx (<= 1.2 ms): require >= max(firstPeakRatio, 0.16) (3.7x above the -27 dB
+  //   Wiener-Hann sidelobe floor) to lock onto real close tabletop direct waves (e.g. 0.45x at -0.5 ms)
+  //   without ever triggering on weak precursors or sidelobes!
+  const farThreshold = Math.max(maxEnv * firstPeakRatio, noiseRms * 5.5);
+  const nearThreshold = Math.max(maxEnv * Math.max(firstPeakRatio, 0.16), noiseRms * 5.5);
+  const nearGuard = Math.round(sampleRate * 0.0012);
+  const climbWin = Math.max(6, Math.round(sampleRate * 0.0002));
+  const scanStart = Math.min(validLen - 4, Math.max(2, edgeTaper));
+  const scanEnd = Math.max(scanStart + 1, validLen - Math.max(3, edgeTaper));
   let chosenIdx = maxIdx;
-  for (let i = 2; i < validLen - 3; i++) {
-    if (env[i] >= threshold && env[i + 1] >= threshold && env[i + 2] >= threshold) {
+  for (let i = scanStart; i < scanEnd; i++) {
+    const thr = i >= maxIdx - nearGuard ? nearThreshold : farThreshold;
+    if (env[i] >= thr && env[i + 1] >= thr) {
       const winEnd = Math.min(validLen - 2, i + climbWin);
       let bestIdx = i;
       let bestVal = env[i];

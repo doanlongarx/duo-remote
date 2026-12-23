@@ -169,6 +169,24 @@ class AcousticRangingDspTest {
     }
 
     @Test
+    fun wienerHannResolvesCloseTabletopReflectionWithin2Samples() {
+        val sr = 48000
+        val fLow = AcousticRangingDsp.ULTRASONIC_F_LOW_HZ
+        val fHigh = AcousticRangingDsp.ULTRASONIC_F_HIGH_HZ
+        val chirp = AcousticRangingDsp.generateLinearChirp(sr, 0.055, fLow, fHigh, 0.85f)
+        val rec = FloatArray(sr)
+        val trueSample = 8000.0
+        addDelayedSignal(rec, chirp, trueSample, 0.45f)
+        addDelayedSignal(rec, chirp, trueSample + 23.0, 1.0f)
+        addNoise(rec, 0.004f, 2026L)
+        val arrival = AcousticRangingDsp.findChirpArrivalSample(rec, chirp, sr, fLow, fHigh, 0, rec.size, 0.08)
+        assertTrue(
+            "Expected Wiener-Hann direct-path lock within 2 samples, got ${abs(arrival.sampleIdx - trueSample)}",
+            abs(arrival.sampleIdx - trueSample) < 2.0
+        )
+    }
+
+    @Test
     fun trilateration2DRecoversCoordinatesAndRolesForFiveDevices() {
         val b = 0.24
         data class Truth(val id: String, val x: Double, val y: Double, val role: String)

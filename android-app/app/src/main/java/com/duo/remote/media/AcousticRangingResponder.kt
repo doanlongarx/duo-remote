@@ -64,7 +64,7 @@ object AcousticRangingResponder {
         val slotIntervalMs = req.optInt("slotIntervalMs", 420).coerceIn(260, 700)
         val fLowHz = req.optDouble("fLowHz", AcousticRangingDsp.ULTRASONIC_F_LOW_HZ)
         val fHighHz = req.optDouble("fHighHz", AcousticRangingDsp.ULTRASONIC_F_HIGH_HZ)
-        val chirpMs = req.optInt("chirpDurationMs", 50).coerceIn(30, 120)
+        val chirpMs = req.optInt("chirpDurationMs", 55).coerceIn(30, 120)
         val sr = 48000
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {

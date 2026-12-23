@@ -2861,7 +2861,7 @@ export const App: React.FC = () => {
         mode,
         progressText:
           mode === 'distance' || (mode === 'calibrate' && spatialConfig.measureDistanceBySound)
-            ? 'Đang khởi tạo đo khoảng cách sóng âm (16.5–20 kHz)...'
+            ? 'Đang khởi tạo đo khoảng cách sóng âm (15.5–20.5 kHz)...'
             : 'Đang chuẩn bị phiên đo micro liên tục...',
         errorText: '',
       }));
@@ -3065,7 +3065,7 @@ export const App: React.FC = () => {
                 spreadMs: 0,
                 measuredDistanceM: rr?.ok ? rr.distanceM : undefined,
                 distanceSpreadCm: rr?.ok ? rr.spreadCm : undefined,
-                distanceBand: rr?.ok ? (rr.bandUsed === 'ultrasonic' ? '16.5–20kHz' : '7–11kHz') : undefined,
+                distanceBand: rr?.ok ? (rr.bandUsed === 'ultrasonic' ? '15.5–20.5kHz' : '7–11kHz') : undefined,
                 distanceNote: rr && !rr.ok ? rr.reason : undefined,
                 azimuthDeg: rr?.ok ? rr.azimuthDeg : undefined,
                 speakerRole: rr?.ok ? rr.speakerRole : undefined,
@@ -3399,7 +3399,7 @@ export const App: React.FC = () => {
           measuredDistanceM: rr?.ok ? rr.distanceM : undefined,
           distanceSpreadCm: rr?.ok ? rr.spreadCm : undefined,
           distanceBand:
-            rr?.ok ? (rr.bandUsed === 'ultrasonic' ? '16.5–20kHz' : '7–11kHz') : undefined,
+            rr?.ok ? (rr.bandUsed === 'ultrasonic' ? '15.5–20.5kHz' : '7–11kHz') : undefined,
           distanceNote: rr && !rr.ok ? rr.reason : undefined,
           warning: r.delayWarning ? r.reason : undefined,
         };

@@ -300,7 +300,7 @@ export async function runHostPingPongRanging(opts: {
 
     const pongDelayMs = 280;
     const recordDurationMs = 800;
-    const chirpMs = 50;
+    const chirpMs = DEFAULT_CHIRP_DURATION_MS;
     const chirpSec = chirpMs / 1000;
 
     // Note: if Host mic sample rate < 42 kHz (rare), skip ultrasonic directly to audible 7-11 kHz
@@ -494,7 +494,7 @@ export async function runHostPingPongRanging(opts: {
 
     if (canUseTdma) {
       const slotIntervalMs = 420;
-      const tdmaChirpMs = 50;
+      const tdmaChirpMs = 55;
       const tdmaChirpSec = tdmaChirpMs / 1000;
       const fLowHz = ULTRASONIC_F_LOW_HZ;
       const fHighHz = ULTRASONIC_F_HIGH_HZ;
@@ -812,7 +812,7 @@ export async function runHostPingPongRanging(opts: {
           if (roundSeq > 0) await sleep(55);
           roundSeq++;
           callbacks.onProgress(
-            `Đo khoảng cách sóng âm (${activeBand === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} · lượt ${roundSeq} (${ch})...`
+            `Đo khoảng cách sóng âm (${activeBand === 'ultrasonic' ? '15.5–20.5 kHz' : '7–11 kHz'}): ${peer.name} · lượt ${roundSeq} (${ch})...`
           );
           const rn = await runOneRound(peer, activeBand, roundSeq, ch);
           if (rn.skippedDevice) {
@@ -831,7 +831,7 @@ export async function runHostPingPongRanging(opts: {
       };
 
       callbacks.onProgress(
-        `Đang đo khoảng cách sóng âm (${band === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} (${idx + 1}/${peers.length})...`
+        `Đang đo khoảng cách sóng âm (${band === 'ultrasonic' ? '15.5–20.5 kHz' : '7–11 kHz'}): ${peer.name} (${idx + 1}/${peers.length})...`
       );
 
       // Probe round 1 on Left channel
@@ -843,7 +843,7 @@ export async function runHostPingPongRanging(opts: {
         // Automatic fallback to audible 7-11 kHz chirp if speaker/mic rolls off above 16 kHz
         band = 'audible';
         callbacks.onProgress(
-          `${peer.name}: loa/mic giảm dải 16.5–20 kHz → tự chuyển dải 7–11 kHz (${idx + 1}/${peers.length})...`
+          `${peer.name}: loa/mic giảm dải 15.5–20.5 kHz → tự chuyển dải 7–11 kHz (${idx + 1}/${peers.length})...`
         );
         await sleep(80);
         roundSeq = 0;

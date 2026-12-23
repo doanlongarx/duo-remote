@@ -136,7 +136,7 @@ function simulatePingPong(opts: {
     snrHostPongDb: hostPong.snrDb,
     snrPeerPingDb: peerPing.snrDb,
     snrPeerPongDb: peerPong.snrDb,
-    band: fLowHz >= 16000 ? 'ultrasonic' : 'audible',
+    band: fLowHz >= 15000 ? 'ultrasonic' : 'audible',
   });
 }
 
@@ -234,6 +234,40 @@ test('Forward-scan direct-path lock recovers true arrival even when late wall re
   const arrival = findChirpArrivalSample(rec, chirp, sr, fLow, fHigh, 0, rec.length, 0.08);
   const sampleErr = Math.abs(arrival.sampleIdx - trueSample);
   assert.ok(sampleErr < 3.0, `Expected direct-path lock within 3 samples (~2 cm), got ${sampleErr.toFixed(2)} samples`);
+});
+
+test('Wiener-Hann 15.5-20.5 kHz resolves close tabletop reflection (+23 samples / +0.48 ms) within 1.5 cm (HTC 5G Hub 2 case)', () => {
+  const sr = 48000;
+  const fLow = ULTRASONIC_F_LOW_HZ;
+  const fHigh = ULTRASONIC_F_HIGH_HZ;
+  const chirp = generateLinearChirp(sr, 0.055, fLow, fHigh, 0.85);
+  const rec = new Float32Array(sr);
+  const trueSample = 8000;
+  // Real HTC 5G Hub 2 tabletop reflection: direct wave (0.45) + stronger desk bounce (1.00) only +23 samples (+0.48 ms) later
+  addDelayedSignal(rec, chirp, trueSample, 0.45);
+  addDelayedSignal(rec, chirp, trueSample + 23, 1.0);
+  addDeterministicNoise(rec, 0.004, 2026);
+
+  const arrival = findChirpArrivalSample(rec, chirp, sr, fLow, fHigh, 0, rec.length, 0.08);
+  const sampleErr = Math.abs(arrival.sampleIdx - trueSample);
+  assert.ok(sampleErr < 2.0, `Expected Wiener-Hann direct-path lock within 2 samples (< 1.5 cm), got ${sampleErr.toFixed(2)} samples`);
+});
+
+test('Wiener-Hann 15.5-20.5 kHz ignores strong DC/low-freq step discontinuity at window edge s0', () => {
+  const sr = 48000;
+  const fLow = ULTRASONIC_F_LOW_HZ;
+  const fHigh = ULTRASONIC_F_HIGH_HZ;
+  const chirp = generateLinearChirp(sr, 0.055, fLow, fHigh, 0.85);
+  const rec = new Float32Array(sr);
+  // Strong 60 Hz hum + DC offset across entire recording so cutting at s0 creates a huge step
+  for (let i = 0; i < rec.length; i++) rec[i] = 0.45 + 0.35 * Math.cos((2 * Math.PI * 60 * i) / sr);
+  const trueSample = 14000;
+  addDelayedSignal(rec, chirp, trueSample, 0.18);
+  addDeterministicNoise(rec, 0.002, 4242);
+
+  const arrival = findChirpArrivalSample(rec, chirp, sr, fLow, fHigh, 4000, 28000, 0.08);
+  const sampleErr = Math.abs(arrival.sampleIdx - trueSample);
+  assert.ok(sampleErr < 2.0, `Expected edge-artifact immunity within 2 samples, got ${sampleErr.toFixed(2)} samples (snr=${arrival.snrDb.toFixed(1)} dB)`);
 });
 
 test('combineStereoChannelRangingResults averages L/R when close and rejects occluded speaker when >25 cm apart', () => {

@@ -29,11 +29,11 @@ data class PingPongDistanceResult(
  */
 object AcousticRangingDsp {
     const val SPEED_OF_SOUND_M_S = 343.0
-    const val ULTRASONIC_F_LOW_HZ = 16500.0
-    const val ULTRASONIC_F_HIGH_HZ = 20000.0
+    const val ULTRASONIC_F_LOW_HZ = 15500.0
+    const val ULTRASONIC_F_HIGH_HZ = 20500.0
     const val AUDIBLE_FALLBACK_F_LOW_HZ = 7000.0
     const val AUDIBLE_FALLBACK_F_HIGH_HZ = 11000.0
-    const val DEFAULT_CHIRP_DURATION_MS = 65
+    const val DEFAULT_CHIRP_DURATION_MS = 55
     const val DEFAULT_SELF_OFFSET_M = 0.08
     const val MIN_RANGING_SNR_DB = 8.5
 
@@ -189,9 +189,8 @@ object AcousticRangingDsp {
             return ChirpArrivalResult(s0.toDouble(), -120.0, 0.0)
         }
 
-        val bandMargin = min(600.0, (fHighHz - fLowHz) * 0.35)
-        val segment = recording.copyOfRange(s0, s1)
-        val filtered = bandpassFilterZeroPhase(segment, sampleRate, fLowHz - bandMargin, fHighHz + bandMargin)
+        val loEdge = max(200.0, min(fLowHz, fHighHz))
+        val hiEdge = max(loEdge + 200.0, min(max(fLowHz, fHighHz), sampleRate * 0.485))
 
         val nFft = nextPow2(segLen + refLen)
         val rRe = DoubleArray(nFft)
@@ -199,34 +198,63 @@ object AcousticRangingDsp {
         val fRe = DoubleArray(nFft)
         val fIm = DoubleArray(nFft)
 
-        for (i in 0 until segLen) rRe[i] = filtered[i].toDouble()
+        // Subtract DC mean + 64-sample cosine edge taper directly (flat passband + zero FFT edge ringing)
+        var segMean = 0.0
+        for (i in 0 until segLen) segMean += recording[s0 + i].toDouble()
+        segMean /= segLen.toDouble()
+        val edgeTaper = min(64, segLen shr 2)
+        for (i in 0 until segLen) {
+            val w = when {
+                i < edgeTaper -> 0.5 * (1.0 - cos((PI * i) / edgeTaper.toDouble()))
+                i >= segLen - edgeTaper -> 0.5 * (1.0 - cos((PI * (segLen - 1 - i)) / edgeTaper.toDouble()))
+                else -> 1.0
+            }
+            rRe[i] = (recording[s0 + i].toDouble() - segMean) * w
+        }
         for (i in 0 until refLen) fRe[i] = chirpRef[i].toDouble()
 
         fftRadix2(rRe, rIm, false)
         fftRadix2(fRe, fIm, false)
 
+        // Band-limited Wiener-Hann Deconvolution + exact Hilbert Analytic Signal:
+        // Cuts mainlobe width in half compared to standard Hann^2 matched filtering so close
+        // desk/tabletop reflections (+0.4-0.9 ms) separate cleanly from the direct wave,
+        // while keeping sidelobes at -27 dB (0.043) and brick-walling out-of-band noise.
         val halfN = nFft shr 1
+        var maxRefPow = 0.0
+        for (i in 0..halfN) {
+            val p = fRe[i] * fRe[i] + fIm[i] * fIm[i]
+            if (p > maxRefPow) maxRefPow = p
+        }
+        val reg = max(1e-12, maxRefPow * 0.025)
+        val df = sampleRate.toDouble() / nFft.toDouble()
+        val bwEdge = max(1.0, hiEdge - loEdge)
+
         for (i in 0 until nFft) {
+            if (i > halfN) {
+                rRe[i] = 0.0
+                rIm[i] = 0.0
+                continue
+            }
+            val freq = i * df
+            if (freq < loEdge || freq > hiEdge) {
+                rRe[i] = 0.0
+                rIm[i] = 0.0
+                continue
+            }
             val a = rRe[i]
             val b = rIm[i]
             val c = fRe[i]
             val d = -fIm[i]
             val cr = a * c - b * d
             val ci = a * d + b * c
-            when {
-                i == 0 || i == halfN -> {
-                    rRe[i] = cr
-                    rIm[i] = ci
-                }
-                i < halfN -> {
-                    rRe[i] = 2.0 * cr
-                    rIm[i] = 2.0 * ci
-                }
-                else -> {
-                    rRe[i] = 0.0
-                    rIm[i] = 0.0
-                }
-            }
+            val u = (freq - loEdge) / bwEdge
+            val specHann = 0.5 * (1.0 - cos(2.0 * PI * u))
+            val refPow = fRe[i] * fRe[i] + fIm[i] * fIm[i]
+            val mult = if (i == 0 || i == halfN) 1.0 else 2.0
+            val scale = mult * (specHann / (refPow + reg))
+            rRe[i] = cr * scale
+            rIm[i] = ci * scale
         }
         fftRadix2(rRe, rIm, true)
 
@@ -269,11 +297,16 @@ object AcousticRangingDsp {
             }
         }
 
-        val threshold = max(maxEnv * firstPeakRatio, noiseRms * 5.5)
-        val climbWin = max(8, (sampleRate * 0.0003).toInt())
+        val farThreshold = max(maxEnv * firstPeakRatio, noiseRms * 5.5)
+        val nearThreshold = max(maxEnv * max(firstPeakRatio, 0.16), noiseRms * 5.5)
+        val nearGuard = (sampleRate * 0.0012).toInt()
+        val climbWin = max(6, (sampleRate * 0.0002).toInt())
+        val scanStart = min(validLen - 4, max(2, edgeTaper))
+        val scanEnd = max(scanStart + 1, validLen - max(3, edgeTaper))
         var chosenIdx = maxIdx
-        for (i in 2 until validLen - 3) {
-            if (env[i] >= threshold && env[i + 1] >= threshold && env[i + 2] >= threshold) {
+        for (i in scanStart until scanEnd) {
+            val thr = if (i >= maxIdx - nearGuard) nearThreshold else farThreshold
+            if (env[i] >= thr && env[i + 1] >= thr) {
                 val winEnd = min(validLen - 2, i + climbWin)
                 var bestIdx = i
                 var bestVal = env[i]

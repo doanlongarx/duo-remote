@@ -241,7 +241,7 @@ fun MusicScreen(
             running = true,
             mode = mode,
             progressText = if (mode == "distance" || (mode == "calibrate" && spatialConfig.measureDistanceBySound)) {
-                "Đang khởi tạo đo khoảng cách sóng âm (16.5–20 kHz)..."
+                "Đang khởi tạo đo khoảng cách sóng âm (15.5–20.5 kHz)..."
             } else {
                 "Đang khởi tạo micro..."
             }
@@ -312,7 +312,7 @@ fun MusicScreen(
                                 residualMs = 0.0,
                                 measuredDistanceM = if (rr?.ok == true) rr.distanceM else null,
                                 distanceSpreadCm = if (rr?.ok == true) rr.spreadCm else null,
-                                distanceBand = if (rr?.ok == true) (if (rr.bandUsed == "ultrasonic") "16.5–20kHz" else "7–11kHz") else null,
+                                distanceBand = if (rr?.ok == true) (if (rr.bandUsed == "ultrasonic") "15.5–20.5kHz" else "7–11kHz") else null,
                                 distanceNote = if (rr != null && !rr.ok) rr.reason else null,
                                 azimuthDeg = if (rr?.ok == true) rr.azimuthDeg else null,
                                 speakerRole = if (rr?.ok == true) rr.speakerRole else null,
@@ -420,7 +420,7 @@ fun MusicScreen(
                     residualMs = it.residualMs,
                     measuredDistanceM = if (rr?.ok == true) rr.distanceM else null,
                     distanceSpreadCm = if (rr?.ok == true) rr.spreadCm else null,
-                    distanceBand = if (rr?.ok == true) (if (rr.bandUsed == "ultrasonic") "16.5–20kHz" else "7–11kHz") else null,
+                    distanceBand = if (rr?.ok == true) (if (rr.bandUsed == "ultrasonic") "15.5–20.5kHz" else "7–11kHz") else null,
                     distanceNote = if (rr != null && !rr.ok) rr.reason else null,
                     warning = if (it.delayWarning) it.reason else null
                 )

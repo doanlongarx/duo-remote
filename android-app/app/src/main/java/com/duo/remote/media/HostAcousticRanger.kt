@@ -257,7 +257,7 @@ object HostAcousticRanger {
             // Synchronized Multi-Device TDMA Broadcast BeepBeep when >= 2 peers!
             if (peers.size >= 2) {
                 val slotIntervalMs = 420
-                val tdmaChirpMs = 50
+                val tdmaChirpMs = 55
                 val tdmaChirpSec = tdmaChirpMs / 1000.0
                 val fLow = AcousticRangingDsp.ULTRASONIC_F_LOW_HZ
                 val fHigh = AcousticRangingDsp.ULTRASONIC_F_HIGH_HZ
@@ -542,7 +542,7 @@ object HostAcousticRanger {
                     val chLabel = if (ch == 0) "L" else "R"
                     while (dest.size < 3) {
                         delay(55)
-                        onProgress("Đo sóng âm (${if (activeBand == "ultrasonic") "16.5–20 kHz" else "7–11 kHz"}): ${peer.name} ($chLabel)...")
+                        onProgress("Đo sóng âm (${if (activeBand == "ultrasonic") "15.5–20.5 kHz" else "7–11 kHz"}): ${peer.name} ($chLabel)...")
                         val (sk, rs, o) = runOneRound(peer, activeBand, dest.size + 1, ch)
                         if (sk) {
                             skippedReason = rs
@@ -556,7 +556,7 @@ object HostAcousticRanger {
                     return true
                 }
 
-                onProgress("Đo khoảng cách sóng âm (16.5–20 kHz): ${peer.name} (${idx + 1}/${peers.size})...")
+                onProgress("Đo khoảng cách sóng âm (15.5–20.5 kHz): ${peer.name} (${idx + 1}/${peers.size})...")
                 val (skip1, reason1, out1) = runOneRound(peer, band, 1, 0)
                 if (skip1) {
                     skippedReason = reason1
