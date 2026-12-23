@@ -77,17 +77,21 @@ object HostMicCalibrator {
                 AudioRecord(src, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
             }.getOrNull()
             if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
-                // Probe 20ms warmup to avoid Huawei/EMUI silent UNPROCESSED AudioSource bug
+                // Probe up to 4 x 20ms (80ms) warmup so HAL DMA boot zeroes on UNPROCESSED never trigger false fallback to MIC
                 val warmOk = runCatching {
                     candidate.startRecording()
                     val probe = ShortArray(960)
-                    val n = candidate.read(probe, 0, probe.size)
                     var anyNonZero = false
-                    for (i in 0 until n) {
-                        if (probe[i].toInt() != 0) {
-                            anyNonZero = true
-                            break
+                    for (attempt in 0 until 4) {
+                        val n = candidate.read(probe, 0, probe.size)
+                        if (n <= 0) break
+                        for (i in 0 until n) {
+                            if (probe[i].toInt() != 0) {
+                                anyNonZero = true
+                                break
+                            }
                         }
+                        if (anyNonZero) break
                     }
                     if (!anyNonZero && src != MediaRecorder.AudioSource.MIC) {
                         candidate.stop()

@@ -71,13 +71,17 @@ object HostAcousticRanger {
                 val warmOk = runCatching {
                     cand.startRecording()
                     val warm = ShortArray(960)
-                    val n = cand.read(warm, 0, warm.size)
                     var nonZero = false
-                    for (i in 0 until n) {
-                        if (warm[i].toInt() != 0) {
-                            nonZero = true
-                            break
+                    for (attempt in 0 until 4) {
+                        val n = cand.read(warm, 0, warm.size)
+                        if (n <= 0) break
+                        for (i in 0 until n) {
+                            if (warm[i].toInt() != 0) {
+                                nonZero = true
+                                break
+                            }
                         }
+                        if (nonZero) break
                     }
                     if (!nonZero && src != MediaRecorder.AudioSource.MIC) {
                         cand.stop()

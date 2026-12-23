@@ -11,6 +11,9 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.duo.remote.core.DuoLogger
@@ -105,6 +108,8 @@ object AcousticRangingResponder {
         sources.add(MediaRecorder.AudioSource.MIC)
 
         var recorder: AudioRecord? = null
+        var usedSource = -1
+        var gotAllZeroEverySource = false
         for (src in sources) {
             val cand = runCatching {
                 AudioRecord(
@@ -116,38 +121,56 @@ object AcousticRangingResponder {
                 )
             }.getOrNull()
             if (cand != null && cand.state == AudioRecord.STATE_INITIALIZED) {
+                // Disable AEC/NS/AGC on this session so hardware DSP never introduces variable delay
+                val sid = cand.audioSessionId
+                runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(sid)?.enabled = false }
+                runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sid)?.enabled = false }
+                runCatching { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sid)?.enabled = false }
+
+                // Read up to 4 x 20ms (80 ms) warmup chunks — Android Audio HAL often returns 0 on the
+                // very first 20ms DMA read while booting UNPROCESSED (e.g. Huawei EMUI); stopping after
+                // 20ms falsely falls back to MIC which activates heavy nonlinear DSP!
+                var probeOutcome = 0 // 0=timeout/err, 1=allZero, 2=liveAudio
                 val warmOk = runCatching {
                     cand.startRecording()
                     val warm = ShortArray(960)
-                    var readCount = -1
                     val probeThread = Thread({
-                        readCount = runCatching { cand.read(warm, 0, warm.size) }.getOrDefault(-1)
+                        var anyNonZero = false
+                        var totalRead = 0
+                        for (attempt in 0 until 4) {
+                            val n = runCatching { cand.read(warm, 0, warm.size) }.getOrDefault(-1)
+                            if (n <= 0) break
+                            totalRead += n
+                            for (i in 0 until n) {
+                                if (warm[i].toInt() != 0) {
+                                    anyNonZero = true
+                                    break
+                                }
+                            }
+                            if (anyNonZero) break
+                        }
+                        probeOutcome = when {
+                            anyNonZero -> 2
+                            totalRead > 0 -> 1
+                            else -> 0
+                        }
                     }, "DUO-MicProbe").apply {
                         isDaemon = true
                         start()
                     }
-                    probeThread.join(550L)
-                    if (probeThread.isAlive || readCount <= 0) {
+                    probeThread.join(700L)
+                    if (probeThread.isAlive || probeOutcome != 2) {
+                        if (probeOutcome == 1) gotAllZeroEverySource = true
                         runCatching { cand.stop() }
                         runCatching { cand.release() }
                         false
                     } else {
-                        var nonZero = false
-                        for (i in 0 until readCount) {
-                            if (warm[i].toInt() != 0) {
-                                nonZero = true
-                                break
-                            }
-                        }
-                        if (!nonZero && src != MediaRecorder.AudioSource.MIC) {
-                            cand.stop()
-                            cand.release()
-                            false
-                        } else true
+                        true
                     }
                 }.getOrDefault(false)
                 if (warmOk) {
                     recorder = cand
+                    usedSource = src
                     break
                 }
             } else {
@@ -156,13 +179,18 @@ object AcousticRangingResponder {
         }
 
         if (recorder == null) {
+            val msg = if (gotAllZeroEverySource) {
+                "Micro đang bị Android tắt tiếng (DUO đang chạy nền — hãy mở DUO trên màn hình máy này rồi đo lại)"
+            } else {
+                "Không thể khởi tạo Micro trên thiết bị này"
+            }
             sendControl(
                 JSONObject()
                     .put("type", "acoustic_ranging_ready")
                     .put("sessionId", sessionId)
                     .put("deviceId", deviceId)
                     .put("ok", false)
-                    .put("reason", "Không thể khởi tạo Micro trên thiết bị này")
+                    .put("reason", msg)
             )
             return
         }
@@ -261,7 +289,7 @@ object AcousticRangingResponder {
         DuoLogger.info(
             "audio",
             "Acoustic ranging responder done ($sessionId)",
-            "band=${fLowHz.toInt()}-${fHighHz.toInt()}Hz tBRx=${String.format("%.1f", pingArrival.sampleIdx)} (SNR ${String.format("%.1f", pingArrival.snrDb)}dB) tBSelf=${String.format("%.1f", pongArrival.sampleIdx)} (SNR ${String.format("%.1f", pongArrival.snrDb)}dB) deltaB=${String.format("%.1f", deltaBSamples)}"
+            "src=$usedSource band=${fLowHz.toInt()}-${fHighHz.toInt()}Hz tBRx=${String.format("%.1f", pingArrival.sampleIdx)} (SNR ${String.format("%.1f", pingArrival.snrDb)}dB) tBSelf=${String.format("%.1f", pongArrival.sampleIdx)} (SNR ${String.format("%.1f", pongArrival.snrDb)}dB) deltaB=${String.format("%.1f", deltaBSamples)}"
         )
 
         sendControl(
