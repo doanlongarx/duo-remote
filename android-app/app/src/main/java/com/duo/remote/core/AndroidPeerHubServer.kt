@@ -86,7 +86,8 @@ class AndroidPeerHubServer(
     private val onClientsChanged: (List<AndroidHostClient>) -> Unit = {},
     private val onClaimHostRequested: (targetIp: String, targetPort: Int) -> Unit = { _, _ -> },
     private val onBecomeClientForHost: (hostIp: String, hostPort: Int, hostName: String, hostOs: String) -> Unit = { _, _, _, _ -> },
-    private val onSecondOnlyConfirmNeeded: (clientName: String) -> Unit = {}
+    private val onSecondOnlyConfirmNeeded: (clientName: String) -> Unit = {},
+    private val onHostDisconnectExitRequested: () -> Unit = {}
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
@@ -201,14 +202,34 @@ class AndroidPeerHubServer(
     @Volatile
     private var lastMirrorConfigPacket: ByteArray? = null
 
+    @Volatile
+    private var lastMirrorKeyPacket: ByteArray? = null
+
+    private val mirrorViewingPeerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     fun broadcastVideoPacket(bytes: ByteArray) {
-        if (bytes.size > 5 && ((bytes[4].toInt() and DuoProtocol.VIDEO_FLAG_CONFIG) != 0)) {
-            lastMirrorConfigPacket = bytes.copyOf()
+        if (bytes.size > 5) {
+            val flags = bytes[4].toInt() and 0xFF
+            if ((flags and DuoProtocol.VIDEO_FLAG_CONFIG) != 0) {
+                lastMirrorConfigPacket = bytes.copyOf()
+            }
+            if ((flags and DuoProtocol.VIDEO_FLAG_KEYFRAME) != 0) {
+                lastMirrorKeyPacket = bytes.copyOf()
+            }
         }
-        // Mirror / Duplicate / Second-Only packets go ONLY to clients actively mirroring!
+        // Mirror / Duplicate / Second-Only / Active Remote-Control Viewers all receive live H264 stream!
+        // Only skip peers exclusively receiving an independent Extend VirtualDisplay stream.
         videoClients.forEach { vc ->
             val sess = multiDisplayManager.getSession(vc.peerId)
-            if (sess == null || sess.mode == "duplicate" || sess.mode == "second_only") {
+            val isViewing = mirrorViewingPeerIds.contains(vc.peerId)
+            val shouldSend = when {
+                sess == null -> true
+                sess.mode == "extend" -> false
+                isViewing -> true
+                sess.mode == "duplicate" || sess.mode == "second_only" -> true
+                else -> false
+            }
+            if (shouldSend) {
                 vc.sendBinary(bytes)
             }
         }
@@ -405,8 +426,13 @@ class AndroidPeerHubServer(
         )
     }
 
-    fun stopRemoteClientStream(peerId: String): Boolean {
-        return sendControlToPeer(peerId, JSONObject().put("type", "stream_stop"))
+    fun stopRemoteClientStream(peerId: String, exitSecondaryApp: Boolean = false): Boolean {
+        return sendControlToPeer(
+            peerId,
+            JSONObject()
+                .put("type", "stream_stop")
+                .put("exitSecondaryApp", exitSecondaryApp)
+        )
     }
 
     fun broadcastDisplayLayout(): List<DisplayNode> {
@@ -562,7 +588,12 @@ class AndroidPeerHubServer(
         val queryPeerId = parseQueryParam(fullTarget, "peerId").trim()
         val queryOs = parseQueryParam(fullTarget, "os").trim().lowercase()
         val remoteIp = socket.inetAddress?.hostAddress.orEmpty().removePrefix("::ffff:")
-        val initialPeerId = queryPeerId.ifBlank { "peer-${remoteIp.ifBlank { "net" }}-${socket.port}" }
+        val matchedControlPeerId = if (queryPeerId.isBlank() && channel != "control" && remoteIp.isNotBlank()) {
+            controlClients.lastOrNull { it.remoteIp == remoteIp }?.peerId.orEmpty()
+        } else ""
+        val initialPeerId = queryPeerId.ifBlank {
+            matchedControlPeerId.ifBlank { "peer-${remoteIp.ifBlank { "net" }}-${socket.port}" }
+        }
         val client = WsClient(
             socket = socket,
             out = out,
@@ -581,7 +612,14 @@ class AndroidPeerHubServer(
                 broadcastDisplayLayout()
                 onPeerStatusChanged(true, client.peerName)
             }
-            "video" -> videoClients.add(client)
+            "video" -> {
+                videoClients.add(client)
+                if (DuoCaptureService.instance?.isVideoStreaming() == true) {
+                    lastMirrorConfigPacket?.let { client.sendBinary(it) }
+                    lastMirrorKeyPacket?.let { client.sendBinary(it) }
+                    DuoCaptureService.instance?.requestKeyframe()
+                }
+            }
             "audio" -> audioClients.add(client)
         }
 
@@ -593,12 +631,13 @@ class AndroidPeerHubServer(
             audioClients.remove(client)
             client.close()
             if (channel == "control") {
+                mirrorViewingPeerIds.remove(client.peerId)
                 // Release ONLY this disconnected client's independent VirtualDisplay & encoder!
                 multiDisplayManager.releaseClient(client.peerId)
                 broadcastDisplayLayout()
                 val anyMirrorClientLeft = controlClients.any {
                     val m = multiDisplayManager.getSession(it.peerId)?.mode
-                    m == "duplicate" || m == "second_only"
+                    m == "duplicate" || m == "second_only" || mirrorViewingPeerIds.contains(it.peerId)
                 }
                 if (controlClients.isEmpty()) {
                     onStopScreenShareRequested()
@@ -744,9 +783,16 @@ class AndroidPeerHubServer(
                 if (remotePid.isNotBlank() && remotePid != client.peerId) {
                     val oldId = client.peerId
                     multiDisplayManager.releaseClient(oldId)
+                    if (mirrorViewingPeerIds.remove(oldId)) {
+                        mirrorViewingPeerIds.add(remotePid)
+                    }
                     client.peerId = remotePid
-                    videoClients.filter { it.peerId == oldId }.forEach { it.peerId = remotePid }
-                    audioClients.filter { it.peerId == oldId }.forEach { it.peerId = remotePid }
+                    videoClients.filter {
+                        it.peerId == oldId || (it.peerId.startsWith("peer-") && it.remoteIp == client.remoteIp)
+                    }.forEach { it.peerId = remotePid }
+                    audioClients.filter {
+                        it.peerId == oldId || (it.peerId.startsWith("peer-") && it.remoteIp == client.remoteIp)
+                    }.forEach { it.peerId = remotePid }
                 }
                 client.peerName = json.optString("deviceName", "Remote Device").ifBlank { "Remote Device" }
                 client.platform = json.optString("os", "android").ifBlank { "android" }
@@ -875,6 +921,10 @@ class AndroidPeerHubServer(
             }
 
             "stream_start", "stream_config" -> {
+                mirrorViewingPeerIds.add(client.peerId)
+                // Re-bind any un-tagged video socket from the same IP so frames route immediately!
+                videoClients.filter { it.peerId.startsWith("peer-") && it.remoteIp == client.remoteIp }
+                    .forEach { it.peerId = client.peerId }
                 val (sw, sh) = resolutionProvider()
                 val aspect = sw.toFloat() / sh.coerceAtLeast(1).toFloat()
                 val maxLong = 1280
@@ -888,12 +938,40 @@ class AndroidPeerHubServer(
                 val fps = json.optInt("fps", 60).coerceIn(15, 120)
                 val mbps = json.optDouble("bitrateMbps", 8.0).toFloat().coerceIn(2f, 30f)
                 val incAudio = json.optBoolean("includeAudio", true)
-                startStreamingToPeers(PendingAndroidStreamReq(defW, defH, fps, mbps, incAudio))
+                if (DuoCaptureService.instance?.isVideoStreaming() == true) {
+                    lastMirrorConfigPacket?.let { sendVideoToPeer(client.peerId, it) }
+                    lastMirrorKeyPacket?.let { sendVideoToPeer(client.peerId, it) }
+                    DuoCaptureService.instance?.requestKeyframe()
+                    client.sendText(
+                        JSONObject().apply {
+                            put("type", "stream_status")
+                            put("active", true)
+                            put("direction", "win_to_android")
+                            put("width", defW)
+                            put("height", defH)
+                            put("fps", fps)
+                            put("bitrateMbps", mbps)
+                        }.toString()
+                    )
+                } else {
+                    startStreamingToPeers(PendingAndroidStreamReq(defW, defH, fps, mbps, incAudio))
+                }
             }
 
             "stream_stop" -> {
-                onStopScreenShareRequested()
-                onScreenBlankChanged(false)
+                val shouldExit = json.optBoolean("exitSecondaryApp", false)
+                mirrorViewingPeerIds.remove(client.peerId)
+                val anyMirrorLeft = controlClients.any {
+                    val m = multiDisplayManager.getSession(it.peerId)?.mode
+                    m == "duplicate" || m == "second_only" || mirrorViewingPeerIds.contains(it.peerId)
+                }
+                if (!anyMirrorLeft || shouldExit) {
+                    onStopScreenShareRequested()
+                    onScreenBlankChanged(false)
+                }
+                if (shouldExit) {
+                    onHostDisconnectExitRequested()
+                }
             }
 
             "role_swap_ack" -> {

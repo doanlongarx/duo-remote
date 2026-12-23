@@ -387,8 +387,32 @@ class DuoClient(private val context: Context) {
         },
         onSecondOnlyConfirmNeeded = { clientName ->
             _pendingSecondOnlyConfirm.value = clientName
+        },
+        onHostDisconnectExitRequested = {
+            performHostDisconnectExit()
         }
     )
+
+    var onExitAppRequested: (() -> Unit)? = null
+
+    fun performHostDisconnectExit() {
+        DuoLogger.info("system", "Host disconnected remote control -> exiting DUO cleanly on secondary device")
+        runCatching { DuoCaptureService.instance?.stopStreaming() }
+        runCatching { decoder.reset() }
+        runCatching { audioEngine.stopPlayback() }
+        runCatching { DuoBackgroundService.syncState(context, false, "") }
+        runCatching { disconnect() }
+        runCatching { peerHubServer.stop() }
+        val cb = onExitAppRequested
+        if (cb != null) {
+            cb.invoke()
+        } else {
+            scope.launch {
+                delay(180L)
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
+        }
+    }
 
     private val _hostClients = MutableStateFlow<List<AndroidHostClient>>(emptyList())
     val hostClients: StateFlow<List<AndroidHostClient>> = _hostClients.asStateFlow()
@@ -1791,12 +1815,27 @@ class DuoClient(private val context: Context) {
         else onRequestMediaProjection?.invoke(launchEncoder)
     }
 
-    fun stopAllStreams(notifyHost: Boolean = true) {
+    fun stopAllStreams(notifyHost: Boolean = true, exitRemote: Boolean = false) {
+        val activeCtrlPeer = _state.value.activeHostControlPeerId
+        if (activeCtrlPeer != null) {
+            peerHubServer.stopRemoteClientStream(activeCtrlPeer, exitSecondaryApp = exitRemote)
+        }
         DuoCaptureService.instance?.stopStreaming()
         decoder.reset()
         if (_state.value.liveAudioDirection == "off") audioEngine.stopPlayback()
-        _state.value = _state.value.copy(streamActive = false, streamFps = 0, streamBitrateMbps = 0f)
-        if (notifyHost) sendControl(JSONObject().put("type", "stream_stop"))
+        _state.value = _state.value.copy(
+            activeHostControlPeerId = null,
+            streamActive = false,
+            streamFps = 0,
+            streamBitrateMbps = 0f
+        )
+        if (notifyHost && activeCtrlPeer == null) {
+            sendControl(
+                JSONObject()
+                    .put("type", "stream_stop")
+                    .put("exitSecondaryApp", exitRemote)
+            )
+        }
     }
 
     fun toggleLiveAudioBridge(direction: String) {
@@ -2202,9 +2241,9 @@ class DuoClient(private val context: Context) {
         peerHubServer.requestRemoteClientStream(peerId, 1280, 720, 60, 10)
     }
 
-    fun stopControlHostClient() {
+    fun stopControlHostClient(exitRemote: Boolean = true) {
         val peerId = _state.value.activeHostControlPeerId ?: return
-        peerHubServer.stopRemoteClientStream(peerId)
+        peerHubServer.stopRemoteClientStream(peerId, exitSecondaryApp = exitRemote)
         _state.value = _state.value.copy(
             activeHostControlPeerId = null,
             streamActive = false
@@ -3550,7 +3589,13 @@ class DuoClient(private val context: Context) {
                     startShareAndroidToWindows(PendingAndroidStreamReq(reqW, reqH, fps, mbps, incAudio))
                 }
             }
-            "stream_stop" -> stopAllStreams(notifyHost = false)
+            "stream_stop" -> {
+                val shouldExit = json.optBoolean("exitSecondaryApp", false)
+                stopAllStreams(notifyHost = false)
+                if (shouldExit) {
+                    performHostDisconnectExit()
+                }
+            }
             "request_keyframe" -> DuoCaptureService.instance?.requestKeyframe()
             "touch" -> ensureAccessibilityServiceOrNotify()?.handleTouch(json.optString("action", "up"), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
             "kvm_input" -> {

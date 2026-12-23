@@ -695,7 +695,7 @@ export const App: React.FC = () => {
   }, [stopExtendedSender]);
 
   const stopStream = useCallback(
-    (notifyPeer = true) => {
+    (notifyPeer = true, exitSecondary = false) => {
       winStreamGenRef.current++;
       screenSenderRef.current?.stop();
       stopAllExtendedSenders();
@@ -714,7 +714,11 @@ export const App: React.FC = () => {
       }
       if (notifyPeer) {
         sendControl({ type: 'set_android_screen_blank', blank: false, broadcast: true });
-        sendControl({ type: 'stream_stop', broadcast: true });
+        sendControl({
+          type: 'stream_stop',
+          broadcast: true,
+          exitSecondaryApp: exitSecondary,
+        });
       }
     },
     [liveBridgeDirection, sendControl, stopAllExtendedSenders]
@@ -722,7 +726,7 @@ export const App: React.FC = () => {
 
   const closeSingleAndroidScreen = useCallback(
     (peerId: string) => {
-      sendControl({ type: 'stream_stop', targetPeerId: peerId });
+      sendControl({ type: 'stream_stop', targetPeerId: peerId, exitSecondaryApp: true });
       setControlledPeerIds((prev) => {
         const next = prev.filter((id) => id !== peerId);
         if (next.length === 0) {
@@ -4197,7 +4201,7 @@ export const App: React.FC = () => {
                 onUpdateSettings={handleUpdateSettings}
                 telemetry={telemetry}
                 onStartStream={handleStartStream}
-                onStopStream={() => stopStream(true)}
+                onStopStream={() => stopStream(true, true)}
                 onSendControl={sendControl}
                 onSendRemotePcControl={(msg) => remotePcClientRef.current?.send(msg)}
                 onRemotePcProjectMode={(m) => remotePcClientRef.current?.requestProjectMode(m, projectPosition)}

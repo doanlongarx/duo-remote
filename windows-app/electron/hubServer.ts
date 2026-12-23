@@ -3302,14 +3302,20 @@ export class DuoHubServer {
     const peer = this.peers.get(peerId);
     if (!peer) return false;
     try {
-      this.sendToSpecificPeer(peer, { type: 'stream_stop' });
+      this.sendToSpecificPeer(peer, { type: 'stream_stop', exitSecondaryApp: true });
       this.sendToSpecificPeer(peer, { type: 'kvm_cursor', visible: false });
     } catch {
       // ignore
     }
-    try { peer.controlWs?.close(); } catch { /* ignore */ }
-    try { peer.videoWs?.close(); } catch { /* ignore */ }
-    try { peer.audioWs?.close(); } catch { /* ignore */ }
+    const ctrlWs = peer.controlWs;
+    const vidWs = peer.videoWs;
+    const audWs = peer.audioWs;
+    // Allow 80ms for the exitSecondaryApp control frame to flush cleanly before closing sockets
+    setTimeout(() => {
+      try { ctrlWs?.close(); } catch { /* ignore */ }
+      try { vidWs?.close(); } catch { /* ignore */ }
+      try { audWs?.close(); } catch { /* ignore */ }
+    }, 80);
     this.peers.delete(peerId);
     if (this.activePeerId === peerId) {
       this.activePeerId = this.peers.keys().next().value || null;

@@ -257,6 +257,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            onExitAppRequested = {
+                runOnUiThread {
+                    runCatching { DuoBackgroundService.syncState(applicationContext, false, "") }
+                    runCatching { finishAndRemoveTask() }
+                    runCatching { finishAffinity() }
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                    }, 180L)
+                }
+            }
         }
         DuoAccessibilityService.onForwardForegroundDpad = { keyCode ->
             runCatching {

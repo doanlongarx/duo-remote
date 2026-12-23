@@ -515,7 +515,7 @@ fun DisplayScreen(
                     }
                 } else {
                     Button(
-                        onClick = { client.stopAllStreams(true) },
+                        onClick = { client.stopAllStreams(notifyHost = true, exitRemote = true) },
                         modifier = Modifier.height(36.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary, contentColor = DuoColors.OnInkPrimary),
