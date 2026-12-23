@@ -167,4 +167,53 @@ class AcousticRangingDspTest {
         val arrival = AcousticRangingDsp.findChirpArrivalSample(rec, chirp, sr, fLow, fHigh)
         assertTrue("Expected direct-path lock within 3 samples, got ${abs(arrival.sampleIdx - trueSample)}", abs(arrival.sampleIdx - trueSample) < 3.0)
     }
+
+    @Test
+    fun trilateration2DRecoversCoordinatesAndRolesForFiveDevices() {
+        val b = 0.24
+        data class Truth(val id: String, val x: Double, val y: Double, val role: String)
+        val truth = listOf(
+            Truth("hub1", 0.0, 1.5, "Centre"),
+            Truth("hub2", -1.2, 1.1, "Front Left"),
+            Truth("pad", 1.4, 1.1, "Front Right"),
+            Truth("mna", 2.2, -4.5, "Rear Right")
+        )
+        val peers = truth.map { t ->
+            AcousticTrilateration.PeerGeometryInput(
+                deviceId = t.id,
+                name = t.id,
+                distanceM = kotlin.math.hypot(t.x, t.y),
+                distLM = kotlin.math.hypot(t.x + b / 2.0, t.y),
+                distRM = kotlin.math.hypot(t.x - b / 2.0, t.y)
+            )
+        }
+        val edges = mutableListOf<AcousticTrilateration.PairwiseEdge>()
+        for (i in truth.indices) {
+            for (j in i + 1 until truth.size) {
+                edges.add(
+                    AcousticTrilateration.PairwiseEdge(
+                        truth[i].id,
+                        truth[j].id,
+                        kotlin.math.hypot(truth[i].x - truth[j].x, truth[i].y - truth[j].y)
+                    )
+                )
+            }
+        }
+        val solved = AcousticTrilateration.solveSpatialLayout2D(
+            hostId = "local-android",
+            peers = peers,
+            pairwiseDistances = edges,
+            hostOrientation = "landscape"
+        )
+        assertTrue(solved.solvedByTrilateration)
+        assertEquals(5, solved.anchorCount)
+        assertEquals(6, solved.pairwiseCount)
+        assertTrue("Expected < 2 cm RMS, got ${solved.rmsErrorCm}", solved.rmsErrorCm < 2.0)
+        for (t in truth) {
+            val p = solved.positions.first { it.deviceId == t.id }
+            val errM = kotlin.math.hypot(p.xMeters - t.x, p.yMeters - t.y)
+            assertTrue("Expected ${t.id} within 15cm, got err=$errM", errM <= 0.15)
+            assertEquals(t.role, p.role)
+        }
+    }
 }

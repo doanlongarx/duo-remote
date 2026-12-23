@@ -13,6 +13,11 @@ import {
   findChirpArrivalSample,
   generateLinearChirp,
 } from './acousticRangingDsp';
+import {
+  PairwiseDistanceEdge,
+  SpatialLayout2DResult,
+  solveSpatialLayout2D,
+} from './acousticTrilateration';
 import { isVirtualMicLabel, listHostMicrophones } from './hostMicCalibrator';
 
 export interface AcousticRangingReadyMsg {
@@ -51,10 +56,63 @@ export interface HostRangingRequestPayload {
   recordDurationMs: number;
 }
 
+export interface AcousticRangingTdmaReadyMsg {
+  type: 'acoustic_ranging_tdma_ready';
+  sessionId: string;
+  deviceId: string;
+  slotIndex: number;
+  ok: boolean;
+  sampleRate?: number;
+  reason?: string;
+}
+
+export interface AcousticRangingTdmaArrival {
+  slot: number;
+  sampleIdx: number;
+  snrDb: number;
+}
+
+export interface AcousticRangingTdmaResMsg {
+  type: 'acoustic_ranging_tdma_res';
+  sessionId: string;
+  deviceId: string;
+  slotIndex: number;
+  ok: boolean;
+  sampleRate?: number;
+  goSampleIdx?: number;
+  arrivals?: AcousticRangingTdmaArrival[];
+  reason?: string;
+}
+
+export interface HostTdmaReqPayload {
+  type: 'acoustic_ranging_tdma_req';
+  version: 1;
+  sessionId: string;
+  targetPeerId: string;
+  deviceId: string;
+  slotIndex: number;
+  totalSlots: number;
+  slotIntervalMs: number;
+  chirpDurationMs: number;
+  fLowHz: number;
+  fHighHz: number;
+  recordAfterGoMs: number;
+}
+
+export interface HostTdmaGoPayload {
+  type: 'acoustic_ranging_tdma_go';
+  version: 1;
+  sessionId: string;
+  activeSlots: number[];
+}
+
 export interface HostAcousticRangingCallbacks {
   sendRangingRequest: (payload: HostRangingRequestPayload) => void;
   waitForReady: (sessionId: string, timeoutMs: number) => Promise<AcousticRangingReadyMsg | null>;
   waitForResponse: (sessionId: string, timeoutMs: number) => Promise<AcousticRangingResponseMsg | null>;
+  sendTdmaMessage?: (payload: HostTdmaReqPayload | HostTdmaGoPayload) => void;
+  waitForTdmaReady?: (sessionId: string, deviceId: string, timeoutMs: number) => Promise<AcousticRangingTdmaReadyMsg | null>;
+  waitForTdmaResponse?: (sessionId: string, deviceId: string, timeoutMs: number) => Promise<AcousticRangingTdmaResMsg | null>;
   onProgress: (text: string) => void;
   onLog?: (message: string, data?: Record<string, unknown>) => void;
 }
@@ -63,6 +121,7 @@ export interface HostAcousticRangingRunResult {
   ok: boolean;
   error?: string;
   results: AggregatedRangingResult[];
+  layout2D?: SpatialLayout2DResult;
 }
 
 const RANGING_CAPTURE_WORKLET_CODE = `
@@ -118,7 +177,7 @@ function sliceChunks(chunks: Float32Array[], startSample: number, endSample: num
  * by measuring (deltaA - deltaB) inside continuous 48 kHz recordings on both sides!
  */
 export async function runHostPingPongRanging(opts: {
-  peers: Array<{ deviceId: string; name: string }>;
+  peers: Array<{ deviceId: string; name: string; prevX?: number; prevY?: number; hasManualPrior?: boolean }>;
   selectedMicDeviceId: string;
   roundsPerPeer?: number;
   callbacks: HostAcousticRangingCallbacks;
@@ -133,7 +192,7 @@ export async function runHostPingPongRanging(opts: {
   if (!navigator.mediaDevices?.getUserMedia) {
     return {
       ok: false,
-      error: 'Trình duyệt/Electron không hỗ trợ Micro để đo khoảng cách sóng âm.',
+      error: 'TrĂ¬nh duyá»‡t/Electron khĂ´ng há»— trá»£ Micro Ä‘á»ƒ Ä‘o khoáº£ng cĂ¡ch sĂ³ng Ă¢m.',
       results: [],
     };
   }
@@ -172,7 +231,7 @@ export async function runHostPingPongRanging(opts: {
   } catch (err) {
     return {
       ok: false,
-      error: `Không thể mở Micro Host để đo khoảng cách sóng âm: ${err instanceof Error ? err.message : String(err)}`,
+      error: `KhĂ´ng thá»ƒ má»Ÿ Micro Host Ä‘á»ƒ Ä‘o khoáº£ng cĂ¡ch sĂ³ng Ă¢m: ${err instanceof Error ? err.message : String(err)}`,
       results: [],
     };
   }
@@ -210,7 +269,7 @@ export async function runHostPingPongRanging(opts: {
       await sleep(20);
     }
     if (totalSamples === 0) {
-      return { ok: false, error: 'Micro Host không trả về tín hiệu khi đo khoảng cách sóng âm.', results: [] };
+      return { ok: false, error: 'Micro Host khĂ´ng tráº£ vá» tĂ­n hiá»‡u khi Ä‘o khoáº£ng cĂ¡ch sĂ³ng Ă¢m.', results: [] };
     }
 
     const playHostChirp = async (
@@ -283,7 +342,7 @@ export async function runHostPingPongRanging(opts: {
       if (!readyMsg) {
         return {
           skippedDevice: true,
-          skipReason: 'Thiết bị chưa hỗ trợ đo sóng âm (hãy cập nhật DUO hoặc kiểm tra kết nối)',
+          skipReason: 'Thiáº¿t bá»‹ chÆ°a há»— trá»£ Ä‘o sĂ³ng Ă¢m (hĂ£y cáº­p nháº­t DUO hoáº·c kiá»ƒm tra káº¿t ná»‘i)',
           out: { ok: false, distanceM: 0, roundTripSamples: 0, minSnrDb: -120, reason: 'Timeout ready' },
           band,
         };
@@ -291,7 +350,7 @@ export async function runHostPingPongRanging(opts: {
       if (!readyMsg.ok) {
         return {
           skippedDevice: true,
-          skipReason: readyMsg.reason || 'Thiết bị không có micro hoặc chưa cấp quyền Micro',
+          skipReason: readyMsg.reason || 'Thiáº¿t bá»‹ khĂ´ng cĂ³ micro hoáº·c chÆ°a cáº¥p quyá»n Micro',
           out: {
             ok: false,
             distanceM: 0,
@@ -326,7 +385,7 @@ export async function runHostPingPongRanging(opts: {
             distanceM: 0,
             roundTripSamples: 0,
             minSnrDb: -120,
-            reason: resMsg?.reason || 'Không nhận được kết quả phản hồi từ thiết bị',
+            reason: resMsg?.reason || 'KhĂ´ng nháº­n Ä‘Æ°á»£c káº¿t quáº£ pháº£n há»“i tá»« thiáº¿t bá»‹',
           },
           band,
         };
@@ -393,7 +452,7 @@ export async function runHostPingPongRanging(opts: {
         band,
       });
       if (!out.ok && hostSelfPing.snrDb < MIN_RANGING_SNR_DB && hostRxPong.snrDb >= MIN_RANGING_SNR_DB) {
-        out.reason = 'Loa máy Host đang tắt tiếng hoặc âm lượng quá nhỏ — hãy mở loa PC rồi đo lại';
+        out.reason = 'Loa mĂ¡y Host Ä‘ang táº¯t tiáº¿ng hoáº·c Ă¢m lÆ°á»£ng quĂ¡ nhá» â€” hĂ£y má»Ÿ loa PC rá»“i Ä‘o láº¡i';
       }
 
       callbacks.onLog?.('Acoustic ranging round', {
@@ -418,8 +477,319 @@ export async function runHostPingPongRanging(opts: {
       return { out, band };
     };
 
+    // =========================================================================
+    // FAST SYNCHRONIZED MULTI-DEVICE TDMA BROADCAST BEEPBEEP (when >= 2 peers)
+    // Measures Host-L <-> Peer i, Host-R <-> Peer i, AND ALL Peer i <-> Peer j
+    // pairwise distances simultaneously in 2-3 passes (~5-7s TOTAL for 4 devices!)
+    // so Host can run true 2D Trilateration + Stereo L/R direction alignment!
+    // =========================================================================
+    const tdmaHandledIds = new Set<string>();
+    const pairwiseByKey = new Map<string, { idA: string; idB: string; rounds: Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }> }>();
+    const canUseTdma =
+      peers.length >= 2 &&
+      hostSupportsUltrasonic &&
+      typeof callbacks.sendTdmaMessage === 'function' &&
+      typeof callbacks.waitForTdmaReady === 'function' &&
+      typeof callbacks.waitForTdmaResponse === 'function';
+
+    if (canUseTdma) {
+      const slotIntervalMs = 420;
+      const tdmaChirpMs = 50;
+      const tdmaChirpSec = tdmaChirpMs / 1000;
+      const fLowHz = ULTRASONIC_F_LOW_HZ;
+      const fHighHz = ULTRASONIC_F_HIGH_HZ;
+      const maxTdmaRounds = 3;
+
+      const peerSlotMap = new Map<string, number>();
+      peers.forEach((p, idx) => peerSlotMap.set(p.deviceId, 2 + idx));
+      const hostCollectedL = new Map<string, Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }>>();
+      const hostCollectedR = new Map<string, Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }>>();
+      const tdmaSkipReason = new Map<string, string>();
+      const tdmaUnsupportedIds = new Set<string>();
+      peers.forEach((p) => {
+        hostCollectedL.set(p.deviceId, []);
+        hostCollectedR.set(p.deviceId, []);
+      });
+
+      let activePeers = [...peers];
+      const upPlay = generateLinearChirp(playCtx.sampleRate || 48000, tdmaChirpSec, fLowHz, fHighHz, 0.9);
+      const downPlay = generateLinearChirp(playCtx.sampleRate || 48000, tdmaChirpSec, fHighHz, fLowHz, 0.9);
+      const upRef = generateLinearChirp(sampleRate, tdmaChirpSec, fLowHz, fHighHz, 0.85);
+      const downRef = generateLinearChirp(sampleRate, tdmaChirpSec, fHighHz, fLowHz, 0.85);
+
+      for (let round = 1; round <= maxTdmaRounds && activePeers.length >= 2; round++) {
+        const sid = `tdma-${Date.now()}-r${round}`;
+        const totalSlots = 2 + activePeers.length;
+        const recordAfterGoMs = totalSlots * slotIntervalMs + 420;
+        const roundSlotOfPeer = new Map<string, number>();
+        activePeers.forEach((p, i) => roundSlotOfPeer.set(p.deviceId, 2 + i));
+
+        callbacks.onProgress(
+          `Äo sĂ³ng Ă¢m Ä‘a thiáº¿t bá»‹ + giao há»™i 2D (${activePeers.length} loa Â· lÆ°á»£t ${round}/${maxTdmaRounds})...`
+        );
+
+        const readyPromises = activePeers.map((p) => {
+          const slotIndex = roundSlotOfPeer.get(p.deviceId)!;
+          const rp = callbacks.waitForTdmaReady!(sid, p.deviceId, 1300);
+          callbacks.sendTdmaMessage!({
+            type: 'acoustic_ranging_tdma_req',
+            version: 1,
+            sessionId: sid,
+            targetPeerId: p.deviceId,
+            deviceId: p.deviceId,
+            slotIndex,
+            totalSlots,
+            slotIntervalMs,
+            chirpDurationMs: tdmaChirpMs,
+            fLowHz,
+            fHighHz,
+            recordAfterGoMs,
+          });
+          return rp.then((msg) => ({ peer: p, slotIndex, msg }));
+        });
+
+        const readyResults = await Promise.all(readyPromises);
+        const readyPeers: Array<{ peer: { deviceId: string; name: string }; slotIndex: number; sr: number }> = [];
+        for (const r of readyResults) {
+          if (!r.msg) {
+            // Peer did not understand TDMA -> fall back to legacy ping-pong for this peer
+            tdmaUnsupportedIds.add(r.peer.deviceId);
+          } else if (!r.msg.ok) {
+            tdmaSkipReason.set(r.peer.deviceId, r.msg.reason || 'Thiáº¿t bá»‹ khĂ´ng cĂ³ micro');
+            tdmaHandledIds.add(r.peer.deviceId);
+          } else {
+            readyPeers.push({ peer: r.peer, slotIndex: r.slotIndex, sr: r.msg.sampleRate || 48000 });
+          }
+        }
+
+        if (readyPeers.length < 2) {
+          // Broadcast empty go so any single ready peer exits promptly, then fall back to sequential
+          if (readyPeers.length === 1) {
+            callbacks.sendTdmaMessage!({
+              type: 'acoustic_ranging_tdma_go',
+              version: 1,
+              sessionId: sid,
+              activeSlots: [0, 1],
+            });
+          }
+          break;
+        }
+
+        // Prune non-ready peers for next rounds
+        activePeers = readyPeers.map((rp) => rp.peer);
+        const activeSlots = [0, 1, ...readyPeers.map((rp) => rp.slotIndex)];
+        const resPromises = readyPeers.map((rp) =>
+          callbacks.waitForTdmaResponse!(sid, rp.peer.deviceId, recordAfterGoMs + 2200).then((msg) => ({
+            ...rp,
+            msg,
+          }))
+        );
+
+        // Broadcast GO simultaneously to ALL ready peers and snapshot Host's goSampleIdx!
+        const hostGoSample = totalSamples;
+        callbacks.sendTdmaMessage!({
+          type: 'acoustic_ranging_tdma_go',
+          version: 1,
+          sessionId: sid,
+          activeSlots,
+        });
+
+        // Host plays Slot 0 (Left, Up-Chirp) at +60 ms and Slot 1 (Right, Down-Chirp) at +60+slotIntervalMs
+        await sleep(60);
+        await playHostChirp(upPlay, playCtx.sampleRate || 48000, 'L');
+        await sleep(slotIntervalMs);
+        await playHostChirp(downPlay, playCtx.sampleRate || 48000, 'R');
+
+        const neededEnd = hostGoSample + Math.round((recordAfterGoMs * sampleRate) / 1000);
+        const waitDeadline = Date.now() + recordAfterGoMs + 900;
+        while (totalSamples < neededEnd && Date.now() < waitDeadline) {
+          await sleep(15);
+        }
+
+        const peerResponses = await Promise.all(resPromises);
+        const sliceStart = Math.max(0, hostGoSample - Math.round(sampleRate * 0.04));
+        const sliceEnd = Math.min(totalSamples, neededEnd + Math.round(sampleRate * 0.1));
+        const hostSlice = sliceChunks(chunks, sliceStart, sliceEnd);
+        const hostGoOffset = hostGoSample - sliceStart;
+
+        // Detect Host's own L (slot 0) and R (slot 1) first, then use each peer's reported self-emission
+        // offset (pSelf - pGo) to lock Host's search window cleanly onto that peer's true arrival!
+        const hostArrivals = new Map<number, { sampleIdx: number; snrDb: number }>();
+        const peerEmitOffsetSec = new Map<number, number>();
+        for (const pr of peerResponses) {
+          if (!pr.msg || !pr.msg.ok || !Array.isArray(pr.msg.arrivals)) continue;
+          const pGo = Number(pr.msg.goSampleIdx ?? 0);
+          const pSr = pr.msg.sampleRate || pr.sr || 48000;
+          const selfArr = pr.msg.arrivals.find((a) => a.slot === pr.slotIndex);
+          if (selfArr && selfArr.snrDb >= MIN_RANGING_SNR_DB && selfArr.sampleIdx > pGo) {
+            peerEmitOffsetSec.set(pr.slotIndex, (selfArr.sampleIdx - pGo) / pSr);
+          }
+        }
+        for (const slot of activeSlots) {
+          const ref = slot % 2 === 0 ? upRef : downRef;
+          const base = hostGoOffset + Math.round(((60 + slot * slotIntervalMs) * sampleRate) / 1000);
+          let s0 = Math.max(0, base + Math.round(sampleRate * 0.04));
+          let s1 = Math.min(hostSlice.length, base + Math.round(sampleRate * 0.40));
+          const knownOff = peerEmitOffsetSec.get(slot);
+          if (slot >= 2 && typeof knownOff === 'number' && knownOff > 0.1) {
+            const center = hostGoOffset + Math.round(knownOff * sampleRate);
+            s0 = Math.max(s0, center - Math.round(sampleRate * 0.11));
+            s1 = Math.min(s1, center + Math.round(sampleRate * 0.14));
+          }
+          const ratio = slot === 0 || slot === 1 ? 0.30 : 0.08;
+          const det = findChirpArrivalSample(hostSlice, ref, sampleRate, fLowHz, fHighHz, s0, s1, ratio);
+          hostArrivals.set(slot, { sampleIdx: det.sampleIdx, snrDb: det.snrDb });
+        }
+
+        const hSlot0 = hostArrivals.get(0);
+        const hSlot1 = hostArrivals.get(1);
+        const validPeerMap = new Map<number, { deviceId: string; sr: number; arrivals: Map<number, { sampleIdx: number; snrDb: number }> }>();
+
+        for (const pr of peerResponses) {
+          if (!pr.msg || !pr.msg.ok || !Array.isArray(pr.msg.arrivals)) continue;
+          const arrMap = new Map<number, { sampleIdx: number; snrDb: number }>();
+          for (const a of pr.msg.arrivals) {
+            arrMap.set(a.slot, { sampleIdx: a.sampleIdx, snrDb: a.snrDb });
+          }
+          const peerSr = pr.msg.sampleRate || pr.sr || 48000;
+          validPeerMap.set(pr.slotIndex, { deviceId: pr.peer.deviceId, sr: peerSr, arrivals: arrMap });
+          tdmaHandledIds.add(pr.peer.deviceId);
+
+          const hPeer = hostArrivals.get(pr.slotIndex);
+          const pSelf = arrMap.get(pr.slotIndex);
+          const pFromL = arrMap.get(0);
+          const pFromR = arrMap.get(1);
+
+          // Host Left (Slot 0) <-> Peer (pr.slotIndex)
+          if (hSlot0 && hPeer && pSelf && pFromL) {
+            const outL = computePingPongDistanceMeters({
+              deltaASamples: hPeer.sampleIdx - hSlot0.sampleIdx,
+              deltaBSamples: pSelf.sampleIdx - pFromL.sampleIdx,
+              sampleRate,
+              peerSampleRate: peerSr,
+              snrHostPingDb: hSlot0.snrDb,
+              snrHostPongDb: hPeer.snrDb,
+              snrPeerPingDb: pFromL.snrDb,
+              snrPeerPongDb: pSelf.snrDb,
+              dSelfHostM: 0.16,
+              dSelfPeerM: 0.08,
+              band: 'ultrasonic',
+            });
+            hostCollectedL.get(pr.peer.deviceId)?.push({ out: outL, band: 'ultrasonic' });
+          }
+          // Host Right (Slot 1) <-> Peer (pr.slotIndex)
+          if (hSlot1 && hPeer && pSelf && pFromR) {
+            const outR = computePingPongDistanceMeters({
+              deltaASamples: hPeer.sampleIdx - hSlot1.sampleIdx,
+              deltaBSamples: pSelf.sampleIdx - pFromR.sampleIdx,
+              sampleRate,
+              peerSampleRate: peerSr,
+              snrHostPingDb: hSlot1.snrDb,
+              snrHostPongDb: hPeer.snrDb,
+              snrPeerPingDb: pFromR.snrDb,
+              snrPeerPongDb: pSelf.snrDb,
+              dSelfHostM: 0.16,
+              dSelfPeerM: 0.08,
+              band: 'ultrasonic',
+            });
+            hostCollectedR.get(pr.peer.deviceId)?.push({ out: outR, band: 'ultrasonic' });
+          }
+        }
+
+        // Compute ALL Peer i <-> Peer j pairwise BeepBeep distances!
+        const respondedSlots = Array.from(validPeerMap.keys()).sort((a, b) => a - b);
+        for (let ai = 0; ai < respondedSlots.length; ai++) {
+          for (let bi = ai + 1; bi < respondedSlots.length; bi++) {
+            const sA = respondedSlots[ai];
+            const sB = respondedSlots[bi];
+            const devA = validPeerMap.get(sA)!;
+            const devB = validPeerMap.get(sB)!;
+            const aSelf = devA.arrivals.get(sA);
+            const aFromB = devA.arrivals.get(sB);
+            const bSelf = devB.arrivals.get(sB);
+            const bFromA = devB.arrivals.get(sA);
+            if (!aSelf || !aFromB || !bSelf || !bFromA) continue;
+            const outPair = computePingPongDistanceMeters({
+              deltaASamples: aFromB.sampleIdx - aSelf.sampleIdx,
+              deltaBSamples: bSelf.sampleIdx - bFromA.sampleIdx,
+              sampleRate: devA.sr,
+              peerSampleRate: devB.sr,
+              snrHostPingDb: aSelf.snrDb,
+              snrHostPongDb: aFromB.snrDb,
+              snrPeerPingDb: bFromA.snrDb,
+              snrPeerPongDb: bSelf.snrDb,
+              dSelfHostM: 0.08,
+              dSelfPeerM: 0.08,
+              band: 'ultrasonic',
+            });
+            const key = `${devA.deviceId}|${devB.deviceId}`;
+            if (!pairwiseByKey.has(key)) {
+              pairwiseByKey.set(key, { idA: devA.deviceId, idB: devB.deviceId, rounds: [] });
+            }
+            pairwiseByKey.get(key)!.rounds.push({ out: outPair, band: 'ultrasonic' });
+          }
+        }
+
+        // Adaptive early-stop after Round 2 if EVERY active peer's L & R rounds agree within <= 6 cm!
+        if (round === 2 && activePeers.length >= 2) {
+          const allConverged = activePeers.every((p) => {
+            const ls = hostCollectedL.get(p.deviceId) || [];
+            const rs = hostCollectedR.get(p.deviceId) || [];
+            const lOk = ls.length >= 2 && ls[0].out.ok && ls[1].out.ok && Math.abs(ls[0].out.distanceM - ls[1].out.distanceM) <= 0.06;
+            const rOk = rs.length >= 2 && rs[0].out.ok && rs[1].out.ok && Math.abs(rs[0].out.distanceM - rs[1].out.distanceM) <= 0.06;
+            return lOk && rOk;
+          });
+          if (allConverged) break;
+        }
+        if (round < maxTdmaRounds) await sleep(65);
+      }
+
+      // Finalize TDMA peer results (any peer that got 0 valid ultrasonic rounds falls through to sequential audible fallback!)
+      for (const p of peers) {
+        if (tdmaSkipReason.has(p.deviceId)) {
+          results.push({
+            ok: false,
+            deviceId: p.deviceId,
+            name: p.name,
+            distanceM: 0,
+            spreadCm: 0,
+            validRounds: 0,
+            bandUsed: 'none',
+            minSnrDb: -120,
+            reason: tdmaSkipReason.get(p.deviceId),
+          });
+          continue;
+        }
+        if (!tdmaHandledIds.has(p.deviceId) || tdmaUnsupportedIds.has(p.deviceId)) continue;
+        const ls = hostCollectedL.get(p.deviceId) || [];
+        const rs = hostCollectedR.get(p.deviceId) || [];
+        const aggL = aggregateRangingRounds(p.deviceId, p.name, ls);
+        const aggR = aggregateRangingRounds(p.deviceId, p.name, rs);
+        const fallbackAll = aggregateRangingRounds(p.deviceId, p.name, [...ls, ...rs]);
+        const agg = combineStereoChannelRangingResults(p.deviceId, p.name, aggL, aggR, fallbackAll);
+        if (agg.ok) {
+          results.push(agg);
+          callbacks.onLog?.('Acoustic TDMA peer summary', {
+            deviceId: agg.deviceId,
+            name: agg.name,
+            distanceM: agg.distanceM,
+            distLM: agg.distLM ?? null,
+            distRM: agg.distRM ?? null,
+            spreadCm: agg.spreadCm,
+            validRounds: agg.validRounds,
+            minSnrDb: Math.round(agg.minSnrDb * 10) / 10,
+          });
+        } else {
+          // Let sequential loop try audible 7-11 kHz fallback for this peer
+          tdmaHandledIds.delete(p.deviceId);
+        }
+      }
+    }
+
+    // Sequential fallback for single-peer mode, legacy peers without TDMA, or audible 7-11 kHz fallback
     for (let idx = 0; idx < peers.length; idx++) {
       const peer = peers[idx];
+      if (tdmaHandledIds.has(peer.deviceId)) continue;
       let band: 'ultrasonic' | 'audible' = hostSupportsUltrasonic ? 'ultrasonic' : 'audible';
       const collectedL: Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }> = [];
       const collectedR: Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }> = [];
@@ -442,7 +812,7 @@ export async function runHostPingPongRanging(opts: {
           if (roundSeq > 0) await sleep(55);
           roundSeq++;
           callbacks.onProgress(
-            `Đo khoảng cách sóng âm (${activeBand === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} · lượt ${roundSeq} (${ch})...`
+            `Äo khoáº£ng cĂ¡ch sĂ³ng Ă¢m (${activeBand === 'ultrasonic' ? '16.5â€“20 kHz' : '7â€“11 kHz'}): ${peer.name} Â· lÆ°á»£t ${roundSeq} (${ch})...`
           );
           const rn = await runOneRound(peer, activeBand, roundSeq, ch);
           if (rn.skippedDevice) {
@@ -461,7 +831,7 @@ export async function runHostPingPongRanging(opts: {
       };
 
       callbacks.onProgress(
-        `Đang đo khoảng cách sóng âm (${band === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} (${idx + 1}/${peers.length})...`
+        `Äang Ä‘o khoáº£ng cĂ¡ch sĂ³ng Ă¢m (${band === 'ultrasonic' ? '16.5â€“20 kHz' : '7â€“11 kHz'}): ${peer.name} (${idx + 1}/${peers.length})...`
       );
 
       // Probe round 1 on Left channel
@@ -473,7 +843,7 @@ export async function runHostPingPongRanging(opts: {
         // Automatic fallback to audible 7-11 kHz chirp if speaker/mic rolls off above 16 kHz
         band = 'audible';
         callbacks.onProgress(
-          `${peer.name}: loa/mic giảm dải 16.5–20 kHz → tự chuyển dải 7–11 kHz (${idx + 1}/${peers.length})...`
+          `${peer.name}: loa/mic giáº£m dáº£i 16.5â€“20 kHz â†’ tá»± chuyá»ƒn dáº£i 7â€“11 kHz (${idx + 1}/${peers.length})...`
         );
         await sleep(80);
         roundSeq = 0;
@@ -520,7 +890,345 @@ export async function runHostPingPongRanging(opts: {
       if (idx < peers.length - 1) await sleep(70);
     }
 
-    return { ok: true, results };
+    // Aggregate pairwise Peer <-> Peer BeepBeep distances for 2D Trilateration!
+    const pairwiseEdges: PairwiseDistanceEdge[] = [];
+    for (const entry of pairwiseByKey.values()) {
+      const aggPair = aggregateRangingRounds(`${entry.idA}|${entry.idB}`, 'pair', entry.rounds);
+      if (aggPair.ok && aggPair.distanceM >= 0.08) {
+        pairwiseEdges.push({
+          idA: entry.idA,
+          idB: entry.idB,
+          distanceM: aggPair.distanceM,
+          spreadCm: aggPair.spreadCm,
+          weight: aggPair.validRounds >= 2 ? 1.2 : 0.7,
+        });
+      }
+    }
+
+    // Solve 2D (x, y) coordinates & directions (Trilateration + Stereo L/R axis alignment!)
+    const peerLookup = new Map(peers.map((p) => [p.deviceId, p]));
+    const layout2D = solveSpatialLayout2D({
+      hostId: 'windows-host',
+      hostOrientation: 'landscape',
+      defaultStereoBaselineM: 0.28,
+      peers: results
+        .filter((r) => r.ok && r.distanceM >= 0.1)
+        .map((r) => {
+          const meta = peerLookup.get(r.deviceId);
+          return {
+            deviceId: r.deviceId,
+            name: r.name,
+            distanceM: r.distanceM,
+            distLM: r.distLM ?? null,
+            distRM: r.distRM ?? null,
+            prevX: meta?.prevX,
+            prevY: meta?.prevY,
+            hasManualPrior: meta?.hasManualPrior,
+          };
+        }),
+      pairwiseDistances: pairwiseEdges,
+    });
+
+    const posById = new Map(layout2D.positions.map((p) => [p.deviceId, p]));
+    const enrichedResults = results.map((r) => {
+      const pos = posById.get(r.deviceId);
+      if (!pos) return r;
+      return {
+        ...r,
+        xMeters: pos.xMeters,
+        yMeters: pos.yMeters,
+        azimuthDeg: pos.azimuthDeg,
+        speakerRole: pos.role,
+        directionMethod: pos.method,
+      };
+    });
+
+    callbacks.onLog?.('Acoustic 2D layout solved', {
+      solvedByTrilateration: layout2D.solvedByTrilateration,
+      anchorCount: layout2D.anchorCount,
+      pairwiseCount: layout2D.pairwiseCount,
+      rmsErrorCm: layout2D.rmsErrorCm,
+      estimatedBaselineM: layout2D.estimatedBaselineM,
+      positions: layout2D.positions.map((p) => ({
+        name: p.name,
+        x: p.xMeters,
+        y: p.yMeters,
+        d: p.distanceM,
+        az: p.azimuthDeg,
+        role: p.role,
+        method: p.method,
+      })),
+    });
+
+    return { ok: true, results: enrichedResults, layout2D };
+  } finally {
+    try {
+      workletNode?.port.postMessage({ type: 'stop' });
+      workletNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    if (workletUrl) {
+      try {
+        URL.revokeObjectURL(workletUrl);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      stream?.getTracks().forEach((t) => t.stop());
+    } catch {
+      // ignore
+    }
+    try {
+      await micCtx?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      await playCtx?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+const windowsTdmaGoWaiters = new Map<string, (activeSlots: number[]) => void>();
+const windowsTdmaGoCache = new Map<string, number[]>();
+
+export function notifyWindowsTdmaGo(sessionId: string, activeSlots: number[]): void {
+  if (!sessionId) return;
+  const cb = windowsTdmaGoWaiters.get(sessionId);
+  if (cb) {
+    windowsTdmaGoWaiters.delete(sessionId);
+    cb(activeSlots);
+  } else {
+    if (windowsTdmaGoCache.size > 32) windowsTdmaGoCache.clear();
+    windowsTdmaGoCache.set(sessionId, activeSlots);
+  }
+}
+
+/**
+ * Windows Peer Responder for Synchronized Multi-Device TDMA Broadcast BeepBeep
+ * when an Android phone/tablet initiates 2D Trilateration!
+ */
+export async function handleWindowsTdmaRangingRequest(opts: {
+  req: {
+    sessionId: string;
+    slotIndex?: number;
+    totalSlots?: number;
+    slotIntervalMs?: number;
+    chirpDurationMs?: number;
+    fLowHz?: number;
+    fHighHz?: number;
+    recordAfterGoMs?: number;
+  };
+  deviceId: string;
+  selectedMicDeviceId: string;
+  sendReply: (msg: AcousticRangingTdmaReadyMsg | AcousticRangingTdmaResMsg) => void;
+  onLog?: (message: string, data?: Record<string, unknown>) => void;
+}): Promise<void> {
+  const { req, deviceId, selectedMicDeviceId, sendReply, onLog } = opts;
+  const sessionId = String(req.sessionId || '');
+  const slotIndex = Math.max(0, Number(req.slotIndex ?? 2));
+  const totalSlots = Math.max(2, Math.min(16, Number(req.totalSlots ?? slotIndex + 1)));
+  const slotIntervalMs = Math.max(260, Math.min(700, Number(req.slotIntervalMs ?? 420)));
+  const chirpMs = Math.max(30, Math.min(120, Number(req.chirpDurationMs ?? 50)));
+  const fLowHz = Number(req.fLowHz ?? ULTRASONIC_F_LOW_HZ);
+  const fHighHz = Number(req.fHighHz ?? ULTRASONIC_F_HIGH_HZ);
+  const recordAfterGoMs = Math.max(700, Math.min(6500, Number(req.recordAfterGoMs ?? totalSlots * slotIntervalMs + 360)));
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    sendReply({
+      type: 'acoustic_ranging_tdma_ready',
+      sessionId,
+      deviceId,
+      slotIndex,
+      ok: false,
+      reason: 'Windows khĂ´ng há»— trá»£ Micro (getUserMedia)',
+    });
+    return;
+  }
+
+  let stream: MediaStream | null = null;
+  let micCtx: AudioContext | null = null;
+  let playCtx: AudioContext | null = null;
+  let workletNode: AudioWorkletNode | null = null;
+  let workletUrl = '';
+  const chunks: Float32Array[] = [];
+  let totalSamples = 0;
+
+  try {
+    let effectiveDeviceId = selectedMicDeviceId && selectedMicDeviceId !== 'default' ? selectedMicDeviceId : undefined;
+    if (!effectiveDeviceId) {
+      const mics = await listHostMicrophones();
+      const firstReal = mics.find(
+        (m) => m.deviceId !== 'default' && m.deviceId !== 'communications' && !isVirtualMicLabel(m.label)
+      );
+      if (firstReal) effectiveDeviceId = firstReal.deviceId;
+    }
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: effectiveDeviceId ? { exact: effectiveDeviceId } : undefined,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 1,
+        sampleRate: 48000,
+      },
+      video: false,
+    });
+  } catch (err) {
+    sendReply({
+      type: 'acoustic_ranging_tdma_ready',
+      sessionId,
+      deviceId,
+      slotIndex,
+      ok: false,
+      reason: `KhĂ´ng má»Ÿ Ä‘Æ°á»£c Micro PC: ${err instanceof Error ? err.message : String(err)}`,
+    });
+    return;
+  }
+
+  try {
+    micCtx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    const sr = micCtx.sampleRate || 48000;
+    if (micCtx.state === 'suspended') await micCtx.resume();
+    playCtx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    if (playCtx.state === 'suspended') await playCtx.resume();
+
+    const blob = new Blob([RANGING_CAPTURE_WORKLET_CODE], { type: 'application/javascript' });
+    workletUrl = URL.createObjectURL(blob);
+    await micCtx.audioWorklet.addModule(workletUrl);
+
+    const source = micCtx.createMediaStreamSource(stream);
+    workletNode = new AudioWorkletNode(micCtx, 'duo-ranging-mic', { numberOfInputs: 1, numberOfOutputs: 0 });
+    workletNode.port.onmessage = (ev) => {
+      const data = ev.data as Float32Array;
+      if (!data || data.length === 0) return;
+      chunks.push(data);
+      totalSamples += data.length;
+    };
+    source.connect(workletNode);
+
+    const t0 = Date.now();
+    while (totalSamples === 0 && Date.now() - t0 < 1200) await sleep(15);
+    if (totalSamples === 0) {
+      sendReply({
+        type: 'acoustic_ranging_tdma_ready',
+        sessionId,
+        deviceId,
+        slotIndex,
+        ok: false,
+        reason: 'Micro PC khĂ´ng tráº£ vá» tĂ­n hiá»‡u Ă¢m thanh',
+      });
+      return;
+    }
+
+    const waitGo = new Promise<number[] | null>((resolve) => {
+      const cached = windowsTdmaGoCache.get(sessionId);
+      if (cached) {
+        windowsTdmaGoCache.delete(sessionId);
+        resolve(cached);
+        return;
+      }
+      const timer = setTimeout(() => {
+        windowsTdmaGoWaiters.delete(sessionId);
+        resolve(null);
+      }, 2600);
+      windowsTdmaGoWaiters.set(sessionId, (slots) => {
+        clearTimeout(timer);
+        resolve(slots);
+      });
+    });
+
+    sendReply({
+      type: 'acoustic_ranging_tdma_ready',
+      sessionId,
+      deviceId,
+      slotIndex,
+      ok: true,
+      sampleRate: sr,
+    });
+
+    const activeSlots = await waitGo;
+    if (!activeSlots) {
+      sendReply({
+        type: 'acoustic_ranging_tdma_res',
+        sessionId,
+        deviceId,
+        slotIndex,
+        ok: false,
+        reason: 'Timeout chá» Ä‘á»“ng bá»™ TDMA',
+      });
+      return;
+    }
+
+    const goSampleIdx = totalSamples;
+    const playSr = playCtx.sampleRate || 48000;
+    const chirpSec = chirpMs / 1000;
+    const isEven = slotIndex % 2 === 0;
+    const myChirp = isEven
+      ? generateLinearChirp(playSr, chirpSec, fLowHz, fHighHz, 0.9)
+      : generateLinearChirp(playSr, chirpSec, fHighHz, fLowHz, 0.9);
+
+    const playDelayMs = 60 + slotIndex * slotIntervalMs;
+    setTimeout(() => {
+      if (!playCtx) return;
+      try {
+        const chCount = playCtx.destination.maxChannelCount >= 2 ? 2 : 1;
+        const buf = playCtx.createBuffer(chCount, myChirp.length, playSr);
+        buf.copyToChannel(myChirp, 0); // Single Left speaker avoids stereo cancellation
+        const node = playCtx.createBufferSource();
+        node.buffer = buf;
+        node.connect(playCtx.destination);
+        node.start();
+      } catch {
+        // ignore
+      }
+    }, playDelayMs);
+
+    const neededEnd = goSampleIdx + Math.round((recordAfterGoMs * sr) / 1000);
+    const deadline = Date.now() + recordAfterGoMs + 900;
+    while (totalSamples < neededEnd && Date.now() < deadline) await sleep(15);
+
+    const recStart = Math.max(0, goSampleIdx - Math.round(sr * 0.04));
+    const recSlice = sliceChunks(chunks, recStart, totalSamples);
+    const goOff = goSampleIdx - recStart;
+    const upRef = generateLinearChirp(sr, chirpSec, fLowHz, fHighHz, 0.85);
+    const downRef = generateLinearChirp(sr, chirpSec, fHighHz, fLowHz, 0.85);
+    const slotsToScan = activeSlots.length > 0 ? activeSlots : Array.from({ length: totalSlots }, (_, i) => i);
+
+    const arrivals: AcousticRangingTdmaArrival[] = slotsToScan.map((slot) => {
+      const ref = slot % 2 === 0 ? upRef : downRef;
+      const base = goOff + Math.round(((60 + slot * slotIntervalMs) * sr) / 1000);
+      const s0 = Math.max(0, base + Math.round(sr * 0.04));
+      const s1 = Math.min(recSlice.length, base + Math.round(sr * 0.40));
+      const ratio = slot === slotIndex ? 0.30 : 0.08;
+      const det = findChirpArrivalSample(recSlice, ref, sr, fLowHz, fHighHz, s0, s1, ratio);
+      return { slot, sampleIdx: det.sampleIdx, snrDb: det.snrDb };
+    });
+
+    onLog?.('Windows TDMA ranging responder done', { sessionId, slotIndex, slotsScanned: arrivals.length });
+    sendReply({
+      type: 'acoustic_ranging_tdma_res',
+      sessionId,
+      deviceId,
+      slotIndex,
+      ok: true,
+      sampleRate: sr,
+      goSampleIdx: goOff,
+      arrivals,
+    });
+  } catch (err) {
+    sendReply({
+      type: 'acoustic_ranging_tdma_res',
+      sessionId,
+      deviceId,
+      slotIndex,
+      ok: false,
+      reason: err instanceof Error ? err.message : String(err),
+    });
   } finally {
     try {
       workletNode?.port.postMessage({ type: 'stop' });
@@ -589,7 +1297,7 @@ export async function handleWindowsAcousticRangingRequest(opts: {
       sessionId,
       deviceId,
       ok: false,
-      reason: 'Windows không hỗ trợ Micro (getUserMedia)',
+      reason: 'Windows khĂ´ng há»— trá»£ Micro (getUserMedia)',
     });
     return;
   }
@@ -629,7 +1337,7 @@ export async function handleWindowsAcousticRangingRequest(opts: {
       sessionId,
       deviceId,
       ok: false,
-      reason: `Không mở được Micro PC: ${err instanceof Error ? err.message : String(err)}`,
+      reason: `KhĂ´ng má»Ÿ Ä‘Æ°á»£c Micro PC: ${err instanceof Error ? err.message : String(err)}`,
     });
     return;
   }
@@ -669,7 +1377,7 @@ export async function handleWindowsAcousticRangingRequest(opts: {
         sessionId,
         deviceId,
         ok: false,
-        reason: 'Micro PC không trả về tín hiệu âm thanh',
+        reason: 'Micro PC khĂ´ng tráº£ vá» tĂ­n hiá»‡u Ă¢m thanh',
       });
       return;
     }

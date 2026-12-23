@@ -89,6 +89,9 @@ data class SpatialCalibrationRowUi(
     val distanceSpreadCm: Double? = null,
     val distanceBand: String? = null,
     val distanceNote: String? = null,
+    val azimuthDeg: Int? = null,
+    val speakerRole: String? = null,
+    val directionMethod: String? = null,
     val distanceOnly: Boolean = false,
     val warning: String? = null
 )
@@ -701,6 +704,28 @@ fun SpatialSpeakerArrangement(
                         color = DuoColors.OnInkPrimary
                     )
                 }
+                if (devices.size >= 2) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape, enabled = !calibrationState.running) {
+                                val nextSpeakers = config.speakers.toMutableMap()
+                                var idx = 0
+                                devices.forEach { d ->
+                                    if (!d.isHost) {
+                                        val cur = SpatialAudioEngine.ensureSpeakerConfig(config, d.deviceId, false, idx++)
+                                        nextSpeakers[d.deviceId] = cur.copy(yMeters = -cur.yMeters)
+                                    }
+                                }
+                                onChangeConfig(config.copy(speakers = nextSpeakers), true)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("↕ Đảo Trước/Sau", fontSize = 10.5.sp, color = DuoColors.InkPrimary)
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
@@ -732,10 +757,15 @@ fun SpatialSpeakerArrangement(
                     val detailText = if (r.distanceOnly) {
                         if (r.measuredDistanceM != null) {
                             "${String.format("%.2f", r.measuredDistanceM)} m" +
-                                (if (r.distanceSpreadCm != null) " (±${String.format("%.1f", r.distanceSpreadCm)}cm" else "") +
-                                (if (r.distanceBand != null) " · ${r.distanceBand}" else "") +
-                                (if (r.distanceSpreadCm != null) ")" else "") +
-                                " · SNR ${String.format("%.1f", r.snrDb)}dB · ✓ 2D"
+                                (if (!r.speakerRole.isNullOrBlank()) " · ${r.speakerRole}" else "") +
+                                (if (r.azimuthDeg != null) " (${if (r.azimuthDeg >= 0) "+" else ""}${r.azimuthDeg}°)" else "") +
+                                (when (r.directionMethod) {
+                                    "trilateration_2d" -> " · Giao hội 2D"
+                                    "stereo_tdoa" -> " · Hướng L/R"
+                                    else -> ""
+                                }) +
+                                (if (r.distanceSpreadCm != null) " · ±${String.format("%.1f", r.distanceSpreadCm)}cm" else "") +
+                                " · ✓ 2D"
                         } else {
                             "⚠ ${r.distanceNote ?: "Không đo được — chạm số mét để nhập tay"}"
                         }

@@ -256,7 +256,17 @@ fun MusicScreen(
                     if (state.musicPlaying) client.toggleMusicPlayPause()
                     val rangeRun = com.duo.remote.media.HostAcousticRanger.run(
                         context = ctx,
-                        peers = secondaryPeers.map { com.duo.remote.media.HostAcousticRanger.PeerTarget(it.deviceId, it.name) },
+                        peers = secondaryPeers.mapIndexed { pIdx, p ->
+                            val existing = workingCfg.speakers[p.deviceId]
+                            val cur = SpatialAudioEngine.ensureSpeakerConfig(workingCfg, p.deviceId, false, pIdx)
+                            com.duo.remote.media.HostAcousticRanger.PeerTarget(
+                                deviceId = p.deviceId,
+                                name = p.name,
+                                prevX = cur.xMeters,
+                                prevY = cur.yMeters,
+                                hasManualPrior = existing != null
+                            )
+                        },
                         roundsPerPeer = 5,
                         sendRequest = { req -> client.sendControl(req) },
                         awaitReady = { sid, ms -> client.awaitAcousticRangingReady(sid, ms) },
@@ -272,8 +282,12 @@ fun MusicScreen(
                             if (rr != null) {
                                 rangedById[d.deviceId] = rr
                                 if (rr.ok && rr.distanceM >= 0.1) {
-                                    val (nx, ny) = SpatialAudioEngine.setSpeakerDistance(cur.xMeters, cur.yMeters, rr.distanceM)
-                                    nextSpeakers[d.deviceId] = cur.copy(xMeters = nx, yMeters = ny)
+                                    if (rr.xMeters != null && rr.yMeters != null) {
+                                        nextSpeakers[d.deviceId] = cur.copy(xMeters = rr.xMeters, yMeters = rr.yMeters)
+                                    } else {
+                                        val (nx, ny) = SpatialAudioEngine.setSpeakerDistance(cur.xMeters, cur.yMeters, rr.distanceM)
+                                        nextSpeakers[d.deviceId] = cur.copy(xMeters = nx, yMeters = ny)
+                                    }
                                     updatedAny = true
                                 }
                             }
@@ -286,29 +300,47 @@ fun MusicScreen(
                         spatialCalState = SpatialCalibrationUiState(errorText = rangeRun.error ?: "Đo khoảng cách thất bại")
                         return@launch
                     }
+                    if (mode == "distance") {
+                        val distRows = secondaryPeers.map { p ->
+                            val rr = rangedById[p.deviceId]
+                            SpatialCalibrationRowUi(
+                                deviceId = p.deviceId,
+                                name = p.name,
+                                stable = rr?.ok == true,
+                                measuredRmsDb = 0.0,
+                                snrDb = rr?.minSnrDb ?: 0.0,
+                                residualMs = 0.0,
+                                measuredDistanceM = if (rr?.ok == true) rr.distanceM else null,
+                                distanceSpreadCm = if (rr?.ok == true) rr.spreadCm else null,
+                                distanceBand = if (rr?.ok == true) (if (rr.bandUsed == "ultrasonic") "16.5–20kHz" else "7–11kHz") else null,
+                                distanceNote = if (rr != null && !rr.ok) rr.reason else null,
+                                azimuthDeg = if (rr?.ok == true) rr.azimuthDeg else null,
+                                speakerRole = if (rr?.ok == true) rr.speakerRole else null,
+                                directionMethod = if (rr?.ok == true) rr.directionMethod else null,
+                                distanceOnly = true
+                            )
+                        }
+                        val okCnt = distRows.count { it.stable }
+                        val l2d = rangeRun.layout2D
+                        val modeTag = when {
+                            l2d?.solvedByTrilateration == true ->
+                                " · Giao hội 2D (${l2d.anchorCount} neo · ${l2d.pairwiseCount} cặp · RMS ${String.format("%.1f", l2d.rmsErrorCm)}cm)"
+                            okCnt > 0 -> " · Hướng L/R"
+                            else -> ""
+                        }
+                        spatialCalState = SpatialCalibrationUiState(
+                            progressText = "Hoàn tất đo khoảng cách & hướng: $okCnt/${secondaryPeers.size} loa$modeTag",
+                            errorText = "",
+                            rows = distRows
+                        )
+                        return@launch
+                    }
                 }
                 if (mode == "distance") {
-                    val distRows = secondaryPeers.map { p ->
-                        val rr = rangedById[p.deviceId]
-                        SpatialCalibrationRowUi(
-                            deviceId = p.deviceId,
-                            name = p.name,
-                            stable = rr?.ok == true,
-                            measuredRmsDb = 0.0,
-                            snrDb = rr?.minSnrDb ?: 0.0,
-                            residualMs = 0.0,
-                            measuredDistanceM = if (rr?.ok == true) rr.distanceM else null,
-                            distanceSpreadCm = if (rr?.ok == true) rr.spreadCm else null,
-                            distanceBand = if (rr?.ok == true) (if (rr.bandUsed == "ultrasonic") "16.5–20kHz" else "7–11kHz") else null,
-                            distanceNote = if (rr != null && !rr.ok) rr.reason else null,
-                            distanceOnly = true
-                        )
-                    }
-                    val okCnt = distRows.count { it.stable }
                     spatialCalState = SpatialCalibrationUiState(
-                        progressText = "Hoàn tất đo khoảng cách sóng âm: $okCnt/${secondaryPeers.size} loa",
-                        errorText = if (secondaryPeers.isEmpty()) "Chưa có thiết bị loa phụ nào đang kết nối." else "",
-                        rows = distRows
+                        progressText = "Hoàn tất đo khoảng cách sóng âm: 0/0 loa",
+                        errorText = "Chưa có thiết bị loa phụ nào đang kết nối.",
+                        rows = emptyList()
                     )
                     return@launch
                 }

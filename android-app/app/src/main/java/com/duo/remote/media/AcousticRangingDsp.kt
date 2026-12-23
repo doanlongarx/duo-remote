@@ -320,7 +320,14 @@ object AcousticRangingDsp {
         val validRounds: Int,
         val bandUsed: String, // "ultrasonic" | "audible" | "none"
         val minSnrDb: Double,
-        val reason: String? = null
+        val reason: String? = null,
+        val distLM: Double? = null,
+        val distRM: Double? = null,
+        val xMeters: Double? = null,
+        val yMeters: Double? = null,
+        val azimuthDeg: Int? = null,
+        val speakerRole: String? = null,
+        val directionMethod: String? = null
     )
 
     fun computePingPongDistanceMeters(
@@ -419,5 +426,36 @@ object AcousticRangingDsp {
             bandUsed = bandUsed,
             minSnrDb = mid.first.minSnrDb
         )
+    }
+
+    fun combineStereoChannelRangingResults(
+        deviceId: String,
+        name: String,
+        aggL: AggregatedRangingResult,
+        aggR: AggregatedRangingResult,
+        fallbackAll: AggregatedRangingResult
+    ): AggregatedRangingResult {
+        if (aggL.ok && aggR.ok) {
+            val diffM = abs(aggL.distanceM - aggR.distanceM)
+            if (diffM <= 0.25) {
+                return AggregatedRangingResult(
+                    ok = true,
+                    deviceId = deviceId,
+                    name = name,
+                    distanceM = kotlin.math.round(((aggL.distanceM + aggR.distanceM) / 2.0) * 100.0) / 100.0,
+                    spreadCm = kotlin.math.round(max(aggL.spreadCm, aggR.spreadCm) * 10.0) / 10.0,
+                    validRounds = aggL.validRounds + aggR.validRounds,
+                    bandUsed = if (aggL.bandUsed == aggR.bandUsed) aggL.bandUsed else "ultrasonic",
+                    minSnrDb = min(aggL.minSnrDb, aggR.minSnrDb),
+                    distLM = aggL.distanceM,
+                    distRM = aggR.distanceM
+                )
+            }
+            val chosen = if (aggL.distanceM <= aggR.distanceM) aggL else aggR
+            return chosen.copy(distLM = aggL.distanceM, distRM = aggR.distanceM)
+        }
+        if (aggL.ok) return aggL.copy(distLM = aggL.distanceM, distRM = null)
+        if (aggR.ok) return aggR.copy(distLM = null, distRM = aggR.distanceM)
+        return fallbackAll
     }
 }

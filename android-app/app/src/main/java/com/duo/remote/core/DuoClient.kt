@@ -1607,6 +1607,8 @@ class DuoClient(private val context: Context) {
         val type = json.optString("type")
         val sid = json.optString("sessionId")
         if (sid.isBlank()) return
+        val devId = json.optString("deviceId", "")
+        val tdmaKey = if (devId.isNotBlank()) "$sid:$devId" else sid
         when (type) {
             "acoustic_ranging_ready" -> {
                 val w = rangingReadyWaiters.remove(sid)
@@ -1622,6 +1624,22 @@ class DuoClient(private val context: Context) {
                 else {
                     if (rangingResCache.size > 32) rangingResCache.clear()
                     rangingResCache[sid] = json
+                }
+            }
+            "acoustic_ranging_tdma_ready" -> {
+                val w = rangingReadyWaiters.remove(tdmaKey)
+                if (w != null) w.complete(json)
+                else {
+                    if (rangingReadyCache.size > 64) rangingReadyCache.clear()
+                    rangingReadyCache[tdmaKey] = json
+                }
+            }
+            "acoustic_ranging_tdma_res" -> {
+                val w = rangingResWaiters.remove(tdmaKey)
+                if (w != null) w.complete(json)
+                else {
+                    if (rangingResCache.size > 64) rangingResCache.clear()
+                    rangingResCache[tdmaKey] = json
                 }
             }
         }
@@ -1658,11 +1676,17 @@ class DuoClient(private val context: Context) {
         val targetPeerId = json.optString("targetPeerId", "")
         if (targetPeerId.isNotBlank() && (
                 type == "acoustic_ranging_pingpong_req" ||
+                type == "acoustic_ranging_tdma_req" ||
+                type == "acoustic_ranging_tdma_go" ||
                 type == "spatial_calibration_sweep" ||
                 type == "spatial_audio_params"
             )
         ) {
             if (peerHubServer.sendControlToPeer(targetPeerId, json)) return
+        }
+        if (targetPeerId.isBlank() && type == "acoustic_ranging_tdma_go") {
+            peerHubServer.broadcastControl(json)
+            return
         }
         val ctrlPeerId = _state.value.activeHostControlPeerId
         if (ctrlPeerId != null) {
@@ -3771,7 +3795,31 @@ class DuoClient(private val context: Context) {
                     start()
                 }
             }
-            "acoustic_ranging_ready", "acoustic_ranging_pingpong_res" -> {
+            "acoustic_ranging_tdma_req" -> {
+                val reqCopy = JSONObject(json.toString())
+                Thread({
+                    com.duo.remote.media.AcousticRangingResponder.handleTdmaRequest(
+                        context = context,
+                        req = reqCopy,
+                        deviceId = stablePeerId,
+                        sendControl = { reply -> sendControl(reply) }
+                    )
+                }, "DUO-TdmaRangingResponder").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+            "acoustic_ranging_tdma_go" -> {
+                val sid = json.optString("sessionId", "")
+                val arr = json.optJSONArray("activeSlots")
+                val slots = mutableListOf<Int>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) slots.add(arr.optInt(i))
+                }
+                com.duo.remote.media.AcousticRangingResponder.onTdmaGoReceived(sid, slots)
+            }
+            "acoustic_ranging_ready", "acoustic_ranging_pingpong_res",
+            "acoustic_ranging_tdma_ready", "acoustic_ranging_tdma_res" -> {
                 handleIncomingAcousticRangingMessage(json)
             }
             "spatial_calibration_sweep" -> {

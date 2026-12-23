@@ -21,7 +21,11 @@ import {
 import {
   AcousticRangingReadyMsg,
   AcousticRangingResponseMsg,
+  AcousticRangingTdmaReadyMsg,
+  AcousticRangingTdmaResMsg,
   handleWindowsAcousticRangingRequest,
+  handleWindowsTdmaRangingRequest,
+  notifyWindowsTdmaGo,
   runHostPingPongRanging,
 } from './audio/hostAcousticRanger';
 import { generateLogSineSweep } from './audio/micCalibrationDsp';
@@ -356,6 +360,8 @@ export const App: React.FC = () => {
   const spatialCalRunningRef = useRef(false);
   const rangingReadyWaitersRef = useRef<Map<string, (msg: AcousticRangingReadyMsg) => void>>(new Map());
   const rangingResWaitersRef = useRef<Map<string, (msg: AcousticRangingResponseMsg) => void>>(new Map());
+  const rangingTdmaReadyWaitersRef = useRef<Map<string, (msg: AcousticRangingTdmaReadyMsg) => void>>(new Map());
+  const rangingTdmaResWaitersRef = useRef<Map<string, (msg: AcousticRangingTdmaResMsg) => void>>(new Map());
   const [spatialCalState, setSpatialCalState] = useState<SpatialCalibrationUiState>({
     running: false,
     mode: null,
@@ -1777,6 +1783,60 @@ export const App: React.FC = () => {
               }
               break;
             }
+            case 'acoustic_ranging_tdma_ready': {
+              const sid = String(msg.sessionId || '');
+              const devId = String(msg.deviceId || msg.fromPeerId || '');
+              const key = `${sid}:${devId}`;
+              const cb = rangingTdmaReadyWaitersRef.current.get(key);
+              if (cb) {
+                rangingTdmaReadyWaitersRef.current.delete(key);
+                cb(msg as unknown as AcousticRangingTdmaReadyMsg);
+              }
+              break;
+            }
+            case 'acoustic_ranging_tdma_res': {
+              const sid = String(msg.sessionId || '');
+              const devId = String(msg.deviceId || msg.fromPeerId || '');
+              const key = `${sid}:${devId}`;
+              const cb = rangingTdmaResWaitersRef.current.get(key);
+              if (cb) {
+                rangingTdmaResWaitersRef.current.delete(key);
+                cb(msg as unknown as AcousticRangingTdmaResMsg);
+              }
+              break;
+            }
+            case 'acoustic_ranging_tdma_go': {
+              const sid = String(msg.sessionId || '');
+              const slots = Array.isArray(msg.activeSlots) ? msg.activeSlots.map((n: unknown) => Number(n)) : [];
+              notifyWindowsTdmaGo(sid, slots);
+              break;
+            }
+            case 'acoustic_ranging_tdma_req': {
+              const fromPeerId = String(msg.fromPeerId || '');
+              if (fromPeerId) {
+                void handleWindowsTdmaRangingRequest({
+                  req: {
+                    sessionId: String(msg.sessionId || ''),
+                    slotIndex: Number(msg.slotIndex ?? 2),
+                    totalSlots: Number(msg.totalSlots ?? 4),
+                    slotIntervalMs: Number(msg.slotIntervalMs ?? 340),
+                    chirpDurationMs: Number(msg.chirpDurationMs ?? 50),
+                    fLowHz: Number(msg.fLowHz || 16500),
+                    fHighHz: Number(msg.fHighHz || 20000),
+                    recordAfterGoMs: Number(msg.recordAfterGoMs ?? 2000),
+                  },
+                  deviceId: hostDeviceIdRef.current || 'windows-host',
+                  selectedMicDeviceId: spatialConfigRef.current.selectedMicDeviceId || 'default',
+                  sendReply: (reply) => {
+                    if (controlWsRef.current?.readyState === WebSocket.OPEN) {
+                      controlWsRef.current.send(JSON.stringify({ ...reply, targetPeerId: fromPeerId }));
+                    }
+                  },
+                  onLog: (message, data) => void window.duo?.addLog?.('info', 'audio', message, data),
+                });
+              }
+              break;
+            }
             case 'acoustic_ranging_pingpong_req': {
               const fromPeerId = String(msg.fromPeerId || '');
               if (fromPeerId) {
@@ -2880,14 +2940,61 @@ export const App: React.FC = () => {
               });
             });
 
+          const waitForTdmaReady = (
+            sessionId: string,
+            deviceId: string,
+            timeoutMs: number
+          ): Promise<AcousticRangingTdmaReadyMsg | null> =>
+            new Promise((resolve) => {
+              const key = `${sessionId}:${deviceId}`;
+              const t = setTimeout(() => {
+                rangingTdmaReadyWaitersRef.current.delete(key);
+                resolve(null);
+              }, timeoutMs);
+              rangingTdmaReadyWaitersRef.current.set(key, (m) => {
+                clearTimeout(t);
+                resolve(m);
+              });
+            });
+
+          const waitForTdmaRes = (
+            sessionId: string,
+            deviceId: string,
+            timeoutMs: number
+          ): Promise<AcousticRangingTdmaResMsg | null> =>
+            new Promise((resolve) => {
+              const key = `${sessionId}:${deviceId}`;
+              const t = setTimeout(() => {
+                rangingTdmaResWaitersRef.current.delete(key);
+                resolve(null);
+              }, timeoutMs);
+              rangingTdmaResWaitersRef.current.set(key, (m) => {
+                clearTimeout(t);
+                resolve(m);
+              });
+            });
+
           const rangeRun = await runHostPingPongRanging({
-            peers: secondaryPeers.map((p) => ({ deviceId: p.deviceId, name: p.name })),
+            peers: secondaryPeers.map((p, pIdx) => {
+              const existing = workingConfig.speakers[p.deviceId];
+              const cur = ensureSpeakerConfig(workingConfig, p.deviceId, false, pIdx);
+              return {
+                deviceId: p.deviceId,
+                name: p.name,
+                prevX: cur.xMeters,
+                prevY: cur.yMeters,
+                hasManualPrior: Boolean(existing),
+              };
+            }),
             selectedMicDeviceId: spatialConfig.selectedMicDeviceId || 'default',
             roundsPerPeer: 5,
             callbacks: {
               sendRangingRequest: (payload) => sendControl(payload),
               waitForReady: waitForRangingReady,
               waitForResponse: waitForRangingRes,
+              sendTdmaMessage: (payload) => sendControl(payload),
+              waitForTdmaReady,
+              waitForTdmaResponse: waitForTdmaRes,
               onProgress: (text) => setSpatialCalState((prev) => ({ ...prev, progressText: text })),
               onLog: (message, data) => void window.duo?.addLog?.('info', 'audio', message, data),
             },
@@ -2903,12 +3010,20 @@ export const App: React.FC = () => {
               if (rr) {
                 rangedById.set(d.deviceId, rr);
                 if (rr.ok && rr.distanceM >= 0.1) {
-                  const pos = setSpeakerDistance(cur.xMeters, cur.yMeters, rr.distanceM);
-                  nextSpeakers[d.deviceId] = {
-                    ...cur,
-                    xMeters: pos.xMeters,
-                    yMeters: pos.yMeters,
-                  };
+                  if (typeof rr.xMeters === 'number' && typeof rr.yMeters === 'number') {
+                    nextSpeakers[d.deviceId] = {
+                      ...cur,
+                      xMeters: rr.xMeters,
+                      yMeters: rr.yMeters,
+                    };
+                  } else {
+                    const pos = setSpeakerDistance(cur.xMeters, cur.yMeters, rr.distanceM);
+                    nextSpeakers[d.deviceId] = {
+                      ...cur,
+                      xMeters: pos.xMeters,
+                      yMeters: pos.yMeters,
+                    };
+                  }
                   updatedAny = true;
                 }
               }
@@ -2934,37 +3049,60 @@ export const App: React.FC = () => {
               return;
             }
           }
+          if (mode === 'distance') {
+            spatialCalRunningRef.current = false;
+            restoreHardwareVolumes();
+            if (wasPlaying) syncMusicEngineRef.current?.resume();
+            const distRows = secondaryPeers.map((p) => {
+              const rr = rangedById.get(p.deviceId);
+              return {
+                deviceId: p.deviceId,
+                name: p.name,
+                stable: Boolean(rr?.ok),
+                measuredRmsDb: 0,
+                snrDb: rr?.minSnrDb ?? 0,
+                residualMs: 0,
+                spreadMs: 0,
+                measuredDistanceM: rr?.ok ? rr.distanceM : undefined,
+                distanceSpreadCm: rr?.ok ? rr.spreadCm : undefined,
+                distanceBand: rr?.ok ? (rr.bandUsed === 'ultrasonic' ? '16.5–20kHz' : '7–11kHz') : undefined,
+                distanceNote: rr && !rr.ok ? rr.reason : undefined,
+                azimuthDeg: rr?.ok ? rr.azimuthDeg : undefined,
+                speakerRole: rr?.ok ? rr.speakerRole : undefined,
+                directionMethod: rr?.ok ? rr.directionMethod : undefined,
+                distanceOnly: true,
+              };
+            });
+            const okCnt = distRows.filter((r) => r.stable).length;
+            const l2d = rangeRun.layout2D;
+            const modeTag = l2d?.solvedByTrilateration
+              ? ` · Giao hội 2D (${l2d.anchorCount} neo · ${l2d.pairwiseCount} cặp · RMS ${l2d.rmsErrorCm.toFixed(1)} cm)`
+              : okCnt > 0
+                ? ' · Hướng L/R từ loa Host'
+                : '';
+            setSpatialCalState((prev) => ({
+              ...prev,
+              running: false,
+              mode: null,
+              progressText: `Hoàn tất đo khoảng cách & hướng: ${okCnt}/${secondaryPeers.length} loa${modeTag}`,
+              errorText: secondaryPeers.length === 0 ? 'Chưa có thiết bị loa phụ nào đang kết nối.' : '',
+              summaryRows: distRows,
+            }));
+            return;
+          }
         }
 
         if (mode === 'distance') {
           spatialCalRunningRef.current = false;
           restoreHardwareVolumes();
           if (wasPlaying) syncMusicEngineRef.current?.resume();
-          const distRows = secondaryPeers.map((p) => {
-            const rr = rangedById.get(p.deviceId);
-            return {
-              deviceId: p.deviceId,
-              name: p.name,
-              stable: Boolean(rr?.ok),
-              measuredRmsDb: 0,
-              snrDb: rr?.minSnrDb ?? 0,
-              residualMs: 0,
-              spreadMs: 0,
-              measuredDistanceM: rr?.ok ? rr.distanceM : undefined,
-              distanceSpreadCm: rr?.ok ? rr.spreadCm : undefined,
-              distanceBand: rr?.ok ? (rr.bandUsed === 'ultrasonic' ? '16.5–20kHz' : '7–11kHz') : undefined,
-              distanceNote: rr && !rr.ok ? rr.reason : undefined,
-              distanceOnly: true,
-            };
-          });
-          const okCnt = distRows.filter((r) => r.stable).length;
           setSpatialCalState((prev) => ({
             ...prev,
             running: false,
             mode: null,
-            progressText: `Hoàn tất đo khoảng cách sóng âm: ${okCnt}/${secondaryPeers.length} loa`,
-            errorText: secondaryPeers.length === 0 ? 'Chưa có thiết bị loa phụ nào đang kết nối.' : '',
-            summaryRows: distRows,
+            progressText: 'Hoàn tất đo khoảng cách sóng âm: 0/0 loa',
+            errorText: 'Chưa có thiết bị loa phụ nào đang kết nối.',
+            summaryRows: [],
           }));
           return;
         }

@@ -727,7 +727,8 @@ class AndroidPeerHubServer(
             "music_all_sync_request", "ptp_burst_sync" -> {
                 broadcastControl(JSONObject().put("type", "ptp_burst_sync").put("broadcast", true))
             }
-            "acoustic_ranging_ready", "acoustic_ranging_pingpong_res" -> {
+            "acoustic_ranging_ready", "acoustic_ranging_pingpong_res",
+            "acoustic_ranging_tdma_ready", "acoustic_ranging_tdma_res" -> {
                 if (!json.has("deviceId") || json.optString("deviceId").isBlank()) {
                     json.put("deviceId", client.peerId)
                 }

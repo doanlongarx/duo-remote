@@ -12,6 +12,7 @@ import {
   generateLinearChirp,
 } from '../src/audio/acousticRangingDsp.ts';
 import { SPEED_OF_SOUND_M_S } from '../src/audio/spatialAudioEngine.ts';
+import { solveSpatialLayout2D } from '../src/audio/acousticTrilateration.ts';
 
 function addDelayedSignal(
   dst: Float32Array,
@@ -299,5 +300,86 @@ test('Fast 50 ms chirp with 280 ms pong delay & 800 ms window preserves sub-2cm 
     assert.equal(out.ok, true);
     const errCm = Math.abs(out.distanceM - trueDistM) * 100;
     assert.ok(errCm < 2.0, `Expected < 2.0 cm error for ${trueDistM} m, got ${errCm.toFixed(2)} cm`);
+  }
+});
+
+test('2D Trilateration + Stereo L/R axis alignment recovers exact (x, y) & roles for 5-device room', () => {
+  // Ground-truth room relative to Host at (0, 0) facing +Y (Centre):
+  // Host L speaker at (-0.15, 0), R speaker at (+0.15, 0) -> baseline b = 0.30 m
+  const b = 0.30;
+  const truth = [
+    { id: 'hub1', name: 'HTC 5G Hub 1', x: 0.0, y: 1.5, role: 'Centre' },
+    { id: 'hub2', name: 'HTC 5G Hub 2', x: -1.2, y: 1.1, role: 'Front Left' },
+    { id: 'pad', name: 'M2105K81AC', x: 1.4, y: 1.1, role: 'Front Right' },
+    { id: 'mna', name: 'MNA-AL00', x: 2.2, y: -4.5, role: 'Rear Right' },
+  ];
+  const peers = truth.map((t) => ({
+    deviceId: t.id,
+    name: t.name,
+    distanceM: Math.hypot(t.x, t.y),
+    distLM: Math.hypot(t.x + b / 2, t.y),
+    distRM: Math.hypot(t.x - b / 2, t.y),
+  }));
+  const pairwise: Array<{ idA: string; idB: string; distanceM: number }> = [];
+  for (let i = 0; i < truth.length; i++) {
+    for (let j = i + 1; j < truth.length; j++) {
+      pairwise.push({
+        idA: truth[i].id,
+        idB: truth[j].id,
+        distanceM: Math.hypot(truth[i].x - truth[j].x, truth[i].y - truth[j].y),
+      });
+    }
+  }
+
+  const solved = solveSpatialLayout2D({
+    hostId: 'windows-host',
+    hostOrientation: 'landscape',
+    peers,
+    pairwiseDistances: pairwise,
+  });
+
+  assert.equal(solved.solvedByTrilateration, true);
+  assert.equal(solved.anchorCount, 5);
+  assert.equal(solved.pairwiseCount, 6);
+  assert.ok(solved.rmsErrorCm < 2.0, `Expected < 2 cm RMS error, got ${solved.rmsErrorCm} cm`);
+  assert.ok(Math.abs(solved.estimatedBaselineM - b) < 0.02, `Expected baseline ~0.30 m, got ${solved.estimatedBaselineM}`);
+
+  for (const t of truth) {
+    const pos = solved.positions.find((p) => p.deviceId === t.id);
+    assert.ok(pos, `Missing position for ${t.id}`);
+    assert.equal(pos.method, 'trilateration_2d');
+    const errM = Math.hypot(pos.xMeters - t.x, pos.yMeters - t.y);
+    assert.ok(errM <= 0.15, `Expected ${t.id} within 15 cm of (${t.x}, ${t.y}), got (${pos.xMeters}, ${pos.yMeters}) err=${errM.toFixed(3)}m`);
+    assert.equal(pos.role, t.role, `Expected ${t.id} role ${t.role}, got ${pos.role}`);
+  }
+});
+
+test('Stereo TDOA single-peer direction distinguishes Left, Centre, and Right from Host screen frame', () => {
+  const b = 0.28;
+  const cases = [
+    { id: 'left', x: -1.1, y: 1.5, expectedRole: 'Front Left' },
+    { id: 'center', x: 0.0, y: 1.8, expectedRole: 'Centre' },
+    { id: 'right', x: 1.2, y: 1.4, expectedRole: 'Front Right' },
+  ];
+  for (const c of cases) {
+    const solved = solveSpatialLayout2D({
+      hostId: 'windows-host',
+      hostOrientation: 'landscape',
+      defaultStereoBaselineM: b,
+      peers: [
+        {
+          deviceId: c.id,
+          name: c.id,
+          distanceM: Math.hypot(c.x, c.y),
+          distLM: Math.hypot(c.x + b / 2, c.y),
+          distRM: Math.hypot(c.x - b / 2, c.y),
+        },
+      ],
+      pairwiseDistances: [],
+    });
+    assert.equal(solved.solvedByTrilateration, false);
+    const p = solved.positions[0];
+    assert.equal(p.method, 'stereo_tdoa');
+    assert.equal(p.role, c.expectedRole, `Expected ${c.expectedRole}, got ${p.role} at (${p.xMeters}, ${p.yMeters})`);
   }
 });

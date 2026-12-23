@@ -62,6 +62,9 @@ export interface SpatialCalibrationUiState {
     distanceSpreadCm?: number;
     distanceBand?: string;
     distanceNote?: string;
+    azimuthDeg?: number;
+    speakerRole?: string;
+    directionMethod?: 'trilateration_2d' | 'stereo_tdoa' | 'distance_only';
     distanceOnly?: boolean;
     warning?: string;
   }>;
@@ -841,11 +844,33 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
             style={{ height: 30, padding: '0 11px', fontSize: 11, fontWeight: 600 }}
             disabled={Boolean(calibrationState?.running) || devices.length < 2}
             onClick={onRunVerification}
-            title="Đo khoảng cách bằng sóng âm 2 chiều (16.5–20 kHz) tới từng loa phụ và tự cập nhật sơ đồ 2D"
+            title="Đo khoảng cách & hướng 2D bằng sóng âm BeepBeep + giao hội (hướng thẳng Centre = nhìn về màn hình Host)"
           >
             <Ruler size={12} />
             <span>{calibrationState?.running && calibrationState.mode === 'distance' ? 'Đang đo khoảng cách...' : 'Đo khoảng cách'}</span>
           </button>
+
+          {devices.length >= 2 && (
+            <button
+              type="button"
+              className="btn-pill btn-light"
+              style={{ height: 30, padding: '0 10px', fontSize: 11 }}
+              disabled={Boolean(calibrationState?.running)}
+              title="Đảo chiều Trước / Sau (Centre ↔ Rear) của các loa phụ trên sơ đồ 2D"
+              onClick={() => {
+                const nextSpeakers = { ...config.speakers };
+                let idx = 0;
+                for (const d of devices) {
+                  if (d.isHost) continue;
+                  const cur = ensureSpeakerConfig(config, d.deviceId, false, idx++);
+                  nextSpeakers[d.deviceId] = { ...cur, yMeters: -cur.yMeters };
+                }
+                onChangeConfig({ ...config, speakers: nextSpeakers }, { delayImmediate: true });
+              }}
+            >
+              <span>↕ Đảo Trước/Sau</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -901,10 +926,15 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
                     typeof row.measuredDistanceM === 'number' ? (
                       <>
                         {row.measuredDistanceM.toFixed(2)} m
-                        {typeof row.distanceSpreadCm === 'number' ? ` (±${row.distanceSpreadCm.toFixed(1)} cm` : ''}
-                        {row.distanceBand ? ` · ${row.distanceBand}` : ''}
-                        {typeof row.distanceSpreadCm === 'number' ? ')' : ''}
-                        {` · SNR ${row.snrDb.toFixed(1)} dB · ✓ Đã cập nhật 2D`}
+                        {row.speakerRole ? ` · ${row.speakerRole}` : ''}
+                        {typeof row.azimuthDeg === 'number' ? ` (${row.azimuthDeg >= 0 ? '+' : ''}${row.azimuthDeg}°)` : ''}
+                        {row.directionMethod === 'trilateration_2d'
+                          ? ' · Giao hội 2D'
+                          : row.directionMethod === 'stereo_tdoa'
+                            ? ' · Hướng L/R'
+                            : ''}
+                        {typeof row.distanceSpreadCm === 'number' ? ` · ±${row.distanceSpreadCm.toFixed(1)}cm` : ''}
+                        {` · SNR ${row.snrDb.toFixed(0)}dB · ✓ 2D`}
                       </>
                     ) : (
                       <>⚠ {row.distanceNote || 'Không đo được — chạm số mét trên sơ đồ để nhập tay'}</>

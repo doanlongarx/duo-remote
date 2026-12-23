@@ -95,6 +95,13 @@ export interface AggregatedRangingResult {
   bandUsed: 'ultrasonic' | 'audible' | 'none';
   minSnrDb: number;
   reason?: string;
+  distLM?: number | null;
+  distRM?: number | null;
+  xMeters?: number;
+  yMeters?: number;
+  azimuthDeg?: number;
+  speakerRole?: string;
+  directionMethod?: 'trilateration_2d' | 'stereo_tdoa' | 'distance_only';
 }
 
 /**
@@ -476,12 +483,15 @@ export function combineStereoChannelRangingResults(
         validRounds: aggL.validRounds + aggR.validRounds,
         bandUsed: aggL.bandUsed === aggR.bandUsed ? aggL.bandUsed : 'ultrasonic',
         minSnrDb: Math.min(aggL.minSnrDb, aggR.minSnrDb),
+        distLM: aggL.distanceM,
+        distRM: aggR.distanceM,
       };
     }
     // One speaker is occluded/reflected (> 25 cm longer) -> acoustic direct path is ALWAYS shorter!
-    return aggL.distanceM <= aggR.distanceM ? aggL : aggR;
+    const chosen = aggL.distanceM <= aggR.distanceM ? aggL : aggR;
+    return { ...chosen, distLM: aggL.distanceM, distRM: aggR.distanceM };
   }
-  if (aggL.ok) return aggL;
-  if (aggR.ok) return aggR;
+  if (aggL.ok) return { ...aggL, distLM: aggL.distanceM, distRM: null };
+  if (aggR.ok) return { ...aggR, distLM: null, distRM: aggR.distanceM };
   return fallbackAll;
 }

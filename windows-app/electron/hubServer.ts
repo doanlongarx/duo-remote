@@ -2145,14 +2145,18 @@ export class DuoHubServer {
             return;
           }
 
-          // Versioned Spatial Audio parameters, PTP burst sync & Acoustic Ping-Pong Ranging (Host <-> Client)
+          // Versioned Spatial Audio parameters, PTP burst sync & Acoustic Ping-Pong / TDMA Ranging (Host <-> Client)
           if (
             type === 'spatial_audio_params' ||
             type === 'spatial_calibration_sweep' ||
             type === 'ptp_burst_sync' ||
             type === 'acoustic_ranging_pingpong_req' ||
             type === 'acoustic_ranging_ready' ||
-            type === 'acoustic_ranging_pingpong_res'
+            type === 'acoustic_ranging_pingpong_res' ||
+            type === 'acoustic_ranging_tdma_req' ||
+            type === 'acoustic_ranging_tdma_go' ||
+            type === 'acoustic_ranging_tdma_ready' ||
+            type === 'acoustic_ranging_tdma_res'
           ) {
             const targetId = msg.targetPeerId ? String(msg.targetPeerId) : '';
             if (type === 'spatial_audio_params') {
@@ -2417,6 +2421,8 @@ export class DuoHubServer {
         break;
       case 'acoustic_ranging_ready':
       case 'acoustic_ranging_pingpong_res':
+      case 'acoustic_ranging_tdma_ready':
+      case 'acoustic_ranging_tdma_res':
         this.sendToLocal({
           ...msg,
           type: msg.type,
@@ -2425,6 +2431,8 @@ export class DuoHubServer {
         });
         break;
       case 'acoustic_ranging_pingpong_req':
+      case 'acoustic_ranging_tdma_req':
+      case 'acoustic_ranging_tdma_go':
       case 'spatial_calibration_sweep': {
         const targetId = msg.targetPeerId ? String(msg.targetPeerId) : '';
         if (targetId && targetId !== peer.info.peerId && this.peers.has(targetId)) {
