@@ -1,9 +1,13 @@
 package com.duo.remote.ui
 
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.os.BatteryManager
 import android.view.InputDevice
@@ -49,6 +53,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
@@ -62,6 +67,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -144,6 +150,56 @@ fun DisplayScreen(
     var keyboardText by remember { mutableStateOf("") }
     var stageFocused by remember { mutableStateOf(false) }
     var viewOnlyLocked by remember { mutableStateOf(false) }
+    var showViewOnlyBanner by remember { mutableStateOf(false) }
+    // Local viewer screen rotation override (0 = auto/system, 1 = forced landscape, 2 = forced portrait).
+    // Rotates the DUO viewer UI directly via Activity.requestedOrientation without needing system Auto-Rotate!
+    var viewerOrientationOverride by remember { mutableIntStateOf(0) }
+    val hostActivity = remember(context) {
+        var cur: Context? = context
+        while (cur is ContextWrapper) {
+            if (cur is Activity) break
+            cur = cur.baseContext
+        }
+        cur as? Activity
+    }
+    LaunchedEffect(viewOnlyLocked, state.streamActive, state.streamDirection) {
+        if (viewOnlyLocked && state.streamActive && state.streamDirection == "win_to_android") {
+            showViewOnlyBanner = true
+            kotlinx.coroutines.delay(3000L)
+            showViewOnlyBanner = false
+        } else {
+            showViewOnlyBanner = false
+        }
+    }
+    DisposableEffect(hostActivity) {
+        onDispose {
+            if (viewerOrientationOverride != 0) {
+                runCatching { hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+            }
+        }
+    }
+    fun toggleViewerOrientation() {
+        val act = hostActivity ?: return
+        val currentlyPortrait = context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        when {
+            currentlyPortrait -> {
+                viewerOrientationOverride = 1
+                runCatching { act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
+            }
+            viewerOrientationOverride == 1 -> {
+                viewerOrientationOverride = 0
+                runCatching { act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+            }
+            viewerOrientationOverride == 2 -> {
+                viewerOrientationOverride = 0
+                runCatching { act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+            }
+            else -> {
+                viewerOrientationOverride = 2
+                runCatching { act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+            }
+        }
+    }
     var hudCollapsed by remember { mutableStateOf(true) }
     var hudToggleDragX by remember { mutableStateOf(0f) }
     var hudToggleDragY by remember { mutableStateOf(0f) }
@@ -342,6 +398,23 @@ fun DisplayScreen(
                             if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                             contentDescription = if (viewOnlyLocked) "Unlock Control" else "Lock View Only",
                             tint = if (viewOnlyLocked) DuoColors.OnAccent else DuoColors.InkPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (viewerOrientationOverride != 0) DuoColors.Accent else DuoColors.Canvas)
+                            .border(1.dp, if (viewerOrientationOverride != 0) DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { toggleViewerOrientation() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.ScreenRotation,
+                            contentDescription = "Xoay ngang giao diện xem",
+                            tint = if (viewerOrientationOverride != 0) DuoColors.OnAccent else DuoColors.InkPrimary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -1086,7 +1159,7 @@ fun DisplayScreen(
                 }
             }
 
-            if (viewOnlyLocked && state.streamActive && state.streamDirection == "win_to_android") {
+            if (showViewOnlyBanner && viewOnlyLocked && state.streamActive && state.streamDirection == "win_to_android") {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1094,14 +1167,13 @@ fun DisplayScreen(
                         .clip(CircleShape)
                         .background(Color(0xD80B0B0B))
                         .border(1.dp, DuoColors.Accent, CircleShape)
-                        .duoInteractive(CircleShape) { viewOnlyLocked = false }
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Icon(Icons.Default.Lock, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
                     Text(
-                        text = "Đã khóa cảm ứng (Chỉ xem) · Chạm để mở khóa",
+                        text = "Đã khóa cảm ứng (Chỉ xem)",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White
@@ -1235,6 +1307,28 @@ fun DisplayScreen(
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (viewOnlyLocked) DuoColors.OnAccent else Color.White
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (viewerOrientationOverride != 0) DuoColors.Accent else Color.Transparent)
+                                    .duoInteractive(CircleShape) { toggleViewerOrientation() }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(
+                                        Icons.Default.ScreenRotation,
+                                        contentDescription = "Xoay màn hình giao diện xem",
+                                        tint = if (viewerOrientationOverride != 0) DuoColors.OnAccent else DuoColors.Accent,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Xoay",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (viewerOrientationOverride != 0) DuoColors.OnAccent else Color.White
                                     )
                                 }
                             }

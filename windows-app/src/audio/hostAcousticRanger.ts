@@ -239,9 +239,9 @@ export async function runHostPingPongRanging(opts: {
     await playHostChirp(new Float32Array(960), playCtx.sampleRate || 48000, 'L');
     await sleep(120);
 
-    const pongDelayMs = 440;
-    const recordDurationMs = 1220;
-    const chirpMs = DEFAULT_CHIRP_DURATION_MS;
+    const pongDelayMs = 280;
+    const recordDurationMs = 800;
+    const chirpMs = 50;
     const chirpSec = chirpMs / 1000;
 
     // Note: if Host mic sample rate < 42 kHz (rare), skip ultrasonic directly to audible 7-11 kHz
@@ -304,19 +304,19 @@ export async function runHostPingPongRanging(opts: {
       }
 
       // Brief pre-roll so Peer's AudioRecord is capturing clean silence before Ping hits
-      await sleep(35);
+      await sleep(20);
       const pingSentSample = totalSamples;
       const playSr = playCtx?.sampleRate || 48000;
       const pingPlaySamples = generateLinearChirp(playSr, chirpSec, fLowHz, fHighHz, 0.9);
       await playHostChirp(pingPlaySamples, playSr, channel);
 
-      // Wait for Peer response (Peer records for 1220 ms, emits Pong at ~440 ms, then runs FFT)
+      // Wait for Peer response (Peer records for 800 ms, emits Pong at ~280 ms, then runs FFT)
       const resMsg = await resPromise;
-      // Ensure Host has also recorded at least 1.15 s after pingSentSample so Pong is fully in buffer
-      const neededEndSample = pingSentSample + Math.round(sampleRate * 1.18);
-      const waitEndDeadline = Date.now() + 1600;
+      // Ensure Host has also recorded at least 0.78 s after pingSentSample so Pong is fully in buffer
+      const neededEndSample = pingSentSample + Math.round(sampleRate * 0.78);
+      const waitEndDeadline = Date.now() + 1250;
       while (totalSamples < neededEndSample && Date.now() < waitEndDeadline) {
-        await sleep(25);
+        await sleep(15);
       }
 
       if (!resMsg || !resMsg.ok || typeof resMsg.deltaBSamples !== 'number') {
@@ -332,15 +332,15 @@ export async function runHostPingPongRanging(opts: {
         };
       }
 
-      const sliceStart = Math.max(0, pingSentSample - Math.round(sampleRate * 0.05));
-      const sliceEnd = Math.min(totalSamples, pingSentSample + Math.round(sampleRate * 1.35));
+      const sliceStart = Math.max(0, pingSentSample - Math.round(sampleRate * 0.04));
+      const sliceEnd = Math.min(totalSamples, pingSentSample + Math.round(sampleRate * 0.90));
       const hostSlice = sliceChunks(chunks, sliceStart, sliceEnd);
 
       const pingRef = generateLinearChirp(sampleRate, chirpSec, fLowHz, fHighHz, 0.85);
       const pongRef = generateLinearChirp(sampleRate, chirpSec, fHighHz, fLowHz, 0.85);
 
-      // Host hears its own Ping within the first 420 ms of hostSlice
-      const selfSearchEnd = Math.min(hostSlice.length, Math.round(sampleRate * 0.42));
+      // Host hears its own Ping within the first 340 ms of hostSlice
+      const selfSearchEnd = Math.min(hostSlice.length, Math.round(sampleRate * 0.34));
       const hostSelfPing = findChirpArrivalSample(
         hostSlice,
         pingRef,
@@ -356,7 +356,7 @@ export async function runHostPingPongRanging(opts: {
       // Eliminates 100% of false locks onto Host's Ping echo tail (-88 m) or late room noise (+22 m)!
       const peerSr = resMsg.sampleRate && resMsg.sampleRate >= 8000 ? resMsg.sampleRate : 48000;
       const deltaBInHost = resMsg.deltaBSamples * (sampleRate / peerSr);
-      const minPhysStart = Math.max(0, Math.round(hostSelfPing.sampleIdx + sampleRate * 0.18));
+      const minPhysStart = Math.max(0, Math.round(hostSelfPing.sampleIdx + sampleRate * 0.14));
       const expectedPong = hostSelfPing.sampleIdx + deltaBInHost;
       const pongSearchStart = Math.min(
         hostSlice.length,
@@ -392,6 +392,9 @@ export async function runHostPingPongRanging(opts: {
         dSelfPeerM: 0.08,
         band,
       });
+      if (!out.ok && hostSelfPing.snrDb < MIN_RANGING_SNR_DB && hostRxPong.snrDb >= MIN_RANGING_SNR_DB) {
+        out.reason = 'Loa máy Host đang tắt tiếng hoặc âm lượng quá nhỏ — hãy mở loa PC rồi đo lại';
+      }
 
       callbacks.onLog?.('Acoustic ranging round', {
         deviceId: peer.deviceId,
@@ -422,16 +425,47 @@ export async function runHostPingPongRanging(opts: {
       const collectedR: Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }> = [];
       let skippedReason: string | undefined;
 
-      // Probe 3 rounds Left-only + 3 rounds Right-only (6 rounds total) so stereo L+R phase
-      // cancellation is eliminated AND horizontal PC speaker offset cancels out automatically!
-      const perChannelRounds = Math.max(2, Math.min(3, Math.ceil(targetRounds / 2)));
-      const totalPeerRounds = perChannelRounds * 2;
+      // Fast adaptive L/R probing: run 2 rounds per channel (L1, L2 and R1, R2); if the first 2
+      // agree within <= 5 cm, stop immediately (4 rounds = ~3.4 s/device!), otherwise run a 3rd
+      // tie-breaker round on that channel to reject any multipath bounce!
+      const maxPerChannel = Math.max(2, Math.min(3, Math.ceil(targetRounds / 2)));
+      let roundSeq = 0;
+
+      const probeChannel = async (
+        ch: 'L' | 'R',
+        activeBand: 'ultrasonic' | 'audible',
+        dest: Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }>,
+        alreadyHadFirst?: { out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }
+      ): Promise<boolean> => {
+        if (alreadyHadFirst) dest.push(alreadyHadFirst);
+        while (dest.length < maxPerChannel) {
+          if (roundSeq > 0) await sleep(55);
+          roundSeq++;
+          callbacks.onProgress(
+            `Đo khoảng cách sóng âm (${activeBand === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} · lượt ${roundSeq} (${ch})...`
+          );
+          const rn = await runOneRound(peer, activeBand, roundSeq, ch);
+          if (rn.skippedDevice) {
+            skippedReason = rn.skipReason;
+            return false;
+          }
+          dest.push({ out: rn.out, band: activeBand });
+          // Adaptive early-stop: once 2 rounds on this channel agree within <= 5 cm, no 3rd round needed!
+          if (dest.length === 2 && dest[0].out.ok && dest[1].out.ok) {
+            if (Math.abs(dest[0].out.distanceM - dest[1].out.distanceM) <= 0.05) {
+              break;
+            }
+          }
+        }
+        return true;
+      };
 
       callbacks.onProgress(
         `Đang đo khoảng cách sóng âm (${band === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} (${idx + 1}/${peers.length})...`
       );
 
       // Probe round 1 on Left channel
+      roundSeq = 1;
       const r1 = await runOneRound(peer, band, 1, 'L');
       if (r1.skippedDevice) {
         skippedReason = r1.skipReason;
@@ -441,34 +475,13 @@ export async function runHostPingPongRanging(opts: {
         callbacks.onProgress(
           `${peer.name}: loa/mic giảm dải 16.5–20 kHz → tự chuyển dải 7–11 kHz (${idx + 1}/${peers.length})...`
         );
-        await sleep(160);
-        for (let r = 1; r <= totalPeerRounds; r++) {
-          const ch: 'L' | 'R' = r <= perChannelRounds ? 'L' : 'R';
-          const fb = await runOneRound(peer, 'audible', r, ch);
-          if (fb.skippedDevice) {
-            skippedReason = fb.skipReason;
-            break;
-          }
-          if (ch === 'L') collectedL.push({ out: fb.out, band: 'audible' });
-          else collectedR.push({ out: fb.out, band: 'audible' });
-          if (r < totalPeerRounds) await sleep(140);
-        }
+        await sleep(80);
+        roundSeq = 0;
+        const okL = await probeChannel('L', 'audible', collectedL);
+        if (okL) await probeChannel('R', 'audible', collectedR);
       } else {
-        collectedL.push({ out: r1.out, band });
-        for (let r = 2; r <= totalPeerRounds; r++) {
-          await sleep(140);
-          const ch: 'L' | 'R' = r <= perChannelRounds ? 'L' : 'R';
-          callbacks.onProgress(
-            `Đo khoảng cách sóng âm (${band === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} · lượt ${r}/${totalPeerRounds} (${ch})...`
-          );
-          const rn = await runOneRound(peer, band, r, ch);
-          if (rn.skippedDevice) {
-            skippedReason = rn.skipReason;
-            break;
-          }
-          if (ch === 'L') collectedL.push({ out: rn.out, band });
-          else collectedR.push({ out: rn.out, band });
-        }
+        const okL = await probeChannel('L', band, collectedL, { out: r1.out, band });
+        if (okL) await probeChannel('R', band, collectedR);
       }
 
       if (skippedReason) {
@@ -504,7 +517,7 @@ export async function runHostPingPongRanging(opts: {
         });
       }
 
-      if (idx < peers.length - 1) await sleep(180);
+      if (idx < peers.length - 1) await sleep(70);
     }
 
     return { ok: true, results };
@@ -567,8 +580,8 @@ export async function handleWindowsAcousticRangingRequest(opts: {
   const fLowHz = Number(req.fLowHz ?? ULTRASONIC_F_LOW_HZ);
   const fHighHz = Number(req.fHighHz ?? ULTRASONIC_F_HIGH_HZ);
   const chirpMs = Math.max(30, Math.min(150, Number(req.chirpDurationMs ?? DEFAULT_CHIRP_DURATION_MS)));
-  const pongDelayMs = Math.max(220, Math.min(1200, Number(req.pongDelayMs ?? 550)));
-  const recordMs = Math.max(900, Math.min(3000, Number(req.recordDurationMs ?? 1550)));
+  const pongDelayMs = Math.max(180, Math.min(1200, Number(req.pongDelayMs ?? 300)));
+  const recordMs = Math.max(620, Math.min(3000, Number(req.recordDurationMs ?? 800)));
 
   if (!navigator.mediaDevices?.getUserMedia) {
     sendReply({
@@ -677,21 +690,22 @@ export async function handleWindowsAcousticRangingRequest(opts: {
     // Wait pongDelayMs then play orthogonal Pong Down-Chirp
     await sleep(pongDelayMs);
     if (playCtx.state === 'suspended') await playCtx.resume();
-    const buf = playCtx.createBuffer(1, pongPlaySamples.length, playSr);
+    const chCount = playCtx.destination.maxChannelCount >= 2 ? 2 : 1;
+    const buf = playCtx.createBuffer(chCount, pongPlaySamples.length, playSr);
     buf.copyToChannel(pongPlaySamples, 0);
     const node = playCtx.createBufferSource();
     node.buffer = buf;
     node.connect(playCtx.destination);
     node.start();
 
-    const remainingMs = Math.max(250, recordMs - pongDelayMs);
+    const remainingMs = Math.max(220, recordMs - pongDelayMs);
     await sleep(remainingMs);
 
     const recSlice = sliceChunks(chunks, startSample, totalSamples);
     const pingRef = generateLinearChirp(sr, chirpSec, fLowHz, fHighHz, 0.85);
     const pongRef = generateLinearChirp(sr, chirpSec, fHighHz, fLowHz, 0.85);
 
-    const pongSearchStart = Math.max(0, Math.round(((pongDelayMs - 50) * sr) / 1000));
+    const pongSearchStart = Math.max(0, Math.round(((pongDelayMs + 20) * sr) / 1000));
     const pongArrival = findChirpArrivalSample(recSlice, pongRef, sr, fLowHz, fHighHz, pongSearchStart, recSlice.length, 0.30);
     const pingSearchEnd =
       pongArrival.snrDb >= MIN_RANGING_SNR_DB && pongArrival.sampleIdx > sr * 0.1

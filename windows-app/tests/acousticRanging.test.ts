@@ -257,3 +257,47 @@ test('combineStereoChannelRangingResults averages L/R when close and rejects occ
   assert.equal(occ.ok, true);
   assert.equal(occ.distanceM, 1.78);
 });
+
+test('Fast 50 ms chirp with 280 ms pong delay & 800 ms window preserves sub-2cm accuracy at 1.49 m and 5.02 m', () => {
+  for (const trueDistM of [1.49, 1.80, 5.02]) {
+    const sr = 48000;
+    const fLow = ULTRASONIC_F_LOW_HZ;
+    const fHigh = ULTRASONIC_F_HIGH_HZ;
+    const chirp = generateLinearChirp(sr, 0.050, fLow, fHigh, 0.85);
+    const pong = generateLinearChirp(sr, 0.050, fHigh, fLow, 0.85);
+    const hostRec = new Float32Array(Math.round(sr * 0.90));
+    const peerRec = new Float32Array(Math.round(sr * 0.80));
+    const dSelfHostM = 0.16;
+    const dSelfPeerM = 0.08;
+    const pingEmit = 0.14;
+    const pongEmit = 0.48; // 280 ms delay + 200 ms Android AudioTrack latency
+    addDelayedSignal(hostRec, chirp, (pingEmit + dSelfHostM / SPEED_OF_SOUND_M_S) * sr, 0.9);
+    addDelayedSignal(hostRec, pong, (pongEmit + trueDistM / SPEED_OF_SOUND_M_S) * sr, 0.25);
+    addDelayedSignal(peerRec, chirp, (pingEmit + trueDistM / SPEED_OF_SOUND_M_S - 0.04) * sr, 0.25);
+    addDelayedSignal(peerRec, pong, (pongEmit + dSelfPeerM / SPEED_OF_SOUND_M_S - 0.04) * sr, 0.9);
+    addDeterministicNoise(hostRec, 0.008, 303);
+    addDeterministicNoise(peerRec, 0.008, 404);
+
+    const hPing = findChirpArrivalSample(hostRec, chirp, sr, fLow, fHigh, 0, Math.round(sr * 0.34), 0.30);
+    const pPong = findChirpArrivalSample(peerRec, pong, sr, fLow, fHigh, Math.round(sr * 0.305), peerRec.length, 0.30);
+    const pPing = findChirpArrivalSample(peerRec, chirp, sr, fLow, fHigh, 0, Math.round(pPong.sampleIdx - sr * 0.04), 0.08);
+    const deltaB = pPong.sampleIdx - pPing.sampleIdx;
+    const expPong = hPing.sampleIdx + deltaB;
+    const hPong = findChirpArrivalSample(hostRec, pong, sr, fLow, fHigh, Math.max(Math.round(hPing.sampleIdx + sr * 0.14), Math.round(expPong - sr * 0.045)), Math.min(hostRec.length, Math.round(expPong + sr * 0.145)), 0.08);
+    const out = computePingPongDistanceMeters({
+      deltaASamples: hPong.sampleIdx - hPing.sampleIdx,
+      deltaBSamples: deltaB,
+      sampleRate: sr,
+      snrHostPingDb: hPing.snrDb,
+      snrHostPongDb: hPong.snrDb,
+      snrPeerPingDb: pPing.snrDb,
+      snrPeerPongDb: pPong.snrDb,
+      dSelfHostM,
+      dSelfPeerM,
+      band: 'ultrasonic',
+    });
+    assert.equal(out.ok, true);
+    const errCm = Math.abs(out.distanceM - trueDistM) * 100;
+    assert.ok(errCm < 2.0, `Expected < 2.0 cm error for ${trueDistM} m, got ${errCm.toFixed(2)} cm`);
+  }
+});

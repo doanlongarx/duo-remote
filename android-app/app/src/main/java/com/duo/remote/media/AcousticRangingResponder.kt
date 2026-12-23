@@ -30,6 +30,9 @@ import kotlin.math.roundToInt
  */
 object AcousticRangingResponder {
 
+    @Volatile
+    private var lastSpeakerWakeMs: Long = 0L
+
     @SuppressLint("MissingPermission")
     fun handlePingPongRequest(
         context: Context,
@@ -41,8 +44,8 @@ object AcousticRangingResponder {
         val fLowHz = req.optDouble("fLowHz", AcousticRangingDsp.ULTRASONIC_F_LOW_HZ)
         val fHighHz = req.optDouble("fHighHz", AcousticRangingDsp.ULTRASONIC_F_HIGH_HZ)
         val chirpMs = req.optInt("chirpDurationMs", AcousticRangingDsp.DEFAULT_CHIRP_DURATION_MS).coerceIn(30, 150)
-        val pongDelayMs = req.optInt("pongDelayMs", 460).coerceIn(220, 1200)
-        val recordMs = req.optInt("recordDurationMs", 1450).coerceIn(900, 3000)
+        val pongDelayMs = req.optInt("pongDelayMs", 280).coerceIn(180, 1200)
+        val recordMs = req.optInt("recordDurationMs", 800).coerceIn(620, 3000)
         val sr = 48000
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -107,6 +110,14 @@ object AcousticRangingResponder {
                     .put("reason", "Thiết bị không có Micro 48 kHz")
             )
             return
+        }
+
+        // Wake up cold Android speaker amplifier BEFORE opening AudioRecord so zero stale DMA audio
+        // or DAC click ever enters recorded[]! Skipped on subsequent rounds (< 4s -> 0 ms overhead).
+        val wakeCheckMs = android.os.SystemClock.elapsedRealtime()
+        if (wakeCheckMs - lastSpeakerWakeMs > 4000L) {
+            runCatching { playChirpMono(FloatArray((sr * 15) / 1000) { 0.0002f }, sr) }
+            lastSpeakerWakeMs = android.os.SystemClock.elapsedRealtime()
         }
 
         val sources = mutableListOf<Int>()
@@ -212,9 +223,6 @@ object AcousticRangingResponder {
             if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 recorder.startRecording()
             }
-            // Warm up 1 buffer so AudioRecord DMA is live BEFORE telling Host to emit Ping!
-            val warm = ShortArray(960)
-            recorder.read(warm, 0, warm.size)
 
             sendControl(
                 JSONObject()
@@ -225,19 +233,14 @@ object AcousticRangingResponder {
                     .put("sampleRate", sr)
             )
 
-            // Spawn Pong Down-Chirp playback thread: first play a tiny near-silent 15 ms wakeup
-            // buffer so cold-booting Android speaker amplifiers (e.g. HTC 5G Hub) are fully awake
-            // well before pongDelayMs, eliminating Round 1 Pong clipping/dropout!
+            // Spawn clean Pong Down-Chirp playback thread scheduled at exact pongDelayMs
             val chirpSec = chirpMs / 1000.0
             val pongChirp = AcousticRangingDsp.generateLinearChirp(sr, chirpSec, fHighHz, fLowHz, 0.90f)
             val pongThread = Thread({
                 runCatching {
-                    val wakeStartMs = android.os.SystemClock.elapsedRealtime()
-                    playChirpMono(FloatArray((sr * 15) / 1000) { 0.0002f }, sr)
-                    val elapsed = android.os.SystemClock.elapsedRealtime() - wakeStartMs
-                    val remainMs = (pongDelayMs.toLong() - elapsed).coerceAtLeast(180L)
-                    Thread.sleep(remainMs)
+                    Thread.sleep(pongDelayMs.toLong())
                     playChirpMono(pongChirp, sr)
+                    lastSpeakerWakeMs = android.os.SystemClock.elapsedRealtime()
                 }
             }, "DUO-RangingPong").apply {
                 isDaemon = true
@@ -277,13 +280,16 @@ object AcousticRangingResponder {
         val pingRef = AcousticRangingDsp.generateLinearChirp(sr, chirpSec, fLowHz, fHighHz, 0.85f)
         val pongRef = AcousticRangingDsp.generateLinearChirp(sr, chirpSec, fHighHz, fLowHz, 0.85f)
 
+        // Pong playback is triggered AFTER pongDelayMs + AudioTrack output latency (> 30 ms),
+        // so tBSelf can NEVER physically occur before pongDelayMs + 25 ms! Starting search there
+        // completely prevents false locks onto Host Ping's room reverb tail!
         val pongArrival = AcousticRangingDsp.findChirpArrivalSample(
             recording = actualRec,
             chirpRef = pongRef,
             sampleRate = sr,
             fLowHz = fLowHz,
             fHighHz = fHighHz,
-            searchStart = ((pongDelayMs - 50).coerceAtLeast(0) * sr) / 1000,
+            searchStart = ((pongDelayMs + 25) * sr) / 1000,
             firstPeakRatio = 0.30
         )
         val pingSearchEnd = if (pongArrival.snrDb >= AcousticRangingDsp.MIN_RANGING_SNR_DB && pongArrival.sampleIdx > sr * 0.1) {
