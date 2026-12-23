@@ -49,9 +49,11 @@ import { BondingPairingStore } from './bonding/pairingStore';
 import { isAdaptiveBondingEnabled } from './bonding/featureFlag';
 import { getHostMonoUs, PtpClockServer } from './ptpClockServer';
 import {
+  applyTextDelta,
   getDisplayOrientation,
   getScreenBounds,
   getWindowsMasterVolume,
+  getWindowsTextInputFocused,
   InputTargetRect,
   keyEvent,
   mouseButton,
@@ -228,6 +230,34 @@ export class DuoHubServer {
   private localWebSource: WebSocket | null = null;
   private webViewers = new Set<WebSocket>();
   private pwaStreamConfig = { maxWidth: 1440, fps: 60, quality: 0.76 };
+  private imeCheckTimers = new Map<string, NodeJS.Timeout[]>();
+  private imeSeq = 0;
+
+  private schedulePeerImeFocusCheck(peer: PeerConnection, retrigger = true): void {
+    const pid = peer.info.peerId;
+    const prev = this.imeCheckTimers.get(pid);
+    if (prev) prev.forEach((t) => clearTimeout(t));
+
+    const runCheck = async (isFollowUp: boolean) => {
+      try {
+        const active = await getWindowsTextInputFocused();
+        if (isFollowUp && !active) return;
+        this.imeSeq += 1;
+        this.sendToSpecificPeer(peer, {
+          type: 'remote_ime_state',
+          active,
+          retrigger: active && retrigger,
+          seq: this.imeSeq,
+        });
+      } catch {
+        // ignore
+      }
+    };
+
+    const t1 = setTimeout(() => { void runCheck(false); }, 95);
+    const t2 = setTimeout(() => { void runCheck(true); }, 280);
+    this.imeCheckTimers.set(pid, [t1, t2]);
+  }
   private pwaIconCache: Buffer | null = null;
 
   // True Multi-Device Peer Registry (supports Monitor #2, #3, ..., #N + Multi-Room Sync simultaneously!)
@@ -2894,13 +2924,18 @@ export class DuoHubServer {
 
       case 'mouse_button': {
         const targetRect = this.extendedRectResolver?.(peer.info.peerId);
+        const btn = (msg.button as 'left' | 'right' | 'middle') || 'left';
+        const act = (msg.action as 'down' | 'up' | 'click' | 'dblclick') || 'click';
         mouseButton(
-          (msg.button as 'left' | 'right' | 'middle') || 'left',
-          (msg.action as 'down' | 'up' | 'click' | 'dblclick') || 'click',
+          btn,
+          act,
           typeof msg.x === 'number' ? msg.x : undefined,
           typeof msg.y === 'number' ? msg.y : undefined,
           targetRect
         );
+        if (btn === 'left' && (act === 'click' || act === 'dblclick' || act === 'up')) {
+          this.schedulePeerImeFocusCheck(peer, true);
+        }
         return;
       }
 
@@ -2923,7 +2958,15 @@ export class DuoHubServer {
         const ty = Number(msg.y || 0);
         if (act === 'down') mouseButton('left', 'down', tx, ty, targetRect);
         else if (act === 'move') moveMouseNormalized(tx, ty, targetRect);
-        else if (act === 'up' || act === 'cancel') mouseButton('left', 'up', tx, ty, targetRect);
+        else if (act === 'up' || act === 'cancel') {
+          mouseButton('left', 'up', tx, ty, targetRect);
+          if (act === 'up') this.schedulePeerImeFocusCheck(peer, true);
+        }
+        return;
+      }
+
+      case 'query_ime_state': {
+        this.schedulePeerImeFocusCheck(peer, true);
         return;
       }
 
@@ -2943,6 +2986,10 @@ export class DuoHubServer {
 
       case 'text':
         typeUnicodeText(String(msg.text || ''));
+        return;
+
+      case 'text_delta':
+        applyTextDelta(Number(msg.deleteBefore || 0), String(msg.text || ''));
         return;
 
       case 'win_shortcut':
@@ -3588,6 +3635,9 @@ export class DuoHubServer {
             return;
           case 'text':
             typeUnicodeText(String(msg.text || ''));
+            return;
+          case 'text_delta':
+            applyTextDelta(Number(msg.deleteBefore || 0), String(msg.text || ''));
             return;
           case 'win_shortcut':
             triggerWinShortcut(String(msg.shortcut || ''));

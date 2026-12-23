@@ -98,6 +98,13 @@ data class KvmCursorOverlayState(
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
+data class RemoteImeSignal(
+    val active: Boolean = false,
+    val retrigger: Boolean = false,
+    val seq: Int = 0,
+    val tsMs: Long = 0L
+)
+
 data class DuoUiState(
     val connected: Boolean = false,
     val connecting: Boolean = false,
@@ -234,6 +241,8 @@ class DuoClient(private val context: Context) {
     val hotspotState: StateFlow<HotspotSyncState> = hotspotManager.state
     private val _hasExternalNetwork = MutableStateFlow(LocalHotspotManager.hasExternalNetwork(context))
     val hasExternalNetwork: StateFlow<Boolean> = _hasExternalNetwork.asStateFlow()
+    private val _remoteImeSignal = MutableStateFlow(RemoteImeSignal())
+    val remoteImeSignal: StateFlow<RemoteImeSignal> = _remoteImeSignal.asStateFlow()
     private var networkMonitorJob: Job? = null
     private var externalNetCallback: android.net.ConnectivityManager.NetworkCallback? = null
     val netMesh = NetMeshEngine(context)
@@ -1923,13 +1932,38 @@ class DuoClient(private val context: Context) {
         })
     }
 
-    fun sendMouseScroll(dx: Float, dy: Float) {
-        sendControl(JSONObject().put("type", "mouse_scroll").put("dx", dx.toDouble()).put("dy", dy.toDouble()))
+    fun sendMouseScroll(dx: Float, dy: Float, nx: Float? = null, ny: Float? = null) {
+        sendControl(JSONObject().apply {
+            put("type", "mouse_scroll")
+            put("dx", dx.toDouble())
+            put("dy", dy.toDouble())
+            if (nx != null) put("x", nx.toDouble())
+            if (ny != null) put("y", ny.toDouble())
+        })
     }
 
     fun sendTextToWindows(text: String) {
         if (text.isEmpty()) return
         sendControl(JSONObject().put("type", "text").put("text", text))
+    }
+
+    /**
+     * Sends live IME composition delta (supports Vietnamese Telex/VNI, autocorrect, emoji & Backspace).
+     * Falls back to plain `text` or `Backspace` key when no multi-char deletion is needed for full backwards compatibility.
+     */
+    fun sendTextDeltaToRemote(deleteBefore: Int, text: String) {
+        val del = deleteBefore.coerceIn(0, 64)
+        when {
+            del == 0 && text.isEmpty() -> return
+            del == 0 -> sendTextToWindows(text)
+            del == 1 && text.isEmpty() -> sendKeyToWindows("Backspace")
+            else -> sendControl(
+                JSONObject()
+                    .put("type", "text_delta")
+                    .put("deleteBefore", del)
+                    .put("text", text)
+            )
+        }
     }
 
     fun sendKeyToWindows(key: String, code: String = key) {
@@ -1949,6 +1983,22 @@ class DuoClient(private val context: Context) {
                 .put("x", nx.toDouble())
                 .put("y", ny.toDouble())
         )
+    }
+
+    fun sendMultiTouchToRemote(action: String, x0: Float, y0: Float, x1: Float, y1: Float) {
+        sendControl(
+            JSONObject()
+                .put("type", "touch_multi")
+                .put("action", action)
+                .put("x0", x0.toDouble())
+                .put("y0", y0.toDouble())
+                .put("x1", x1.toDouble())
+                .put("y1", y1.toDouble())
+        )
+    }
+
+    fun queryRemoteImeState() {
+        sendControl(JSONObject().put("type", "query_ime_state"))
     }
 
     fun sendRemoteAndroidAction(action: String) {
@@ -3661,10 +3711,29 @@ class DuoClient(private val context: Context) {
                     "android_action" -> ensureAccessibilityServiceOrNotify()?.handleSystemAction(json.optString("action"))
                 }
             }
+            "remote_ime_state" -> {
+                _remoteImeSignal.value = RemoteImeSignal(
+                    active = json.optBoolean("active", false),
+                    retrigger = json.optBoolean("retrigger", false),
+                    seq = json.optInt("seq", _remoteImeSignal.value.seq + 1),
+                    tsMs = System.currentTimeMillis()
+                )
+            }
+            "touch_multi" -> ensureAccessibilityServiceOrNotify()?.handleMultiTouch(
+                json.optString("action", "up"),
+                json.optDouble("x0", 0.4).toFloat(),
+                json.optDouble("y0", 0.5).toFloat(),
+                json.optDouble("x1", 0.6).toFloat(),
+                json.optDouble("y1", 0.5).toFloat()
+            )
             "mouse_scroll" -> ensureAccessibilityServiceOrNotify()?.handleScroll(json.optDouble("dx", 0.0).toFloat(), json.optDouble("dy", 0.0).toFloat(), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
             "android_action" -> ensureAccessibilityServiceOrNotify()?.handleSystemAction(json.optString("action"))
             "open_accessibility_settings" -> onOpenAccessibilityRequested?.invoke()
             "text" -> ensureAccessibilityServiceOrNotify()?.handleTextInput(json.optString("text"))
+            "text_delta" -> ensureAccessibilityServiceOrNotify()?.handleTextDelta(
+                json.optInt("deleteBefore", 0),
+                json.optString("text", "")
+            )
             "key" -> ensureAccessibilityServiceOrNotify()?.handleSpecialKey(json.optString("key"))
             "file_offer" -> downloadIncomingFile(json.optString("id"), json.optString("name", "file"), json.optLong("size", 0L), json.optString("downloadPath"))
             "audio_bridge_start" -> {

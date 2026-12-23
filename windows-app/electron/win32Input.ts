@@ -886,6 +886,16 @@ export function typeUnicodeText(text: string): void {
   }
 }
 
+export function applyTextDelta(deleteBefore: number, text: string): void {
+  const count = Math.max(0, Math.min(64, Math.floor(deleteBefore || 0)));
+  for (let i = 0; i < count; i++) {
+    keyEvent('press', 'Backspace', 'Backspace');
+  }
+  if (text) {
+    typeUnicodeText(text);
+  }
+}
+
 export function triggerWinShortcut(shortcut: string): void {
   switch (shortcut) {
     case 'copy':
@@ -946,9 +956,35 @@ export interface SystemVolumeState {
 }
 
 const CORE_AUDIO_PS_SCRIPT = `
+Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue
+Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential)]
+public struct DUO_RECT { public int Left, Top, Right, Bottom; }
+[StructLayout(LayoutKind.Sequential)]
+public struct DUO_GUITHREADINFO {
+  public int cbSize;
+  public int flags;
+  public IntPtr hwndActive;
+  public IntPtr hwndFocus;
+  public IntPtr hwndCapture;
+  public IntPtr hwndMenuOwner;
+  public IntPtr hwndMoveSize;
+  public IntPtr hwndCaret;
+  public DUO_RECT rcCaret;
+}
+public static class DuoGuiCaret {
+  [DllImport("user32.dll")]
+  private static extern bool GetGUIThreadInfo(uint idThread, ref DUO_GUITHREADINFO lpgui);
+  public static bool HasActiveCaret() {
+    var info = new DUO_GUITHREADINFO();
+    info.cbSize = Marshal.SizeOf(typeof(DUO_GUITHREADINFO));
+    if (!GetGUIThreadInfo(0, ref info)) return false;
+    return info.hwndCaret != IntPtr.Zero && (info.rcCaret.Bottom > info.rcCaret.Top);
+  }
+}
 [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioEndpointVolume {
   int RegisterControlChangeNotify(IntPtr pNotify);
@@ -1009,6 +1045,37 @@ public static class DuoCoreAudio {
   }
 }
 "@
+function Test-DuoTextInputFocused {
+  try {
+    if ([DuoGuiCaret]::HasActiveCaret()) { return $true }
+  } catch {}
+  try {
+    $el = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($null -eq $el) { return $false }
+    $ct = $el.Current.ControlType
+    $cls = [string]$el.Current.ClassName
+    $vp = $null
+    $hasVal = $el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)
+    $isRo = $false
+    if ($hasVal -and $null -ne $vp) {
+      try { $isRo = [bool]$vp.Current.IsReadOnly } catch { $isRo = $false }
+    }
+    if ($ct -eq [System.Windows.Automation.ControlType]::Edit) {
+      if ($hasVal -and $isRo) { return $false }
+      return $true
+    }
+    if ($ct -eq [System.Windows.Automation.ControlType]::ComboBox -and $hasVal -and (-not $isRo)) {
+      return $true
+    }
+    if ($ct -eq [System.Windows.Automation.ControlType]::Document) {
+      if ($hasVal -and (-not $isRo)) { return $true }
+      if ($cls -match 'RichEdit|_WwG|Scintilla|Notepad|TextBox|Edit|Term') { return $true }
+    }
+    return $false
+  } catch {
+    return $false
+  }
+}
 [Console]::Out.WriteLine("READY")
 while ($true) {
   $line = [Console]::In.ReadLine()
@@ -1024,6 +1091,9 @@ while ($true) {
     } elseif ($cmd.StartsWith("MUTE ")) {
       $m = ($cmd.Substring(5) -eq "1")
       [Console]::Out.WriteLine("VOL:" + [DuoCoreAudio]::SetMute($m))
+    } elseif ($cmd -eq "CHECK_IME") {
+      $active = Test-DuoTextInputFocused
+      [Console]::Out.WriteLine("IME:" + $(if ($active) { "1" } else { "0" }))
     }
   } catch {
     [Console]::Out.WriteLine("ERR:" + $_.Exception.Message)
@@ -1033,8 +1103,8 @@ while ($true) {
 
 let volProc: ChildProcessWithoutNullStreams | null = null;
 let volReady = false;
-let volQueue: Array<{ cmd: string; resolve: (st: SystemVolumeState) => void }> = [];
-let volPending: { resolve: (st: SystemVolumeState) => void; timer: NodeJS.Timeout } | null = null;
+let volQueue: Array<{ cmd: string; resolve: (st: SystemVolumeState) => void; resolveIme?: (active: boolean) => void }> = [];
+let volPending: { resolve: (st: SystemVolumeState) => void; resolveIme?: (active: boolean) => void; timer: NodeJS.Timeout } | null = null;
 let volLastState: SystemVolumeState = { level: 80, muted: false, ok: false };
 let volStdoutBuf = '';
 
@@ -1044,17 +1114,19 @@ function flushVolQueue(): void {
   const timer = setTimeout(() => {
     if (volPending && volPending.resolve === next.resolve) {
       volPending = null;
-      next.resolve({ ...volLastState, ok: false });
+      if (next.resolveIme) next.resolveIme(false);
+      else next.resolve({ ...volLastState, ok: false });
       flushVolQueue();
     }
-  }, 2500);
-  volPending = { resolve: next.resolve, timer };
+  }, 1500);
+  volPending = { resolve: next.resolve, resolveIme: next.resolveIme, timer };
   try {
     volProc.stdin.write(next.cmd + '\n');
   } catch {
     clearTimeout(timer);
     volPending = null;
-    next.resolve({ ...volLastState, ok: false });
+    if (next.resolveIme) next.resolveIme(false);
+    else next.resolve({ ...volLastState, ok: false });
   }
 }
 
@@ -1079,6 +1151,14 @@ function ensureVolHelper(): boolean {
         if (line === 'READY') {
           volReady = true;
           flushVolQueue();
+        } else if (line.startsWith('IME:') && volPending) {
+          const active = line.slice(4).trim() === '1';
+          const cur = volPending;
+          clearTimeout(cur.timer);
+          volPending = null;
+          if (cur.resolveIme) cur.resolveIme(active);
+          else cur.resolve(volLastState);
+          flushVolQueue();
         } else if (line.startsWith('VOL:') && volPending) {
           const parts = line.slice(4).split(':');
           const level = Math.max(0, Math.min(100, parseInt(parts[0] || '80', 10) || 0));
@@ -1087,13 +1167,15 @@ function ensureVolHelper(): boolean {
           const cur = volPending;
           clearTimeout(cur.timer);
           volPending = null;
-          cur.resolve(volLastState);
+          if (cur.resolveIme) cur.resolveIme(false);
+          else cur.resolve(volLastState);
           flushVolQueue();
         } else if (line.startsWith('ERR:') && volPending) {
           const cur = volPending;
           clearTimeout(cur.timer);
           volPending = null;
-          cur.resolve({ ...volLastState, ok: false });
+          if (cur.resolveIme) cur.resolveIme(false);
+          else cur.resolve({ ...volLastState, ok: false });
           flushVolQueue();
         }
         nl = volStdoutBuf.indexOf('\n');
@@ -1109,6 +1191,20 @@ function ensureVolHelper(): boolean {
   } catch {
     return false;
   }
+}
+
+export function getWindowsTextInputFocused(): Promise<boolean> {
+  if (!ensureVolHelper()) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    // Coalesce pending CHECK_IME queries so rapid clicks never queue up
+    volQueue = volQueue.filter((q) => q.cmd !== 'CHECK_IME');
+    volQueue.push({
+      cmd: 'CHECK_IME',
+      resolve: () => resolve(false),
+      resolveIme: resolve,
+    });
+    flushVolQueue();
+  });
 }
 
 function runVolCommand(cmd: string): Promise<SystemVolumeState> {

@@ -1,15 +1,18 @@
 package com.duo.remote.ui
 
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.os.BatteryManager
+import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.MotionEvent
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Monitor
@@ -88,6 +92,7 @@ import androidx.compose.ui.draw.clipToBounds
 import kotlin.math.exp
 import kotlin.math.hypot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -105,11 +110,11 @@ import com.duo.remote.core.PendingAndroidStreamReq
 import kotlin.math.abs
 import kotlin.math.hypot
 
-// Input Modes: "trackpad" | "touch" | "dpad_cursor" | "dpad_keys"
+// Input Modes: "touch" (Direct Touch default on phones/tablets) | "trackpad" | "dpad_cursor" | "dpad_keys"
 // Note: Physical USB/Bluetooth Mouse (hover, left/right/middle click, drag, scroll wheel) works ALWAYS in every mode!
 private val INPUT_MODES = listOf(
+    "touch" to "Cảm ứng",
     "trackpad" to "Trackpad",
-    "touch" to "Direct Touch",
     "dpad_cursor" to "D-Pad Cursor",
     "dpad_keys" to "D-Pad Keys"
 )
@@ -121,7 +126,18 @@ fun DisplayScreen(
     isFullscreen: Boolean = false,
     onToggleFullscreen: () -> Unit = {}
 ) {
-    var inputMode by remember { mutableStateOf("trackpad") }
+    val context = LocalContext.current
+    val isTvHost = remember(context) {
+        val ui = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        ui?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+    var inputMode by remember {
+        mutableStateOf(
+            if (!isTvHost && context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) "touch"
+            else "dpad_cursor"
+        )
+    }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showArrangement by remember { mutableStateOf(false) }
     val displayLayout by client.displayLayout.collectAsState()
@@ -129,7 +145,11 @@ fun DisplayScreen(
     val activeKvmPeerId by client.activeHostKvmPeerId.collectAsState()
     val hostKvmCursor by client.hostKvmCursor.collectAsState()
     val showBatteryOverlay by client.prefsStore.showBatteryOverlay.collectAsState()
-    val context = LocalContext.current
+    val remoteImeSignal by client.remoteImeSignal.collectAsState()
+    var imeBridge by remember { mutableStateOf<RemoteHostImeBridge?>(null) }
+    var hostImeOpen by remember { mutableStateOf(false) }
+    var holdRingPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var lastHandledImeSeq by remember { mutableIntStateOf(0) }
     var batteryPct by remember {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val initial = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: -1
@@ -176,6 +196,8 @@ fun DisplayScreen(
     LaunchedEffect(viewOnlyLocked, state.streamActive, state.streamDirection) {
         if (viewOnlyLocked && state.streamActive && state.streamDirection == "win_to_android") {
             showViewOnlyBanner = true
+            imeBridge?.hideSoftKeyboard()
+            hostImeOpen = false
             kotlinx.coroutines.delay(3000L)
             showViewOnlyBanner = false
         } else {
@@ -185,6 +207,22 @@ fun DisplayScreen(
                 lockedPanX = 0f
                 lockedPanY = 0f
             }
+            if (!state.streamActive || state.streamDirection != "win_to_android") {
+                imeBridge?.hideSoftKeyboard()
+                hostImeOpen = false
+            }
+        }
+    }
+    LaunchedEffect(remoteImeSignal.seq, state.streamActive, state.streamDirection, viewOnlyLocked) {
+        if (remoteImeSignal.seq <= 0 || remoteImeSignal.seq == lastHandledImeSeq) return@LaunchedEffect
+        lastHandledImeSeq = remoteImeSignal.seq
+        if (!state.streamActive || state.streamDirection != "win_to_android" || viewOnlyLocked) return@LaunchedEffect
+        if (remoteImeSignal.active) {
+            imeBridge?.openSoftKeyboard()
+            hostImeOpen = true
+        } else {
+            imeBridge?.hideSoftKeyboard()
+            hostImeOpen = false
         }
     }
     DisposableEffect(hostActivity) {
@@ -849,18 +887,37 @@ fun DisplayScreen(
                                     }
                                 }
 
-                                // ===== TOUCHSCREEN (TRACKPAD & DIRECT) + PHYSICAL MOUSE DRAG/CLICKS =====
+                                // ===== TOUCHSCREEN (WINDOWS DIRECT TOUCH / TRACKPAD + ANDROID NATIVE 1:1) & PHYSICAL MOUSE =====
                                 var downX = 0f
                                 var downY = 0f
+                                var downNx = 0f
+                                var downNy = 0f
                                 var prevX = 0f
                                 var prevY = 0f
                                 var movedDist = 0f
                                 var downTs = 0L
                                 var lastTapTs = 0L
+                                var lastTapNx = 0f
+                                var lastTapNy = 0f
                                 var maxPointers = 1
                                 var activeMouseBtn = "left"
                                 var trackpadDragging = false
-                                var directRightClicked = false
+                                var directLeftDragging = false
+                                var longPressArmed = false
+                                var twoFingerScrolling = false
+                                var twoFingerMidPrevX = 0f
+                                var twoFingerMidPrevY = 0f
+                                var twoFingerStartMidNx = 0.5f
+                                var twoFingerStartMidNy = 0.5f
+                                var twoFingerMovedDist = 0f
+                                var androidMultiActive = false
+                                var pendingLongPressRunnable: Runnable? = null
+
+                                fun cancelLongPressTimer(view: android.view.View) {
+                                    pendingLongPressRunnable?.let { view.removeCallbacks(it) }
+                                    pendingLongPressRunnable = null
+                                    holdRingPx = null
+                                }
 
                                 setOnTouchListener { v, ev ->
                                     if (!latestStreamActive || latestStreamDirection != "win_to_android") return@setOnTouchListener false
@@ -995,101 +1052,240 @@ fun DisplayScreen(
                                         return@setOnTouchListener true
                                     }
 
-                                    // Android-to-Android direct 1:1 native touch forwarding!
+                                    // Android-to-Android direct 1:1 native touch + 2-finger pinch/multi-touch forwarding!
+                                    // Long-press selection, teardrop handles, Copy/Paste/Cut floating menu work identically to native Android.
                                     if (latestRemoteOs == "android") {
                                         when (ev.actionMasked) {
                                             MotionEvent.ACTION_DOWN -> {
-                                                v.requestFocus()
+                                                imeBridge?.resetComposingBuffer()
+                                                androidMultiActive = false
                                                 client.sendTouchToRemote("down", nx, ny)
                                             }
+                                            MotionEvent.ACTION_POINTER_DOWN -> {
+                                                if (ev.pointerCount == 2) {
+                                                    androidMultiActive = true
+                                                    val x0 = (ev.getX(0) / w).coerceIn(0f, 1f)
+                                                    val y0 = (ev.getY(0) / h).coerceIn(0f, 1f)
+                                                    val x1 = (ev.getX(1) / w).coerceIn(0f, 1f)
+                                                    val y1 = (ev.getY(1) / h).coerceIn(0f, 1f)
+                                                    client.sendMultiTouchToRemote("down", x0, y0, x1, y1)
+                                                }
+                                            }
                                             MotionEvent.ACTION_MOVE -> {
-                                                client.sendTouchToRemote("move", nx, ny)
+                                                if (androidMultiActive && ev.pointerCount >= 2) {
+                                                    val x0 = (ev.getX(0) / w).coerceIn(0f, 1f)
+                                                    val y0 = (ev.getY(0) / h).coerceIn(0f, 1f)
+                                                    val x1 = (ev.getX(1) / w).coerceIn(0f, 1f)
+                                                    val y1 = (ev.getY(1) / h).coerceIn(0f, 1f)
+                                                    client.sendMultiTouchToRemote("move", x0, y0, x1, y1)
+                                                } else if (!androidMultiActive) {
+                                                    client.sendTouchToRemote("move", nx, ny)
+                                                }
+                                            }
+                                            MotionEvent.ACTION_POINTER_UP -> {
+                                                if (androidMultiActive && ev.pointerCount <= 2) {
+                                                    androidMultiActive = false
+                                                    val x0 = (ev.getX(0) / w).coerceIn(0f, 1f)
+                                                    val y0 = (ev.getY(0) / h).coerceIn(0f, 1f)
+                                                    val x1 = if (ev.pointerCount >= 2) (ev.getX(1) / w).coerceIn(0f, 1f) else x0
+                                                    val y1 = if (ev.pointerCount >= 2) (ev.getY(1) / h).coerceIn(0f, 1f) else y0
+                                                    client.sendMultiTouchToRemote("up", x0, y0, x1, y1)
+                                                }
                                             }
                                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                                client.sendTouchToRemote("up", nx, ny)
+                                                val act = if (ev.actionMasked == MotionEvent.ACTION_CANCEL) "cancel" else "up"
+                                                if (androidMultiActive) {
+                                                    androidMultiActive = false
+                                                    client.sendMultiTouchToRemote(act, nx, ny, nx, ny)
+                                                } else {
+                                                    client.sendTouchToRemote(act, nx, ny)
+                                                }
                                             }
                                         }
                                         return@setOnTouchListener true
                                     }
 
-                                    // Touchscreen handling (Trackpad vs Direct Touch)
+                                    // Windows Touchscreen handling (Direct Touch default + Trackpad option):
+                                    // - 1 tap = Left Click (double-tap = word select / open)
+                                    // - 2-finger tap = Right Click (Copy/Paste/Cut context menu)
+                                    // - 2-finger drag = Smooth Scroll
+                                    // - Hold & drag (or immediate drag) = Left-Down drag selection (bôi đen kéo chọn)
+                                    // - Stationary hold (>= 460ms) & release = Right Click (Copy/Paste/Cut like Windows touch)
                                     val isDirectTouch = latestInputMode == "touch"
                                     if (ev.pointerCount > maxPointers) maxPointers = ev.pointerCount
 
                                     when (ev.actionMasked) {
                                         MotionEvent.ACTION_DOWN -> {
-                                            v.requestFocus()
+                                            imeBridge?.resetComposingBuffer()
+                                            cancelLongPressTimer(v)
                                             downX = ev.x
                                             downY = ev.y
+                                            downNx = nx
+                                            downNy = ny
                                             prevX = ev.x
                                             prevY = ev.y
                                             movedDist = 0f
                                             maxPointers = 1
-                                            directRightClicked = false
+                                            directLeftDragging = false
+                                            longPressArmed = false
+                                            twoFingerScrolling = false
+                                            twoFingerMovedDist = 0f
                                             val now = System.currentTimeMillis()
-                                            // Double-tap-and-hold in Trackpad mode starts left-button drag!
                                             trackpadDragging = !isDirectTouch && (now - lastTapTs < 280L)
                                             downTs = now
                                             if (isDirectTouch) {
-                                                client.sendMouseButton("left", "down", nx, ny)
+                                                client.sendMouseMoveAbsolute(nx, ny)
                                             } else if (trackpadDragging) {
                                                 client.sendMouseButton("left", "down")
                                             }
+                                            val lpRun = Runnable {
+                                                if (maxPointers == 1 && !directLeftDragging && !trackpadDragging && movedDist < 16f) {
+                                                    longPressArmed = true
+                                                    runCatching { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+                                                    holdRingPx = downX to downY
+                                                }
+                                            }
+                                            pendingLongPressRunnable = lpRun
+                                            v.postDelayed(lpRun, 460L)
                                         }
                                         MotionEvent.ACTION_POINTER_DOWN -> {
                                             if (ev.pointerCount > maxPointers) maxPointers = ev.pointerCount
+                                            cancelLongPressTimer(v)
+                                            longPressArmed = false
+                                            if (directLeftDragging) {
+                                                client.sendMouseButton("left", "up", nx, ny)
+                                                directLeftDragging = false
+                                            }
+                                            if (ev.pointerCount == 2) {
+                                                val mx = (ev.getX(0) + ev.getX(1)) / 2f
+                                                val my = (ev.getY(0) + ev.getY(1)) / 2f
+                                                twoFingerMidPrevX = mx
+                                                twoFingerMidPrevY = my
+                                                twoFingerStartMidNx = (mx / w).coerceIn(0f, 1f)
+                                                twoFingerStartMidNy = (my / h).coerceIn(0f, 1f)
+                                                twoFingerMovedDist = 0f
+                                                twoFingerScrolling = false
+                                            }
                                         }
                                         MotionEvent.ACTION_MOVE -> {
-                                            val dx = ev.x - prevX
-                                            val dy = ev.y - prevY
-                                            movedDist += hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                                            if (isDirectTouch) {
-                                                val heldMs = System.currentTimeMillis() - downTs
-                                                if (!directRightClicked && movedDist < 16f && heldMs >= 520L) {
-                                                    directRightClicked = true
-                                                    client.sendMouseButton("left", "up", nx, ny)
-                                                    client.sendMouseButton("right", "click", nx, ny)
-                                                } else if (!directRightClicked) {
-                                                    client.sendMouseMoveAbsolute(nx, ny)
-                                                }
-                                            } else {
-                                                if (ev.pointerCount >= 2 && !trackpadDragging) {
-                                                    if (abs(dy) > 3f || abs(dx) > 3f) {
+                                            if (ev.pointerCount >= 2 && !trackpadDragging) {
+                                                cancelLongPressTimer(v)
+                                                longPressArmed = false
+                                                val mx = (ev.getX(0) + ev.getX(1)) / 2f
+                                                val my = (ev.getY(0) + ev.getY(1)) / 2f
+                                                val mdx = mx - twoFingerMidPrevX
+                                                val mdy = my - twoFingerMidPrevY
+                                                twoFingerMovedDist += hypot(mdx.toDouble(), mdy.toDouble()).toFloat()
+                                                if (twoFingerMovedDist >= 20f) {
+                                                    twoFingerScrolling = true
+                                                    if (abs(mdy) > 2.5f || abs(mdx) > 2.5f) {
                                                         client.sendMouseScroll(
-                                                            (dx / 24f).coerceIn(-3f, 3f),
-                                                            (dy / 22f).coerceIn(-3f, 3f)
+                                                            (mdx / 24f).coerceIn(-3f, 3f),
+                                                            (mdy / 22f).coerceIn(-3f, 3f),
+                                                            if (isDirectTouch) twoFingerStartMidNx else null,
+                                                            if (isDirectTouch) twoFingerStartMidNy else null
                                                         )
                                                     }
-                                                } else if (abs(dx) > 0.5f || abs(dy) > 0.5f) {
-                                                    client.sendMouseMoveRelative(dx * 1.65f, dy * 1.65f)
                                                 }
+                                                twoFingerMidPrevX = mx
+                                                twoFingerMidPrevY = my
+                                            } else if (maxPointers == 1) {
+                                                val dx = ev.x - prevX
+                                                val dy = ev.y - prevY
+                                                movedDist += hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                                                val totalDist = hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble()).toFloat()
+
+                                                if (isDirectTouch) {
+                                                    if (!directLeftDragging && totalDist >= 14f) {
+                                                        cancelLongPressTimer(v)
+                                                        longPressArmed = false
+                                                        directLeftDragging = true
+                                                        // Start left-drag at original press anchor so drag-to-select (bôi đen) starts accurately!
+                                                        client.sendMouseButton("left", "down", downNx, downNy)
+                                                        client.sendMouseMoveAbsolute(nx, ny)
+                                                    } else if (directLeftDragging) {
+                                                        client.sendMouseMoveAbsolute(nx, ny)
+                                                    }
+                                                } else {
+                                                    if (longPressArmed && !trackpadDragging && totalDist >= 14f) {
+                                                        cancelLongPressTimer(v)
+                                                        longPressArmed = false
+                                                        trackpadDragging = true
+                                                        client.sendMouseButton("left", "down")
+                                                    } else if (totalDist >= 16f) {
+                                                        cancelLongPressTimer(v)
+                                                    }
+                                                    if (abs(dx) > 0.5f || abs(dy) > 0.5f) {
+                                                        client.sendMouseMoveRelative(dx * 1.65f, dy * 1.65f)
+                                                    }
+                                                }
+                                                prevX = ev.x
+                                                prevY = ev.y
                                             }
-                                            prevX = ev.x
-                                            prevY = ev.y
                                         }
                                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                            if (isDirectTouch) {
-                                                if (!directRightClicked) {
-                                                    client.sendMouseButton("left", "up", nx, ny)
+                                            cancelLongPressTimer(v)
+                                            val isCancel = ev.actionMasked == MotionEvent.ACTION_CANCEL
+                                            if (isCancel) {
+                                                if (directLeftDragging) client.sendMouseButton("left", "up", nx, ny)
+                                                if (trackpadDragging) client.sendMouseButton("left", "up")
+                                                directLeftDragging = false
+                                                trackpadDragging = false
+                                                longPressArmed = false
+                                            } else if (isDirectTouch) {
+                                                when {
+                                                    maxPointers >= 2 -> {
+                                                        val elapsed = System.currentTimeMillis() - downTs
+                                                        if (!twoFingerScrolling && twoFingerMovedDist < 28f && elapsed < 450L) {
+                                                            runCatching { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+                                                            client.sendMouseButton("right", "click", twoFingerStartMidNx, twoFingerStartMidNy)
+                                                        }
+                                                    }
+                                                    directLeftDragging -> {
+                                                        client.sendMouseButton("left", "up", nx, ny)
+                                                        directLeftDragging = false
+                                                    }
+                                                    longPressArmed -> {
+                                                        // Stationary hold & release -> Context Menu (Copy / Paste / Cut)
+                                                        client.sendMouseButton("right", "click", downNx, downNy)
+                                                        longPressArmed = false
+                                                    }
+                                                    else -> {
+                                                        val now = System.currentTimeMillis()
+                                                        val tapDeltaPx = hypot(
+                                                            ((nx - lastTapNx) * w).toDouble(),
+                                                            ((ny - lastTapNy) * h).toDouble()
+                                                        )
+                                                        if (now - lastTapTs < 300L && tapDeltaPx < 44.0) {
+                                                            client.sendMouseButton("left", "dblclick", nx, ny)
+                                                            lastTapTs = 0L
+                                                        } else {
+                                                            client.sendMouseButton("left", "click", nx, ny)
+                                                            lastTapTs = now
+                                                            lastTapNx = nx
+                                                            lastTapNy = ny
+                                                        }
+                                                    }
                                                 }
                                             } else if (trackpadDragging) {
                                                 client.sendMouseButton("left", "up")
                                                 trackpadDragging = false
                                                 lastTapTs = 0L
+                                            } else if (longPressArmed) {
+                                                client.sendMouseButton("right", "click")
+                                                longPressArmed = false
                                             } else {
                                                 val elapsed = System.currentTimeMillis() - downTs
-                                                if (movedDist < 20f && elapsed < 320L) {
-                                                    if (maxPointers >= 2) {
-                                                        client.sendMouseButton("right", "click")
+                                                if (maxPointers >= 2 && !twoFingerScrolling && twoFingerMovedDist < 28f && elapsed < 450L) {
+                                                    client.sendMouseButton("right", "click")
+                                                } else if (movedDist < 20f && elapsed < 360L) {
+                                                    val now = System.currentTimeMillis()
+                                                    if (now - lastTapTs < 280L) {
+                                                        client.sendMouseButton("left", "dblclick")
+                                                        lastTapTs = 0L
                                                     } else {
-                                                        val now = System.currentTimeMillis()
-                                                        if (now - lastTapTs < 280L) {
-                                                            client.sendMouseButton("left", "dblclick")
-                                                            lastTapTs = 0L
-                                                        } else {
-                                                            client.sendMouseButton("left", "click")
-                                                            lastTapTs = now
-                                                        }
+                                                        client.sendMouseButton("left", "click")
+                                                        lastTapTs = now
                                                     }
                                                 }
                                             }
@@ -1100,6 +1296,20 @@ fun DisplayScreen(
                             }
                         }
                     )
+
+                    // Pixel-accurate touch-hold ring directly over the finger on the video surface
+                    holdRingPx?.let { (rx, ry) ->
+                        val halfPx = with(LocalDensity.current) { 23.dp.toPx() }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset((rx - halfPx).roundToInt(), (ry - halfPx).roundToInt()) }
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x33EA6526))
+                                .border(2.dp, DuoColors.Accent, CircleShape)
+                        )
+                    }
                 }
             } else if (state.streamActive && state.streamDirection == "android_to_win") {
                 Column(
@@ -1691,6 +1901,24 @@ fun DisplayScreen(
                                 modifier = Modifier
                                     .size(22.dp)
                                     .clip(CircleShape)
+                                    .background(if (hostImeOpen) DuoColors.Accent else Color.Transparent)
+                                    .duoInteractive(CircleShape) {
+                                        if (hostImeOpen) imeBridge?.hideSoftKeyboard()
+                                        else imeBridge?.openSoftKeyboard()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Keyboard,
+                                    contentDescription = "Bàn phím Host",
+                                    tint = if (hostImeOpen) DuoColors.OnAccent else Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
                                     .duoInteractive(CircleShape) { onToggleFullscreen() },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1706,8 +1934,90 @@ fun DisplayScreen(
                 }
             }
 
+            // Hidden 1dp native Android Host IME Bridge: pops up the Host's OWN default keyboard
+            // automatically whenever the user selects an input field on controlled Android OR Windows!
+            if (state.streamActive && state.streamDirection == "win_to_android") {
+                AndroidView(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .size(1.dp)
+                        .alpha(0f),
+                    factory = { ctx ->
+                        RemoteHostImeBridge(ctx).apply {
+                            onTextDelta = { deleteBefore, text ->
+                                client.sendTextDeltaToRemote(deleteBefore, text)
+                            }
+                            onSpecialKey = { key ->
+                                client.sendKeyToWindows(key)
+                            }
+                            onKeyboardVisibilityHint = { visible ->
+                                hostImeOpen = visible
+                            }
+                            imeBridge = this
+                        }
+                    },
+                    update = { view ->
+                        imeBridge = view
+                    }
+                )
+            }
+
+            // Ultra-compact edit toolbar floating directly above Android Host keyboard (Select All / Copy / Cut / Paste / Hide)
+            if (hostImeOpen && state.streamActive && state.streamDirection == "win_to_android" && !viewOnlyLocked) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xE0141418))
+                        .border(1.dp, Color(0x44EA6526), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isRemoteWin = state.remoteOs != "android"
+                    listOf(
+                        "Chọn hết" to {
+                            if (isRemoteWin) client.sendWinShortcut("select_all")
+                            else client.sendKeyToWindows("SelectAll")
+                        },
+                        "Chép" to {
+                            if (isRemoteWin) client.sendWinShortcut("copy")
+                            else client.sendKeyToWindows("Copy")
+                        },
+                        "Cắt" to {
+                            if (isRemoteWin) client.sendWinShortcut("cut")
+                            else client.sendKeyToWindows("Cut")
+                        },
+                        "Dán" to {
+                            if (isRemoteWin) client.sendWinShortcut("paste")
+                            else client.sendKeyToWindows("Paste")
+                        },
+                        "Ẩn phím" to {
+                            imeBridge?.hideSoftKeyboard()
+                            hostImeOpen = false
+                        }
+                    ).forEach { (label, action) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (label == "Ẩn phím") DuoColors.Accent else Color(0xFF24242A))
+                                .duoInteractive(CircleShape) { action() }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (label == "Ẩn phím") DuoColors.OnAccent else Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
             // Default Android navigation bar when Android 1 controls Android 2
-            if (state.streamActive && state.streamDirection == "win_to_android" && state.remoteOs == "android" && !hudCollapsed) {
+            if (state.streamActive && state.streamDirection == "win_to_android" && state.remoteOs == "android" && !hudCollapsed && !hostImeOpen) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1786,7 +2096,10 @@ fun DisplayScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (state.remoteOs == "android") {
-                    QuickChip("Keyboard", showKeyboardBar) { showKeyboardBar = !showKeyboardBar }
+                    QuickChip("Bàn phím", hostImeOpen) {
+                        if (hostImeOpen) imeBridge?.hideSoftKeyboard()
+                        else imeBridge?.openSoftKeyboard()
+                    }
                     QuickChip("← Back", false) { client.sendRemoteAndroidAction("back") }
                     QuickChip("Home", false) { client.sendRemoteAndroidAction("home") }
                     QuickChip("Recents", false) { client.sendRemoteAndroidAction("recents") }
@@ -1806,9 +2119,12 @@ fun DisplayScreen(
                         }
                     )
                     QuickChip(
-                        label = "Keyboard",
-                        active = showKeyboardBar,
-                        onClick = { showKeyboardBar = !showKeyboardBar }
+                        label = "Bàn phím",
+                        active = hostImeOpen,
+                        onClick = {
+                            if (hostImeOpen) imeBridge?.hideSoftKeyboard()
+                            else imeBridge?.openSoftKeyboard()
+                        }
                     )
                     QuickChip("Rotate PC ↻", false) { client.sendRotateWindows("next") }
                     QuickChip("Right Click", false) { client.sendMouseButton("right", "click") }

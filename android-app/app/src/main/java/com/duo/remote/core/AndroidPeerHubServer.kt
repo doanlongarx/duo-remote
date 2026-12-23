@@ -184,6 +184,9 @@ class AndroidPeerHubServer(
 
     fun stop() {
         running = false
+        mirrorViewingPeerIds.clear()
+        DuoAccessibilityService.onEditableFocusChanged = null
+        DuoAccessibilityService.instance?.setSuppressLocalIme(false)
         runCatching { serverSocket?.close() }
         serverSocket = null
         controlClients.forEach { it.close() }
@@ -209,6 +212,35 @@ class AndroidPeerHubServer(
     private var lastMirrorStreamKey: String = ""
 
     private val mirrorViewingPeerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val imeStateSeq = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun updateRemoteControlImeSuppression() {
+        val active = mirrorViewingPeerIds.isNotEmpty() || controlClients.any {
+            val m = multiDisplayManager.getSession(it.peerId)?.mode
+            m == "duplicate" || m == "second_only"
+        }
+        DuoAccessibilityService.instance?.setSuppressLocalIme(active)
+        if (active) {
+            DuoAccessibilityService.onEditableFocusChanged = { focused, retrigger ->
+                val seq = imeStateSeq.incrementAndGet()
+                val msg = JSONObject()
+                    .put("type", "remote_ime_state")
+                    .put("active", focused)
+                    .put("retrigger", retrigger)
+                    .put("seq", seq)
+                    .toString()
+                controlClients.forEach { c ->
+                    if (mirrorViewingPeerIds.contains(c.peerId) ||
+                        multiDisplayManager.getSession(c.peerId)?.mode in listOf("duplicate", "second_only")
+                    ) {
+                        c.sendText(msg)
+                    }
+                }
+            }
+        } else {
+            DuoAccessibilityService.onEditableFocusChanged = null
+        }
+    }
 
     private fun resolveMirrorDimensions(mode: String, sw: Int, sh: Int, reqW: Int, reqH: Int): Pair<Int, Int> {
         val safeW = sw.coerceAtLeast(320)
@@ -660,6 +692,7 @@ class AndroidPeerHubServer(
             client.close()
             if (channel == "control") {
                 mirrorViewingPeerIds.remove(client.peerId)
+                updateRemoteControlImeSuppression()
                 // Release ONLY this disconnected client's independent VirtualDisplay & encoder!
                 multiDisplayManager.releaseClient(client.peerId)
                 broadcastDisplayLayout()
@@ -863,6 +896,17 @@ class AndroidPeerHubServer(
                     DuoAccessibilityService.instance?.handleTouch(act, nx, ny)
                 }
             }
+            "touch_multi" -> {
+                val act = json.optString("action", "up")
+                val x0 = json.optDouble("x0", 0.4).toFloat()
+                val y0 = json.optDouble("y0", 0.5).toFloat()
+                val x1 = json.optDouble("x1", 0.6).toFloat()
+                val y1 = json.optDouble("y1", 0.5).toFloat()
+                DuoAccessibilityService.instance?.handleMultiTouch(act, x0, y0, x1, y1)
+            }
+            "query_ime_state" -> {
+                DuoAccessibilityService.instance?.queryEditableFocusNow()
+            }
             "mouse_button" -> {
                 val btn = json.optString("button", "left")
                 val act = json.optString("action", "click")
@@ -918,6 +962,15 @@ class AndroidPeerHubServer(
                     DuoAccessibilityService.instance?.handleTextInput(txt)
                 }
             }
+            "text_delta" -> {
+                val del = json.optInt("deleteBefore", 0)
+                val txt = json.optString("text", "")
+                if (del == 0 && multiDisplayManager.dispatchTextToExtendedClient(client.peerId, txt)) {
+                    // handled on extended VirtualDisplay
+                } else {
+                    DuoAccessibilityService.instance?.handleTextDelta(del, txt)
+                }
+            }
             "request_keyframe" -> {
                 multiDisplayManager.requestKeyframe(client.peerId)
                 DuoCaptureService.instance?.requestKeyframe()
@@ -950,6 +1003,7 @@ class AndroidPeerHubServer(
 
             "stream_start", "stream_config" -> {
                 mirrorViewingPeerIds.add(client.peerId)
+                updateRemoteControlImeSuppression()
                 // Re-bind any un-tagged video socket from the same IP so frames route immediately!
                 videoClients.filter { it.peerId.startsWith("peer-") && it.remoteIp == client.remoteIp }
                     .forEach { it.peerId = client.peerId }
@@ -994,6 +1048,7 @@ class AndroidPeerHubServer(
             "stream_stop" -> {
                 val shouldExit = json.optBoolean("exitSecondaryApp", false)
                 mirrorViewingPeerIds.remove(client.peerId)
+                updateRemoteControlImeSuppression()
                 val anyMirrorLeft = controlClients.any {
                     val m = multiDisplayManager.getSession(it.peerId)?.mode
                     m == "duplicate" || m == "second_only" || mirrorViewingPeerIds.contains(it.peerId)

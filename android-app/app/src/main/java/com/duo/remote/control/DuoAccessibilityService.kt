@@ -48,7 +48,7 @@ class DuoAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "DuoAccessibility"
-        private const val LONG_PRESS_START_MS = 420L
+        private const val LONG_PRESS_START_MS = 150L
 
         private val MAP_PACKAGE_KEYWORDS = listOf(
             "apps.maps",
@@ -128,6 +128,9 @@ class DuoAccessibilityService : AccessibilityService() {
         @Volatile
         var onToggleAutoRotateFallback: (() -> Unit)? = null
 
+        @Volatile
+        var onEditableFocusChanged: ((focused: Boolean, retrigger: Boolean) -> Unit)? = null
+
         private val _enabled = MutableStateFlow(false)
         val isServiceEnabled: StateFlow<Boolean> = _enabled.asStateFlow()
     }
@@ -150,6 +153,29 @@ class DuoAccessibilityService : AccessibilityService() {
     private var pendingRelease = false
     private var continuousWasCancelled = false
     private val activePoints = mutableListOf<Pair<Float, Float>>()
+
+    // 2-finger continuous multi-touch (pinch-zoom / rotate / two-finger gestures)
+    private var multiDown = false
+    private var multiStroke0: GestureDescription.StrokeDescription? = null
+    private var multiStroke1: GestureDescription.StrokeDescription? = null
+    private var multiLast0X = 0f
+    private var multiLast0Y = 0f
+    private var multiLast1X = 0f
+    private var multiLast1Y = 0f
+    private var multiTarget0X = 0f
+    private var multiTarget0Y = 0f
+    private var multiTarget1X = 0f
+    private var multiTarget1Y = 0f
+    private var multiInFlight = false
+    private var multiPendingRelease = false
+
+    // Editable focus tracking + remote host keyboard suppression
+    private var lastReportedEditable = false
+    private var suppressLocalImeActive = false
+    private var lastTapCheckX = -1f
+    private var lastTapCheckY = -1f
+    private val postTapImeCheck1 = Runnable { evaluateEditableFocus(retrigger = true, tapX = lastTapCheckX, tapY = lastTapCheckY) }
+    private val postTapImeCheck2 = Runnable { evaluateEditableFocus(retrigger = true, tapX = lastTapCheckX, tapY = lastTapCheckY, onlyIfTrue = true) }
 
     // Floating KVM Hardware/Software Pointer Overlay (full-screen MATCH_PARENT TYPE_ACCESSIBILITY_OVERLAY -> zero WindowManager relayout stutter!)
     private var cursorView: KvmPointerView? = null
@@ -190,18 +216,128 @@ class DuoAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString().orEmpty().lowercase(java.util.Locale.ROOT)
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg.isNotEmpty() && pkg != dpadLastPkg) {
+        val evType = event?.eventType ?: 0
+        if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg.isNotEmpty() && pkg != dpadLastPkg) {
             dpadLastPkg = pkg
             dpadFocusRect = null
             cursorView?.setDpadFocusRect(null)
         }
-        if (recentsModeActive && event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        if (recentsModeActive && evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             if (System.currentTimeMillis() - recentsOpenedAtMs > 550L) {
                 val stillInRecents = pkg.contains("systemui") || pkg.contains("launcher") || pkg.contains("launchpad") || pkg.contains("recents") || pkg.contains("miui.home") || pkg.contains("home")
                 if (pkg.isNotEmpty() && !stillInRecents) {
                     recentsModeActive = false
                 }
             }
+        }
+        if (onEditableFocusChanged != null && (
+                evType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+                evType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                evType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ||
+                evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            )
+        ) {
+            val srcEditable = runCatching { event?.source?.isEditable == true }.getOrDefault(false)
+            if (srcEditable && (evType == AccessibilityEvent.TYPE_VIEW_CLICKED || evType == AccessibilityEvent.TYPE_VIEW_FOCUSED)) {
+                lastReportedEditable = true
+                onEditableFocusChanged?.invoke(true, true)
+            } else {
+                evaluateEditableFocus(retrigger = evType == AccessibilityEvent.TYPE_VIEW_CLICKED)
+            }
+        }
+    }
+
+    fun setSuppressLocalIme(suppress: Boolean) {
+        mainHandler.post {
+            if (suppressLocalImeActive == suppress) return@post
+            suppressLocalImeActive = suppress
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                runCatching {
+                    softKeyboardController.showMode = if (suppress) {
+                        SHOW_MODE_HIDDEN
+                    } else {
+                        SHOW_MODE_AUTO
+                    }
+                }.onFailure {
+                    Log.w(TAG, "setSuppressLocalIme($suppress) failed: ${it.message}")
+                }
+            }
+        }
+    }
+
+    fun queryEditableFocusNow() {
+        mainHandler.post {
+            evaluateEditableFocus(retrigger = true)
+        }
+    }
+
+    private fun isNodeEditableLike(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null || !node.isVisibleToUser || !node.isEnabled) return false
+        if (node.isEditable) return true
+        val cls = node.className?.toString().orEmpty()
+        if (cls.contains("EditText", ignoreCase = true) ||
+            cls.contains("AutoComplete", ignoreCase = true) ||
+            cls.contains("SearchView", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }) return true
+        return false
+    }
+
+    private fun isEditableNodeAt(px: Float, py: Float): Boolean {
+        if (px < 0f || py < 0f) return false
+        val ix = px.toInt()
+        val iy = py.toInt()
+        val rect = Rect()
+        var found = false
+
+        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 16 || found) return
+            node.getBoundsInScreen(rect)
+            val hasBounds = rect.width() > 0 && rect.height() > 0
+            val contains = hasBounds && rect.contains(ix, iy)
+            if (contains && isNodeEditableLike(node)) {
+                found = true
+                return
+            }
+            if (hasBounds && !contains) return
+            for (i in 0 until node.childCount) {
+                scan(node.getChild(i), depth + 1)
+                if (found) return
+            }
+        }
+
+        val winList = runCatching { windows }.getOrNull()
+        if (!winList.isNullOrEmpty()) {
+            for (win in winList.sortedByDescending { it.layer }) {
+                if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+                    win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                ) continue
+                scan(win.root, 0)
+                if (found) return true
+            }
+        }
+        runCatching { scan(rootInActiveWindow, 0) }
+        return found
+    }
+
+    private fun evaluateEditableFocus(
+        retrigger: Boolean = false,
+        tapX: Float = -1f,
+        tapY: Float = -1f,
+        onlyIfTrue: Boolean = false
+    ) {
+        val cb = onEditableFocusChanged ?: return
+        val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        val imeWindowVisible = runCatching {
+            windows?.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } == true
+        }.getOrDefault(false)
+        val isEditable = isNodeEditableLike(focused) || imeWindowVisible || (tapX >= 0f && isEditableNodeAt(tapX, tapY))
+        if (onlyIfTrue && !isEditable) return
+        if (isEditable != lastReportedEditable || (isEditable && retrigger)) {
+            lastReportedEditable = isEditable
+            cb.invoke(isEditable, isEditable && retrigger)
         }
     }
 
@@ -218,6 +354,10 @@ class DuoAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
+        if (suppressLocalImeActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching { softKeyboardController.showMode = SHOW_MODE_AUTO }
+            suppressLocalImeActive = false
+        }
         mainHandler.removeCallbacksAndMessages(null)
         removeKvmCursorView()
         if (instance === this) instance = null
@@ -228,6 +368,10 @@ class DuoAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (suppressLocalImeActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching { softKeyboardController.showMode = SHOW_MODE_AUTO }
+            suppressLocalImeActive = false
+        }
         mainHandler.removeCallbacksAndMessages(null)
         removeKvmCursorView()
         if (instance === this) instance = null
@@ -359,14 +503,14 @@ class DuoAccessibilityService : AccessibilityService() {
                     latestX = px
                     latestY = py
                     val last = activePoints.lastOrNull()
-                    if (last == null || hypot((px - last.first).toDouble(), (py - last.second).toDouble()) >= 4.0) {
+                    if (last == null || hypot((px - last.first).toDouble(), (py - last.second).toDouble()) >= 3.0) {
                         activePoints.add(px to py)
                     }
 
                     val distFromDown = hypot((px - downX).toDouble(), (py - downY).toDouble())
-                    if (activeStroke == null && !strokeInFlight && !continuousWasCancelled && distFromDown >= 12.0) {
+                    if (activeStroke == null && !strokeInFlight && !continuousWasCancelled && distFromDown >= 10.0) {
                         mainHandler.removeCallbacks(longPressStartRunnable)
-                        beginContinuousStroke(downX, downY, px, py, 45L)
+                        beginContinuousStroke(downX, downY, px, py, 32L)
                     }
                 }
 
@@ -377,6 +521,16 @@ class DuoAccessibilityService : AccessibilityService() {
                     if (!pointerDown && activeStroke == null) return@post
                     pointerDown = false
                     activePoints.add(px to py)
+
+                    // Check editable focus right after tap/selection release so Host keyboard pops up automatically!
+                    if (action == "up") {
+                        lastTapCheckX = px
+                        lastTapCheckY = py
+                        mainHandler.removeCallbacks(postTapImeCheck1)
+                        mainHandler.removeCallbacks(postTapImeCheck2)
+                        mainHandler.postDelayed(postTapImeCheck1, 120L)
+                        mainHandler.postDelayed(postTapImeCheck2, 300L)
+                    }
 
                     if (activeStroke != null || strokeInFlight) {
                         pendingRelease = true
@@ -410,7 +564,7 @@ class DuoAccessibilityService : AccessibilityService() {
             val ty = (downY + 1f).coerceAtMost(screenH - 2f)
             path.moveTo(downX, downY)
             path.lineTo(tx, ty)
-            val tapDuration = if (elapsed > 380L) elapsed else 45L
+            val tapDuration = if (elapsed > 380L) elapsed.coerceIn(540L, 950L) else 45L
             dispatchOneShotPath(path, tapDuration, fallbackClickX = downX, fallbackClickY = downY)
         } else {
             if (isTelevisionDevice && dist >= 60.0) {
@@ -476,7 +630,7 @@ class DuoAccessibilityService : AccessibilityService() {
                 endY = strokeLastY
             }
         }
-        val segDur = if (isFinal) 30L else 40L
+        val segDur = if (isFinal) 24L else 28L
         val next = runCatching { prev.continueStroke(path, 0L, segDur, !isFinal) }.getOrNull()
         if (next == null) {
             resetStrokeState()
@@ -541,6 +695,143 @@ class DuoAccessibilityService : AccessibilityService() {
         activeStroke = null
         strokeInFlight = false
         pendingRelease = false
+    }
+
+    /**
+     * Native 2-finger continuous multi-touch (pinch-to-zoom, 2-finger pan/rotate)
+     * when Android Host controls another Android device.
+     */
+    fun handleMultiTouch(action: String, x0: Float, y0: Float, x1: Float, y1: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        mainHandler.post {
+            val (w, h) = screenSize()
+            val p0x = (x0.coerceIn(0f, 1f) * (w - 1f)).coerceIn(2f, (w - 3f).coerceAtLeast(2f))
+            val p0y = (y0.coerceIn(0f, 1f) * (h - 1f)).coerceIn(2f, (h - 3f).coerceAtLeast(2f))
+            val p1x = (x1.coerceIn(0f, 1f) * (w - 1f)).coerceIn(2f, (w - 3f).coerceAtLeast(2f))
+            val p1y = (y1.coerceIn(0f, 1f) * (h - 1f)).coerceIn(2f, (h - 3f).coerceAtLeast(2f))
+
+            when (action) {
+                "down" -> {
+                    mainHandler.removeCallbacks(longPressStartRunnable)
+                    if (pointerDown || activeStroke != null) {
+                        pointerDown = false
+                        if (activeStroke != null && !strokeInFlight) {
+                            finishContinuousStroke(strokeLastX, strokeLastY)
+                        } else {
+                            resetStrokeState()
+                        }
+                    }
+                    multiDown = true
+                    multiPendingRelease = false
+                    multiLast0X = p0x; multiLast0Y = p0y
+                    multiLast1X = p1x; multiLast1Y = p1y
+                    multiTarget0X = p0x; multiTarget0Y = p0y
+                    multiTarget1X = p1x; multiTarget1Y = p1y
+                    val path0 = Path().apply { moveTo(p0x, p0y) }
+                    val path1 = Path().apply { moveTo(p1x, p1y) }
+                    val s0 = GestureDescription.StrokeDescription(path0, 0L, 32L, true)
+                    val s1 = GestureDescription.StrokeDescription(path1, 0L, 32L, true)
+                    multiStroke0 = s0
+                    multiStroke1 = s1
+                    multiInFlight = true
+                    dispatchMultiSegment(s0, s1, isFinal = false)
+                }
+                "move" -> {
+                    if (!multiDown) return@post
+                    multiTarget0X = p0x; multiTarget0Y = p0y
+                    multiTarget1X = p1x; multiTarget1Y = p1y
+                }
+                "up", "cancel" -> {
+                    if (!multiDown && multiStroke0 == null) return@post
+                    multiDown = false
+                    multiTarget0X = p0x; multiTarget0Y = p0y
+                    multiTarget1X = p1x; multiTarget1Y = p1y
+                    multiPendingRelease = true
+                    if (!multiInFlight && multiStroke0 != null && multiStroke1 != null) {
+                        continueMultiStroke()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun continueMultiStroke() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val prev0 = multiStroke0 ?: return
+        val prev1 = multiStroke1 ?: return
+        val isFinal = !multiDown || multiPendingRelease
+
+        val end0X: Float
+        val end0Y: Float
+        val path0 = Path().apply {
+            moveTo(multiLast0X, multiLast0Y)
+            if (hypot((multiTarget0X - multiLast0X).toDouble(), (multiTarget0Y - multiLast0Y).toDouble()) >= 0.5) {
+                lineTo(multiTarget0X, multiTarget0Y)
+                end0X = multiTarget0X; end0Y = multiTarget0Y
+            } else {
+                end0X = multiLast0X; end0Y = multiLast0Y
+            }
+        }
+        val end1X: Float
+        val end1Y: Float
+        val path1 = Path().apply {
+            moveTo(multiLast1X, multiLast1Y)
+            if (hypot((multiTarget1X - multiLast1X).toDouble(), (multiTarget1Y - multiLast1Y).toDouble()) >= 0.5) {
+                lineTo(multiTarget1X, multiTarget1Y)
+                end1X = multiTarget1X; end1Y = multiTarget1Y
+            } else {
+                end1X = multiLast1X; end1Y = multiLast1Y
+            }
+        }
+        val dur = if (isFinal) 24L else 30L
+        val next0 = runCatching { prev0.continueStroke(path0, 0L, dur, !isFinal) }.getOrNull()
+        val next1 = runCatching { prev1.continueStroke(path1, 0L, dur, !isFinal) }.getOrNull()
+        if (next0 == null || next1 == null) {
+            resetMultiState()
+            return
+        }
+        multiStroke0 = if (isFinal) null else next0
+        multiStroke1 = if (isFinal) null else next1
+        multiLast0X = end0X; multiLast0Y = end0Y
+        multiLast1X = end1X; multiLast1Y = end1Y
+        multiInFlight = true
+        dispatchMultiSegment(next0, next1, isFinal)
+    }
+
+    private fun dispatchMultiSegment(
+        s0: GestureDescription.StrokeDescription,
+        s1: GestureDescription.StrokeDescription,
+        isFinal: Boolean
+    ) {
+        val gesture = GestureDescription.Builder().addStroke(s0).addStroke(s1).build()
+        val ok = runCatching {
+            dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        mainHandler.post {
+                            multiInFlight = false
+                            if (isFinal) resetMultiState()
+                            else if (multiStroke0 != null && multiStroke1 != null) continueMultiStroke()
+                        }
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        mainHandler.post { resetMultiState() }
+                    }
+                },
+                mainHandler
+            )
+        }.getOrDefault(false)
+        if (!ok) resetMultiState()
+    }
+
+    private fun resetMultiState() {
+        multiStroke0 = null
+        multiStroke1 = null
+        multiInFlight = false
+        multiPendingRelease = false
+        multiDown = false
     }
 
     fun handleScroll(dx: Float, dy: Float, nx: Float, ny: Float, allowMapZoom: Boolean = true) {
@@ -770,15 +1061,46 @@ class DuoAccessibilityService : AccessibilityService() {
 
     fun handleTextInput(text: String) {
         if (text.isEmpty()) return
+        handleTextDelta(0, text)
+    }
+
+    /**
+     * Cursor-aware atomic text replacement for native IME (including Vietnamese Telex/VNI composing):
+     * deletes `deleteBefore` chars before caret (or replaces active selection) and inserts `text`,
+     * placing the caret cleanly at the end of the inserted text.
+     */
+    fun handleTextDelta(deleteBefore: Int, text: String) {
+        if (deleteBefore <= 0 && text.isEmpty()) return
         mainHandler.post {
             val focused = findActiveEditableNode() ?: return@post
             val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
             val current = if (isHint) "" else (focused.text?.toString() ?: "")
             pushUndoSnapshot(current)
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, current + text)
+
+            val rawStart = focused.textSelectionStart
+            val rawEnd = focused.textSelectionEnd
+            val hasValidSel = rawStart in 0..current.length && rawEnd in 0..current.length
+            val selStart = if (hasValidSel) minOf(rawStart, rawEnd) else current.length
+            val selEnd = if (hasValidSel) maxOf(rawStart, rawEnd) else current.length
+
+            val replaceStart = if (selEnd > selStart) {
+                selStart
+            } else {
+                (selStart - deleteBefore.coerceAtLeast(0)).coerceAtLeast(0)
             }
-            if (!focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            val updated = current.substring(0, replaceStart) + text + current.substring(selEnd)
+            val nextCursor = (replaceStart + text.length).coerceIn(0, updated.length)
+
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
+            }
+            if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, nextCursor)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, nextCursor)
+                }
+                focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+            } else if (text.isNotEmpty()) {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 val prevClip = cm?.primaryClip
                 cm?.setPrimaryClip(ClipData.newPlainText("duo_key", text))
