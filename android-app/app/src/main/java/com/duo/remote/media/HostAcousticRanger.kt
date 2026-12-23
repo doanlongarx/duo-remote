@@ -57,6 +57,15 @@ object HostAcousticRanger {
             return@withContext RunResult(ok = false, error = "Thiết bị Host không hỗ trợ ghi âm 48 kHz.")
         }
 
+        // Ensure system-wide hardware mic mute (e.g. Qualcomm HAL `mic_mute=true`) is cleared before recording
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            if (am != null) {
+                if (am.isMicrophoneMute) am.isMicrophoneMute = false
+                am.setParameters("mic_mute=false")
+            }
+        }
+
         val sources = mutableListOf<Int>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) sources.add(MediaRecorder.AudioSource.UNPROCESSED)
         sources.add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
@@ -199,7 +208,7 @@ object HostAcousticRanger {
                 val pongRef = AcousticRangingDsp.generateLinearChirp(sr, chirpSec, fHigh, fLow, 0.85f)
 
                 val selfEnd = minOf(hostSlice.size, (sr * 42) / 100)
-                val hostSelfPing = AcousticRangingDsp.findChirpArrivalSample(hostSlice, pingRef, sr, fLow, fHigh, 0, selfEnd)
+                val hostSelfPing = AcousticRangingDsp.findChirpArrivalSample(hostSlice, pingRef, sr, fLow, fHigh, 0, selfEnd, 0.30)
 
                 val deltaB = resMsg.optDouble("deltaBSamples", 0.0)
                 val peerSr = resMsg.optInt("sampleRate", sr).coerceAtLeast(8000)
@@ -208,7 +217,7 @@ object HostAcousticRanger {
                 val expectedPong = hostSelfPing.sampleIdx + deltaBInHost
                 val pongStart = maxOf(minPhysStart, (expectedPong - sr * 0.045).toInt()).coerceIn(0, hostSlice.size)
                 val pongEnd = maxOf(pongStart + pongRef.size + 64, (expectedPong + sr * 0.145).toInt()).coerceIn(pongStart, hostSlice.size)
-                val hostRxPong = AcousticRangingDsp.findChirpArrivalSample(hostSlice, pongRef, sr, fLow, fHigh, pongStart, pongEnd)
+                val hostRxPong = AcousticRangingDsp.findChirpArrivalSample(hostSlice, pongRef, sr, fLow, fHigh, pongStart, pongEnd, 0.08)
 
                 val deltaA = hostRxPong.sampleIdx - hostSelfPing.sampleIdx
 

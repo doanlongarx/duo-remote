@@ -8,6 +8,7 @@ import {
   ULTRASONIC_F_HIGH_HZ,
   ULTRASONIC_F_LOW_HZ,
   aggregateRangingRounds,
+  combineStereoChannelRangingResults,
   computePingPongDistanceMeters,
   findChirpArrivalSample,
   generateLinearChirp,
@@ -212,16 +213,31 @@ export async function runHostPingPongRanging(opts: {
       return { ok: false, error: 'Micro Host không trả về tín hiệu khi đo khoảng cách sóng âm.', results: [] };
     }
 
-    const playHostChirp = async (samples: Float32Array, sr: number): Promise<void> => {
+    const playHostChirp = async (
+      samples: Float32Array,
+      sr: number,
+      channel: 'L' | 'R' = 'L'
+    ): Promise<void> => {
       if (!playCtx) return;
       if (playCtx.state === 'suspended') await playCtx.resume();
-      const buf = playCtx.createBuffer(1, samples.length, sr);
-      buf.copyToChannel(samples, 0);
+      // Always output on ONE stereo speaker channel at a time (L-only or R-only) to prevent
+      // 16.5-20 kHz stereo comb-filtering / phase cancellation between Left and Right PC speakers!
+      const chCount = playCtx.destination.maxChannelCount >= 2 ? 2 : 1;
+      const buf = playCtx.createBuffer(chCount, samples.length, sr);
+      if (chCount >= 2) {
+        buf.copyToChannel(samples, channel === 'R' ? 1 : 0);
+      } else {
+        buf.copyToChannel(samples, 0);
+      }
       const node = playCtx.createBufferSource();
       node.buffer = buf;
       node.connect(playCtx.destination);
       node.start();
     };
+
+    // Wake up Windows speaker amplifier / audio endpoint before Round 1 so DAC fade-in never clips chirp 1
+    await playHostChirp(new Float32Array(960), playCtx.sampleRate || 48000, 'L');
+    await sleep(120);
 
     const pongDelayMs = 440;
     const recordDurationMs = 1220;
@@ -234,7 +250,8 @@ export async function runHostPingPongRanging(opts: {
     const runOneRound = async (
       peer: { deviceId: string; name: string },
       band: 'ultrasonic' | 'audible',
-      roundNum: number
+      roundNum: number,
+      channel: 'L' | 'R' = 'L'
     ): Promise<{
       skippedDevice?: boolean;
       skipReason?: string;
@@ -291,7 +308,7 @@ export async function runHostPingPongRanging(opts: {
       const pingSentSample = totalSamples;
       const playSr = playCtx?.sampleRate || 48000;
       const pingPlaySamples = generateLinearChirp(playSr, chirpSec, fLowHz, fHighHz, 0.9);
-      await playHostChirp(pingPlaySamples, playSr);
+      await playHostChirp(pingPlaySamples, playSr, channel);
 
       // Wait for Peer response (Peer records for 1220 ms, emits Pong at ~440 ms, then runs FFT)
       const resMsg = await resPromise;
@@ -331,7 +348,8 @@ export async function runHostPingPongRanging(opts: {
         fLowHz,
         fHighHz,
         0,
-        selfSearchEnd
+        selfSearchEnd,
+        0.30
       );
 
       // Exact physical search window for Peer's Pong using Peer's reported deltaBSamples:
@@ -355,7 +373,8 @@ export async function runHostPingPongRanging(opts: {
         fLowHz,
         fHighHz,
         pongSearchStart,
-        pongSearchEnd
+        pongSearchEnd,
+        0.08
       );
 
       const deltaASamples = hostRxPong.sampleIdx - hostSelfPing.sampleIdx;
@@ -368,6 +387,9 @@ export async function runHostPingPongRanging(opts: {
         snrHostPongDb: hostRxPong.snrDb,
         snrPeerPingDb: Number(resMsg.snrPingDb ?? -120),
         snrPeerPongDb: Number(resMsg.snrPongDb ?? -120),
+        // Typical PC/laptop speaker-to-mic spacing is ~16 cm (vs ~8 cm on a phone)
+        dSelfHostM: 0.16,
+        dSelfPeerM: 0.08,
         band,
       });
 
@@ -375,6 +397,7 @@ export async function runHostPingPongRanging(opts: {
         deviceId: peer.deviceId,
         name: peer.name,
         band,
+        channel,
         round: roundNum,
         hostSr: sampleRate,
         peerSr,
@@ -395,46 +418,56 @@ export async function runHostPingPongRanging(opts: {
     for (let idx = 0; idx < peers.length; idx++) {
       const peer = peers[idx];
       let band: 'ultrasonic' | 'audible' = hostSupportsUltrasonic ? 'ultrasonic' : 'audible';
-      const collected: Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }> = [];
+      const collectedL: Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }> = [];
+      const collectedR: Array<{ out: PingPongDistanceOutput; band: 'ultrasonic' | 'audible' }> = [];
       let skippedReason: string | undefined;
+
+      // Probe 3 rounds Left-only + 3 rounds Right-only (6 rounds total) so stereo L+R phase
+      // cancellation is eliminated AND horizontal PC speaker offset cancels out automatically!
+      const perChannelRounds = Math.max(2, Math.min(3, Math.ceil(targetRounds / 2)));
+      const totalPeerRounds = perChannelRounds * 2;
 
       callbacks.onProgress(
         `Đang đo khoảng cách sóng âm (${band === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} (${idx + 1}/${peers.length})...`
       );
 
-      // Probe round 1
-      const r1 = await runOneRound(peer, band, 1);
+      // Probe round 1 on Left channel
+      const r1 = await runOneRound(peer, band, 1, 'L');
       if (r1.skippedDevice) {
         skippedReason = r1.skipReason;
       } else if (!r1.out.ok && band === 'ultrasonic' && r1.out.minSnrDb < MIN_RANGING_SNR_DB) {
         // Automatic fallback to audible 7-11 kHz chirp if speaker/mic rolls off above 16 kHz
         band = 'audible';
         callbacks.onProgress(
-          `${peer.name}: loa/mic giảm dải 18–20 kHz → tự chuyển dải 7–11 kHz (${idx + 1}/${peers.length})...`
+          `${peer.name}: loa/mic giảm dải 16.5–20 kHz → tự chuyển dải 7–11 kHz (${idx + 1}/${peers.length})...`
         );
         await sleep(160);
-        for (let r = 1; r <= targetRounds; r++) {
-          const fb = await runOneRound(peer, 'audible', r);
+        for (let r = 1; r <= totalPeerRounds; r++) {
+          const ch: 'L' | 'R' = r <= perChannelRounds ? 'L' : 'R';
+          const fb = await runOneRound(peer, 'audible', r, ch);
           if (fb.skippedDevice) {
             skippedReason = fb.skipReason;
             break;
           }
-          collected.push({ out: fb.out, band: 'audible' });
-          if (r < targetRounds) await sleep(150);
+          if (ch === 'L') collectedL.push({ out: fb.out, band: 'audible' });
+          else collectedR.push({ out: fb.out, band: 'audible' });
+          if (r < totalPeerRounds) await sleep(140);
         }
       } else {
-        collected.push({ out: r1.out, band });
-        for (let r = 2; r <= targetRounds; r++) {
-          await sleep(150);
+        collectedL.push({ out: r1.out, band });
+        for (let r = 2; r <= totalPeerRounds; r++) {
+          await sleep(140);
+          const ch: 'L' | 'R' = r <= perChannelRounds ? 'L' : 'R';
           callbacks.onProgress(
-            `Đo khoảng cách sóng âm (${band === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} · lượt ${r}/${targetRounds}...`
+            `Đo khoảng cách sóng âm (${band === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} · lượt ${r}/${totalPeerRounds} (${ch})...`
           );
-          const rn = await runOneRound(peer, band, r);
+          const rn = await runOneRound(peer, band, r, ch);
           if (rn.skippedDevice) {
             skippedReason = rn.skipReason;
             break;
           }
-          collected.push({ out: rn.out, band });
+          if (ch === 'L') collectedL.push({ out: rn.out, band });
+          else collectedR.push({ out: rn.out, band });
         }
       }
 
@@ -451,13 +484,18 @@ export async function runHostPingPongRanging(opts: {
           reason: skippedReason,
         });
       } else {
-        const agg = aggregateRangingRounds(peer.deviceId, peer.name, collected);
+        const aggL = aggregateRangingRounds(peer.deviceId, peer.name, collectedL);
+        const aggR = aggregateRangingRounds(peer.deviceId, peer.name, collectedR);
+        const fallbackAll = aggregateRangingRounds(peer.deviceId, peer.name, [...collectedL, ...collectedR]);
+        const agg = combineStereoChannelRangingResults(peer.deviceId, peer.name, aggL, aggR, fallbackAll);
         results.push(agg);
         callbacks.onLog?.('Acoustic ranging peer summary', {
           deviceId: agg.deviceId,
           name: agg.name,
           ok: agg.ok,
           distanceM: agg.distanceM,
+          distLM: aggL.ok ? aggL.distanceM : null,
+          distRM: aggR.ok ? aggR.distanceM : null,
           spreadCm: agg.spreadCm,
           validRounds: agg.validRounds,
           bandUsed: agg.bandUsed,
@@ -654,12 +692,12 @@ export async function handleWindowsAcousticRangingRequest(opts: {
     const pongRef = generateLinearChirp(sr, chirpSec, fHighHz, fLowHz, 0.85);
 
     const pongSearchStart = Math.max(0, Math.round(((pongDelayMs - 50) * sr) / 1000));
-    const pongArrival = findChirpArrivalSample(recSlice, pongRef, sr, fLowHz, fHighHz, pongSearchStart, recSlice.length);
+    const pongArrival = findChirpArrivalSample(recSlice, pongRef, sr, fLowHz, fHighHz, pongSearchStart, recSlice.length, 0.30);
     const pingSearchEnd =
       pongArrival.snrDb >= MIN_RANGING_SNR_DB && pongArrival.sampleIdx > sr * 0.1
         ? Math.max(pingRef.length + 1, Math.min(recSlice.length, Math.round(pongArrival.sampleIdx - sr * 0.04)))
         : recSlice.length;
-    const pingArrival = findChirpArrivalSample(recSlice, pingRef, sr, fLowHz, fHighHz, 0, pingSearchEnd);
+    const pingArrival = findChirpArrivalSample(recSlice, pingRef, sr, fLowHz, fHighHz, 0, pingSearchEnd, 0.08);
 
     const deltaBSamples = pongArrival.sampleIdx - pingArrival.sampleIdx;
     onLog?.('Windows acoustic ranging responder done', {

@@ -191,7 +191,7 @@ export function findChirpArrivalSample(
   fHighHz: number,
   searchStart = 0,
   searchEnd = recording.length,
-  firstPeakRatio = 0.32
+  firstPeakRatio = 0.08
 ): ChirpArrivalResult {
   const s0 = Math.max(0, Math.min(recording.length, Math.floor(searchStart)));
   const s1 = Math.max(s0, Math.min(recording.length, Math.floor(searchEnd)));
@@ -261,9 +261,9 @@ export function findChirpArrivalSample(
     return { sampleIdx: s0, snrDb: -120, peakEnv: 0 };
   }
 
-  // Compute noise floor outside ±25 ms around global max BEFORE first-arrival scan
-  // so direct-path peaks that are 28%-50% of a stronger wall bounce are reliably locked
-  // without ever falsely locking onto background noise!
+  // Estimate true noise floor using BOTH outside-±25ms AND pre-arrival silence (first 30 ms).
+  // In reverberant rooms, late wall reflections inflate post-peak RMS, whereas pre-arrival silence
+  // gives the true quiet floor so even weak (-20 dB) direct line-of-sight arrivals stand out cleanly!
   const excl = Math.round(sampleRate * 0.025);
   let noiseSq = 0;
   let noiseCount = 0;
@@ -273,20 +273,28 @@ export function findChirpArrivalSample(
       noiseCount++;
     }
   }
-  const noiseRms = noiseCount > 16 ? Math.sqrt(noiseSq / noiseCount) : Math.sqrt(envSumSq / validLen);
+  const outOfWinRms = noiseCount > 16 ? Math.sqrt(noiseSq / noiseCount) : Math.sqrt(envSumSq / validLen);
+  let noiseRms = outOfWinRms;
+  if (maxIdx >= Math.round(sampleRate * 0.035)) {
+    const preLen = Math.min(Math.round(sampleRate * 0.03), Math.max(64, maxIdx - excl));
+    let preSq = 0;
+    for (let i = 0; i < preLen; i++) preSq += env[i] * env[i];
+    const preRms = Math.sqrt(preSq / Math.max(1, preLen));
+    if (preRms > 1e-12 && preRms < noiseRms) {
+      noiseRms = preRms;
+    }
+  }
 
-  // First-arrival direct-path lock: scan up to 25 ms before global max for earliest crossing
-  // above BOTH firstPeakRatio * maxEnv AND noiseRms * 5.0 (+14 dB above noise floor),
-  // then climb to the true mainlobe peak within the next 1.2 ms so chirp sidelobes (~0.27 ms)
-  // NEVER pull the lock early, while wall reflections (> 2 ms later) are still cleanly rejected!
-  const threshold = Math.max(maxEnv * firstPeakRatio, noiseRms * 5.0);
-  const lookbackSamples = Math.min(maxIdx, Math.round(sampleRate * 0.025));
-  const mainlobeWindow = Math.max(16, Math.round(sampleRate * 0.0012));
+  // Forward-scan direct-path lock from start of physical window (NO 25 ms lookback cutoff!):
+  // 1) Require 3 consecutive samples >= max(maxEnv * firstPeakRatio, noiseRms * 5.5) (+14.8 dB SNR),
+  // 2) Climb strictly to the tight Hilbert mainlobe center (0.3 ms = ~14 samples) so nearby
+  //    reflections (~1.0 ms away, such as desk/corner bounces) are NEVER jumped onto!
+  const threshold = Math.max(maxEnv * firstPeakRatio, noiseRms * 5.5);
+  const climbWin = Math.max(8, Math.round(sampleRate * 0.0003));
   let chosenIdx = maxIdx;
-  const scanStart = Math.max(1, maxIdx - lookbackSamples);
-  for (let i = scanStart; i < validLen - 1; i++) {
-    if (env[i] >= threshold) {
-      const winEnd = Math.min(validLen - 1, i + mainlobeWindow);
+  for (let i = 2; i < validLen - 3; i++) {
+    if (env[i] >= threshold && env[i + 1] >= threshold && env[i + 2] >= threshold) {
+      const winEnd = Math.min(validLen - 2, i + climbWin);
       let bestIdx = i;
       let bestVal = env[i];
       for (let j = i + 1; j <= winEnd; j++) {
@@ -295,8 +303,7 @@ export function findChirpArrivalSample(
           bestIdx = j;
         }
       }
-      // Finish climbing if window ended on the rising slope of the mainlobe
-      while (bestIdx < validLen - 1 && env[bestIdx + 1] >= env[bestIdx]) {
+      while (bestIdx < validLen - 2 && env[bestIdx + 1] > env[bestIdx]) {
         bestIdx++;
       }
       chosenIdx = bestIdx;
@@ -410,7 +417,7 @@ export function aggregateRangingRounds(
   let bestCluster: typeof sorted = [];
   for (let i = 0; i < sorted.length; i++) {
     const anchor = sorted[i].out.distanceM;
-    const cluster = sorted.filter((r) => r.out.distanceM >= anchor && r.out.distanceM - anchor <= 0.16);
+    const cluster = sorted.filter((r) => r.out.distanceM >= anchor && r.out.distanceM - anchor <= 0.10);
     if (cluster.length >= 2) {
       bestCluster = cluster;
       break; // Earliest (shortest-path) consistent cluster wins!
@@ -421,7 +428,7 @@ export function aggregateRangingRounds(
       ? bestCluster
       : (() => {
           const rawMedian = sorted[Math.floor(sorted.length / 2)].out.distanceM;
-          const inliers = sorted.filter((r) => Math.abs(r.out.distanceM - rawMedian) <= 0.16);
+          const inliers = sorted.filter((r) => Math.abs(r.out.distanceM - rawMedian) <= 0.12);
           return inliers.length > 0 ? inliers : sorted;
         })();
 
@@ -440,4 +447,41 @@ export function aggregateRangingRounds(
     bandUsed,
     minSnrDb: mid.out.minSnrDb,
   };
+}
+
+/**
+ * Combines independent single-speaker Left (L) and Right (R) ranging measurements from a stereo Host:
+ * - Playing L and R simultaneously at 16.5-20 kHz causes severe phase cancellation (wavelength ~1.8 cm),
+ *   so Host probes L-only and R-only separately.
+ * - If both L and R succeed within 25 cm of each other (both have direct line-of-sight), their average
+ *   physically cancels the stereo speaker horizontal offset (+/- a*sin(theta)/2) to the PC center!
+ * - If they diverge by > 25 cm, one speaker is occluded/bouncing off a wall -> pick the SHORTER direct path!
+ */
+export function combineStereoChannelRangingResults(
+  deviceId: string,
+  name: string,
+  aggL: AggregatedRangingResult,
+  aggR: AggregatedRangingResult,
+  fallbackAll: AggregatedRangingResult
+): AggregatedRangingResult {
+  if (aggL.ok && aggR.ok) {
+    const diffM = Math.abs(aggL.distanceM - aggR.distanceM);
+    if (diffM <= 0.25) {
+      return {
+        ok: true,
+        deviceId,
+        name,
+        distanceM: Math.round(((aggL.distanceM + aggR.distanceM) / 2) * 100) / 100,
+        spreadCm: Math.round(Math.max(aggL.spreadCm, aggR.spreadCm) * 10) / 10,
+        validRounds: aggL.validRounds + aggR.validRounds,
+        bandUsed: aggL.bandUsed === aggR.bandUsed ? aggL.bandUsed : 'ultrasonic',
+        minSnrDb: Math.min(aggL.minSnrDb, aggR.minSnrDb),
+      };
+    }
+    // One speaker is occluded/reflected (> 25 cm longer) -> acoustic direct path is ALWAYS shorter!
+    return aggL.distanceM <= aggR.distanceM ? aggL : aggR;
+  }
+  if (aggL.ok) return aggL;
+  if (aggR.ok) return aggR;
+  return fallbackAll;
 }

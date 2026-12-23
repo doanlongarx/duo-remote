@@ -179,7 +179,7 @@ object AcousticRangingDsp {
         fHighHz: Double,
         searchStart: Int = 0,
         searchEnd: Int = recording.size,
-        firstPeakRatio: Double = 0.32
+        firstPeakRatio: Double = 0.08
     ): ChirpArrivalResult {
         val s0 = searchStart.coerceIn(0, recording.size)
         val s1 = searchEnd.coerceIn(s0, recording.size)
@@ -257,16 +257,24 @@ object AcousticRangingDsp {
                 noiseCount++
             }
         }
-        val noiseRms = if (noiseCount > 16) sqrt(noiseSq / noiseCount) else sqrt(envSumSq / validLen)
+        val outOfWinRms = if (noiseCount > 16) sqrt(noiseSq / noiseCount) else sqrt(envSumSq / validLen)
+        var noiseRms = outOfWinRms
+        if (maxIdx >= (sampleRate * 0.035).toInt()) {
+            val preLen = min((sampleRate * 0.03).toInt(), max(64, maxIdx - excl))
+            var preSq = 0.0
+            for (i in 0 until preLen) preSq += env[i] * env[i]
+            val preRms = sqrt(preSq / max(1, preLen).toDouble())
+            if (preRms > 1e-12 && preRms < noiseRms) {
+                noiseRms = preRms
+            }
+        }
 
-        val threshold = max(maxEnv * firstPeakRatio, noiseRms * 5.0)
-        val lookback = min(maxIdx, (sampleRate * 0.025).toInt())
-        val mainlobeWindow = max(16, (sampleRate * 0.0012).toInt())
+        val threshold = max(maxEnv * firstPeakRatio, noiseRms * 5.5)
+        val climbWin = max(8, (sampleRate * 0.0003).toInt())
         var chosenIdx = maxIdx
-        val scanStart = max(1, maxIdx - lookback)
-        for (i in scanStart until validLen - 1) {
-            if (env[i] >= threshold) {
-                val winEnd = min(validLen - 1, i + mainlobeWindow)
+        for (i in 2 until validLen - 3) {
+            if (env[i] >= threshold && env[i + 1] >= threshold && env[i + 2] >= threshold) {
+                val winEnd = min(validLen - 2, i + climbWin)
                 var bestIdx = i
                 var bestVal = env[i]
                 for (j in i + 1..winEnd) {
@@ -275,7 +283,7 @@ object AcousticRangingDsp {
                         bestIdx = j
                     }
                 }
-                while (bestIdx < validLen - 1 && env[bestIdx + 1] >= env[bestIdx]) {
+                while (bestIdx < validLen - 2 && env[bestIdx + 1] > env[bestIdx]) {
                     bestIdx++
                 }
                 chosenIdx = bestIdx
@@ -384,7 +392,7 @@ object AcousticRangingDsp {
         var bestCluster: List<Pair<PingPongDistanceResult, String>> = emptyList()
         for (i in sorted.indices) {
             val anchor = sorted[i].first.distanceM
-            val cluster = sorted.filter { it.first.distanceM >= anchor && (it.first.distanceM - anchor) <= 0.16 }
+            val cluster = sorted.filter { it.first.distanceM >= anchor && (it.first.distanceM - anchor) <= 0.10 }
             if (cluster.size >= 2) {
                 bestCluster = cluster
                 break
@@ -394,7 +402,7 @@ object AcousticRangingDsp {
             bestCluster
         } else {
             val rawMedian = sorted[sorted.size / 2].first.distanceM
-            val inliers = sorted.filter { abs(it.first.distanceM - rawMedian) <= 0.16 }
+            val inliers = sorted.filter { abs(it.first.distanceM - rawMedian) <= 0.12 }
             if (inliers.isNotEmpty()) inliers else sorted
         }
         val mid = kept[kept.size / 2]

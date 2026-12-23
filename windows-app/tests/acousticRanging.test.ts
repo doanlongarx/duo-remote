@@ -6,6 +6,7 @@ import {
   ULTRASONIC_F_HIGH_HZ,
   ULTRASONIC_F_LOW_HZ,
   aggregateRangingRounds,
+  combineStereoChannelRangingResults,
   computePingPongDistanceMeters,
   findChirpArrivalSample,
   generateLinearChirp,
@@ -215,4 +216,44 @@ test('Direct-path lock recovers 2.69 m within 2 cm even when wall reflection (+6
   const arrival = findChirpArrivalSample(rec, chirp, sr, fLow, fHigh);
   const sampleErr = Math.abs(arrival.sampleIdx - trueSample);
   assert.ok(sampleErr < 3.0, `Expected direct-path lock within 3 samples (~2 cm), got ${sampleErr.toFixed(2)} samples`);
+});
+
+test('Forward-scan direct-path lock recovers true arrival even when late wall reflection (+26.4 ms) is 7x stronger', () => {
+  const sr = 48000;
+  const fLow = ULTRASONIC_F_LOW_HZ;
+  const fHigh = ULTRASONIC_F_HIGH_HZ;
+  const chirp = generateLinearChirp(sr, 0.065, fLow, fHigh, 0.85);
+  const rec = new Float32Array(sr);
+  const trueSample = 7200; // 150 ms
+  // Real-room HTC 5G Hub 1 case: 7x stronger wall bounce arriving +26.4 ms after weak direct wave
+  addDelayedSignal(rec, chirp, trueSample, 0.14);
+  addDelayedSignal(rec, chirp, trueSample + Math.round(sr * 0.0264), 0.98);
+  addDeterministicNoise(rec, 0.004, 909);
+
+  const arrival = findChirpArrivalSample(rec, chirp, sr, fLow, fHigh, 0, rec.length, 0.08);
+  const sampleErr = Math.abs(arrival.sampleIdx - trueSample);
+  assert.ok(sampleErr < 3.0, `Expected direct-path lock within 3 samples (~2 cm), got ${sampleErr.toFixed(2)} samples`);
+});
+
+test('combineStereoChannelRangingResults averages L/R when close and rejects occluded speaker when >25 cm apart', () => {
+  const mk = (d: number) => ({
+    ok: true,
+    deviceId: 'and-1',
+    name: 'Test',
+    distanceM: d,
+    spreadCm: 0.8,
+    validRounds: 3,
+    bandUsed: 'ultrasonic' as const,
+    minSnrDb: 28,
+  });
+  // Both speakers line-of-sight (within 25 cm): average cancels horizontal L/R speaker offset
+  const avg = combineStereoChannelRangingResults('and-1', 'Hub2', mk(1.61), mk(1.65), mk(1.63));
+  assert.equal(avg.ok, true);
+  assert.equal(avg.distanceM, 1.63);
+  assert.equal(avg.validRounds, 6);
+
+  // Right speaker occluded/reflected (+43 cm longer): pick shorter unblocked Left speaker
+  const occ = combineStereoChannelRangingResults('and-2', 'Pad', mk(1.78), mk(2.21), mk(1.99));
+  assert.equal(occ.ok, true);
+  assert.equal(occ.distanceM, 1.78);
 });

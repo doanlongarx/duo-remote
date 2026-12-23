@@ -62,6 +62,15 @@ object HostMicCalibrator {
             )
         }
 
+        // Ensure system-wide hardware mic mute (e.g. Qualcomm HAL `mic_mute=true`) is cleared before recording
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            if (am != null) {
+                if (am.isMicrophoneMute) am.isMicrophoneMute = false
+                am.setParameters("mic_mute=false")
+            }
+        }
+
         val sr = 48000
         val minBuf = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             .coerceAtLeast(sr / 10 * 2)

@@ -57,11 +57,11 @@ object AcousticRangingResponder {
             return
         }
 
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         // Fast hardware mic check: Android TV boxes (e.g. MiTV-AFKR0) have no built-in mic
         // and would otherwise hang inside AudioRecord.read() waiting for a voice remote button!
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            val inputs = am?.getDevices(AudioManager.GET_DEVICES_INPUTS).orEmpty()
+            val inputs = audioManager?.getDevices(AudioManager.GET_DEVICES_INPUTS).orEmpty()
             val hasPhysicalMic = inputs.any { dev ->
                 dev.type == AudioDeviceInfo.TYPE_BUILTIN_MIC ||
                     dev.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
@@ -80,6 +80,15 @@ object AcousticRangingResponder {
                         .put("reason", "Không có Micro (TV/Bộ dàn — chạm số mét để nhập tay)")
                 )
                 return
+            }
+        }
+
+        // Ensure system-wide hardware mic mute (e.g. Qualcomm HAL `mic_mute=true` left over from a
+        // remote-control mute toggle) is cleared so AudioRecord does not return all-zero PCM!
+        runCatching {
+            if (audioManager != null) {
+                if (audioManager.isMicrophoneMute) audioManager.isMicrophoneMute = false
+                audioManager.setParameters("mic_mute=false")
             }
         }
 
@@ -105,6 +114,7 @@ object AcousticRangingResponder {
             sources.add(MediaRecorder.AudioSource.UNPROCESSED)
         }
         sources.add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        sources.add(MediaRecorder.AudioSource.CAMCORDER)
         sources.add(MediaRecorder.AudioSource.MIC)
 
         var recorder: AudioRecord? = null
@@ -127,9 +137,8 @@ object AcousticRangingResponder {
                 runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sid)?.enabled = false }
                 runCatching { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sid)?.enabled = false }
 
-                // Read up to 4 x 20ms (80 ms) warmup chunks — Android Audio HAL often returns 0 on the
-                // very first 20ms DMA read while booting UNPROCESSED (e.g. Huawei EMUI); stopping after
-                // 20ms falsely falls back to MIC which activates heavy nonlinear DSP!
+                // Read up to 11 x 20ms (220 ms) warmup chunks so slow Qualcomm/Huawei 4-mic HALs
+                // never get falsely rejected during DMA startup!
                 var probeOutcome = 0 // 0=timeout/err, 1=allZero, 2=liveAudio
                 val warmOk = runCatching {
                     cand.startRecording()
@@ -137,7 +146,7 @@ object AcousticRangingResponder {
                     val probeThread = Thread({
                         var anyNonZero = false
                         var totalRead = 0
-                        for (attempt in 0 until 4) {
+                        for (attempt in 0 until 11) {
                             val n = runCatching { cand.read(warm, 0, warm.size) }.getOrDefault(-1)
                             if (n <= 0) break
                             totalRead += n
@@ -158,7 +167,7 @@ object AcousticRangingResponder {
                         isDaemon = true
                         start()
                     }
-                    probeThread.join(700L)
+                    probeThread.join(900L)
                     if (probeThread.isAlive || probeOutcome != 2) {
                         if (probeOutcome == 1) gotAllZeroEverySource = true
                         runCatching { cand.stop() }
@@ -216,12 +225,18 @@ object AcousticRangingResponder {
                     .put("sampleRate", sr)
             )
 
-            // Spawn Pong Down-Chirp playback thread scheduled after pongDelayMs
+            // Spawn Pong Down-Chirp playback thread: first play a tiny near-silent 15 ms wakeup
+            // buffer so cold-booting Android speaker amplifiers (e.g. HTC 5G Hub) are fully awake
+            // well before pongDelayMs, eliminating Round 1 Pong clipping/dropout!
             val chirpSec = chirpMs / 1000.0
             val pongChirp = AcousticRangingDsp.generateLinearChirp(sr, chirpSec, fHighHz, fLowHz, 0.90f)
             val pongThread = Thread({
                 runCatching {
-                    Thread.sleep(pongDelayMs.toLong())
+                    val wakeStartMs = android.os.SystemClock.elapsedRealtime()
+                    playChirpMono(FloatArray((sr * 15) / 1000) { 0.0002f }, sr)
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - wakeStartMs
+                    val remainMs = (pongDelayMs.toLong() - elapsed).coerceAtLeast(180L)
+                    Thread.sleep(remainMs)
                     playChirpMono(pongChirp, sr)
                 }
             }, "DUO-RangingPong").apply {
@@ -268,7 +283,8 @@ object AcousticRangingResponder {
             sampleRate = sr,
             fLowHz = fLowHz,
             fHighHz = fHighHz,
-            searchStart = ((pongDelayMs - 50).coerceAtLeast(0) * sr) / 1000
+            searchStart = ((pongDelayMs - 50).coerceAtLeast(0) * sr) / 1000,
+            firstPeakRatio = 0.30
         )
         val pingSearchEnd = if (pongArrival.snrDb >= AcousticRangingDsp.MIN_RANGING_SNR_DB && pongArrival.sampleIdx > sr * 0.1) {
             (pongArrival.sampleIdx - sr * 0.04).toInt().coerceIn(pingRef.size + 1, actualRec.size)
@@ -282,7 +298,8 @@ object AcousticRangingResponder {
             fLowHz = fLowHz,
             fHighHz = fHighHz,
             searchStart = 0,
-            searchEnd = pingSearchEnd
+            searchEnd = pingSearchEnd,
+            firstPeakRatio = 0.08
         )
 
         val deltaBSamples = pongArrival.sampleIdx - pingArrival.sampleIdx
