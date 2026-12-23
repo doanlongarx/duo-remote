@@ -419,34 +419,24 @@ export const HubView: React.FC<HubViewProps> = ({
             </div>
           </div>
         ) : (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))',
-              gap: 16,
-            }}
-          >
+          <div className="duo-hub-devices-grid">
             {/* Active Outgoing PC-to-PC Session Card */}
             {remotePcSession && (
               <div
+                className="duo-device-card"
                 style={{
                   background: '#0B0B0B',
                   color: '#FFFFFF',
                   border: '1.5px solid #0B0B0B',
-                  borderRadius: 22,
-                  padding: 20,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 16,
                   boxShadow: '0 14px 36px rgba(0, 0, 0, 0.16)',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div className="duo-device-card-header">
+                  <div className="duo-device-card-identity">
                     <div
                       style={{
-                        width: 44,
-                        height: 44,
+                        width: 40,
+                        height: 40,
                         borderRadius: '50%',
                         background: '#D95D24',
                         color: '#FFFFFF',
@@ -456,11 +446,13 @@ export const HubView: React.FC<HubViewProps> = ({
                         flexShrink: 0,
                       }}
                     >
-                      <Laptop size={20} />
+                      <Laptop size={19} />
                     </div>
-                    <div>
-                      <div style={{ fontSize: 16, fontWeight: 700 }}>{remotePcSession.hostName}</div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#B4B0A8', marginTop: 2 }}>
+                    <div className="duo-device-card-meta">
+                      <div className="duo-device-card-name" title={remotePcSession.hostName}>
+                        {remotePcSession.hostName}
+                      </div>
+                      <div className="duo-device-card-sub" style={{ color: '#B4B0A8' }}>
                         <span className={`status-dot ${remotePcSession.connected ? 'online' : ''}`} />
                         <span>
                           PC ↔ PC · {remotePcSession.connected ? t.deviceStatusConnected : t.connectingBtn}
@@ -470,8 +462,8 @@ export const HubView: React.FC<HubViewProps> = ({
                     </div>
                   </div>
                   <button
-                    className="btn-pill"
-                    style={{ height: 32, padding: '0 11px', fontSize: 11, background: '#1E1E1E', color: '#E0DCD4', border: '1px solid #333' }}
+                    className="btn-pill duo-device-card-wake"
+                    style={{ background: '#1E1E1E', color: '#E0DCD4', border: '1px solid #333' }}
                     onClick={onDisconnectRemotePc}
                   >
                     <Unplug size={12} />
@@ -480,24 +472,23 @@ export const HubView: React.FC<HubViewProps> = ({
                 </div>
 
                 {remotePcSession.lastError && (
-                  <div style={{ fontSize: 11.5, color: '#FF9B71' }}>{remotePcSession.lastError}</div>
+                  <div style={{ fontSize: 11.5, color: '#FF9B71', overflowWrap: 'anywhere' }}>{remotePcSession.lastError}</div>
                 )}
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="duo-device-card-actions-dual">
                   <button
                     className="btn-pill btn-light"
-                    style={{ height: 42, fontSize: 13, background: '#FFFFFF', color: '#0B0B0B' }}
+                    style={{ background: '#FFFFFF', color: '#0B0B0B' }}
                     onClick={onOpenRemotePcDisplay}
                   >
-                    <Play size={13} fill="currentColor" />
+                    <Play size={13} fill="currentColor" style={{ flexShrink: 0 }} />
                     <span>{t.connectPcNow}</span>
                   </button>
                   <button
                     className="btn-pill btn-accent"
-                    style={{ height: 42, fontSize: 13 }}
                     onClick={() => onOpenProjectDrawer()}
                   >
-                    <Monitor size={14} />
+                    <Monitor size={14} style={{ flexShrink: 0 }} />
                     <span>{t.projectBtn}</span>
                   </button>
                 </div>
@@ -513,15 +504,10 @@ export const HubView: React.FC<HubViewProps> = ({
                 <div
                   key={p.peerId}
                   {...makeCardHoldProps(p.peerId)}
+                  className={`duo-device-card${showDelete ? ' is-delete-revealed' : ''}`}
                   style={{
-                    position: 'relative',
                     background: '#FFFFFF',
                     border: showDelete ? '1.5px solid #D95D24' : '1.5px solid #0B0B0B',
-                    borderRadius: 22,
-                    padding: 20,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 16,
                     boxShadow: '0 12px 32px rgba(0, 0, 0, 0.06)',
                   }}
                 >
@@ -554,12 +540,12 @@ export const HubView: React.FC<HubViewProps> = ({
                       <X size={14} strokeWidth={2.5} />
                     </button>
                   )}
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div className="duo-device-card-header">
+                    <div className="duo-device-card-identity">
                       <div
                         style={{
-                          width: 44,
-                          height: 44,
+                          width: 40,
+                          height: 40,
                           borderRadius: '50%',
                           background: '#0A0A0A',
                           color: '#FFFFFF',
@@ -567,20 +553,22 @@ export const HubView: React.FC<HubViewProps> = ({
                           alignItems: 'center',
                           justifyContent: 'center',
                           fontWeight: 700,
-                          fontSize: 14,
+                          fontSize: 13.5,
                           flexShrink: 0,
                         }}
                       >
                         #{p.displaySlot}
                       </div>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>{p.deviceName}</span>
-                          <span className="mono-badge" style={{ fontSize: 10, padding: '1px 6px' }}>
+                      <div className="duo-device-card-meta">
+                        <div className="duo-device-card-title-row">
+                          <span className="duo-device-card-name" style={{ color: '#0B0B0B' }} title={p.deviceName}>
+                            {p.deviceName}
+                          </span>
+                          <span className="mono-badge" style={{ fontSize: 10, padding: '1px 6px', flexShrink: 0 }}>
                             {isWinPeer ? 'PC' : 'Android'}
                           </span>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
+                        <div className="duo-device-card-sub">
                           <span className="status-dot online" />
                           <span>
                             {t.deviceStatusConnected}
@@ -591,22 +579,20 @@ export const HubView: React.FC<HubViewProps> = ({
                     </div>
 
                     <button
-                      className="btn-pill btn-light"
-                      style={{ height: 34, padding: '0 12px', fontSize: 11.5 }}
+                      className="btn-pill btn-light duo-device-card-wake"
                       disabled={waking}
                       onClick={() => void handleWake(p.peerId)}
                       title={t.wakeBtn}
                     >
-                      <Zap size={13} color="#D95D24" />
+                      <Zap size={13} color="#D95D24" style={{ flexShrink: 0 }} />
                       <span>{waking ? t.wakingBtn : t.wakeBtn}</span>
                     </button>
                   </div>
 
                   {/* Big 1-Click Actions: Clicking "Điều khiển" again disconnects back to "Kết nối ngay" */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto auto auto', gap: 8 }}>
+                  <div className="duo-device-card-actions">
                     <button
-                      className="btn-pill btn-dark"
-                      style={{ height: 42, fontSize: 13 }}
+                      className="btn-pill btn-dark duo-action-primary"
                       title="Nhấn lại để ngắt kết nối và quay về Kết nối ngay"
                       onClick={() => {
                         void window.duo?.disconnectPeer?.(p.peerId);
@@ -616,16 +602,14 @@ export const HubView: React.FC<HubViewProps> = ({
                       <span>{t.controlNowBtn}</span>
                     </button>
                     <button
-                      className="btn-pill btn-accent"
-                      style={{ height: 42, fontSize: 13 }}
+                      className="btn-pill btn-accent duo-action-primary"
                       onClick={() => onOpenProjectDrawer(p.peerId)}
                     >
-                      <Monitor size={14} />
+                      <Monitor size={13} />
                       <span>{t.projectBtn}</span>
                     </button>
                     <button
-                      className="btn-pill btn-light"
-                      style={{ height: 42, width: 42, padding: 0, justifyContent: 'center' }}
+                      className="btn-pill btn-light duo-action-icon"
                       title={`Đảo vai trò: ${p.deviceName} làm HOST · Máy này làm màn hình phụ`}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -635,8 +619,7 @@ export const HubView: React.FC<HubViewProps> = ({
                       <ArrowLeftRight size={14} color="#D95D24" />
                     </button>
                     <button
-                      className="btn-pill btn-light"
-                      style={{ height: 42, width: 42, padding: 0, justifyContent: 'center' }}
+                      className="btn-pill btn-light duo-action-icon"
                       title="Mở màn hình điều khiển thiết bị"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -644,18 +627,17 @@ export const HubView: React.FC<HubViewProps> = ({
                         else onLaunchDirection('android_to_win', p.peerId);
                       }}
                     >
-                      <Play size={14} fill="currentColor" />
+                      <Play size={13} fill="currentColor" />
                     </button>
                     <button
-                      className="btn-pill btn-light"
-                      style={{ height: 42, width: 42, padding: 0, justifyContent: 'center' }}
+                      className="btn-pill btn-light duo-action-icon"
                       title="Nguồn (Tắt máy / Khởi động lại / Hẹn giờ)"
                       onClick={(e) => {
                         e.stopPropagation();
                         setPowerTarget(p);
                       }}
                     >
-                      <Power size={15} />
+                      <Power size={14} />
                     </button>
                   </div>
                 </div>
@@ -672,15 +654,10 @@ export const HubView: React.FC<HubViewProps> = ({
                 <div
                   key={dev.id}
                   {...makeCardHoldProps(dev.id, dev)}
+                  className={`duo-device-card${showDelete ? ' is-delete-revealed' : ''}`}
                   style={{
-                    position: 'relative',
                     background: '#FFFFFF',
                     border: showDelete ? '1.5px solid #D95D24' : '1px solid var(--border-hairline)',
-                    borderRadius: 22,
-                    padding: 20,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 16,
                   }}
                 >
                   {showDelete && (
@@ -712,12 +689,12 @@ export const HubView: React.FC<HubViewProps> = ({
                       <X size={14} strokeWidth={2.5} />
                     </button>
                   )}
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div className="duo-device-card-header">
+                    <div className="duo-device-card-identity">
                       <div
                         style={{
-                          width: 44,
-                          height: 44,
+                          width: 40,
+                          height: 40,
                           borderRadius: '50%',
                           background: 'var(--bg-canvas)',
                           border: '1px solid var(--border-hairline)',
@@ -728,16 +705,18 @@ export const HubView: React.FC<HubViewProps> = ({
                           flexShrink: 0,
                         }}
                       >
-                        {isPc ? <Laptop size={19} /> : <Smartphone size={19} />}
+                        {isPc ? <Laptop size={18} /> : <Smartphone size={18} />}
                       </div>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>{dev.name}</span>
-                          <span className="mono-badge" style={{ fontSize: 10, padding: '1px 6px' }}>
+                      <div className="duo-device-card-meta">
+                        <div className="duo-device-card-title-row">
+                          <span className="duo-device-card-name" style={{ color: '#0B0B0B' }} title={dev.name}>
+                            {dev.name}
+                          </span>
+                          <span className="mono-badge" style={{ fontSize: 10, padding: '1px 6px', flexShrink: 0 }}>
                             {isPc ? 'Windows PC' : 'Android'}
                           </span>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
+                        <div className="duo-device-card-sub">
                           <span className={`status-dot ${dev.online ? 'online' : ''}`} />
                           <span>
                             {dev.online ? t.deviceStatusReady : t.deviceStatusSleeping} · {dev.ip}
@@ -748,25 +727,22 @@ export const HubView: React.FC<HubViewProps> = ({
                   </div>
 
                   {isPc ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8 }}>
+                    <div className="duo-device-card-actions-nearby">
                       <button
-                        className="btn-pill btn-dark"
-                        style={{ height: 40, fontSize: 12 }}
+                        className="btn-pill btn-dark duo-action-connect"
                         onClick={() => onConnectRemotePc(dev.ip, dev.port || 19840, dev.name, false)}
                       >
                         <span>{t.connectPcNow}</span>
                       </button>
                       <button
-                        className="btn-pill btn-accent"
-                        style={{ height: 40, fontSize: 12 }}
+                        className="btn-pill btn-accent duo-action-monitor2"
                         disabled={connecting}
                         onClick={() => void handleActAsMonitor2(dev)}
                       >
                         <span>{t.actAsMonitor2}</span>
                       </button>
                       <button
-                        className="btn-pill btn-light"
-                        style={{ height: 40, padding: '0 12px', fontSize: 12 }}
+                        className="btn-pill btn-light duo-action-wake-icon"
                         disabled={waking}
                         onClick={() => void handleWake(dev.id, 'windows')}
                         title={t.wakeBtn}
@@ -775,26 +751,23 @@ export const HubView: React.FC<HubViewProps> = ({
                       </button>
                     </div>
                   ) : (
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8 }}>
+                    <div className="duo-device-card-actions-nearby">
                       <button
-                        className="btn-pill btn-dark"
-                        style={{ height: 40, fontSize: 12 }}
+                        className="btn-pill btn-dark duo-action-connect"
                         disabled={connecting}
                         onClick={() => void handleConnectNearby(dev)}
                       >
                         <span>{connecting ? t.connectingBtn : t.connectNowBtn}</span>
                       </button>
                       <button
-                        className="btn-pill btn-accent"
-                        style={{ height: 40, fontSize: 12 }}
+                        className="btn-pill btn-accent duo-action-monitor2"
                         disabled={connecting}
                         onClick={() => void handleActAsMonitor2(dev)}
                       >
                         <span>{t.actAsMonitor2}</span>
                       </button>
                       <button
-                        className="btn-pill btn-light"
-                        style={{ height: 40, padding: '0 12px', fontSize: 12 }}
+                        className="btn-pill btn-light duo-action-wake-icon"
                         disabled={waking}
                         onClick={() => void handleWake(dev.id, 'android')}
                         title={t.wakeBtn}

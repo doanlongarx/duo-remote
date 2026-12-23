@@ -1233,3 +1233,233 @@ input[type='range'].duo-slider::-webkit-slider-thumb {
 .duo-spin {
   animation: duo-spin 0.85s linear infinite;
 }
+
+/* Responsive Hub Device Cards — all controls fit cleanly inside each card frame */
+.duo-hub-devices-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(372px, 100%), 1fr));
+  gap: 14px;
+}
+
+.duo-device-card {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 20px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  container-type: inline-size;
+}
+
+.duo-device-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  width: 100%;
+}
+
+.duo-device-card-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.duo-device-card-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.duo-device-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.duo-device-card-name {
+  font-size: 15.5px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.duo-device-card-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-top: 2px;
+  min-width: 0;
+}
+
+.duo-device-card-sub > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.btn-pill.duo-device-card-wake {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 11px;
+  font-size: 11.5px;
+  gap: 5px;
+}
+
+/* Connected Peer Card: 5 actions (2 primary pills + 3 icon actions)
+ * - Narrow card (< 336px content): balanced 2-row grid (2 equal pills + 3 equal icon buttons)
+ * - Normal/wide card (>= 336px content): sleek single-row fitting 100% inside card frame
+ */
+.duo-device-card-actions {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.duo-device-card-actions .btn-pill.duo-action-primary {
+  grid-column: span 3;
+  height: 38px;
+  padding: 0 10px;
+  gap: 5px;
+  font-size: 12.5px;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.duo-device-card-actions .btn-pill.duo-action-primary > svg {
+  flex-shrink: 0;
+}
+
+.duo-device-card-actions .btn-pill.duo-action-primary > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.duo-device-card-actions .btn-pill.duo-action-icon {
+  grid-column: span 2;
+  height: 36px;
+  width: 100%;
+  padding: 0;
+  justify-content: center;
+  min-width: 0;
+}
+
+@container (min-width: 336px) {
+  .duo-device-card-actions {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px 36px 36px;
+  }
+  .duo-device-card-actions .btn-pill.duo-action-primary {
+    grid-column: auto;
+    height: 38px;
+    padding: 0 8px;
+  }
+  .duo-device-card-actions .btn-pill.duo-action-icon {
+    grid-column: auto;
+    height: 38px;
+    width: 36px;
+  }
+}
+
+/* Nearby / Discovered Device Card: 2 pills + Wake icon */
+.duo-device-card-actions-nearby {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 38px;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.duo-device-card-actions-nearby .btn-pill.duo-action-connect {
+  grid-column: 1;
+  height: 38px;
+  padding: 0 10px;
+  font-size: 12px;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.duo-device-card-actions-nearby .btn-pill.duo-action-wake-icon {
+  grid-column: 2;
+  height: 38px;
+  width: 38px;
+  padding: 0;
+  justify-content: center;
+}
+
+.duo-device-card-actions-nearby .btn-pill.duo-action-monitor2 {
+  grid-column: 1 / -1;
+  height: 38px;
+  padding: 0 10px;
+  font-size: 12px;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.duo-device-card-actions-nearby .btn-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+@container (min-width: 320px) {
+  .duo-device-card-actions-nearby {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) 38px;
+  }
+  .duo-device-card-actions-nearby .btn-pill.duo-action-connect,
+  .duo-device-card-actions-nearby .btn-pill.duo-action-monitor2,
+  .duo-device-card-actions-nearby .btn-pill.duo-action-wake-icon {
+    grid-column: auto;
+  }
+}
+
+/* Outgoing Remote PC Card: 2 primary actions */
+.duo-device-card-actions-dual {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.duo-device-card-actions-dual .btn-pill {
+  height: 38px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.duo-device-card-actions-dual .btn-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+:root[data-theme='dark'] .duo-device-card {
+  border-color: var(--border-strong) !important;
+}
+:root[data-theme='dark'] .duo-device-card.is-delete-revealed {
+  border-color: #d95d24 !important;
+}
