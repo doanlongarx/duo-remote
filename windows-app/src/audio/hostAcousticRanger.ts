@@ -192,7 +192,7 @@ export async function runHostPingPongRanging(opts: {
   if (!navigator.mediaDevices?.getUserMedia) {
     return {
       ok: false,
-      error: 'TrĂ¬nh duyá»‡t/Electron khĂ´ng há»— trá»£ Micro Ä‘á»ƒ Ä‘o khoáº£ng cĂ¡ch sĂ³ng Ă¢m.',
+      error: 'Trình duyệt/Electron không hỗ trợ Micro để đo khoảng cách sóng âm.',
       results: [],
     };
   }
@@ -231,7 +231,7 @@ export async function runHostPingPongRanging(opts: {
   } catch (err) {
     return {
       ok: false,
-      error: `KhĂ´ng thá»ƒ má»Ÿ Micro Host Ä‘á»ƒ Ä‘o khoáº£ng cĂ¡ch sĂ³ng Ă¢m: ${err instanceof Error ? err.message : String(err)}`,
+      error: `Không thể mở Micro Host để đo khoảng cách sóng âm: ${err instanceof Error ? err.message : String(err)}`,
       results: [],
     };
   }
@@ -269,7 +269,7 @@ export async function runHostPingPongRanging(opts: {
       await sleep(20);
     }
     if (totalSamples === 0) {
-      return { ok: false, error: 'Micro Host khĂ´ng tráº£ vá» tĂ­n hiá»‡u khi Ä‘o khoáº£ng cĂ¡ch sĂ³ng Ă¢m.', results: [] };
+      return { ok: false, error: 'Micro Host không trả về tín hiệu khi đo khoảng cách sóng âm.', results: [] };
     }
 
     const playHostChirp = async (
@@ -342,7 +342,7 @@ export async function runHostPingPongRanging(opts: {
       if (!readyMsg) {
         return {
           skippedDevice: true,
-          skipReason: 'Thiáº¿t bá»‹ chÆ°a há»— trá»£ Ä‘o sĂ³ng Ă¢m (hĂ£y cáº­p nháº­t DUO hoáº·c kiá»ƒm tra káº¿t ná»‘i)',
+          skipReason: 'Thiết bị chưa hỗ trợ đo sóng âm (hãy cập nhật DUO hoặc kiểm tra kết nối)',
           out: { ok: false, distanceM: 0, roundTripSamples: 0, minSnrDb: -120, reason: 'Timeout ready' },
           band,
         };
@@ -350,7 +350,7 @@ export async function runHostPingPongRanging(opts: {
       if (!readyMsg.ok) {
         return {
           skippedDevice: true,
-          skipReason: readyMsg.reason || 'Thiáº¿t bá»‹ khĂ´ng cĂ³ micro hoáº·c chÆ°a cáº¥p quyá»n Micro',
+          skipReason: readyMsg.reason || 'Thiết bị không có micro hoặc chưa cấp quyền Micro',
           out: {
             ok: false,
             distanceM: 0,
@@ -385,7 +385,7 @@ export async function runHostPingPongRanging(opts: {
             distanceM: 0,
             roundTripSamples: 0,
             minSnrDb: -120,
-            reason: resMsg?.reason || 'KhĂ´ng nháº­n Ä‘Æ°á»£c káº¿t quáº£ pháº£n há»“i tá»« thiáº¿t bá»‹',
+            reason: resMsg?.reason || 'Không nhận được kết quả phản hồi từ thiết bị',
           },
           band,
         };
@@ -452,7 +452,7 @@ export async function runHostPingPongRanging(opts: {
         band,
       });
       if (!out.ok && hostSelfPing.snrDb < MIN_RANGING_SNR_DB && hostRxPong.snrDb >= MIN_RANGING_SNR_DB) {
-        out.reason = 'Loa mĂ¡y Host Ä‘ang táº¯t tiáº¿ng hoáº·c Ă¢m lÆ°á»£ng quĂ¡ nhá» â€” hĂ£y má»Ÿ loa PC rá»“i Ä‘o láº¡i';
+        out.reason = 'Loa máy Host đang tắt tiếng hoặc âm lượng quá nhỏ — hãy mở loa PC rồi đo lại';
       }
 
       callbacks.onLog?.('Acoustic ranging round', {
@@ -525,7 +525,7 @@ export async function runHostPingPongRanging(opts: {
         activePeers.forEach((p, i) => roundSlotOfPeer.set(p.deviceId, 2 + i));
 
         callbacks.onProgress(
-          `Äo sĂ³ng Ă¢m Ä‘a thiáº¿t bá»‹ + giao há»™i 2D (${activePeers.length} loa Â· lÆ°á»£t ${round}/${maxTdmaRounds})...`
+          `Đo sóng âm đa thiết bị + giao hội 2D (${activePeers.length} loa · lượt ${round}/${maxTdmaRounds})...`
         );
 
         const readyPromises = activePeers.map((p) => {
@@ -555,7 +555,7 @@ export async function runHostPingPongRanging(opts: {
             // Peer did not understand TDMA -> fall back to legacy ping-pong for this peer
             tdmaUnsupportedIds.add(r.peer.deviceId);
           } else if (!r.msg.ok) {
-            tdmaSkipReason.set(r.peer.deviceId, r.msg.reason || 'Thiáº¿t bá»‹ khĂ´ng cĂ³ micro');
+            tdmaSkipReason.set(r.peer.deviceId, r.msg.reason || 'Thiết bị không có micro');
             tdmaHandledIds.add(r.peer.deviceId);
           } else {
             readyPeers.push({ peer: r.peer, slotIndex: r.slotIndex, sr: r.msg.sampleRate || 48000 });
@@ -812,7 +812,7 @@ export async function runHostPingPongRanging(opts: {
           if (roundSeq > 0) await sleep(55);
           roundSeq++;
           callbacks.onProgress(
-            `Äo khoáº£ng cĂ¡ch sĂ³ng Ă¢m (${activeBand === 'ultrasonic' ? '16.5â€“20 kHz' : '7â€“11 kHz'}): ${peer.name} Â· lÆ°á»£t ${roundSeq} (${ch})...`
+            `Đo khoảng cách sóng âm (${activeBand === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} · lượt ${roundSeq} (${ch})...`
           );
           const rn = await runOneRound(peer, activeBand, roundSeq, ch);
           if (rn.skippedDevice) {
@@ -831,7 +831,7 @@ export async function runHostPingPongRanging(opts: {
       };
 
       callbacks.onProgress(
-        `Äang Ä‘o khoáº£ng cĂ¡ch sĂ³ng Ă¢m (${band === 'ultrasonic' ? '16.5â€“20 kHz' : '7â€“11 kHz'}): ${peer.name} (${idx + 1}/${peers.length})...`
+        `Đang đo khoảng cách sóng âm (${band === 'ultrasonic' ? '16.5–20 kHz' : '7–11 kHz'}): ${peer.name} (${idx + 1}/${peers.length})...`
       );
 
       // Probe round 1 on Left channel
@@ -843,7 +843,7 @@ export async function runHostPingPongRanging(opts: {
         // Automatic fallback to audible 7-11 kHz chirp if speaker/mic rolls off above 16 kHz
         band = 'audible';
         callbacks.onProgress(
-          `${peer.name}: loa/mic giáº£m dáº£i 16.5â€“20 kHz â†’ tá»± chuyá»ƒn dáº£i 7â€“11 kHz (${idx + 1}/${peers.length})...`
+          `${peer.name}: loa/mic giảm dải 16.5–20 kHz → tự chuyển dải 7–11 kHz (${idx + 1}/${peers.length})...`
         );
         await sleep(80);
         roundSeq = 0;
@@ -1045,7 +1045,7 @@ export async function handleWindowsTdmaRangingRequest(opts: {
       deviceId,
       slotIndex,
       ok: false,
-      reason: 'Windows khĂ´ng há»— trá»£ Micro (getUserMedia)',
+      reason: 'Windows không hỗ trợ Micro (getUserMedia)',
     });
     return;
   }
@@ -1085,7 +1085,7 @@ export async function handleWindowsTdmaRangingRequest(opts: {
       deviceId,
       slotIndex,
       ok: false,
-      reason: `KhĂ´ng má»Ÿ Ä‘Æ°á»£c Micro PC: ${err instanceof Error ? err.message : String(err)}`,
+      reason: `Không mở được Micro PC: ${err instanceof Error ? err.message : String(err)}`,
     });
     return;
   }
@@ -1120,7 +1120,7 @@ export async function handleWindowsTdmaRangingRequest(opts: {
         deviceId,
         slotIndex,
         ok: false,
-        reason: 'Micro PC khĂ´ng tráº£ vá» tĂ­n hiá»‡u Ă¢m thanh',
+        reason: 'Micro PC không trả về tín hiệu âm thanh',
       });
       return;
     }
@@ -1159,7 +1159,7 @@ export async function handleWindowsTdmaRangingRequest(opts: {
         deviceId,
         slotIndex,
         ok: false,
-        reason: 'Timeout chá» Ä‘á»“ng bá»™ TDMA',
+        reason: 'Timeout chờ đồng bộ TDMA',
       });
       return;
     }
@@ -1297,7 +1297,7 @@ export async function handleWindowsAcousticRangingRequest(opts: {
       sessionId,
       deviceId,
       ok: false,
-      reason: 'Windows khĂ´ng há»— trá»£ Micro (getUserMedia)',
+      reason: 'Windows không hỗ trợ Micro (getUserMedia)',
     });
     return;
   }
@@ -1337,7 +1337,7 @@ export async function handleWindowsAcousticRangingRequest(opts: {
       sessionId,
       deviceId,
       ok: false,
-      reason: `KhĂ´ng má»Ÿ Ä‘Æ°á»£c Micro PC: ${err instanceof Error ? err.message : String(err)}`,
+      reason: `Không mở được Micro PC: ${err instanceof Error ? err.message : String(err)}`,
     });
     return;
   }
@@ -1377,7 +1377,7 @@ export async function handleWindowsAcousticRangingRequest(opts: {
         sessionId,
         deviceId,
         ok: false,
-        reason: 'Micro PC khĂ´ng tráº£ vá» tĂ­n hiá»‡u Ă¢m thanh',
+      reason: 'Micro PC không trả về tín hiệu âm thanh',
       });
       return;
     }
