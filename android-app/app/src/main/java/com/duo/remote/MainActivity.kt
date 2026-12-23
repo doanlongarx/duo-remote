@@ -1395,7 +1395,7 @@ private fun DuoAndroidApp(
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
-                                    color = if (active) DuoColors.OnActivePill else DuoColors.InkPrimary
+                                    color = if (active) DuoColors.OnActivePill else DuoColors.InkSecondary
                                 )
                             }
                         }

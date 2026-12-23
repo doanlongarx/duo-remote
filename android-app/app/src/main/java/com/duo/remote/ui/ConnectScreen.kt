@@ -59,6 +59,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -191,17 +192,17 @@ fun ConnectScreen(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val connectedHeaderInfo: @Composable (Modifier) -> Unit = { mod ->
+                        Row(
+                            modifier = mod,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF1F1F1F)),
+                                    .background(Color(0xFF25252B)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -211,49 +212,96 @@ fun ConnectScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = state.hostName,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = Color(0xFFF4F2ED),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = "${if (state.remoteOs == "android") "Android ↔ Android" else "#${state.displaySlot} · PC"} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}",
                                     fontSize = 11.5.sp,
-                                    color = Color(0xFFA7A39D)
+                                    color = Color(0xFFB4AFA6),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
+                    }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            // 1-Tap Wake PC Screen
+                    val wakeAndDisconnectRow: @Composable (Boolean) -> Unit = { fullWidth ->
+                        Row(
+                            modifier = if (fullWidth) Modifier.fillMaxWidth() else Modifier,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // 1-Tap Wake Screen
                             Box(
-                                modifier = Modifier
+                                modifier = (if (fullWidth) Modifier.weight(1f) else Modifier)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF1F1F1F))
+                                    .background(Color(0xFF25252B))
+                                    .border(1.dp, Color(0xFF3F3F48), CircleShape)
                                     .duoInteractive(CircleShape) {
                                         val match = discoveredHosts.firstOrNull { it.ip == state.hostIp }
                                             ?: DiscoveredHost(state.hostName, state.hostIp, state.hostPort, state.hostWidth, state.hostHeight, System.currentTimeMillis())
                                         onWakeHost(match)
                                     }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Icon(Icons.Default.Bolt, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
-                                    Text(strings.wakePcBtn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                    Text(
+                                        strings.wakePcBtn,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFF4F2ED),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                             // Disconnect
                             Box(
-                                modifier = Modifier
+                                modifier = (if (fullWidth) Modifier.weight(1f) else Modifier)
                                     .clip(CircleShape)
-                                    .border(1.dp, Color(0xFF3A3A3A), CircleShape)
+                                    .background(Color(0xFF1F1F24))
+                                    .border(1.dp, Color(0xFF3F3F48), CircleShape)
                                     .duoInteractive(CircleShape) { onDisconnect() }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(strings.disconnect, fontSize = 11.sp, color = Color(0xFFD0CCC6))
+                                Text(
+                                    strings.disconnect,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFFD4D0C8),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
+                        }
+                    }
+
+                    if (metrics.isWide) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            connectedHeaderInfo(Modifier.weight(1f))
+                            wakeAndDisconnectRow(false)
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            connectedHeaderInfo(Modifier.fillMaxWidth())
+                            wakeAndDisconnectRow(true)
                         }
                     }
 

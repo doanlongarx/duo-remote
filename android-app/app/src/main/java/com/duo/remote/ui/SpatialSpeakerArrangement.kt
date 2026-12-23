@@ -392,7 +392,7 @@ fun SpatialSpeakerArrangement(
                         Text(
                             "${String.format("%.1f", comp?.distanceM ?: 1.0)}m",
                             fontSize = 8.5.sp,
-                            color = if (useDarkCard) Color(0xFFE09662) else Color(0xFF55524C)
+                            color = if (useDarkCard) Color(0xFFB4AFA6) else Color(0xFF55524C)
                         )
                         Text(
                             "${if ((comp?.finalGainDb ?: 0.0) >= 0) "+" else ""}${String.format("%.1f", comp?.finalGainDb ?: 0.0)}dB",
@@ -409,7 +409,7 @@ fun SpatialSpeakerArrangement(
                         Text(
                             "${String.format("%.1f", comp?.acousticDelayMs ?: 0.0)}ms",
                             fontSize = 8.sp,
-                            color = if (useDarkCard) Color(0xFFAB6F47) else Color(0xFF6B6760)
+                            color = if (useDarkCard) Color(0xFF9A968F) else Color(0xFF6B6760)
                         )
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             Box(

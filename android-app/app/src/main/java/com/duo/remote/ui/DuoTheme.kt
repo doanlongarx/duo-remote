@@ -58,21 +58,21 @@ import androidx.compose.ui.unit.sp
 object DuoColors {
     var isDark by mutableStateOf(false)
 
-    val Canvas: Color get() = if (isDark) Color(0xFF0D0D0F) else Color(0xFFF6F4F0)
-    val Surface: Color get() = if (isDark) Color(0xFF16161A) else Color(0xFFFFFFFF)
-    val Subtle: Color get() = if (isDark) Color(0xFF202026) else Color(0xFFEEEBE5)
-    // Darkmode contrast rule: black background -> Orange text; white active pill -> Black text; orange button -> Black text
-    val InkPrimary: Color get() = if (isDark) Color(0xFFFF8A3D) else Color(0xFF0A0A0A)
-    val OnInkPrimary: Color get() = if (isDark) Color(0xFF0A0A0A) else Color.White
-    val ActivePillBg: Color get() = if (isDark) Color(0xFFF5F3EE) else Color(0xFF0A0A0A)
-    val OnActivePill: Color get() = if (isDark) Color(0xFF0A0A0A) else Color.White
-    val InkSecondary: Color get() = if (isDark) Color(0xFFE09662) else Color(0xFF5F5C57)
-    val InkMuted: Color get() = if (isDark) Color(0xFFAB6F47) else Color(0xFF9A968F)
-    val Accent: Color get() = if (isDark) Color(0xFFFF7A29) else Color(0xFFD95D24)
-    val OnAccent: Color get() = Color(0xFF0A0A0A)
-    val AccentSoft: Color get() = if (isDark) Color(0x2EFF7A29) else Color(0x1FD95D24)
-    val Hairline: Color get() = if (isDark) Color(0xFF2E2A28) else Color(0xFFE4E0D8)
-    val HeroCard: Color get() = if (isDark) Color(0xFF18181D) else Color(0xFF0A0A0A)
+    // Exact 1:1 match with Windows DUO Dark Mode palette (windows-app/src/styles/theme.css)
+    val Canvas: Color get() = if (isDark) Color(0xFF111113) else Color(0xFFF6F4F0)
+    val Surface: Color get() = if (isDark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF)
+    val Subtle: Color get() = if (isDark) Color(0xFF25252B) else Color(0xFFEEEBE5)
+    val InkPrimary: Color get() = if (isDark) Color(0xFFF4F2ED) else Color(0xFF0B0B0B)
+    val OnInkPrimary: Color get() = if (isDark) Color(0xFF0B0B0B) else Color.White
+    val ActivePillBg: Color get() = if (isDark) Color(0xFFFFFFFF) else Color(0xFF0B0B0B)
+    val OnActivePill: Color get() = if (isDark) Color(0xFF0B0B0B) else Color.White
+    val InkSecondary: Color get() = if (isDark) Color(0xFFB4AFA6) else Color(0xFF5F5C57)
+    val InkMuted: Color get() = if (isDark) Color(0xFF7F7B74) else Color(0xFF9A968F)
+    val Accent: Color get() = if (isDark) Color(0xFFEA6526) else Color(0xFFD95D24)
+    val OnAccent: Color get() = Color(0xFF0B0B0B)
+    val AccentSoft: Color get() = if (isDark) Color(0x2EEA6526) else Color(0x1FD95D24)
+    val Hairline: Color get() = if (isDark) Color(0xFF2E2E35) else Color(0xFFE4E0D8)
+    val HeroCard: Color get() = if (isDark) Color(0xFF1B1B1F) else Color(0xFF0A0A0A)
     val Canvas2DGrey: Color get() = if (isDark) Color(0xFF34343B) else Color(0xFFDAD8D3)
     val GridDot2D: Color get() = if (isDark) Color(0x33FFFFFF) else Color(0x280B0B0B)
     val GridRay2D: Color get() = if (isDark) Color(0x88FFFFFF) else Color(0x660B0B0B)
@@ -92,15 +92,15 @@ private val DuoLightScheme = lightColorScheme(
 )
 
 private val DuoDarkScheme = darkColorScheme(
-    primary = Color(0xFFFF8A3D),
-    onPrimary = Color(0xFF0A0A0A),
-    secondary = Color(0xFFFF7A29),
-    onSecondary = Color(0xFF0A0A0A),
-    background = Color(0xFF0D0D0F),
-    onBackground = Color(0xFFFF8A3D),
-    surface = Color(0xFF16161A),
-    onSurface = Color(0xFFFF8A3D),
-    outline = Color(0xFF2E2A28)
+    primary = Color(0xFFF4F2ED),
+    onPrimary = Color(0xFF0B0B0B),
+    secondary = Color(0xFFEA6526),
+    onSecondary = Color(0xFF0B0B0B),
+    background = Color(0xFF111113),
+    onBackground = Color(0xFFF4F2ED),
+    surface = Color(0xFF1B1B1F),
+    onSurface = Color(0xFFF4F2ED),
+    outline = Color(0xFF2E2E35)
 )
 
 @Composable
