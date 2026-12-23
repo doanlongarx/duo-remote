@@ -123,11 +123,20 @@ function computeTargetResolution(
     const srcW = host?.screenWidth || 1920;
     const srcH = host?.screenHeight || 1080;
     const aspect = srcW / Math.max(1, srcH);
-    if (settings.mode === 'native') return { width: alignEven(srcW, 320, 3840), height: alignEven(srcH, 240, 3840) };
-    if (settings.mode === '720p') {
+    if (settings.mode === 'native' || settings.mode === 'high') {
+      return { width: alignEven(srcW, 320, 3840), height: alignEven(srcH, 240, 3840) };
+    }
+    if (settings.mode === 'low') {
+      const targetLong = Math.min(Math.max(srcW, srcH), 854);
       return srcW >= srcH
-        ? { width: 1280, height: alignEven(1280 / aspect, 240, 2160) }
-        : { width: alignEven(1280 * aspect, 240, 2160), height: 1280 };
+        ? { width: alignEven(targetLong, 320, 3840), height: alignEven(targetLong / aspect, 240, 2160) }
+        : { width: alignEven(targetLong * aspect, 320, 2160), height: alignEven(targetLong, 240, 3840) };
+    }
+    if (settings.mode === '720p' || settings.mode === 'medium') {
+      const targetLong = Math.min(Math.max(srcW, srcH), 1280);
+      return srcW >= srcH
+        ? { width: alignEven(targetLong, 320, 3840), height: alignEven(targetLong / aspect, 240, 2160) }
+        : { width: alignEven(targetLong * aspect, 320, 2160), height: alignEven(targetLong, 240, 3840) };
     }
     if (settings.mode === '1080p') {
       return srcW >= srcH
@@ -148,11 +157,23 @@ function computeTargetResolution(
     const srcW = peer?.screenWidth || 1080;
     const srcH = peer?.screenHeight || 2400;
     const aspect = srcW / Math.max(1, srcH);
-    if (settings.mode === 'native') return { width: alignEven(srcW, 320, 3840), height: alignEven(srcH, 240, 3840) };
-    if (settings.mode === '720p') {
+    if (settings.mode === 'native' || settings.mode === 'high') {
+      const maxLong = Math.min(Math.max(srcW, srcH), 2560);
       return srcH >= srcW
-        ? { width: alignEven(1280 * aspect), height: 1280 }
-        : { width: 1280, height: alignEven(1280 / aspect) };
+        ? { width: alignEven(maxLong * aspect, 320, 3840), height: alignEven(maxLong, 240, 3840) }
+        : { width: alignEven(maxLong, 320, 3840), height: alignEven(maxLong / aspect, 240, 3840) };
+    }
+    if (settings.mode === 'low') {
+      const maxLong = Math.min(Math.max(srcW, srcH), 854);
+      return srcH >= srcW
+        ? { width: alignEven(maxLong * aspect, 320, 2160), height: alignEven(maxLong, 240, 2160) }
+        : { width: alignEven(maxLong, 320, 2160), height: alignEven(maxLong / aspect, 240, 2160) };
+    }
+    if (settings.mode === '720p' || settings.mode === 'medium') {
+      const maxLong = Math.min(Math.max(srcW, srcH), 1280);
+      return srcH >= srcW
+        ? { width: alignEven(maxLong * aspect, 320, 2160), height: alignEven(maxLong, 240, 2160) }
+        : { width: alignEven(maxLong, 320, 2160), height: alignEven(maxLong / aspect, 240, 2160) };
     }
     if (settings.mode === '1080p') {
       return srcH >= srcW

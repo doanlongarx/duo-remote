@@ -28,6 +28,9 @@ export interface KvmFocusState {
 export type ExtendedPosition = 'right' | 'left' | 'top' | 'bottom';
 export type ResolutionMode =
   | 'auto'
+  | 'high'
+  | 'medium'
+  | 'low'
   | '720p'
   | '1080p'
   | '1440p'

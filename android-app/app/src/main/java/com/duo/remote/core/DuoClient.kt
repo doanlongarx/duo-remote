@@ -3581,10 +3581,37 @@ class DuoClient(private val context: Context) {
                 val dir = json.optString("direction", _state.value.streamDirection)
                 if (dir == "android_to_win") {
                     val (devW, devH) = getDeviceResolution()
-                    val reqW = json.optInt("width", devW).coerceAtLeast(320)
-                    val reqH = json.optInt("height", devH).coerceAtLeast(320)
-                    val fps = json.optInt("fps", 60)
-                    val mbps = json.optDouble("bitrateMbps", 10.0).toFloat()
+                    val mode = json.optString("mode", "").lowercase()
+                    val (reqW, reqH) = if (mode in setOf("auto", "high", "medium", "low") && !json.has("width")) {
+                        val safeW = devW.coerceAtLeast(320)
+                        val safeH = devH.coerceAtLeast(240)
+                        val aspect = safeW.toFloat() / safeH.toFloat()
+                        val maxLong = when (mode) {
+                            "high" -> maxOf(safeW, safeH).coerceAtMost(2560)
+                            "medium" -> maxOf(safeW, safeH).coerceAtMost(1280)
+                            "low" -> maxOf(safeW, safeH).coerceAtMost(854)
+                            else -> maxOf(safeW, safeH).coerceAtMost(1600)
+                        }
+                        if (safeW >= safeH) {
+                            val w = safeW.coerceAtMost(maxLong)
+                            DuoProtocol.alignEven(w, 320, 3840) to DuoProtocol.alignEven((w / aspect).toInt(), 240, 3840)
+                        } else {
+                            val h = safeH.coerceAtMost(maxLong)
+                            DuoProtocol.alignEven((h * aspect).toInt(), 320, 3840) to DuoProtocol.alignEven(h, 240, 3840)
+                        }
+                    } else {
+                        json.optInt("width", devW).coerceAtLeast(320) to json.optInt("height", devH).coerceAtLeast(320)
+                    }
+                    val fps = json.optInt("fps", if (mode == "low") 30 else 60)
+                    val mbps = json.optDouble(
+                        "bitrateMbps",
+                        when (mode) {
+                            "high" -> 16.0
+                            "medium" -> 8.0
+                            "low" -> 4.0
+                            else -> 10.0
+                        }
+                    ).toFloat()
                     val incAudio = json.optBoolean("includeAudio", true)
                     startShareAndroidToWindows(PendingAndroidStreamReq(reqW, reqH, fps, mbps, incAudio))
                 }

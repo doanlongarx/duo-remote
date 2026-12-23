@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   Circle,
   Lock,
   LockOpen,
+  Monitor,
   RotateCw,
   Square,
   Volume1,
@@ -69,7 +71,29 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
   const [stats, setStats] = useState<{ w: number; h: number; fps: number }>({ w: 0, h: 0, fps: 0 });
   const [ripple, setRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
   const [hudCollapsed, setHudCollapsed] = useState(true);
+  const [screenPreset, setScreenPreset] = useState<'auto' | 'high' | 'medium' | 'low'>('auto');
+  const [showScreenMenu, setShowScreenMenu] = useState(false);
   const [dotOffset, setDotOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  const SCREEN_PRESETS: Array<{ id: 'auto' | 'high' | 'medium' | 'low'; label: string; fps: number; bitrateMbps: number }> = [
+    { id: 'auto', label: 'Độ phân giải tự động (mặc định)', fps: 60, bitrateMbps: 10 },
+    { id: 'high', label: 'Độ phân giải cao nhất', fps: 60, bitrateMbps: 16 },
+    { id: 'medium', label: 'Độ phân giải trung bình', fps: 60, bitrateMbps: 8 },
+    { id: 'low', label: 'Độ phân giải thấp', fps: 30, bitrateMbps: 4 },
+  ];
+
+  const applyCellScreenPreset = (presetId: 'auto' | 'high' | 'medium' | 'low') => {
+    const preset = SCREEN_PRESETS.find((p) => p.id === presetId) || SCREEN_PRESETS[0];
+    setScreenPreset(preset.id);
+    setShowScreenMenu(false);
+    sendToThisPeer({
+      type: 'stream_config',
+      direction: 'android_to_win',
+      mode: preset.id,
+      fps: preset.fps,
+      bitrateMbps: preset.bitrateMbps,
+    });
+  };
   const dotDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
   const [viewTransform, setViewTransform] = useState<{ scale: number; panX: number; panY: number }>({
     scale: 1,
@@ -395,6 +419,86 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
           >
             <RotateCw size={11} />
           </button>
+
+          <div style={{ position: 'relative' }}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowScreenMenu((v) => !v);
+              }}
+              title="Screen — Chọn độ phân giải hiển thị"
+              style={{
+                height: 24,
+                borderRadius: 99,
+                border: screenPreset !== 'auto' ? '1px solid #D95D24' : '1px solid #353535',
+                background: screenPreset !== 'auto' ? '#D95D24' : '#222222',
+                color: '#FFFFFF',
+                padding: '0 8px',
+                fontSize: 10.5,
+                fontWeight: 700,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <Monitor size={11} />
+              <span>Screen</span>
+            </button>
+            {showScreenMenu && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  top: 29,
+                  right: 0,
+                  zIndex: 60,
+                  minWidth: 224,
+                  background: '#18181C',
+                  border: '1px solid #383842',
+                  borderRadius: 12,
+                  padding: 5,
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.58)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                }}
+              >
+                {SCREEN_PRESETS.map((opt) => {
+                  const active = screenPreset === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => applyCellScreenPreset(opt.id)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        width: '100%',
+                        padding: '7px 10px',
+                        borderRadius: 8,
+                        border: 'none',
+                        background: active ? 'rgba(234, 101, 38, 0.16)' : 'transparent',
+                        color: active ? '#FF8B57' : '#F4F2ED',
+                        fontSize: 11.5,
+                        fontWeight: active ? 700 : 500,
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <span>{opt.label}</span>
+                      {active && <Check size={13} color="#EA6526" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

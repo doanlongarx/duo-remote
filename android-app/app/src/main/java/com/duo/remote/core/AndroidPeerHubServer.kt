@@ -205,7 +205,35 @@ class AndroidPeerHubServer(
     @Volatile
     private var lastMirrorKeyPacket: ByteArray? = null
 
+    @Volatile
+    private var lastMirrorStreamKey: String = ""
+
     private val mirrorViewingPeerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun resolveMirrorDimensions(mode: String, sw: Int, sh: Int, reqW: Int, reqH: Int): Pair<Int, Int> {
+        val safeW = sw.coerceAtLeast(320)
+        val safeH = sh.coerceAtLeast(240)
+        val aspect = safeW.toFloat() / safeH.toFloat()
+        if (mode == "custom" && reqW >= 320 && reqH >= 240) {
+            return DuoProtocol.alignEven(reqW, 320, 3840) to DuoProtocol.alignEven(reqH, 240, 3840)
+        }
+        val maxLong = when (mode.lowercase()) {
+            "high", "native" -> maxOf(safeW, safeH).coerceAtMost(2560)
+            "4k" -> maxOf(safeW, safeH).coerceAtMost(3840)
+            "1440p" -> maxOf(safeW, safeH).coerceAtMost(2560)
+            "1080p" -> maxOf(safeW, safeH).coerceAtMost(1920)
+            "medium", "720p" -> maxOf(safeW, safeH).coerceAtMost(1280)
+            "low" -> maxOf(safeW, safeH).coerceAtMost(854)
+            else -> maxOf(safeW, safeH).coerceAtMost(1280) // auto
+        }
+        return if (safeW >= safeH) {
+            val w = safeW.coerceAtMost(maxLong)
+            DuoProtocol.alignEven(w, 320, 3840) to DuoProtocol.alignEven((w / aspect).toInt(), 240, 3840)
+        } else {
+            val h = safeH.coerceAtMost(maxLong)
+            DuoProtocol.alignEven((h * aspect).toInt(), 320, 3840) to DuoProtocol.alignEven(h, 240, 3840)
+        }
+    }
 
     fun broadcastVideoPacket(bytes: ByteArray) {
         if (bytes.size > 5) {
@@ -926,19 +954,23 @@ class AndroidPeerHubServer(
                 videoClients.filter { it.peerId.startsWith("peer-") && it.remoteIp == client.remoteIp }
                     .forEach { it.peerId = client.peerId }
                 val (sw, sh) = resolutionProvider()
-                val aspect = sw.toFloat() / sh.coerceAtLeast(1).toFloat()
-                val maxLong = 1280
-                val (defW, defH) = if (sw >= sh) {
-                    val w = sw.coerceAtMost(maxLong)
-                    DuoProtocol.alignEven(w) to DuoProtocol.alignEven((w / aspect).toInt())
-                } else {
-                    val h = sh.coerceAtMost(maxLong)
-                    DuoProtocol.alignEven((h * aspect).toInt()) to DuoProtocol.alignEven(h)
+                val reqMode = json.optString("mode", "auto")
+                val reqW = json.optInt("width", 0)
+                val reqH = json.optInt("height", 0)
+                val (defW, defH) = resolveMirrorDimensions(reqMode, sw, sh, reqW, reqH)
+                val defaultFps = if (reqMode.equals("low", ignoreCase = true)) 30 else 60
+                val defaultMbps = when (reqMode.lowercase()) {
+                    "high", "native", "4k", "1440p" -> 16.0
+                    "medium", "720p" -> 8.0
+                    "low" -> 4.0
+                    else -> 10.0
                 }
-                val fps = json.optInt("fps", 60).coerceIn(15, 120)
-                val mbps = json.optDouble("bitrateMbps", 8.0).toFloat().coerceIn(2f, 30f)
+                val fps = json.optInt("fps", defaultFps).coerceIn(15, 120)
+                val mbps = json.optDouble("bitrateMbps", defaultMbps).toFloat().coerceIn(2f, 30f)
                 val incAudio = json.optBoolean("includeAudio", true)
-                if (DuoCaptureService.instance?.isVideoStreaming() == true) {
+                val specKey = "${defW}x${defH}@${fps}@${mbps}"
+                val isConfigChange = type == "stream_config" || specKey != lastMirrorStreamKey
+                if (DuoCaptureService.instance?.isVideoStreaming() == true && !isConfigChange) {
                     lastMirrorConfigPacket?.let { sendVideoToPeer(client.peerId, it) }
                     lastMirrorKeyPacket?.let { sendVideoToPeer(client.peerId, it) }
                     DuoCaptureService.instance?.requestKeyframe()
@@ -954,6 +986,7 @@ class AndroidPeerHubServer(
                         }.toString()
                     )
                 } else {
+                    lastMirrorStreamKey = specKey
                     startStreamingToPeers(PendingAndroidStreamReq(defW, defH, fps, mbps, incAudio))
                 }
             }

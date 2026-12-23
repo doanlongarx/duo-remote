@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Battery,
   BatteryCharging,
+  Check,
   Download,
   ExternalLink,
   LayoutGrid,
@@ -180,6 +181,27 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
   const [selectedArrangeId, setSelectedArrangeId] = useState('windows-host');
   const [viewOnlyLocked, setViewOnlyLocked] = useState(false);
+  const [remoteScreenPreset, setRemoteScreenPreset] = useState<'auto' | 'high' | 'medium' | 'low'>('auto');
+  const [showRemoteScreenMenu, setShowRemoteScreenMenu] = useState(false);
+
+  const REMOTE_SCREEN_PRESETS: Array<{ id: 'auto' | 'high' | 'medium' | 'low'; label: string; fps: number; bitrateMbps: number }> = [
+    { id: 'auto', label: 'Độ phân giải tự động (mặc định)', fps: 60, bitrateMbps: 10 },
+    { id: 'high', label: 'Độ phân giải cao nhất', fps: 60, bitrateMbps: 18 },
+    { id: 'medium', label: 'Độ phân giải trung bình', fps: 60, bitrateMbps: 8 },
+    { id: 'low', label: 'Độ phân giải thấp', fps: 30, bitrateMbps: 4 },
+  ];
+
+  const applyRemoteScreenPreset = (presetId: 'auto' | 'high' | 'medium' | 'low') => {
+    const preset = REMOTE_SCREEN_PRESETS.find((p) => p.id === presetId) || REMOTE_SCREEN_PRESETS[0];
+    setRemoteScreenPreset(preset.id);
+    setShowRemoteScreenMenu(false);
+    onSendRemotePcControl({
+      type: 'stream_config',
+      mode: preset.id,
+      fps: preset.fps,
+      bitrateMbps: preset.bitrateMbps,
+    });
+  };
   const [lockedViewTransform, setLockedViewTransform] = useState<{ scale: number; panX: number; panY: number }>({
     scale: 1,
     panX: 0,
@@ -757,7 +779,10 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               value={settings.mode}
               onChange={(e) => onUpdateSettings({ ...settings, mode: e.target.value as ResolutionMode }, telemetry.active)}
             >
-              <option value="auto">Auto</option>
+              <option value="auto">Độ phân giải tự động (mặc định)</option>
+              <option value="high">Độ phân giải cao nhất</option>
+              <option value="medium">Độ phân giải trung bình</option>
+              <option value="low">Độ phân giải thấp</option>
               <option value="720p">720p (1280×720)</option>
               <option value="1080p">1080p (1920×1080)</option>
               <option value="1440p">1440p (2560×1440)</option>
@@ -1167,6 +1192,72 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                 {viewOnlyLocked ? <Lock size={13} /> : <LockOpen size={13} />}
                 <span>{viewOnlyLocked ? 'Đã khóa (Mở khóa)' : 'Chỉ xem'}</span>
               </button>
+              <div style={{ position: 'relative' }}>
+                <button
+                  className="hud-pill"
+                  style={{
+                    cursor: 'pointer',
+                    background: remoteScreenPreset !== 'auto' ? 'rgba(217, 93, 36, 0.96)' : undefined,
+                    color: remoteScreenPreset !== 'auto' ? '#FFFFFF' : undefined,
+                    fontWeight: remoteScreenPreset !== 'auto' ? 700 : undefined,
+                  }}
+                  onClick={() => setShowRemoteScreenMenu((v) => !v)}
+                  title="Screen — Chọn độ phân giải hiển thị"
+                >
+                  <Monitor size={13} />
+                  <span>Screen</span>
+                </button>
+                {showRemoteScreenMenu && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 38,
+                      right: 0,
+                      zIndex: 60,
+                      minWidth: 228,
+                      background: '#18181C',
+                      border: '1px solid #383842',
+                      borderRadius: 12,
+                      padding: 5,
+                      boxShadow: '0 14px 36px rgba(0,0,0,0.58)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                    }}
+                  >
+                    {REMOTE_SCREEN_PRESETS.map((opt) => {
+                      const active = remoteScreenPreset === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => applyRemoteScreenPreset(opt.id)}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            width: '100%',
+                            padding: '7px 10px',
+                            borderRadius: 8,
+                            border: 'none',
+                            background: active ? 'rgba(234, 101, 38, 0.16)' : 'transparent',
+                            color: active ? '#FF8B57' : '#F4F2ED',
+                            fontSize: 12,
+                            fontWeight: active ? 700 : 500,
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          <span>{opt.label}</span>
+                          {active && <Check size={13} color="#EA6526" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
               <button className="hud-pill" style={{ cursor: 'pointer' }} onClick={toggleFullscreen}>
                 {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
                 <span>{isFullscreen ? t.exitBtn : t.fullscreenBtn}</span>

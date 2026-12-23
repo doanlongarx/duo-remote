@@ -47,11 +47,13 @@ import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryStd
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Stop
@@ -60,6 +62,8 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -223,6 +227,33 @@ fun DisplayScreen(
     var customH by remember { mutableStateOf("1080") }
     var targetFps by remember { mutableIntStateOf(60) }
     var targetBitrate by remember { mutableIntStateOf(10) }
+    var showScreenQualityMenu by remember { mutableStateOf(false) }
+
+    val screenQualityPresets = remember {
+        listOf(
+            Triple("auto", "Độ phân giải tự động (mặc định)", 60 to 10),
+            Triple("high", "Độ phân giải cao nhất", 60 to 18),
+            Triple("medium", "Độ phân giải trung bình", 60 to 8),
+            Triple("low", "Độ phân giải thấp", 30 to 4)
+        )
+    }
+
+    fun applyScreenQualityPreset(presetMode: String) {
+        val chosen = screenQualityPresets.firstOrNull { it.first == presetMode } ?: screenQualityPresets.first()
+        resMode = chosen.first
+        targetFps = chosen.third.first
+        targetBitrate = chosen.third.second
+        showScreenQualityMenu = false
+        if (state.streamActive && state.streamDirection == "win_to_android") {
+            client.updateWindowsStreamConfig(
+                mode = chosen.first,
+                width = customW.toIntOrNull() ?: 1920,
+                height = customH.toIntOrNull() ?: 1080,
+                fps = chosen.third.first,
+                bitrateMbps = chosen.third.second
+            )
+        }
+    }
 
     val latestInputMode by rememberUpdatedState(inputMode)
     val latestViewOnlyLocked by rememberUpdatedState(viewOnlyLocked)
@@ -430,6 +461,60 @@ fun DisplayScreen(
                             tint = if (viewerOrientationOverride != 0) DuoColors.OnAccent else DuoColors.InkPrimary,
                             modifier = Modifier.size(16.dp)
                         )
+                    }
+
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(btnSize)
+                                .clip(CircleShape)
+                                .background(if (resMode != "auto") DuoColors.Accent else DuoColors.Canvas)
+                                .border(1.dp, if (resMode != "auto") DuoColors.Accent else DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) { showScreenQualityMenu = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Monitor,
+                                contentDescription = "Screen - Chọn độ phân giải",
+                                tint = if (resMode != "auto") DuoColors.OnAccent else DuoColors.InkPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showScreenQualityMenu && !isFullscreen,
+                            onDismissRequest = { showScreenQualityMenu = false },
+                            containerColor = DuoColors.Surface
+                        ) {
+                            screenQualityPresets.forEach { (presetId, label, _) ->
+                                val selected = resMode == presetId
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) DuoColors.Accent else DuoColors.InkPrimary
+                                            )
+                                        }
+                                    },
+                                    trailingIcon = if (selected) {
+                                        {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = DuoColors.Accent,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = { applyScreenQualityPreset(presetId) }
+                                )
+                            }
+                        }
                     }
 
                     Box(
@@ -1535,6 +1620,60 @@ fun DisplayScreen(
                                     )
                                 }
                             }
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (resMode != "auto") DuoColors.Accent else Color.Transparent)
+                                        .duoInteractive(CircleShape) { showScreenQualityMenu = true }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Icon(
+                                            Icons.Default.Monitor,
+                                            contentDescription = "Screen - Chọn độ phân giải",
+                                            tint = if (resMode != "auto") DuoColors.OnAccent else DuoColors.Accent,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "Screen",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (resMode != "auto") DuoColors.OnAccent else Color.White
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = showScreenQualityMenu && isFullscreen,
+                                    onDismissRequest = { showScreenQualityMenu = false },
+                                    containerColor = Color(0xF218181C)
+                                ) {
+                                    screenQualityPresets.forEach { (presetId, label, _) ->
+                                        val selected = resMode == presetId
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = label,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (selected) DuoColors.Accent else Color.White
+                                                )
+                                            },
+                                            trailingIcon = if (selected) {
+                                                {
+                                                    Icon(
+                                                        Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = DuoColors.Accent,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                }
+                                            } else null,
+                                            onClick = { applyScreenQualityPreset(presetId) }
+                                        )
+                                    }
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
@@ -1700,7 +1839,10 @@ fun DisplayScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(
-                            "auto" to "Auto",
+                            "auto" to "Tự động",
+                            "high" to "Cao nhất",
+                            "medium" to "Trung bình",
+                            "low" to "Thấp",
                             "720p" to "720p",
                             "1080p" to "1080p",
                             "1440p" to "1440p",
