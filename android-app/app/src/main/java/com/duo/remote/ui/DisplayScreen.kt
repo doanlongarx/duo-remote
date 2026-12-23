@@ -357,11 +357,10 @@ fun DisplayScreen(
 
             val iconButtonsRow: @Composable () -> Unit = {
                 Row(
-                    modifier = if (isPortraitScreen) Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()) else Modifier,
-                    horizontalArrangement = if (isPortraitScreen) Arrangement.spacedBy(6.dp) else Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isPortraitScreen) 5.dp else 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val btnSize = if (isPortraitScreen) 32.dp else 34.dp
+                    val btnSize = if (isPortraitScreen) 31.dp else 34.dp
                     Box(
                         modifier = Modifier
                             .size(btnSize)
@@ -469,7 +468,7 @@ fun DisplayScreen(
 
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(btnSize)
                             .clip(CircleShape)
                             .background(DuoColors.Canvas)
                             .border(1.dp, DuoColors.Hairline, CircleShape)
