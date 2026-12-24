@@ -1,6 +1,6 @@
 {
   "name": "duo-windows",
-  "version": "6.11.13",
+  "version": "6.11.14",
   "description": "DUO — Ultra-Low-Latency Bidirectional Windows <-> Android Remote Desktop, File Bridge & Music Streamer",
   "main": "dist-electron/main.js",
   "scripts": {
