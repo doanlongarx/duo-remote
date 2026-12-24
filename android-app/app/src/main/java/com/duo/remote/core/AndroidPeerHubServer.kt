@@ -286,9 +286,9 @@ class AndroidPeerHubServer(
     private fun resolveMirrorDimensions(mode: String, sw: Int, sh: Int, reqW: Int, reqH: Int): Pair<Int, Int> {
         val safeW = sw.coerceAtLeast(320)
         val safeH = sh.coerceAtLeast(240)
-        val aspect = safeW.toFloat() / safeH.toFloat()
         if (mode == "custom" && reqW >= 320 && reqH >= 240) {
-            return DuoProtocol.alignEven(reqW, 320, 3840) to DuoProtocol.alignEven(reqH, 240, 3840)
+            return com.duo.remote.media.H264CodecSupport.alignTo(reqW, 16, 320, 3840) to
+                com.duo.remote.media.H264CodecSupport.alignTo(reqH, 16, 240, 3840)
         }
         val maxLong = when (mode.lowercase()) {
             "high", "native" -> maxOf(safeW, safeH).coerceAtMost(2560)
@@ -299,13 +299,7 @@ class AndroidPeerHubServer(
             "low" -> maxOf(safeW, safeH).coerceAtMost(854)
             else -> maxOf(safeW, safeH).coerceAtMost(1280) // auto
         }
-        return if (safeW >= safeH) {
-            val w = safeW.coerceAtMost(maxLong)
-            DuoProtocol.alignEven(w, 320, 3840) to DuoProtocol.alignEven((w / aspect).toInt(), 240, 3840)
-        } else {
-            val h = safeH.coerceAtMost(maxLong)
-            DuoProtocol.alignEven((h * aspect).toInt(), 320, 3840) to DuoProtocol.alignEven(h, 240, 3840)
-        }
+        return com.duo.remote.media.H264CodecSupport.fitAspectAligned(safeW, safeH, maxLong, alignment = 16)
     }
 
     fun broadcastVideoPacket(bytes: ByteArray) {
@@ -1113,6 +1107,9 @@ class AndroidPeerHubServer(
                     m == "duplicate" || m == "second_only" || mirrorViewingPeerIds.contains(it.peerId)
                 }
                 if (!anyMirrorLeft || shouldExit) {
+                    lastMirrorConfigPacket = null
+                    lastMirrorKeyPacket = null
+                    lastMirrorStreamKey = ""
                     onStopScreenShareRequested()
                     onScreenBlankChanged(false)
                 }
@@ -1295,7 +1292,11 @@ class AndroidPeerHubServer(
     }
 
     private fun startStreamingToPeers(req: PendingAndroidStreamReq) {
+        // Wake sleeping/locked screen BEFORE MediaProjection captures so SurfaceFlinger never emits black frames!
+        runCatching { onWakeRequested() }
         lastMirrorStreamReq = req
+        lastMirrorConfigPacket = null
+        lastMirrorKeyPacket = null
         onStartScreenShareRequested(
             req,
             { videoPkt -> broadcastVideoPacket(videoPkt) },

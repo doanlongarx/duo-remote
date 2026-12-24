@@ -206,3 +206,14 @@ export function alignEven(n: number, min = 320, max = 3840): number {
   const clamped = Math.max(min, Math.min(max, Math.round(n)));
   return clamped - (clamped % 2);
 }
+
+/**
+ * Aligns a dimension to a 16-pixel H.264 macroblock boundary so every Android OEM decoder
+ * (Huawei Kirin, Samsung Exynos, Xiaomi/MediaTek, Amlogic, Qualcomm) decodes cleanly across
+ * all laptop/monitor resolutions including 1366x768, 1920x1080, 2560x1440, 3440x1440 & 4K.
+ */
+export function align16(n: number, min = 240, max = 3840): number {
+  const clamped = Math.max(min, Math.min(max, Math.round(n)));
+  const down = Math.floor(clamped / 16) * 16;
+  return down >= min ? down : Math.ceil(min / 16) * 16;
+}

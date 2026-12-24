@@ -3,16 +3,24 @@ package com.duo.remote.media
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
 import android.media.projection.MediaProjection
-import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import com.duo.remote.core.DuoLogger
 import com.duo.remote.core.DuoProtocol
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Universal Android H.264 Screen Encoder:
+ * - Uses 16-pixel macroblock alignment + HW -> downscale -> Software AVC fallback ladder so EVERY
+ *   Android brand (Huawei/Kirin, Xiaomi/MIUI/MiTV, Samsung/Exynos, HTC, Qualcomm, MediaTek) and
+ *   EVERY resolution/orientation (portrait, landscape, ultrawide, 4K) encodes reliably.
+ * - Includes a Zero-Output Watchdog: if an OEM hardware encoder silently produces 0 frames for 2.5s
+ *   (common on portrait/odd sizes), automatically retries on universal Software AVC or signals
+ *   `onDisplayStopped` for zero-conflict Accessibility H.264 failover.
+ */
 class H264HardwareEncoder(
     private val mediaProjection: MediaProjection,
     private val densityDpi: Int,
@@ -23,74 +31,47 @@ class H264HardwareEncoder(
     private var inputSurface: Surface? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var drainThread: Thread? = null
+    private var watchdogRunnable: Runnable? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val seq = AtomicInteger(0)
+    private val emittedFrames = AtomicInteger(0)
 
     @Volatile
     private var running = false
 
     private var currentWidth = 720
     private var currentHeight = 1600
+    private var currentFps = 60
+    private var currentBitrateMbps = 10f
+    private var usingSoftware = false
     private var cachedConfig: ByteArray? = null
     private var lastKeyframeReqMs = 0L
 
     @Synchronized
-    fun start(width: Int, height: Int, fps: Int, bitrateMbps: Float): Boolean {
+    fun start(width: Int, height: Int, fps: Int, bitrateMbps: Float, forceSoftware: Boolean = false): Boolean {
         stop()
-        val reqW = DuoProtocol.alignEven(width, 320, 2560)
-        val reqH = DuoProtocol.alignEven(height, 320, 2560)
-        val targetFps = fps.coerceIn(15, 120)
-        val bitrate = (bitrateMbps * 1_000_000f).toInt().coerceIn(1_500_000, 35_000_000)
+        currentFps = fps.coerceIn(15, 120)
+        currentBitrateMbps = bitrateMbps.coerceIn(1.5f, 30f)
 
-        fun buildFormat(w: Int, h: Int, f: Int, br: Int, withLatencyKey: Boolean): MediaFormat =
-            MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, br)
-                setInteger(MediaFormat.KEY_FRAME_RATE, f)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-                if (withLatencyKey) setInteger(MediaFormat.KEY_LATENCY, 0)
-                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-                }
-            }
-
-        // Graceful Qualcomm/Android 9+ configuration fallback ladder preserving exact aspect ratio
-        val aspect = reqW.toFloat() / reqH.coerceAtLeast(1).toFloat()
-        val safeW = if (reqW >= reqH) minOf(reqW, 1920) else DuoProtocol.alignEven((minOf(reqH, 1920) * aspect).toInt(), 320, 1920)
-        val safeH = if (reqH >= reqW) minOf(reqH, 1920) else DuoProtocol.alignEven((minOf(reqW, 1920) / aspect).toInt(), 320, 1920)
-        val attempts = listOf(
-            Triple(reqW, reqH, buildFormat(reqW, reqH, targetFps, bitrate, true)),
-            Triple(reqW, reqH, buildFormat(reqW, reqH, targetFps.coerceAtMost(60), bitrate, false)),
-            Triple(safeW, safeH, buildFormat(safeW, safeH, targetFps.coerceAtMost(60), bitrate.coerceAtMost(14_000_000), false))
-        )
-
-        var mc: MediaCodec? = null
-        var chosenW = reqW
-        var chosenH = reqH
-        for ((w, h, fmt) in attempts) {
-            val candidate = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }.getOrNull() ?: continue
-            val ok = runCatching {
-                candidate.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                true
-            }.getOrDefault(false)
-            if (ok) {
-                mc = candidate
-                chosenW = w
-                chosenH = h
-                break
-            } else {
-                runCatching { candidate.release() }
-            }
-        }
-        val activeCodec = mc ?: run {
-            DuoLogger.error("video", "Failed to configure any H264 hardware encoder for ${reqW}x${reqH}")
+        val configured = H264CodecSupport.createConfiguredEncoder(
+            reqWidth = width,
+            reqHeight = height,
+            fps = currentFps,
+            bitrateMbps = currentBitrateMbps,
+            forceSoftware = forceSoftware
+        ) ?: run {
+            DuoLogger.error("video", "All H264 encoders failed for ${width}x${height}")
             return false
         }
 
+        val activeCodec = configured.codec
+        val chosenW = configured.width
+        val chosenH = configured.height
+        usingSoftware = configured.isSoftware
         currentWidth = chosenW
         currentHeight = chosenH
         cachedConfig = null
+        emittedFrames.set(0)
 
         var surface: Surface? = null
         val vdCallback = object : VirtualDisplay.Callback() {
@@ -112,7 +93,7 @@ class H264HardwareEncoder(
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 surface,
                 vdCallback,
-                android.os.Handler(android.os.Looper.getMainLooper())
+                mainHandler
             )
         } catch (t: Throwable) {
             DuoLogger.error("video", "H264HardwareEncoder createVirtualDisplay failed: ${t.javaClass.simpleName}: ${t.message}")
@@ -128,7 +109,10 @@ class H264HardwareEncoder(
             runCatching { surface?.release() }
             return false
         }
-        DuoLogger.info("video", "Android H264 encoder started ${chosenW}x${chosenH}@${targetFps}fps")
+        DuoLogger.info(
+            "video",
+            "Android H264 encoder started ${chosenW}x${chosenH}@${configured.fps}fps (${configured.codecName})"
+        )
 
         codec = activeCodec
         inputSurface = surface
@@ -149,18 +133,25 @@ class H264HardwareEncoder(
                             val payload = ByteArray(info.size)
                             outBuf.get(payload)
 
-                            var flags = 0 // 0 = Android -> Windows
-                            val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                            val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                            if (isConfig) {
+                            val parsed = H264CodecSupport.extractSpsPps(payload)
+                            val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0 ||
+                                H264CodecSupport.containsIdr(payload)
+                            val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 ||
+                                parsed.combined != null
+
+                            if (parsed.combined != null) {
+                                cachedConfig = parsed.combined
+                            } else if (isConfig && !isKey) {
                                 cachedConfig = payload.copyOf()
-                                flags = flags or DuoProtocol.VIDEO_FLAG_CONFIG
                             }
+
+                            var flags = 0 // 0 = Android -> Receiver
+                            if (isConfig) flags = flags or DuoProtocol.VIDEO_FLAG_CONFIG
                             var finalPayload = payload
                             if (isKey) {
                                 flags = flags or DuoProtocol.VIDEO_FLAG_KEYFRAME
                                 val cfg = cachedConfig
-                                if (!isConfig && cfg != null) {
+                                if (parsed.combined == null && cfg != null) {
                                     // Always prepend SPS+PPS before IDR so receiver decodes frame #1 with ZERO black flash!
                                     finalPayload = ByteArray(cfg.size + payload.size)
                                     System.arraycopy(cfg, 0, finalPayload, 0, cfg.size)
@@ -177,6 +168,7 @@ class H264HardwareEncoder(
                                 timestampUs = System.nanoTime() / 1000L,
                                 flags = flags
                             )
+                            emittedFrames.incrementAndGet()
                             onEncodedPacket(packet)
                         }
                         active.releaseOutputBuffer(idx, false)
@@ -191,12 +183,35 @@ class H264HardwareEncoder(
             priority = Thread.MAX_PRIORITY
             start()
         }
+
+        // Zero-Output Watchdog: detect OEM HW encoders that accept start() but emit 0 packets (e.g. portrait bug)
+        val wd = Runnable {
+            if (!running || emittedFrames.get() > 0) return@Runnable
+            requestKeyframe()
+            val wd2 = Runnable {
+                if (!running || emittedFrames.get() > 0) return@Runnable
+                if (!usingSoftware) {
+                    DuoLogger.warn("video", "HW H264 encoder emitted 0 frames in 2.6s — retrying with universal Software AVC encoder")
+                    Thread({
+                        val swOk = start(width, height, currentFps, currentBitrateMbps, forceSoftware = true)
+                        if (!swOk) onDisplayStopped?.invoke()
+                    }, "duo-enc-sw-fallback").start()
+                } else {
+                    DuoLogger.warn("video", "SW H264 MediaProjection encoder still emitted 0 frames — notifying fallback")
+                    onDisplayStopped?.invoke()
+                }
+            }
+            watchdogRunnable = wd2
+            mainHandler.postDelayed(wd2, 1400L)
+        }
+        watchdogRunnable = wd
+        mainHandler.postDelayed(wd, 1200L)
         return true
     }
 
     fun requestKeyframe() {
         val now = System.currentTimeMillis()
-        if (now - lastKeyframeReqMs < 750L) return
+        if (now - lastKeyframeReqMs < 650L) return
         lastKeyframeReqMs = now
         runCatching {
             val params = Bundle().apply {
@@ -209,6 +224,8 @@ class H264HardwareEncoder(
     @Synchronized
     fun stop() {
         running = false
+        watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        watchdogRunnable = null
         drainThread?.interrupt()
         drainThread = null
         runCatching { virtualDisplay?.release() }

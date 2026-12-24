@@ -159,16 +159,18 @@ class MainActivity : ComponentActivity() {
 
     private val projectionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val cb = pendingProjectionCallback
+            pendingProjectionCallback = null
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
                 DuoCaptureService.pendingResultCode = result.resultCode
                 DuoCaptureService.pendingResultData = result.data
-                val cb = pendingProjectionCallback
-                pendingProjectionCallback = null
                 DuoCaptureService.onReadyCallback = { cb?.invoke() }
                 val svcIntent = Intent(this, DuoCaptureService::class.java)
                 ContextCompat.startForegroundService(this, svcIntent)
             } else {
-                pendingProjectionCallback = null
+                // Even if MediaProjection was dismissed/canceled (e.g. headless Android TV or OEM restriction),
+                // notify callback so DuoClient can seamlessly fall back to zero-conflict Accessibility H.264!
+                cb?.invoke()
             }
         }
 

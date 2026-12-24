@@ -48,28 +48,17 @@ class AccessibilityH264Encoder(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         if (DuoAccessibilityService.instance == null) return false
 
-        val reqW = DuoProtocol.alignEven(width.coerceAtMost(1280), 320, 1920)
-        val reqH = DuoProtocol.alignEven(height.coerceAtMost(1280), 240, 1920)
-        val targetFps = fps.coerceIn(10, 30)
-        val bitrate = (bitrateMbps * 1_000_000f).toInt().coerceIn(1_500_000, 10_000_000)
+        val configured = H264CodecSupport.createConfiguredEncoder(
+            reqWidth = width.coerceAtMost(1280),
+            reqHeight = height.coerceAtMost(1280),
+            fps = fps.coerceIn(10, 30),
+            bitrateMbps = bitrateMbps.coerceIn(1.5f, 10f),
+            forceSoftware = false
+        ) ?: return false
 
-        fun buildFormat(w: Int, h: Int, f: Int, br: Int): MediaFormat =
-            MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, br)
-                setInteger(MediaFormat.KEY_FRAME_RATE, f)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-                }
-            }
-
-        val mc = runCatching {
-            val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            c.configure(buildFormat(reqW, reqH, targetFps, bitrate), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            c
-        }.getOrNull() ?: return false
+        val mc = configured.codec
+        val reqW = configured.width
+        val reqH = configured.height
 
         val surface = try {
             val s = mc.createInputSurface()
@@ -89,7 +78,7 @@ class AccessibilityH264Encoder(
         inputSurface = surface
         running = true
 
-        DuoLogger.info("video", "Accessibility H264 fallback encoder started ${reqW}x${reqH} (zero MediaProjection conflict)")
+        DuoLogger.info("video", "Accessibility H264 fallback encoder started ${reqW}x${reqH} (${configured.codecName}, zero MediaProjection conflict)")
 
         drainThread = Thread({
             val info = MediaCodec.BufferInfo()

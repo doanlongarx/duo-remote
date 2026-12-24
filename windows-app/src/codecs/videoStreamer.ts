@@ -1,4 +1,5 @@
 import {
+  align16,
   alignEven,
   concatUint8,
   containsIdr,
@@ -58,6 +59,9 @@ export class WindowsScreenSender {
   private lastAdaptTs = 0;
   private lastReceiverFps: number | null = null;
   private lastReceiverTs = 0;
+  private forceSoftwareEncoder = false;
+  private encoderRecovering = false;
+  private activeSendBinary: ((buf: ArrayBuffer) => void) | null = null;
 
   public setMinFps(minFps: number): void {
     this.minFps = minFps <= 0 ? 0 : Math.max(10, Math.min(120, Math.round(minFps)));
@@ -78,11 +82,11 @@ export class WindowsScreenSender {
     // Never clamp width/height independently (which distorted portrait 1080x1920 into 640x806!).
     const minScale = Math.max(640 / Math.max(1, this.nativeWidth), 360 / Math.max(1, this.nativeHeight));
     const scale = Math.min(1.0, Math.max(this.scaleLadder[clamped], minScale));
-    const nextW = alignEven(Math.round(this.nativeWidth * scale), 320, 3840);
-    const nextH = alignEven(Math.round(this.nativeHeight * scale), 240, 3840);
+    const nextW = align16(Math.round(this.nativeWidth * scale), 320, 3840);
+    const nextH = align16(Math.round(this.nativeHeight * scale), 240, 3840);
     try {
       const scaledBitrate = Math.max(1_500_000, Math.round(this.targetBitrate * scale * scale + 500_000));
-      const cfg = await this.pickBestEncoderConfig(nextW, nextH, this.targetFps, scaledBitrate);
+      const cfg = await this.pickBestEncoderConfig(nextW, nextH, this.targetFps, scaledBitrate, this.forceSoftwareEncoder);
       if (!this.running || !this.encoder || this.encoder.state !== 'configured') return;
       this.encoder.configure(cfg);
       this.scaleIdx = clamped;
@@ -111,9 +115,12 @@ export class WindowsScreenSender {
     this.seq = 0;
     this.forceNextKeyframe = true;
     this.cachedSpsPps = null;
+    this.forceSoftwareEncoder = false;
+    this.encoderRecovering = false;
+    this.activeSendBinary = sendBinary;
 
-    const targetW = alignEven(config.width, 320, 3840);
-    const targetH = alignEven(config.height, 240, 3840);
+    const targetW = align16(config.width, 320, 3840);
+    const targetH = align16(config.height, 240, 3840);
     const fps = Math.max(15, Math.min(120, Math.round(config.fps)));
     const bitrate = Math.max(1_000_000, Math.round(config.bitrateMbps * 1_000_000));
 
@@ -158,8 +165,8 @@ export class WindowsScreenSender {
     const trackSettings = videoTrack.getSettings();
     const rawCapW = trackSettings.width || 0;
     const rawCapH = trackSettings.height || 0;
-    let encW = alignEven(targetW || rawCapW || 1920, 320, 3840);
-    let encH = alignEven(targetH || rawCapH || 1080, 240, 3840);
+    let encW = align16(targetW || rawCapW || 1920, 320, 3840);
+    let encH = align16(targetH || rawCapH || 1080, 240, 3840);
     // CRITICAL: Match VideoEncoder aspect ratio to the ACTUAL captured VideoTrack aspect ratio
     // so Chromium WebCodecs never stretches landscape <-> portrait frames (e.g. Extend on portrait tablets)!
     if (rawCapW > 0 && rawCapH > 0) {
@@ -167,9 +174,9 @@ export class WindowsScreenSender {
       const encAspect = encW / encH;
       if (Math.abs(capAspect - encAspect) / capAspect > 0.03) {
         if (encW / capAspect <= encH) {
-          encH = alignEven(Math.round(encW / capAspect), 240, 3840);
+          encH = align16(Math.round(encW / capAspect), 240, 3840);
         } else {
-          encW = alignEven(Math.round(encH * capAspect), 320, 3840);
+          encW = align16(Math.round(encH * capAspect), 320, 3840);
         }
         void window.duo?.addLog?.(
           'info',
@@ -191,47 +198,7 @@ export class WindowsScreenSender {
     this.lastAdaptTs = performance.now();
     this.lastReceiverFps = null;
 
-    const chosenConfig = await this.pickBestEncoderConfig(encW, encH, fps, bitrate);
-    this.encoderLabel = chosenConfig.hardwareAcceleration === 'prefer-hardware' ? 'HW H.264 (GPU)' : 'SW H.264';
-
-    this.encoder = new VideoEncoder({
-      output: (chunk) => {
-        if (!this.running) return;
-        const raw = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(raw);
-        let data: Uint8Array = raw;
-        const hasConfig = containsSpsOrPps(data);
-        const isKey = chunk.type === 'key' || containsIdr(data);
-        if (hasConfig) {
-          const spsPps = extractSpsPps(data);
-          if (spsPps) this.cachedSpsPps = spsPps;
-        } else if (isKey && this.cachedSpsPps) {
-          // Always guarantee clean SPS+PPS NAL units precede every IDR so receiver decodes frame #1 cleanly without black flash!
-          data = concatUint8(this.cachedSpsPps, data);
-        }
-        let flags = VIDEO_FLAG_WIN_TO_AND;
-        if (isKey) flags |= VIDEO_FLAG_KEYFRAME;
-        if (hasConfig || containsSpsOrPps(data)) flags |= VIDEO_FLAG_CONFIG;
-
-        const packet = packVideoFrame(
-          data,
-          this.currentWidth,
-          this.currentHeight,
-          this.seq++,
-          performance.now() * 1000,
-          flags
-        );
-        this.frameCounter++;
-        this.byteCounter += data.byteLength;
-        sendBinary(packet);
-      },
-      error: (err) => {
-        console.error('[WindowsScreenSender] VideoEncoder error:', err);
-        void window.duo?.addLog?.('error', 'video', `WindowsScreenSender VideoEncoder error: ${err.message}`);
-      },
-    });
-
-    this.encoder.configure(chosenConfig);
+    await this.createAndConfigureEncoder(encW, encH, fps, bitrate, false);
     void window.duo?.addLog?.('info', 'video', `WindowsScreenSender started ${encW}x${encH}@${fps}fps (${this.encoderLabel})`);
 
     this.statsTimer = window.setInterval(() => {
@@ -412,86 +379,176 @@ export class WindowsScreenSender {
     }
   }
 
+  private async createAndConfigureEncoder(
+    width: number,
+    height: number,
+    fps: number,
+    bitrate: number,
+    preferSoftware: boolean
+  ): Promise<void> {
+    try {
+      if (this.encoder && this.encoder.state !== 'closed') {
+        this.encoder.close();
+      }
+    } catch {
+      // ignore
+    }
+    const chosenConfig = await this.pickBestEncoderConfig(width, height, fps, bitrate, preferSoftware);
+    this.encoderLabel = chosenConfig.hardwareAcceleration === 'prefer-hardware' ? 'HW H.264 (GPU)' : 'SW H.264';
+    this.cachedSpsPps = null;
+    this.forceNextKeyframe = true;
+
+    const enc = new VideoEncoder({
+      output: (chunk) => {
+        if (!this.running) return;
+        const raw = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(raw);
+        let data: Uint8Array = raw;
+        const hasConfig = containsSpsOrPps(data);
+        const isKey = chunk.type === 'key' || containsIdr(data);
+        if (hasConfig) {
+          const spsPps = extractSpsPps(data);
+          if (spsPps) this.cachedSpsPps = spsPps;
+        } else if (isKey && this.cachedSpsPps) {
+          data = concatUint8(this.cachedSpsPps, data);
+        }
+        let flags = VIDEO_FLAG_WIN_TO_AND;
+        if (isKey) flags |= VIDEO_FLAG_KEYFRAME;
+        if (hasConfig || containsSpsOrPps(data)) flags |= VIDEO_FLAG_CONFIG;
+
+        const packet = packVideoFrame(
+          data,
+          this.currentWidth,
+          this.currentHeight,
+          this.seq++,
+          performance.now() * 1000,
+          flags
+        );
+        this.frameCounter++;
+        this.byteCounter += data.byteLength;
+        this.activeSendBinary?.(packet);
+      },
+      error: (err) => {
+        console.error('[WindowsScreenSender] VideoEncoder error:', err);
+        void window.duo?.addLog?.('warn', 'video', `WindowsScreenSender VideoEncoder error (${err.message}) — auto-recovering with SW H.264`);
+        if (this.running && !this.encoderRecovering) {
+          this.encoderRecovering = true;
+          this.forceSoftwareEncoder = true;
+          void this.createAndConfigureEncoder(
+            this.currentWidth,
+            this.currentHeight,
+            Math.min(this.targetFps, 60),
+            Math.min(this.targetBitrate, 10_000_000),
+            true
+          ).finally(() => {
+            this.encoderRecovering = false;
+            this.requestKeyframe();
+          });
+        }
+      },
+    });
+    enc.configure(chosenConfig);
+    this.encoder = enc;
+  }
+
   private async pickBestEncoderConfig(
     width: number,
     height: number,
     framerate: number,
-    bitrate: number
+    bitrate: number,
+    preferSoftware = false
   ): Promise<VideoEncoderConfig> {
     const highRes = Math.max(width, height) > 1920 || Math.min(width, height) > 1088;
-    const baseCandidates: VideoEncoderConfig[] = [
-      ...(highRes
-        ? [
-            {
-              codec: 'avc1.4d0033', // Main Level 5.1 (1440p / 4K60 HW GPU)
-              width,
-              height,
-              bitrate,
-              framerate,
-              latencyMode: 'realtime' as const,
-              hardwareAcceleration: 'prefer-hardware' as const,
-              avc: { format: 'annexb' as const },
-            },
-            {
-              codec: 'avc1.640033', // High Level 5.1
-              width,
-              height,
-              bitrate,
-              framerate,
-              latencyMode: 'realtime' as const,
-              hardwareAcceleration: 'prefer-hardware' as const,
-              avc: { format: 'annexb' as const },
-            },
-            {
-              codec: 'avc1.42e033', // Constrained Baseline Level 5.1
-              width,
-              height,
-              bitrate,
-              framerate,
-              latencyMode: 'realtime' as const,
-              hardwareAcceleration: 'prefer-hardware' as const,
-              avc: { format: 'annexb' as const },
-            },
-          ]
-        : []),
+    // Constrained Baseline FIRST across ALL resolutions (including 1440p/4K): 0 B-frames, 0 reorder delay,
+    // 100% compatible with EVERY Android OEM decoder (Huawei Kirin, Xiaomi/MTK, Samsung Exynos, HTC, Amlogic)!
+    const hwCandidates: VideoEncoderConfig[] = preferSoftware
+      ? []
+      : [
+          ...(highRes
+            ? [
+                {
+                  codec: 'avc1.42e033', // Constrained Baseline Level 5.1 FIRST!
+                  width,
+                  height,
+                  bitrate,
+                  framerate,
+                  latencyMode: 'realtime' as const,
+                  hardwareAcceleration: 'prefer-hardware' as const,
+                  avc: { format: 'annexb' as const },
+                },
+                {
+                  codec: 'avc1.4d0033', // Main Level 5.1 fallback
+                  width,
+                  height,
+                  bitrate,
+                  framerate,
+                  latencyMode: 'realtime' as const,
+                  hardwareAcceleration: 'prefer-hardware' as const,
+                  avc: { format: 'annexb' as const },
+                },
+                {
+                  codec: 'avc1.640033', // High Level 5.1 fallback
+                  width,
+                  height,
+                  bitrate,
+                  framerate,
+                  latencyMode: 'realtime' as const,
+                  hardwareAcceleration: 'prefer-hardware' as const,
+                  avc: { format: 'annexb' as const },
+                },
+              ]
+            : []),
+          {
+            codec: 'avc1.42e02a', // Constrained Baseline Level 4.2
+            width,
+            height,
+            bitrate,
+            framerate,
+            latencyMode: 'realtime',
+            hardwareAcceleration: 'prefer-hardware',
+            avc: { format: 'annexb' },
+          },
+          {
+            codec: 'avc1.420028',
+            width,
+            height,
+            bitrate,
+            framerate,
+            latencyMode: 'realtime',
+            hardwareAcceleration: 'prefer-hardware',
+            avc: { format: 'annexb' },
+          },
+          {
+            codec: 'avc1.4d002a',
+            width,
+            height,
+            bitrate,
+            framerate,
+            latencyMode: 'realtime',
+            hardwareAcceleration: 'prefer-hardware',
+            avc: { format: 'annexb' },
+          },
+          {
+            codec: 'avc1.64002a',
+            width,
+            height,
+            bitrate,
+            framerate,
+            latencyMode: 'realtime',
+            hardwareAcceleration: 'prefer-hardware',
+            avc: { format: 'annexb' },
+          },
+        ];
+
+    const swCandidates: VideoEncoderConfig[] = [
       {
-        codec: 'avc1.42e02a', // Constrained Baseline FIRST: 0 B-frames / 0 reorder delay on MediaTek TV decoders!
+        codec: highRes ? 'avc1.42e033' : 'avc1.42e02a',
         width,
         height,
         bitrate,
         framerate,
         latencyMode: 'realtime',
-        hardwareAcceleration: 'prefer-hardware',
-        avc: { format: 'annexb' },
-      },
-      {
-        codec: 'avc1.420028',
-        width,
-        height,
-        bitrate,
-        framerate,
-        latencyMode: 'realtime',
-        hardwareAcceleration: 'prefer-hardware',
-        avc: { format: 'annexb' },
-      },
-      {
-        codec: 'avc1.4d002a', // Main Profile fallback
-        width,
-        height,
-        bitrate,
-        framerate,
-        latencyMode: 'realtime',
-        hardwareAcceleration: 'prefer-hardware',
-        avc: { format: 'annexb' },
-      },
-      {
-        codec: 'avc1.64002a', // High Profile fallback
-        width,
-        height,
-        bitrate,
-        framerate,
-        latencyMode: 'realtime',
-        hardwareAcceleration: 'prefer-hardware',
+        hardwareAcceleration: 'prefer-software',
         avc: { format: 'annexb' },
       },
       {
@@ -505,6 +562,8 @@ export class WindowsScreenSender {
         avc: { format: 'annexb' },
       },
     ];
+
+    const baseCandidates = [...hwCandidates, ...swCandidates];
 
     for (const cfg of baseCandidates) {
       try {
@@ -526,11 +585,21 @@ export class AndroidVideoReceiver {
   private rafScheduled = false;
 
   private cachedConfig: Uint8Array | null = null;
+  private cachedKeyPayload: Uint8Array | null = null;
+  private cachedKeyWidth = 0;
+  private cachedKeyHeight = 0;
+  private cachedKeyTs = 0;
   private activeCodec: string | null = null;
   private activeWidth = 0;
   private activeHeight = 0;
   private waitingForKeyframe = true;
   private lastKeyframeReqTs = 0;
+
+  private preferSoftware = false;
+  private usingSoftware = false;
+  private chunksFedSinceConfig = 0;
+  private firstChunkTsSinceConfig = 0;
+  private framesRenderedSinceConfig = 0;
 
   private frameCount = 0;
   private byteCount = 0;
@@ -561,7 +630,7 @@ export class AndroidVideoReceiver {
           height: this.activeHeight,
           fps: this.frameCount,
           bitrateMbps: Number(((this.byteCount * 8) / 1_000_000).toFixed(1)),
-          encoderLabel: 'HW H.264 Decode',
+          encoderLabel: this.usingSoftware ? 'SW H.264 Decode' : 'HW H.264 Decode',
         });
       }
       this.frameCount = 0;
@@ -569,11 +638,42 @@ export class AndroidVideoReceiver {
     }, 1000);
   }
 
-  private requestKeyframeThrottled(): void {
+  private requestKeyframeThrottled(force = false): void {
     const now = performance.now();
-    if (now - this.lastKeyframeReqTs < 1500) return;
+    if (!force && now - this.lastKeyframeReqTs < 1200) return;
     this.lastKeyframeReqTs = now;
     this.onRequestKeyframe?.();
+  }
+
+  private switchToSoftwareFallback(reason: string): void {
+    if (this.usingSoftware && this.decoder?.state === 'configured') return;
+    this.preferSoftware = true;
+    const codec = this.activeCodec || 'avc1.42e02a';
+    const w = this.activeWidth || this.cachedKeyWidth || 1280;
+    const h = this.activeHeight || this.cachedKeyHeight || 720;
+    void window.duo?.addLog?.('warn', 'video', `Windows VideoDecoder switching to SW fallback (${reason}) for ${codec} ${w}x${h}`);
+    this.configureDecoder(codec, w, h, true);
+    if (this.cachedKeyPayload && this.decoder?.state === 'configured') {
+      try {
+        let keyData = this.cachedKeyPayload;
+        if (!containsSpsOrPps(keyData) && this.cachedConfig) {
+          keyData = concatUint8(this.cachedConfig, keyData);
+        }
+        this.waitingForKeyframe = false;
+        this.decoder.decode(
+          new EncodedVideoChunk({
+            type: 'key',
+            timestamp: this.cachedKeyTs || performance.now() * 1000,
+            data: keyData,
+          })
+        );
+        this.chunksFedSinceConfig = 1;
+        this.firstChunkTsSinceConfig = performance.now();
+      } catch {
+        this.waitingForKeyframe = true;
+      }
+    }
+    this.requestKeyframeThrottled(true);
   }
 
   public handleBinaryMessage(buffer: ArrayBuffer, acceptHostFrames = false): void {
@@ -583,36 +683,51 @@ export class AndroidVideoReceiver {
     if (!acceptHostFrames && (packet.flags & VIDEO_FLAG_WIN_TO_AND) !== 0) return;
 
     this.byteCount += packet.payload.byteLength;
-    const isConfig = (packet.flags & VIDEO_FLAG_CONFIG) !== 0 || containsSpsOrPps(packet.payload);
+    const hasBitStreamConfig = containsSpsOrPps(packet.payload);
+    const isConfig = (packet.flags & VIDEO_FLAG_CONFIG) !== 0 || hasBitStreamConfig;
     const isKey = (packet.flags & VIDEO_FLAG_KEYFRAME) !== 0 || containsIdr(packet.payload);
 
     if (isConfig) {
-      const detectedCodec = extractCodecFromSps(packet.payload);
-      if (!isKey) {
+      const spsPps = extractSpsPps(packet.payload);
+      if (spsPps) {
+        this.cachedConfig = new Uint8Array(spsPps);
+      } else if (!isKey) {
         this.cachedConfig = new Uint8Array(packet.payload);
-        if (
-          detectedCodec &&
-          (!this.decoder ||
-            this.decoder.state !== 'configured' ||
-            detectedCodec !== this.activeCodec ||
-            (packet.width > 0 && packet.width !== this.activeWidth) ||
-            (packet.height > 0 && packet.height !== this.activeHeight))
-        ) {
-          this.configureDecoder(detectedCodec, packet.width, packet.height);
-        }
-        return;
-      } else {
-        if (
-          detectedCodec &&
-          (!this.decoder ||
-            this.decoder.state !== 'configured' ||
-            detectedCodec !== this.activeCodec ||
-            (packet.width > 0 && packet.width !== this.activeWidth) ||
-            (packet.height > 0 && packet.height !== this.activeHeight))
-        ) {
-          this.configureDecoder(detectedCodec, packet.width, packet.height);
-        }
       }
+      const detectedCodec = extractCodecFromSps(packet.payload);
+      const needsReconfig =
+        detectedCodec &&
+        (!this.decoder ||
+          this.decoder.state !== 'configured' ||
+          detectedCodec !== this.activeCodec ||
+          (packet.width > 0 && packet.width !== this.activeWidth) ||
+          (packet.height > 0 && packet.height !== this.activeHeight));
+      if (needsReconfig) {
+        this.configureDecoder(detectedCodec, packet.width, packet.height, this.preferSoftware);
+      }
+      if (!isKey) return;
+    }
+
+    if (isKey) {
+      this.cachedKeyPayload = new Uint8Array(packet.payload);
+      this.cachedKeyWidth = packet.width;
+      this.cachedKeyHeight = packet.height;
+      this.cachedKeyTs = packet.timestampUs;
+    }
+
+    // Silent-Stall Watchdog: if Windows GPU HW decoder accepted >= 5 chunks over 2.2s and emitted 0 frames,
+    // automatically switch to Chromium Software H.264 decoder (fixes Intel/AMD/Optimus/VM/portrait black screens!)
+    const now = performance.now();
+    if (
+      this.decoder &&
+      this.decoder.state === 'configured' &&
+      !this.usingSoftware &&
+      this.framesRenderedSinceConfig === 0 &&
+      this.chunksFedSinceConfig >= 5 &&
+      this.firstChunkTsSinceConfig > 0 &&
+      now - this.firstChunkTsSinceConfig >= 2200
+    ) {
+      this.switchToSoftwareFallback(`0 frames after ${this.chunksFedSinceConfig} chunks`);
     }
 
     if (!this.decoder || this.decoder.state !== 'configured') {
@@ -620,8 +735,8 @@ export class AndroidVideoReceiver {
         this.requestKeyframeThrottled();
         return;
       }
-      const fallbackCodec = extractCodecFromSps(packet.payload) || 'avc1.42e02a';
-      this.configureDecoder(fallbackCodec, packet.width, packet.height);
+      const fallbackCodec = extractCodecFromSps(packet.payload) || this.activeCodec || 'avc1.42e02a';
+      this.configureDecoder(fallbackCodec, packet.width, packet.height, this.preferSoftware);
     }
 
     if (this.waitingForKeyframe) {
@@ -633,7 +748,7 @@ export class AndroidVideoReceiver {
     }
 
     let dataToDecode = packet.payload;
-    if (isKey && !containsSpsOrPps(dataToDecode) && this.cachedConfig) {
+    if (isKey && !hasBitStreamConfig && this.cachedConfig) {
       dataToDecode = concatUint8(this.cachedConfig, dataToDecode);
     }
 
@@ -648,16 +763,23 @@ export class AndroidVideoReceiver {
           data: dataToDecode,
         });
         this.decoder.decode(chunk);
+        if (this.firstChunkTsSinceConfig === 0) this.firstChunkTsSinceConfig = now;
+        this.chunksFedSinceConfig++;
       }
     } catch (err) {
-      console.warn('[AndroidVideoReceiver] Decode chunk failed, requesting keyframe:', err);
-      void window.duo?.addLog?.('warn', 'video', `Decode chunk failed: ${err instanceof Error ? err.message : String(err)}`);
-      this.waitingForKeyframe = true;
-      this.requestKeyframeThrottled();
+      console.warn('[AndroidVideoReceiver] Decode chunk failed, recovering:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      void window.duo?.addLog?.('warn', 'video', `Decode chunk failed: ${msg}`);
+      if (!this.usingSoftware) {
+        this.switchToSoftwareFallback(msg);
+      } else {
+        this.waitingForKeyframe = true;
+        this.requestKeyframeThrottled(true);
+      }
     }
   }
 
-  private configureDecoder(codec: string, width: number, height: number): void {
+  private configureDecoder(codec: string, width: number, height: number, forceSoftware = false): void {
     try {
       if (this.decoder && this.decoder.state !== 'closed') {
         this.decoder.close();
@@ -669,11 +791,16 @@ export class AndroidVideoReceiver {
     this.activeCodec = codec;
     this.activeWidth = width;
     this.activeHeight = height;
+    this.usingSoftware = forceSoftware;
+    this.chunksFedSinceConfig = 0;
+    this.firstChunkTsSinceConfig = 0;
+    this.framesRenderedSinceConfig = 0;
     this.waitingForKeyframe = true;
 
-    this.decoder = new VideoDecoder({
+    const dec = new VideoDecoder({
       output: (frame) => {
         this.frameCount++;
+        this.framesRenderedSinceConfig++;
         if (this.pendingFrame) {
           this.pendingFrame.close();
         }
@@ -685,20 +812,47 @@ export class AndroidVideoReceiver {
       },
       error: (err) => {
         console.error('[AndroidVideoReceiver] VideoDecoder error:', err);
-        void window.duo?.addLog?.('error', 'video', `VideoDecoder error: ${err.message}`);
-        this.waitingForKeyframe = true;
-        this.requestKeyframeThrottled();
+        void window.duo?.addLog?.('error', 'video', `VideoDecoder error (${forceSoftware ? 'SW' : 'HW'}): ${err.message}`);
+        if (!forceSoftware) {
+          this.switchToSoftwareFallback(err.message || 'hw_error');
+        } else {
+          this.waitingForKeyframe = true;
+          this.requestKeyframeThrottled(true);
+        }
       },
     });
 
-    this.decoder.configure({
-      codec,
-      codedWidth: width || undefined,
-      codedHeight: height || undefined,
-      hardwareAcceleration: 'prefer-hardware',
-      optimizeForLatency: true,
-    });
-    void window.duo?.addLog?.('info', 'video', `Windows VideoDecoder configured ${codec} (${width}x${height})`);
+    try {
+      dec.configure({
+        codec,
+        codedWidth: width || undefined,
+        codedHeight: height || undefined,
+        hardwareAcceleration: forceSoftware ? 'prefer-software' : 'prefer-hardware',
+        optimizeForLatency: true,
+      });
+      this.decoder = dec;
+      void window.duo?.addLog?.(
+        'info',
+        'video',
+        `Windows VideoDecoder configured ${codec} (${width}x${height}, ${forceSoftware ? 'SW' : 'HW'})`
+      );
+    } catch (cfgErr) {
+      try {
+        dec.close();
+      } catch {
+        // ignore
+      }
+      if (!forceSoftware) {
+        this.preferSoftware = true;
+        this.configureDecoder('avc1.42e02a', width, height, true);
+      } else {
+        void window.duo?.addLog?.(
+          'error',
+          'video',
+          `Windows VideoDecoder SW configure failed: ${cfgErr instanceof Error ? cfgErr.message : String(cfgErr)}`
+        );
+      }
+    }
   }
 
   private renderPending(): void {
@@ -732,9 +886,18 @@ export class AndroidVideoReceiver {
   public reset(): void {
     this.waitingForKeyframe = true;
     this.cachedConfig = null;
+    this.cachedKeyPayload = null;
+    this.cachedKeyWidth = 0;
+    this.cachedKeyHeight = 0;
+    this.cachedKeyTs = 0;
     this.activeCodec = null;
     this.activeWidth = 0;
     this.activeHeight = 0;
+    this.preferSoftware = false;
+    this.usingSoftware = false;
+    this.chunksFedSinceConfig = 0;
+    this.firstChunkTsSinceConfig = 0;
+    this.framesRenderedSinceConfig = 0;
     this.frameCount = 0;
     this.byteCount = 0;
     this.rafScheduled = false;

@@ -166,6 +166,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
     let alive = true;
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
+    let gotFirstFrame = false;
 
     const connectVideo = () => {
       if (!alive) return;
@@ -176,6 +177,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
       };
       ws.onmessage = (ev) => {
         if (ev.data instanceof ArrayBuffer) {
+          gotFirstFrame = true;
           receiver.handleBinaryMessage(ev.data);
         }
       };
@@ -188,9 +190,31 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
 
     connectVideo();
 
+    // Zero-Frame Startup Watchdog on Windows controlling ANY Android device:
+    const kfWatchdog = window.setTimeout(() => {
+      if (alive && !gotFirstFrame) {
+        onSendControlRef.current({ type: 'request_keyframe', targetPeerId: peer.peerId });
+      }
+    }, 2200);
+    const restartWatchdog = window.setTimeout(() => {
+      if (alive && !gotFirstFrame) {
+        onSendControlRef.current({
+          type: 'stream_start',
+          direction: 'android_to_win',
+          mode: 'auto',
+          fps: 60,
+          bitrateMbps: 10,
+          includeAudio: true,
+          targetPeerId: peer.peerId,
+        });
+      }
+    }, 4800);
+
     const timers = holdTimersRef.current;
     return () => {
       alive = false;
+      clearTimeout(kfWatchdog);
+      clearTimeout(restartWatchdog);
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);
       try { ws?.close(); } catch { /* ignore */ }
       receiver.destroy();

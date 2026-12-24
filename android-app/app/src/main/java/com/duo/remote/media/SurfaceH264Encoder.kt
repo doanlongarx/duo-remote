@@ -35,62 +35,37 @@ class SurfaceH264Encoder(
     @Synchronized
     fun start(width: Int, height: Int, fps: Int = 60, bitrateMbps: Float = 8f): Surface? {
         stop()
-        val reqW = DuoProtocol.alignEven(width, 320, 1920)
-        val reqH = DuoProtocol.alignEven(height, 320, 1920)
-        val targetFps = fps.coerceIn(15, 60)
-        val bitrate = (bitrateMbps * 1_000_000f).toInt().coerceIn(2_000_000, 20_000_000)
+        val configured = H264CodecSupport.createConfiguredEncoder(
+            reqWidth = width.coerceAtMost(1920),
+            reqHeight = height.coerceAtMost(1920),
+            fps = fps.coerceIn(15, 60),
+            bitrateMbps = bitrateMbps.coerceIn(2f, 20f),
+            forceSoftware = false
+        ) ?: return null
 
-        fun buildFmt(w: Int, h: Int, f: Int, br: Int, withLatency: Boolean): MediaFormat =
-            MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, br)
-                setInteger(MediaFormat.KEY_FRAME_RATE, f)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-                if (withLatency) setInteger(MediaFormat.KEY_LATENCY, 0)
-                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-                }
-            }
-
-        val attempts = listOf(
-            Triple(reqW, reqH, buildFmt(reqW, reqH, targetFps, bitrate, true)),
-            Triple(reqW, reqH, buildFmt(reqW, reqH, 60, bitrate.coerceAtMost(10_000_000), false)),
-            Triple(1280, 720, buildFmt(1280, 720, 30, 6_000_000, false))
-        )
-
-        var mc: MediaCodec? = null
-        var chosenW = reqW
-        var chosenH = reqH
-        for ((w, h, fmt) in attempts) {
-            val cand = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }.getOrNull() ?: continue
-            val ok = runCatching {
-                cand.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                true
-            }.getOrDefault(false)
-            if (ok) {
-                mc = cand
-                chosenW = w
-                chosenH = h
-                break
-            } else {
-                runCatching { cand.release() }
-            }
-        }
-        val activeCodec = mc ?: return null
+        val activeCodec = configured.codec
+        val chosenW = configured.width
+        val chosenH = configured.height
 
         currentWidth = chosenW
         currentHeight = chosenH
         cachedConfig = null
-        val surface = activeCodec.createInputSurface()
-        activeCodec.start()
+        val surface = try {
+            val s = activeCodec.createInputSurface()
+            activeCodec.start()
+            s
+        } catch (t: Throwable) {
+            DuoLogger.error("video", "SurfaceH264Encoder start failed: ${t.message}")
+            runCatching { activeCodec.stop() }
+            runCatching { activeCodec.release() }
+            return null
+        }
 
         codec = activeCodec
         inputSurface = surface
         running = true
 
-        DuoLogger.info("video", "Started independent Android Display #$displayIndex H264 encoder ${chosenW}x${chosenH}@${targetFps}fps")
+        DuoLogger.info("video", "Started independent Android Display #$displayIndex H264 encoder ${chosenW}x${chosenH}@${configured.fps}fps (${configured.codecName})")
 
         drainThread = Thread({
             val info = MediaCodec.BufferInfo()

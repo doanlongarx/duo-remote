@@ -258,6 +258,8 @@ class DuoClient(private val context: Context) {
     private var projectionContendedUntilMs: Long = 0L
     @Volatile
     private var lastProjectionAutoRecoverMs: Long = 0L
+    private var standaloneA11yEncoder: com.duo.remote.media.AccessibilityH264Encoder? = null
+    private var remoteVideoStartupWatchdogJob: Job? = null
 
     val peerHubServer: AndroidPeerHubServer = AndroidPeerHubServer(
         context = context,
@@ -278,17 +280,23 @@ class DuoClient(private val context: Context) {
                 if (DuoAccessibilityService.instance == null) return false
                 val svc = DuoCaptureService.instance
                 val started = if (svc != null) {
+                    standaloneA11yEncoder?.stop()
+                    standaloneA11yEncoder = null
                     svc.startAccessibilityVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
                         sendVideo(pkt)
                     }
                 } else {
-                    // Ensure foreground service exists if needed, or run standalone inside DuoCaptureService
-                    false
+                    standaloneA11yEncoder?.stop()
+                    val enc = com.duo.remote.media.AccessibilityH264Encoder { pkt -> sendVideo(pkt) }
+                    val ok = enc.start(req.width, req.height, req.fps, req.bitrateMbps)
+                    if (ok) standaloneA11yEncoder = enc else enc.stop()
+                    ok
                 }
                 if (started) {
                     scope.launch {
                         delay(350L)
                         DuoCaptureService.instance?.requestKeyframe()
+                        standaloneA11yEncoder?.requestKeyframe()
                     }
                 }
                 return started
@@ -367,6 +375,8 @@ class DuoClient(private val context: Context) {
         },
         onStopScreenShareRequested = {
             DuoCaptureService.onProjectionRevokedCallback = null
+            standaloneA11yEncoder?.stop()
+            standaloneA11yEncoder = null
             DuoCaptureService.instance?.stopStreaming("peer_hub_stop")
         },
         onIncomingVideoPacket = { pkt ->
@@ -2045,20 +2055,40 @@ class DuoClient(private val context: Context) {
         if (includeAudio) audioEngine.ensurePlaybackStarted()
         val (sw, sh) = getDeviceResolution()
         _state.value = _state.value.copy(streamActive = true, streamDirection = "win_to_android")
-        sendControl(
-            JSONObject().apply {
-                put("type", "stream_start")
-                put("direction", "win_to_android")
-                put("mode", mode)
-                put("width", width)
-                put("height", height)
-                put("fps", fps)
-                put("bitrateMbps", bitrateMbps)
-                put("includeAudio", includeAudio)
-                put("viewerWidth", sw)
-                put("viewerHeight", sh)
+        val startReqJson = JSONObject().apply {
+            put("type", "stream_start")
+            put("direction", "win_to_android")
+            put("mode", mode)
+            put("width", width)
+            put("height", height)
+            put("fps", fps)
+            put("bitrateMbps", bitrateMbps)
+            put("includeAudio", includeAudio)
+            put("viewerWidth", sw)
+            put("viewerHeight", sh)
+        }
+        sendControl(startReqJson)
+
+        // Zero-Frame Startup Watchdog: guarantees a dropped initial packet or late /ws/video handshake
+        // NEVER leaves ANY device stuck on a black screen!
+        val startedAtMs = System.currentTimeMillis()
+        remoteVideoStartupWatchdogJob?.cancel()
+        remoteVideoStartupWatchdogJob = scope.launch {
+            delay(2200L)
+            if (!_state.value.streamActive || _state.value.streamDirection != "win_to_android") return@launch
+            if (decoder.lastRenderedAtMs() < startedAtMs) {
+                DuoLogger.warn("video", "No video frames rendered after 2.2s — requesting keyframe")
+                sendControl(JSONObject().put("type", "request_keyframe"))
             }
-        )
+            delay(2500L)
+            if (!_state.value.streamActive || _state.value.streamDirection != "win_to_android") return@launch
+            if (decoder.lastRenderedAtMs() < startedAtMs) {
+                DuoLogger.warn("video", "Still 0 frames after 4.7s — re-issuing stream_start for automatic recovery")
+                sendControl(startReqJson)
+                delay(400L)
+                sendControl(JSONObject().put("type", "request_keyframe"))
+            }
+        }
     }
 
     fun updateWindowsStreamConfig(mode: String, width: Int, height: Int, fps: Int, bitrateMbps: Int) {
@@ -2075,17 +2105,77 @@ class DuoClient(private val context: Context) {
     }
 
     fun startShareAndroidToWindows(req: PendingAndroidStreamReq) {
+        // Wake sleeping/locked Android screen BEFORE MediaProjection starts so frames are never black!
+        runCatching { wakeAndroidScreen() }
+        fun startClientA11yFallback(): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+            if (DuoAccessibilityService.instance == null) return false
+            val svc = DuoCaptureService.instance
+            val started = if (svc != null) {
+                standaloneA11yEncoder?.stop()
+                standaloneA11yEncoder = null
+                svc.startAccessibilityVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
+                    sendVideoPacket(pkt)
+                }
+            } else {
+                standaloneA11yEncoder?.stop()
+                val enc = com.duo.remote.media.AccessibilityH264Encoder { pkt -> sendVideoPacket(pkt) }
+                val ok = enc.start(req.width, req.height, req.fps, req.bitrateMbps)
+                if (ok) standaloneA11yEncoder = enc else enc.stop()
+                ok
+            }
+            if (started) {
+                _state.value = _state.value.copy(
+                    streamActive = true,
+                    streamDirection = "android_to_win",
+                    streamWidth = req.width,
+                    streamHeight = req.height,
+                    streamFps = req.fps,
+                    streamBitrateMbps = req.bitrateMbps
+                )
+            }
+            return started
+        }
+
         fun launchEncoder(allowRetry: Boolean) {
             scope.launch(Dispatchers.Default) {
+                val now = System.currentTimeMillis()
+                if (now < projectionContendedUntilMs && startClientA11yFallback()) {
+                    DuoLogger.info("video", "Android->PC using zero-conflict Accessibility H264 capture")
+                    return@launch
+                }
                 val svc = DuoCaptureService.instance
                 if (svc != null && svc.hasProjection()) {
                     decoder.reset()
+                    DuoCaptureService.onProjectionRevokedCallback = {
+                        val revNow = System.currentTimeMillis()
+                        if (_state.value.streamActive &&
+                            _state.value.streamDirection == "android_to_win" &&
+                            revNow - lastProjectionAutoRecoverMs > 1800L
+                        ) {
+                            lastProjectionAutoRecoverMs = revNow
+                            projectionContendedUntilMs = revNow + 600_000L
+                            scope.launch(Dispatchers.Default) {
+                                delay(300L)
+                                if (_state.value.streamActive &&
+                                    _state.value.streamDirection == "android_to_win" &&
+                                    DuoCaptureService.instance?.isVideoStreaming() != true
+                                ) {
+                                    if (!startClientA11yFallback()) {
+                                        onRequestMediaProjection?.invoke { launchEncoder(false) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     val ok = svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
                         sendVideoPacket(pkt)
                     }
                     if (!ok) {
                         if (allowRetry) {
                             onRequestMediaProjection?.invoke { launchEncoder(false) }
+                        } else {
+                            startClientA11yFallback()
                         }
                         return@launch
                     }
@@ -2107,20 +2197,32 @@ class DuoClient(private val context: Context) {
                     )
                 } else if (allowRetry) {
                     onRequestMediaProjection?.invoke { launchEncoder(false) }
+                } else {
+                    startClientA11yFallback()
                 }
             }
         }
+        val now = System.currentTimeMillis()
         val svc = DuoCaptureService.instance
-        if (svc != null && svc.hasProjection()) launchEncoder(true)
-        else onRequestMediaProjection?.invoke { launchEncoder(false) }
+        if (now < projectionContendedUntilMs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && DuoAccessibilityService.instance != null) {
+            launchEncoder(false)
+        } else if (svc != null && svc.hasProjection()) {
+            launchEncoder(true)
+        } else {
+            onRequestMediaProjection?.invoke { launchEncoder(false) }
+        }
     }
 
     fun stopAllStreams(notifyHost: Boolean = true, exitRemote: Boolean = false) {
+        remoteVideoStartupWatchdogJob?.cancel()
+        remoteVideoStartupWatchdogJob = null
         val activeCtrlPeer = _state.value.activeHostControlPeerId
         if (activeCtrlPeer != null) {
             peerHubServer.stopRemoteClientStream(activeCtrlPeer, exitSecondaryApp = exitRemote)
         }
-        DuoCaptureService.instance?.stopStreaming()
+        standaloneA11yEncoder?.stop()
+        standaloneA11yEncoder = null
+        DuoCaptureService.instance?.stopStreaming("stop_all_streams")
         decoder.reset()
         if (_state.value.liveAudioDirection == "off") audioEngine.stopPlayback()
         _state.value = _state.value.copy(
@@ -3943,22 +4045,16 @@ class DuoClient(private val context: Context) {
                     val (reqW, reqH) = if (mode in setOf("auto", "high", "medium", "low") && !json.has("width")) {
                         val safeW = devW.coerceAtLeast(320)
                         val safeH = devH.coerceAtLeast(240)
-                        val aspect = safeW.toFloat() / safeH.toFloat()
                         val maxLong = when (mode) {
                             "high" -> maxOf(safeW, safeH).coerceAtMost(2560)
                             "medium" -> maxOf(safeW, safeH).coerceAtMost(1280)
                             "low" -> maxOf(safeW, safeH).coerceAtMost(854)
                             else -> maxOf(safeW, safeH).coerceAtMost(1600)
                         }
-                        if (safeW >= safeH) {
-                            val w = safeW.coerceAtMost(maxLong)
-                            DuoProtocol.alignEven(w, 320, 3840) to DuoProtocol.alignEven((w / aspect).toInt(), 240, 3840)
-                        } else {
-                            val h = safeH.coerceAtMost(maxLong)
-                            DuoProtocol.alignEven((h * aspect).toInt(), 320, 3840) to DuoProtocol.alignEven(h, 240, 3840)
-                        }
+                        com.duo.remote.media.H264CodecSupport.fitAspectAligned(safeW, safeH, maxLong, alignment = 16)
                     } else {
-                        json.optInt("width", devW).coerceAtLeast(320) to json.optInt("height", devH).coerceAtLeast(320)
+                        com.duo.remote.media.H264CodecSupport.alignTo(json.optInt("width", devW), 16, 320, 3840) to
+                            com.duo.remote.media.H264CodecSupport.alignTo(json.optInt("height", devH), 16, 240, 3840)
                     }
                     val fps = json.optInt("fps", if (mode == "low") 30 else 60)
                     val mbps = json.optDouble(
