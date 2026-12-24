@@ -2996,6 +2996,15 @@ export class DuoHubServer {
         triggerWinShortcut(String(msg.shortcut || ''));
         return;
 
+      case 'music_remote_control': {
+        this.sendToLocal({
+          type: 'remote_music_control',
+          action: String(msg.action || 'toggle'),
+          positionMs: typeof msg.positionMs === 'number' ? msg.positionMs : undefined,
+        });
+        return;
+      }
+
       case 'music_library_sync':
         if (msg.source === 'android' && Array.isArray(msg.tracks)) {
           const list = (msg.tracks as MusicTrack[]).map((t) => ({

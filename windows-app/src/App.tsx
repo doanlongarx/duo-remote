@@ -480,6 +480,8 @@ export const App: React.FC = () => {
   const androidTracksRef = useRef(androidTracks);
   const playTrackRef = useRef<(track: MusicTrack, targetOverride?: AudioOutputTarget) => Promise<void>>(async () => {});
   const skipTrackRef = useRef<(delta: number) => void>(() => {});
+  const togglePlayRef = useRef<() => void>(() => {});
+  const handleSeekRef = useRef<(sec: number) => void>(() => {});
   const projectDirectionRef = useRef(projectDirection);
   const projectPositionRef = useRef(projectPosition);
   const applyProjectModeRef = useRef<
@@ -1281,6 +1283,20 @@ export const App: React.FC = () => {
                 setLogs((prev) => (prev.length >= 600 ? [...prev.slice(-550), entry] : [...prev, entry]));
               }
               break;
+
+            case 'remote_music_control': {
+              const act = String(msg.action || 'toggle');
+              if (act === 'toggle') {
+                togglePlayRef.current();
+              } else if (act === 'next') {
+                skipTrackRef.current(1);
+              } else if (act === 'prev') {
+                skipTrackRef.current(-1);
+              } else if (act === 'seek' && typeof msg.positionMs === 'number') {
+                handleSeekRef.current(Math.max(0, msg.positionMs / 1000));
+              }
+              break;
+            }
 
             case 'remote_music_play': {
               const tid = String(msg.trackId || '');
@@ -2198,6 +2214,7 @@ export const App: React.FC = () => {
   };
   playTrackRef.current = playTrack;
   skipTrackRef.current = skipTrack;
+  togglePlayRef.current = togglePlay;
 
   const handleSeek = (sec: number) => {
     setPositionSec(sec);
@@ -2225,6 +2242,40 @@ export const App: React.FC = () => {
       });
     }
   };
+  handleSeekRef.current = handleSeek;
+
+  // Windows System Media Transport Controls (SMTC / Lockscreen & Notification Music Overlay)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!currentTrack) {
+      ms.playbackState = 'none';
+      return;
+    }
+    try {
+      if (typeof MediaMetadata !== 'undefined') {
+        ms.metadata = new MediaMetadata({
+          title: currentTrack.title || 'DUO Music',
+          artist: currentTrack.artist || 'DUO Studio',
+          album: currentTrack.album || currentTrack.formatBadge || 'DUO Remote Audio',
+        });
+      }
+      ms.playbackState = isPlaying ? 'playing' : 'paused';
+      ms.setActionHandler('play', () => {
+        if (!isPlaying) togglePlayRef.current();
+      });
+      ms.setActionHandler('pause', () => {
+        if (isPlaying) togglePlayRef.current();
+      });
+      ms.setActionHandler('previoustrack', () => skipTrackRef.current(-1));
+      ms.setActionHandler('nexttrack', () => skipTrackRef.current(1));
+      ms.setActionHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number') handleSeekRef.current(details.seekTime);
+      });
+    } catch {
+      // ignore unsupported MediaSession handlers
+    }
+  }, [currentTrack, isPlaying]);
 
   const handleVolumeChange = (v: number) => {
     setVolume(v);

@@ -298,6 +298,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra("wake_screen", false) == true) {
             wakeActivityWindow()
         }
+        handleMusicTabIntent(intent)
 
         setContent {
             val duoPrefs = remember { getSharedPreferences("duo_prefs", MODE_PRIVATE) }
@@ -503,8 +504,24 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    internal var requestedTabState = mutableIntStateOf(-1)
+    internal var requestedTabEpoch = mutableIntStateOf(0)
+
+    private fun handleMusicTabIntent(inIntent: Intent?) {
+        if (inIntent == null) return
+        val openTab = inIntent.getStringExtra("open_tab")
+        if (openTab == "music" ||
+            inIntent.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH" ||
+            inIntent.categories?.contains(Intent.CATEGORY_APP_MUSIC) == true
+        ) {
+            requestedTabState.intValue = 3
+            requestedTabEpoch.intValue = requestedTabEpoch.intValue + 1
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        handleMusicTabIntent(intent)
         if (intent.getBooleanExtra("wake_screen", false)) {
             wakeActivityWindow()
         }
@@ -652,6 +669,15 @@ private fun DuoAndroidApp(
         }
     }
     var isDisplayFullscreen by rememberSaveable { mutableStateOf(false) }
+    val hostActForTab = androidx.compose.ui.platform.LocalContext.current as? MainActivity
+    val reqTabEpoch = hostActForTab?.requestedTabEpoch?.intValue ?: 0
+    val reqTabTarget = hostActForTab?.requestedTabState?.intValue ?: -1
+    LaunchedEffect(reqTabEpoch) {
+        if (reqTabEpoch > 0 && reqTabTarget in 0..3) {
+            tab = reqTabTarget
+            isDisplayFullscreen = false
+        }
+    }
 
     val state by client.state.collectAsState()
     val wifiDirectState by client.wifiDirect.state.collectAsState()

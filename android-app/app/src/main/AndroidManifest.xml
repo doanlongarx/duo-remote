@@ -60,6 +60,11 @@
         android:theme="@style/Theme.Duo"
         android:usesCleartextTraffic="true">
 
+        <!-- Enables DUO in Google Maps default media app picker & Android Auto media apps -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
@@ -71,6 +76,15 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.APP_MUSIC" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 
@@ -251,6 +265,26 @@
             android:name=".core.DuoBackgroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaPlayback" />
+
+        <!-- MediaBrowserServiceCompat: registers DUO as a default media app in Google Maps,
+             Android Auto, Bluetooth, Lockscreen Media Player & System Notification Controls -->
+        <service
+            android:name=".media.DuoMediaBrowserService"
+            android:exported="true"
+            android:label="DUO"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name="androidx.media.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".bonding.BondingWorkerService"

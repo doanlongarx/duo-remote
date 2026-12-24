@@ -898,6 +898,84 @@ class DuoClient(private val context: Context) {
         }
         // Keep DuoBackgroundService + WakeLock + WifiLock alive while DUO is open (even when idle or screen off).
         DuoBackgroundService.syncState(context, true, summary)
+        // Keep Google Maps / Lockscreen / Notification Music controls synchronized with active playback
+        com.duo.remote.media.DuoMediaBrowserService.syncFromState(context, st)
+    }
+
+    fun getAllMusicTracks(): List<TrackInfo> = _windowsTracks.value + _androidTracks.value
+
+    fun refreshAndroidMusicLibrary() {
+        val list = androidMusicServer.scanLocalMusic()
+        _androidTracks.value = list
+        com.duo.remote.media.DuoMediaBrowserService.notifyLibraryChanged()
+        if (_state.value.connected) syncAndroidMusicToHost()
+    }
+
+    fun syncLocalVolumePctFromSystem(pct: Int) {
+        val clean = pct.coerceIn(0, 100)
+        if (_state.value.localSystemVolumePct != clean) {
+            _state.value = _state.value.copy(localSystemVolumePct = clean)
+        }
+    }
+
+    fun adjustMusicVolumeStep(direction: Int) {
+        val act = if (direction >= 0) "up" else "down"
+        val (applied, isMuted) = handleLocalHardwareVolumeCommand(act, 0, false)
+        if (_state.value.connected) {
+            sendControl(
+                JSONObject()
+                    .put("type", "source_volume_state")
+                    .put("source", "android")
+                    .put("level", applied)
+                    .put("muted", isMuted)
+            )
+        }
+        com.duo.remote.media.DuoMediaBrowserService.syncFromState(context, _state.value)
+    }
+
+    fun toggleLocalMusicMute() {
+        val currentlyMuted = readLocalSystemVolumePct() == 0
+        val (applied, isMuted) = handleLocalHardwareVolumeCommand("mute", 0, !currentlyMuted)
+        if (_state.value.connected) {
+            sendControl(
+                JSONObject()
+                    .put("type", "source_volume_state")
+                    .put("source", "android")
+                    .put("level", applied)
+                    .put("muted", isMuted)
+            )
+        }
+        com.duo.remote.media.DuoMediaBrowserService.syncFromState(context, _state.value)
+    }
+
+    fun seekMusicFromControl(positionMs: Int) {
+        val target = positionMs.coerceAtLeast(0)
+        val st = _state.value
+        if (st.connected && st.remoteOs == "windows") {
+            sendControl(
+                JSONObject()
+                    .put("type", "music_remote_control")
+                    .put("action", "seek")
+                    .put("positionMs", target)
+            )
+            _state.value = st.copy(musicPositionMs = target)
+            return
+        }
+        if (usingDsdPlayer) {
+            // DSD player handles position via stream; update state
+            _state.value = st.copy(musicPositionMs = target)
+            return
+        }
+        runCatching {
+            mediaPlayer?.let { mp ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    mp.seekTo(target.toLong(), MediaPlayer.SEEK_CLOSEST)
+                } else {
+                    mp.seekTo(target)
+                }
+            }
+        }
+        _state.value = st.copy(musicPositionMs = target)
     }
 
     fun removeDiscoveredHost(ip: String) {
@@ -917,6 +995,7 @@ class DuoClient(private val context: Context) {
         scope.launch {
             val list = androidMusicServer.scanLocalMusic()
             _androidTracks.value = list
+            com.duo.remote.media.DuoMediaBrowserService.notifyLibraryChanged()
             if (_state.value.connected) syncAndroidMusicToHost()
         }
     }
@@ -2573,6 +2652,16 @@ class DuoClient(private val context: Context) {
     }
 
     fun toggleMusicPlayPause() {
+        val st = _state.value
+        // If connected to Windows Host, relay toggle so ALL synced speakers pause/resume together!
+        if (st.connected && st.remoteOs == "windows") {
+            sendControl(
+                JSONObject()
+                    .put("type", "music_remote_control")
+                    .put("action", "toggle")
+            )
+            return
+        }
         if (usingDsdPlayer) {
             if (dsdPlayer.isPlaying()) {
                 dsdPlayer.pause()
@@ -2581,9 +2670,15 @@ class DuoClient(private val context: Context) {
                 dsdPlayer.resume()
                 _state.value = _state.value.copy(musicPlaying = true)
             }
+            com.duo.remote.media.DuoMediaBrowserService.syncFromState(context, _state.value)
             return
         }
-        val mp = mediaPlayer ?: return
+        val mp = mediaPlayer
+        if (mp == null) {
+            val track = st.currentTrack ?: getAllMusicTracks().firstOrNull()
+            if (track != null) playTrackSyncedFromUi(track)
+            return
+        }
         runCatching {
             if (mp.isPlaying) {
                 mp.pause()
@@ -2592,6 +2687,7 @@ class DuoClient(private val context: Context) {
                 mp.start()
                 _state.value = _state.value.copy(musicPlaying = true)
             }
+            com.duo.remote.media.DuoMediaBrowserService.syncFromState(context, _state.value)
         }
     }
 
@@ -3776,6 +3872,7 @@ class DuoClient(private val context: Context) {
                         )
                     }
                     _windowsTracks.value = parsed
+                    com.duo.remote.media.DuoMediaBrowserService.notifyLibraryChanged()
                 }
             }
             // Predictive Pre-Cache command from Hub (loads files BEFORE playback starts!)
