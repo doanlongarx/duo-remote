@@ -1983,6 +1983,47 @@ class DuoAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private val screenshotExecutor by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
+
+    /**
+     * Captures the live display bitmap via Android 11+ AccessibilityService.takeScreenshot()
+     * WITHOUT using MediaProjection (zero conflict with USB DAC Bridge / AudioPlaybackCapture apps!).
+     */
+    fun captureDisplayBitmap(onResult: (android.graphics.Bitmap?, Int) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onResult(null, -1)
+            return
+        }
+        runCatching {
+            takeScreenshot(
+                android.view.Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val hb = screenshot.hardwareBuffer
+                        val copy = try {
+                            val hw = android.graphics.Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
+                            val sw = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                            hw?.recycle()
+                            sw
+                        } catch (_: Throwable) {
+                            null
+                        } finally {
+                            runCatching { hb.close() }
+                        }
+                        onResult(copy, 0)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        onResult(null, errorCode)
+                    }
+                }
+            )
+        }.onFailure {
+            onResult(null, -2)
+        }
+    }
+
     private fun dispatchOneShotPath(
         path: Path,
         durationMs: Long,

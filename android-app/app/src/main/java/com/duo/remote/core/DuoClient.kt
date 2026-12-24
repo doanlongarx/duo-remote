@@ -254,7 +254,12 @@ class DuoClient(private val context: Context) {
         hostResolutionProvider = { getDeviceResolution() }
     )
 
-    val peerHubServer = AndroidPeerHubServer(
+    @Volatile
+    private var projectionContendedUntilMs: Long = 0L
+    @Volatile
+    private var lastProjectionAutoRecoverMs: Long = 0L
+
+    val peerHubServer: AndroidPeerHubServer = AndroidPeerHubServer(
         context = context,
         peerIdProvider = { stablePeerId },
         resolutionProvider = { getDeviceResolution() },
@@ -268,29 +273,101 @@ class DuoClient(private val context: Context) {
             )
         },
         onStartScreenShareRequested = { req, sendVideo, sendAudio ->
-            val launchHostCapture = {
+            fun startZeroConflictA11yFallback(): Boolean {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+                if (DuoAccessibilityService.instance == null) return false
                 val svc = DuoCaptureService.instance
-                if (svc != null && svc.hasProjection()) {
-                    svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
+                val started = if (svc != null) {
+                    svc.startAccessibilityVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
                         sendVideo(pkt)
                     }
-                    if (req.includeAudio) {
-                        svc.startAudioCapture(audioEngine) { audioPkt -> sendAudio(audioPkt) }
-                    }
+                } else {
+                    // Ensure foreground service exists if needed, or run standalone inside DuoCaptureService
+                    false
+                }
+                if (started) {
                     scope.launch {
+                        delay(350L)
+                        DuoCaptureService.instance?.requestKeyframe()
+                    }
+                }
+                return started
+            }
+
+            fun launchHostCapture(allowProjectionRetry: Boolean) {
+                scope.launch(Dispatchers.Default) {
+                    if (!peerHubServer.hasActiveMirrorViewers()) return@launch
+                    val now = System.currentTimeMillis()
+                    if (now < projectionContendedUntilMs && startZeroConflictA11yFallback()) {
+                        DuoLogger.info("video", "Using zero-conflict Accessibility H264 capture (MediaProjection owned by another app)")
+                        return@launch
+                    }
+                    val svc = DuoCaptureService.instance
+                    if (svc != null && svc.hasProjection()) {
+                        DuoCaptureService.onProjectionRevokedCallback = {
+                            val revNow = System.currentTimeMillis()
+                            if (peerHubServer.hasActiveMirrorViewers() && revNow - lastProjectionAutoRecoverMs > 1800L) {
+                                lastProjectionAutoRecoverMs = revNow
+                                // Mark MediaProjection contended for 10 min so we seamlessly coexist with USB DAC Bridge
+                                // instead of fighting it in an endless permission loop!
+                                projectionContendedUntilMs = revNow + 600_000L
+                                scope.launch(Dispatchers.Default) {
+                                    delay(300L)
+                                    if (!peerHubServer.hasActiveMirrorViewers()) return@launch
+                                    if (DuoCaptureService.instance?.isVideoStreaming() == true) return@launch
+                                    if (startZeroConflictA11yFallback()) {
+                                        DuoLogger.info("video", "Switched seamlessly to zero-conflict Accessibility H264 capture (keeps USB DAC Bridge alive!)")
+                                    } else {
+                                        DuoLogger.info("video", "Auto-recovering MediaProjection for active remote viewer")
+                                        peerHubServer.restartMirrorStreamIfNeeded()
+                                    }
+                                }
+                            }
+                        }
+                        val videoOk = svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
+                            sendVideo(pkt)
+                        }
+                        if (!videoOk) {
+                            if (allowProjectionRetry) {
+                                DuoLogger.warn("video", "Cached MediaProjection rejected — requesting fresh projection")
+                                onRequestMediaProjection?.invoke { launchHostCapture(false) }
+                            } else {
+                                startZeroConflictA11yFallback()
+                            }
+                            return@launch
+                        }
+                        if (req.includeAudio) {
+                            delay(120L)
+                            if (svc.isVideoStreaming()) {
+                                runCatching {
+                                    svc.startAudioCapture(audioEngine) { audioPkt -> sendAudio(audioPkt) }
+                                }
+                            }
+                        }
                         delay(250L)
                         DuoCaptureService.instance?.requestKeyframe()
                         delay(600L)
                         DuoCaptureService.instance?.requestKeyframe()
+                    } else if (allowProjectionRetry) {
+                        onRequestMediaProjection?.invoke { launchHostCapture(false) }
+                    } else {
+                        startZeroConflictA11yFallback()
                     }
                 }
             }
+            val now = System.currentTimeMillis()
             val svc = DuoCaptureService.instance
-            if (svc != null && svc.hasProjection()) launchHostCapture()
-            else onRequestMediaProjection?.invoke(launchHostCapture)
+            if (now < projectionContendedUntilMs && svc != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && DuoAccessibilityService.instance != null) {
+                launchHostCapture(false)
+            } else if (svc != null && svc.hasProjection()) {
+                launchHostCapture(true)
+            } else {
+                onRequestMediaProjection?.invoke { launchHostCapture(false) }
+            }
         },
         onStopScreenShareRequested = {
-            DuoCaptureService.instance?.stopStreaming()
+            DuoCaptureService.onProjectionRevokedCallback = null
+            DuoCaptureService.instance?.stopStreaming("peer_hub_stop")
         },
         onIncomingVideoPacket = { pkt ->
             val st = _state.value
@@ -1998,29 +2075,44 @@ class DuoClient(private val context: Context) {
     }
 
     fun startShareAndroidToWindows(req: PendingAndroidStreamReq) {
-        val launchEncoder = {
-            val svc = DuoCaptureService.instance
-            if (svc != null && svc.hasProjection()) {
-                decoder.reset()
-                svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
-                    sendVideoPacket(pkt)
+        fun launchEncoder(allowRetry: Boolean) {
+            scope.launch(Dispatchers.Default) {
+                val svc = DuoCaptureService.instance
+                if (svc != null && svc.hasProjection()) {
+                    decoder.reset()
+                    val ok = svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
+                        sendVideoPacket(pkt)
+                    }
+                    if (!ok) {
+                        if (allowRetry) {
+                            onRequestMediaProjection?.invoke { launchEncoder(false) }
+                        }
+                        return@launch
+                    }
+                    if (req.includeAudio) {
+                        delay(120L)
+                        if (svc.isVideoStreaming()) {
+                            runCatching {
+                                svc.startAudioCapture(audioEngine) { audioPkt -> sendAudioPacket(audioPkt) }
+                            }
+                        }
+                    }
+                    _state.value = _state.value.copy(
+                        streamActive = true,
+                        streamDirection = "android_to_win",
+                        streamWidth = req.width,
+                        streamHeight = req.height,
+                        streamFps = req.fps,
+                        streamBitrateMbps = req.bitrateMbps
+                    )
+                } else if (allowRetry) {
+                    onRequestMediaProjection?.invoke { launchEncoder(false) }
                 }
-                if (req.includeAudio) {
-                    svc.startAudioCapture(audioEngine) { audioPkt -> sendAudioPacket(audioPkt) }
-                }
-                _state.value = _state.value.copy(
-                    streamActive = true,
-                    streamDirection = "android_to_win",
-                    streamWidth = req.width,
-                    streamHeight = req.height,
-                    streamFps = req.fps,
-                    streamBitrateMbps = req.bitrateMbps
-                )
             }
         }
         val svc = DuoCaptureService.instance
-        if (svc != null && svc.hasProjection()) launchEncoder()
-        else onRequestMediaProjection?.invoke(launchEncoder)
+        if (svc != null && svc.hasProjection()) launchEncoder(true)
+        else onRequestMediaProjection?.invoke { launchEncoder(false) }
     }
 
     fun stopAllStreams(notifyHost: Boolean = true, exitRemote: Boolean = false) {

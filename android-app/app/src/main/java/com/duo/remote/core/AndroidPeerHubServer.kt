@@ -212,8 +212,29 @@ class AndroidPeerHubServer(
     @Volatile
     private var lastMirrorStreamKey: String = ""
 
+    @Volatile
+    private var lastMirrorStreamReq: PendingAndroidStreamReq? = null
+
     private val mirrorViewingPeerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val imeStateSeq = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun hasActiveMirrorViewers(): Boolean {
+        return controlClients.any {
+            val m = multiDisplayManager.getSession(it.peerId)?.mode
+            mirrorViewingPeerIds.contains(it.peerId) || m == "duplicate" || m == "second_only"
+        }
+    }
+
+    fun restartMirrorStreamIfNeeded(): Boolean {
+        if (!hasActiveMirrorViewers()) return false
+        val req = lastMirrorStreamReq ?: run {
+            val (sw, sh) = resolutionProvider()
+            val (defW, defH) = resolveMirrorDimensions("auto", sw, sh, 0, 0)
+            PendingAndroidStreamReq(defW, defH, 60, 10f, true)
+        }
+        startStreamingToPeers(req)
+        return true
+    }
 
     private fun updateRemoteControlImeSuppression() {
         val active = mirrorViewingPeerIds.isNotEmpty() || controlClients.any {
@@ -815,6 +836,14 @@ class AndroidPeerHubServer(
     }
 
     private fun dispatchWsMessage(client: WsClient, opcode: Int, payload: ByteArray) {
+        try {
+            dispatchWsMessageInternal(client, opcode, payload)
+        } catch (t: Throwable) {
+            DuoLogger.error("network", "AndroidPeerHubServer dispatch error: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    private fun dispatchWsMessageInternal(client: WsClient, opcode: Int, payload: ByteArray) {
         if (opcode == 0x2) {
             when (client.channel) {
                 "video" -> {
@@ -1125,7 +1154,7 @@ class AndroidPeerHubServer(
                         )
                         val anyMirrorLeft = controlClients.any {
                             val m = multiDisplayManager.getSession(it.peerId)?.mode
-                            m == "duplicate" || m == "second_only"
+                            m == "duplicate" || m == "second_only" || mirrorViewingPeerIds.contains(it.peerId)
                         }
                         if (!anyMirrorLeft) {
                             onScreenBlankChanged(false)
@@ -1140,7 +1169,7 @@ class AndroidPeerHubServer(
                         onScreenBlankChanged(false)
                         val anyMirrorLeft = controlClients.any {
                             val m = multiDisplayManager.getSession(it.peerId)?.mode
-                            m == "duplicate" || m == "second_only"
+                            m == "duplicate" || m == "second_only" || mirrorViewingPeerIds.contains(it.peerId)
                         }
                         if (!anyMirrorLeft) {
                             onStopScreenShareRequested()
@@ -1266,6 +1295,7 @@ class AndroidPeerHubServer(
     }
 
     private fun startStreamingToPeers(req: PendingAndroidStreamReq) {
+        lastMirrorStreamReq = req
         onStartScreenShareRequested(
             req,
             { videoPkt -> broadcastVideoPacket(videoPkt) },

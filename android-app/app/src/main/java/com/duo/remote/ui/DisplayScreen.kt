@@ -1764,170 +1764,275 @@ fun DisplayScreen(
                         toggleDot()
                     }
                 } else if (isFullscreen) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        toggleDot()
-                        Row(
+                    val isPortraitHud = androidx.compose.ui.platform.LocalConfiguration.current.let {
+                        it.screenWidthDp < 520 || it.screenHeightDp > it.screenWidthDp
+                    }
+                    val chipBgInactive = if (isPortraitHud) Color(0xFF1A1A1F) else Color.Transparent
+                    val chipBorderInactive = if (isPortraitHud) Color(0x2EFFFFFF) else Color.Transparent
+                    val chipHPad = if (isPortraitHud) 9.dp else 6.dp
+                    val chipVPad = if (isPortraitHud) 5.dp else 2.dp
+
+                    val viewLockChip: @Composable () -> Unit = {
+                        Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(Color(0xB80A0A0A))
-                                .border(1.dp, Color(0x28FFFFFF), CircleShape)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .background(if (viewOnlyLocked) DuoColors.Accent else chipBgInactive)
+                                .border(1.dp, if (viewOnlyLocked) DuoColors.Accent else chipBorderInactive, CircleShape)
+                                .duoInteractive(CircleShape) { viewOnlyLocked = !viewOnlyLocked }
+                                .padding(horizontal = chipHPad, vertical = chipVPad)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(
+                                    if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                    contentDescription = "Toggle View Lock",
+                                    tint = if (viewOnlyLocked) DuoColors.OnAccent else DuoColors.Accent,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = if (viewOnlyLocked) "Khóa" else "Chỉ xem",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (viewOnlyLocked) DuoColors.OnAccent else Color.White,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    val rotateChip: @Composable () -> Unit = {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (viewerOrientationOverride != 0) DuoColors.Accent else chipBgInactive)
+                                .border(1.dp, if (viewerOrientationOverride != 0) DuoColors.Accent else chipBorderInactive, CircleShape)
+                                .duoInteractive(CircleShape) { toggleViewerOrientation() }
+                                .padding(horizontal = chipHPad, vertical = chipVPad)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(
+                                    Icons.Default.ScreenRotation,
+                                    contentDescription = "Xoay màn hình giao diện xem",
+                                    tint = if (viewerOrientationOverride != 0) DuoColors.OnAccent else DuoColors.Accent,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "Xoay",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (viewerOrientationOverride != 0) DuoColors.OnAccent else Color.White,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    val screenQualityChip: @Composable () -> Unit = {
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (resMode != "auto") DuoColors.Accent else chipBgInactive)
+                                    .border(1.dp, if (resMode != "auto") DuoColors.Accent else chipBorderInactive, CircleShape)
+                                    .duoInteractive(CircleShape) { showScreenQualityMenu = true }
+                                    .padding(horizontal = chipHPad, vertical = chipVPad)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(
+                                        Icons.Default.Monitor,
+                                        contentDescription = "Screen - Chọn độ phân giải",
+                                        tint = if (resMode != "auto") DuoColors.OnAccent else DuoColors.Accent,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Screen",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (resMode != "auto") DuoColors.OnAccent else Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showScreenQualityMenu && isFullscreen,
+                                onDismissRequest = { showScreenQualityMenu = false },
+                                containerColor = Color(0xF218181C)
+                            ) {
+                                screenQualityPresets.forEach { (presetId, label, _) ->
+                                    val selected = resMode == presetId
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = label,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) DuoColors.Accent else Color.White
+                                            )
+                                        },
+                                        trailingIcon = if (selected) {
+                                            {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = DuoColors.Accent,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = { applyScreenQualityPreset(presetId) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val inputModeChip: @Composable () -> Unit = {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(chipBgInactive)
+                                .border(1.dp, if (isPortraitHud) DuoColors.Accent.copy(alpha = 0.55f) else Color.Transparent, CircleShape)
+                                .duoInteractive(CircleShape) { cycleInputMode() }
+                                .padding(horizontal = chipHPad, vertical = chipVPad)
                         ) {
                             Text(
-                                text = "${state.streamFps}fps · ${state.rttMs}ms",
-                                fontSize = 11.sp,
-                                color = Color(0xFFEAE7E0)
+                                text = currentInputLabel,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DuoColors.Accent,
+                                maxLines = 1,
+                                softWrap = false
                             )
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (viewOnlyLocked) DuoColors.Accent else Color.Transparent)
-                                    .duoInteractive(CircleShape) { viewOnlyLocked = !viewOnlyLocked }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                        }
+                    }
+
+                    val keyboardBtn: @Composable () -> Unit = {
+                        Box(
+                            modifier = Modifier
+                                .size(if (isPortraitHud) 26.dp else 22.dp)
+                                .clip(CircleShape)
+                                .background(if (hostImeOpen) DuoColors.Accent else if (isPortraitHud) Color(0xFF1F1F25) else Color.Transparent)
+                                .duoInteractive(CircleShape) {
+                                    if (hostImeOpen) imeBridge?.hideSoftKeyboard()
+                                    else imeBridge?.openSoftKeyboard()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Keyboard,
+                                contentDescription = "Bàn phím Host",
+                                tint = if (hostImeOpen) DuoColors.OnAccent else Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+
+                    val exitFullscreenBtn: @Composable () -> Unit = {
+                        Box(
+                            modifier = Modifier
+                                .size(if (isPortraitHud) 26.dp else 22.dp)
+                                .clip(CircleShape)
+                                .background(if (isPortraitHud) Color(0xFF1F1F25) else Color.Transparent)
+                                .duoInteractive(CircleShape) { onToggleFullscreen() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.FullscreenExit,
+                                contentDescription = "Exit Fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    if (isPortraitHud) {
+                        // Portrait Phone Fullscreen HUD: Clean compact 2-row floating card — NEVER wraps text vertically!
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xD80A0A0A))
+                                .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(18.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(
-                                        if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                                        contentDescription = "Toggle View Lock",
-                                        tint = if (viewOnlyLocked) DuoColors.OnAccent else DuoColors.Accent,
-                                        modifier = Modifier.size(12.dp)
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    toggleDot()
                                     Text(
-                                        text = if (viewOnlyLocked) "Khóa" else "Chỉ xem",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (viewOnlyLocked) DuoColors.OnAccent else Color.White
+                                        text = "${state.streamFps}fps · ${state.rttMs}ms",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFFEAE7E0),
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    keyboardBtn()
+                                    exitFullscreenBtn()
+                                }
                             }
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (viewerOrientationOverride != 0) DuoColors.Accent else Color.Transparent)
-                                    .duoInteractive(CircleShape) { toggleViewerOrientation() }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(
-                                        Icons.Default.ScreenRotation,
-                                        contentDescription = "Xoay màn hình giao diện xem",
-                                        tint = if (viewerOrientationOverride != 0) DuoColors.OnAccent else DuoColors.Accent,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        text = "Xoay",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (viewerOrientationOverride != 0) DuoColors.OnAccent else Color.White
-                                    )
-                                }
+                                viewLockChip()
+                                rotateChip()
+                                screenQualityChip()
+                                inputModeChip()
                             }
-                            Box {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (resMode != "auto") DuoColors.Accent else Color.Transparent)
-                                        .duoInteractive(CircleShape) { showScreenQualityMenu = true }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Icon(
-                                            Icons.Default.Monitor,
-                                            contentDescription = "Screen - Chọn độ phân giải",
-                                            tint = if (resMode != "auto") DuoColors.OnAccent else DuoColors.Accent,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            text = "Screen",
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (resMode != "auto") DuoColors.OnAccent else Color.White
-                                        )
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = showScreenQualityMenu && isFullscreen,
-                                    onDismissRequest = { showScreenQualityMenu = false },
-                                    containerColor = Color(0xF218181C)
-                                ) {
-                                    screenQualityPresets.forEach { (presetId, label, _) ->
-                                        val selected = resMode == presetId
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = label,
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (selected) DuoColors.Accent else Color.White
-                                                )
-                                            },
-                                            trailingIcon = if (selected) {
-                                                {
-                                                    Icon(
-                                                        Icons.Default.Check,
-                                                        contentDescription = null,
-                                                        tint = DuoColors.Accent,
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                }
-                                            } else null,
-                                            onClick = { applyScreenQualityPreset(presetId) }
-                                        )
-                                    }
-                                }
-                            }
-                            Box(
+                        }
+                    } else {
+                        // Landscape Fullscreen HUD: Sleek single-row floating pill with horizontalScroll safeguard
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            toggleDot()
+                            Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .duoInteractive(CircleShape) { cycleInputMode() }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .background(Color(0xB80A0A0A))
+                                    .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = currentInputLabel,
+                                    text = "${state.streamFps}fps · ${state.rttMs}ms",
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = DuoColors.Accent
+                                    color = Color(0xFFEAE7E0),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(if (hostImeOpen) DuoColors.Accent else Color.Transparent)
-                                    .duoInteractive(CircleShape) {
-                                        if (hostImeOpen) imeBridge?.hideSoftKeyboard()
-                                        else imeBridge?.openSoftKeyboard()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.Keyboard,
-                                    contentDescription = "Bàn phím Host",
-                                    tint = if (hostImeOpen) DuoColors.OnAccent else Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .duoInteractive(CircleShape) { onToggleFullscreen() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.FullscreenExit,
-                                    contentDescription = "Exit Fullscreen",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                viewLockChip()
+                                rotateChip()
+                                screenQualityChip()
+                                inputModeChip()
+                                keyboardBtn()
+                                exitFullscreenBtn()
                             }
                         }
                     }

@@ -16,7 +16,8 @@ import java.util.concurrent.atomic.AtomicInteger
 class H264HardwareEncoder(
     private val mediaProjection: MediaProjection,
     private val densityDpi: Int,
-    private val onEncodedPacket: (ByteArray) -> Unit
+    private val onEncodedPacket: (ByteArray) -> Unit,
+    private val onDisplayStopped: (() -> Unit)? = null
 ) {
     private var codec: MediaCodec? = null
     private var inputSurface: Surface? = null
@@ -33,7 +34,7 @@ class H264HardwareEncoder(
     private var lastKeyframeReqMs = 0L
 
     @Synchronized
-    fun start(width: Int, height: Int, fps: Int, bitrateMbps: Float) {
+    fun start(width: Int, height: Int, fps: Int, bitrateMbps: Float): Boolean {
         stop()
         val reqW = DuoProtocol.alignEven(width, 320, 2560)
         val reqH = DuoProtocol.alignEven(height, 320, 2560)
@@ -82,26 +83,52 @@ class H264HardwareEncoder(
                 runCatching { candidate.release() }
             }
         }
-        val activeCodec = mc ?: return
+        val activeCodec = mc ?: run {
+            DuoLogger.error("video", "Failed to configure any H264 hardware encoder for ${reqW}x${reqH}")
+            return false
+        }
 
         currentWidth = chosenW
         currentHeight = chosenH
         cachedConfig = null
+
+        var surface: Surface? = null
+        val vdCallback = object : VirtualDisplay.Callback() {
+            override fun onStopped() {
+                if (running) {
+                    DuoLogger.warn("video", "VirtualDisplay DUO-Mirror stopped externally")
+                    onDisplayStopped?.invoke()
+                }
+            }
+        }
+        val vd: VirtualDisplay? = try {
+            surface = activeCodec.createInputSurface()
+            activeCodec.start()
+            mediaProjection.createVirtualDisplay(
+                "DUO-Mirror",
+                chosenW,
+                chosenH,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                surface,
+                vdCallback,
+                android.os.Handler(android.os.Looper.getMainLooper())
+            )
+        } catch (t: Throwable) {
+            DuoLogger.error("video", "H264HardwareEncoder createVirtualDisplay failed: ${t.javaClass.simpleName}: ${t.message}")
+            runCatching { activeCodec.stop() }
+            runCatching { activeCodec.release() }
+            runCatching { surface?.release() }
+            return false
+        }
+        if (vd == null) {
+            DuoLogger.error("video", "H264HardwareEncoder createVirtualDisplay returned null")
+            runCatching { activeCodec.stop() }
+            runCatching { activeCodec.release() }
+            runCatching { surface?.release() }
+            return false
+        }
         DuoLogger.info("video", "Android H264 encoder started ${chosenW}x${chosenH}@${targetFps}fps")
-
-        val surface = activeCodec.createInputSurface()
-        activeCodec.start()
-
-        val vd = mediaProjection.createVirtualDisplay(
-            "DUO-Mirror",
-            chosenW,
-            chosenH,
-            densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            surface,
-            null,
-            null
-        )
 
         codec = activeCodec
         inputSurface = surface
@@ -164,6 +191,7 @@ class H264HardwareEncoder(
             priority = Thread.MAX_PRIORITY
             start()
         }
+        return true
     }
 
     fun requestKeyframe() {

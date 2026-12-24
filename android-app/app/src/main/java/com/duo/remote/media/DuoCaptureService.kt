@@ -11,6 +11,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import com.duo.remote.core.DuoLogger
 
 /**
  * Foreground Service managing Android MediaProjection, Hardware H.264 Screen Encoding,
@@ -34,10 +35,20 @@ class DuoCaptureService : Service() {
 
         @Volatile
         var onReadyCallback: ((DuoCaptureService) -> Unit)? = null
+
+        @Volatile
+        var onProjectionRevokedCallback: (() -> Unit)? = null
     }
 
+    @Volatile
     private var mediaProjection: MediaProjection? = null
+    @Volatile
+    private var projectionCreatedAtMs: Long = 0L
+    @Volatile
     private var encoder: H264HardwareEncoder? = null
+    @Volatile
+    private var a11yEncoder: AccessibilityH264Encoder? = null
+    @Volatile
     private var audioEngine: LowLatencyAudioEngine? = null
 
     override fun onCreate() {
@@ -60,24 +71,76 @@ class DuoCaptureService : Service() {
         }
 
         val data = pendingResultData
-        if (mediaProjection == null && data != null) {
+        val code = pendingResultCode
+        if (data != null) {
+            pendingResultData = null
+            pendingResultCode = 0
+            val oldProj = mediaProjection
+            if (oldProj != null) {
+                stopStreaming("refresh_projection")
+                mediaProjection = null
+                runCatching { oldProj.stop() }
+            }
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            mediaProjection = mpm.getMediaProjection(pendingResultCode, data)
-            mediaProjection?.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() {
-                    stopStreaming()
-                }
-            }, null)
+            val fresh = runCatching { mpm.getMediaProjection(code, data) }
+                .onFailure { DuoLogger.error("video", "getMediaProjection failed: ${it.message}") }
+                .getOrNull()
+            if (fresh != null) {
+                mediaProjection = fresh
+                projectionCreatedAtMs = System.currentTimeMillis()
+                fresh.registerCallback(object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        if (mediaProjection !== fresh) return
+                        val ageMs = System.currentTimeMillis() - projectionCreatedAtMs
+                        if (ageMs < 1500L) {
+                            // Xiaomi / Android TV ROM quirk: MediaProjectionManagerService can emit a spurious
+                            // early onStop() right after grant while VirtualDisplay stays 100% active.
+                            DuoLogger.warn("video", "Ignoring early spurious MediaProjection.onStop() (age=${ageMs}ms)")
+                            return
+                        }
+                        // Another app (e.g. USB DAC Bridge on Android TV) claimed Android's single MediaProjection slot.
+                        // SurfaceFlinger stops compositing DUO-Mirror immediately on Android 11+, so clear projection,
+                        // tear down the frozen encoder, and notify DuoClient to recover seamlessly (or switch to
+                        // zero-conflict Accessibility H264 capture so both video & USB DAC work simultaneously!).
+                        DuoLogger.warn("video", "MediaProjection revoked by another app (age=${ageMs}ms) — triggering seamless recovery")
+                        mediaProjection = null
+                        stopStreaming("media_projection_revoked")
+                        onProjectionRevokedCallback?.invoke()
+                    }
+                }, null)
+            }
         }
 
-        onReadyCallback?.invoke(this)
+        val cb = onReadyCallback
         onReadyCallback = null
+        cb?.invoke(this)
         return START_NOT_STICKY
     }
 
     fun hasProjection(): Boolean = mediaProjection != null
 
-    fun isVideoStreaming(): Boolean = encoder != null
+    fun isVideoStreaming(): Boolean = encoder != null || a11yEncoder != null
+
+    fun startAccessibilityVideoStream(
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateMbps: Float,
+        onEncodedPacket: (ByteArray) -> Unit
+    ): Boolean {
+        encoder?.stop()
+        encoder = null
+        a11yEncoder?.stop()
+        a11yEncoder = null
+        val enc = AccessibilityH264Encoder(onEncodedPacket)
+        val ok = enc.start(width, height, fps, bitrateMbps)
+        if (!ok) {
+            enc.stop()
+            return false
+        }
+        a11yEncoder = enc
+        return true
+    }
 
     fun startVideoStream(
         width: Int,
@@ -85,17 +148,42 @@ class DuoCaptureService : Service() {
         fps: Int,
         bitrateMbps: Float,
         onEncodedPacket: (ByteArray) -> Unit
-    ) {
-        val proj = mediaProjection ?: return
+    ): Boolean {
+        val proj = mediaProjection ?: return false
+        a11yEncoder?.stop()
+        a11yEncoder = null
         encoder?.stop()
+        encoder = null
         val dpi = resources.displayMetrics.densityDpi
-        encoder = H264HardwareEncoder(proj, dpi, onEncodedPacket).also {
-            it.start(width, height, fps, bitrateMbps)
+        val enc = H264HardwareEncoder(
+            mediaProjection = proj,
+            densityDpi = dpi,
+            onEncodedPacket = onEncodedPacket,
+            onDisplayStopped = {
+                DuoLogger.warn("video", "VirtualDisplay stopped by system — clearing projection for auto-recovery")
+                if (mediaProjection === proj) {
+                    mediaProjection = null
+                }
+                stopStreaming("virtual_display_stopped")
+                onProjectionRevokedCallback?.invoke()
+            }
+        )
+        val ok = enc.start(width, height, fps, bitrateMbps)
+        if (!ok) {
+            enc.stop()
+            // Clear projection so caller requests a fresh token instead of looping on a dead projection
+            if (mediaProjection === proj) {
+                mediaProjection = null
+            }
+            return false
         }
+        encoder = enc
+        return true
     }
 
     fun requestKeyframe() {
         encoder?.requestKeyframe()
+        a11yEncoder?.requestKeyframe()
     }
 
     fun startAudioCapture(audioEngine: LowLatencyAudioEngine, onAudioPacket: (ByteArray) -> Unit): Boolean {
@@ -108,16 +196,23 @@ class DuoCaptureService : Service() {
         audioEngine?.stopCapture()
     }
 
-    fun stopStreaming() {
+    fun stopStreaming(reason: String = "manual") {
+        val hadActive = encoder != null || a11yEncoder != null || audioEngine != null
         encoder?.stop()
         encoder = null
+        a11yEncoder?.stop()
+        a11yEncoder = null
         audioEngine?.stopCapture()
+        if (hadActive) {
+            DuoLogger.info("video", "DuoCaptureService.stopStreaming", "reason=$reason")
+        }
     }
 
     override fun onDestroy() {
-        stopStreaming()
-        runCatching { mediaProjection?.stop() }
+        stopStreaming("service_destroyed")
+        val proj = mediaProjection
         mediaProjection = null
+        runCatching { proj?.stop() }
         if (instance === this) instance = null
         super.onDestroy()
     }
