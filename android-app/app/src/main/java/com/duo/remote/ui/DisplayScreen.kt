@@ -1710,9 +1710,11 @@ fun DisplayScreen(
                 }
             }
 
-            // Default collapsed: tiny glowing ORANGE dot at top-right.
-            // Expanded: tiny glowing GRAY dot sits immediately to the LEFT of the (fps ms Chỉ xem...) cluster.
-            if (state.streamActive && state.streamDirection == "win_to_android") {
+            // Default collapsed: tiny glowing ORANGE dot at top-right (ALWAYS visible in fullscreen,
+            // including Standby / Share Android->PC screens, so the user can ALWAYS exit fullscreen cleanly!).
+            // Expanded: tiny glowing GRAY dot sits next to the HUD toolbar.
+            val isViewingRemote = state.streamActive && state.streamDirection == "win_to_android"
+            if (isFullscreen || isViewingRemote) {
                 val toggleDot: @Composable () -> Unit = {
                     Box(
                         modifier = Modifier
@@ -1762,6 +1764,64 @@ fun DisplayScreen(
                             .padding(top = 12.dp, end = 12.dp)
                     ) {
                         toggleDot()
+                    }
+                } else if (isFullscreen && !isViewingRemote) {
+                    // Fullscreen Standby / Android->PC HUD: compact pill with 1-tap Exit Fullscreen button
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        toggleDot()
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xD80A0A0A))
+                                .border(1.dp, Color(0x2EFFFFFF), CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (state.streamActive) "Đang chiếu Android → PC" else "Chế độ chờ",
+                                fontSize = 11.sp,
+                                color = Color(0xFFEAE7E0),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Accent)
+                                    .duoInteractive(CircleShape) {
+                                        hudCollapsed = true
+                                        onToggleFullscreen()
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.FullscreenExit,
+                                        contentDescription = "Thoát toàn màn hình",
+                                        tint = DuoColors.OnAccent,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Thoát",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DuoColors.OnAccent,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else if (isFullscreen) {
                     val isPortraitHud = androidx.compose.ui.platform.LocalConfiguration.current.let {
