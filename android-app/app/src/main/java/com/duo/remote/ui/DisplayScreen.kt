@@ -763,8 +763,8 @@ fun DisplayScreen(
                             // Direct zero-copy Hardware Overlay SurfaceView: eliminates TextureView/HWUI GPU copy
                             // jank on Android TVs like MiTV-MOEU0 (MT9689/Mali-G52, 92% jank -> smooth HWC scanout!)
                             SurfaceView(ctx).apply {
-                                isFocusable = true
-                                isFocusableInTouchMode = true
+                                isFocusable = isTvHost
+                                isFocusableInTouchMode = isTvHost
                                 holder.addCallback(object : SurfaceHolder.Callback {
                                     override fun surfaceCreated(h: SurfaceHolder) {
                                         client.attachVideoSurface(h.surface)
@@ -1934,14 +1934,14 @@ fun DisplayScreen(
                 }
             }
 
-            // Hidden 1dp native Android Host IME Bridge: pops up the Host's OWN default keyboard
-            // automatically whenever the user selects an input field on controlled Android OR Windows!
+            // Native Android Host IME Bridge (alpha 0.01f — NEVER 0f so Android IMM/WindowInsets never rejects keyboard popup!):
+            // Pops up the Host's OWN default keyboard automatically whenever the user selects an input field on controlled Android OR Windows!
             if (state.streamActive && state.streamDirection == "win_to_android") {
                 AndroidView(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .size(1.dp)
-                        .alpha(0f),
+                        .size(2.dp)
+                        .alpha(0.01f),
                     factory = { ctx ->
                         RemoteHostImeBridge(ctx).apply {
                             onTextDelta = { deleteBefore, text ->
@@ -1962,37 +1962,25 @@ fun DisplayScreen(
                 )
             }
 
-            // Ultra-compact edit toolbar floating directly above Android Host keyboard (Select All / Copy / Cut / Paste / Hide)
+            // Ultra-compact edit toolbar floating directly above Android Host keyboard (Select All / Copy / Cut / Paste / Undo / Hide)
             if (hostImeOpen && state.streamActive && state.streamDirection == "win_to_android" && !viewOnlyLocked) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 8.dp)
                         .clip(CircleShape)
-                        .background(Color(0xE0141418))
-                        .border(1.dp, Color(0x44EA6526), CircleShape)
+                        .background(Color(0xE8141418))
+                        .border(1.dp, Color(0x55EA6526), CircleShape)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val isRemoteWin = state.remoteOs != "android"
                     listOf(
-                        "Chọn hết" to {
-                            if (isRemoteWin) client.sendWinShortcut("select_all")
-                            else client.sendKeyToWindows("SelectAll")
-                        },
-                        "Chép" to {
-                            if (isRemoteWin) client.sendWinShortcut("copy")
-                            else client.sendKeyToWindows("Copy")
-                        },
-                        "Cắt" to {
-                            if (isRemoteWin) client.sendWinShortcut("cut")
-                            else client.sendKeyToWindows("Cut")
-                        },
-                        "Dán" to {
-                            if (isRemoteWin) client.sendWinShortcut("paste")
-                            else client.sendKeyToWindows("Paste")
-                        },
+                        "Chọn hết" to { client.sendSelectAllToRemote() },
+                        "Chép" to { client.sendCopyToRemote() },
+                        "Cắt" to { client.sendCutToRemote() },
+                        "Dán" to { client.sendPasteToRemote() },
+                        "Hoàn tác" to { client.sendUndoToRemote() },
                         "Ẩn phím" to {
                             imeBridge?.hideSoftKeyboard()
                             hostImeOpen = false
@@ -2133,8 +2121,9 @@ fun DisplayScreen(
                     QuickChip("Esc", false) { client.sendWinShortcut("esc") }
                     QuickChip("Win", false) { client.sendWinShortcut("win") }
                     QuickChip("Alt+Tab", false) { client.sendWinShortcut("alt_tab") }
-                    QuickChip("Ctrl+C", false) { client.sendWinShortcut("copy") }
-                    QuickChip("Ctrl+V", false) { client.sendWinShortcut("paste") }
+                    QuickChip("Ctrl+C", false) { client.sendCopyToRemote() }
+                    QuickChip("Ctrl+X", false) { client.sendCutToRemote() }
+                    QuickChip("Ctrl+V", false) { client.sendPasteToRemote() }
                     QuickChip("Task Mgr", false) { client.sendWinShortcut("task_manager") }
                 }
             }

@@ -484,6 +484,29 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!isControllingRemotePc || viewOnlyLocked) return;
     ev.preventDefault();
+    if (ev.ctrlKey && !ev.altKey && !ev.metaKey && ev.key.toLowerCase() === 'v') {
+      const readClip = window.duo?.readClipboardText;
+      if (readClip) {
+        void readClip()
+          .then((clipText) => {
+            if (clipText) {
+              onSendRemotePcControl({ type: 'clipboard_sync', text: clipText, origin: 'windows-host', ts: Date.now() });
+            }
+            onSendRemotePcControl({
+              type: 'key',
+              action: 'press',
+              code: ev.code,
+              key: ev.key,
+              ctrl: true,
+              text: clipText || '',
+            });
+          })
+          .catch(() => {
+            onSendRemotePcControl({ type: 'key', action: 'press', code: ev.code, key: ev.key, ctrl: true });
+          });
+        return;
+      }
+    }
     if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
       onSendRemotePcControl({ type: 'text', text: ev.key });
     } else {
@@ -1305,7 +1328,25 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                 <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'copy' })}>
                   <span>Ctrl+C</span>
                 </button>
-                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'paste' })}>
+                <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'cut' })}>
+                  <span>Ctrl+X</span>
+                </button>
+                <button
+                  className="nav-key-btn"
+                  onClick={() => {
+                    const readClip = window.duo?.readClipboardText;
+                    if (readClip) {
+                      void readClip()
+                        .then((clipText) => {
+                          if (clipText) onSendRemotePcControl({ type: 'clipboard_sync', text: clipText, ts: Date.now() });
+                          onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'paste', text: clipText || '' });
+                        })
+                        .catch(() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'paste' }));
+                    } else {
+                      onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'paste' });
+                    }
+                  }}
+                >
                   <span>Ctrl+V</span>
                 </button>
                 <button className="nav-key-btn" onClick={() => onSendRemotePcControl({ type: 'win_shortcut', shortcut: 'task_manager' })}>

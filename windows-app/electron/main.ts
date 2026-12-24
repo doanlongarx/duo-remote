@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerSaveBlocker, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerSaveBlocker, session, shell, Tray } from 'electron';
 import { execFile } from 'child_process';
 import fs from 'fs';
 import http from 'http';
@@ -1321,6 +1321,25 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:copyFilesClipboard', (_ev, filePaths: string[], mode: 'copy' | 'cut') =>
     copyFilesToWindowsClipboard(filePaths, mode)
   );
+  ipcMain.handle('duo:readClipboardText', async () => {
+    try {
+      const text = await Promise.resolve(clipboard.readText());
+      return typeof text === 'string' ? text : '';
+    } catch {
+      return '';
+    }
+  });
+  ipcMain.handle('duo:writeClipboardText', (_ev, text: string) => {
+    try {
+      if (typeof text === 'string' && text.length > 0) {
+        clipboard.writeText(text);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  });
   ipcMain.handle('duo:pickAndSendFiles', async () => {
     if (!mainWindow || !hubServer) return [];
     const res = await dialog.showOpenDialog(mainWindow, {

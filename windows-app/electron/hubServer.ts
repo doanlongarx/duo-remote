@@ -1,5 +1,6 @@
 import { execFile } from 'child_process';
 import crypto from 'crypto';
+import { clipboard } from 'electron';
 import dgram from 'dgram';
 import fs from 'fs';
 import http from 'http';
@@ -68,6 +69,7 @@ import {
   triggerWinShortcut,
   typeUnicodeText,
   wakeWindowsDisplay,
+  warmUpWin32Helper,
 } from './win32Input';
 
 export const HUB_PORT = 19840;
@@ -232,8 +234,96 @@ export class DuoHubServer {
   private pwaStreamConfig = { maxWidth: 1440, fps: 60, quality: 0.76 };
   private imeCheckTimers = new Map<string, NodeJS.Timeout[]>();
   private imeSeq = 0;
+  private clipboardPollTimer: NodeJS.Timeout | null = null;
+  private lastSyncedClipboardText = '';
+  private lastRemoteClipboardTs = 0;
+
+  private applyRemoteClipboardText(text: string, fromPeerId?: string): void {
+    if (!text) return;
+    const clipped = text.length > 65536 ? text.slice(0, 65536) : text;
+    if (clipped === this.lastSyncedClipboardText && Date.now() - this.lastRemoteClipboardTs < 1200) {
+      return;
+    }
+    this.lastSyncedClipboardText = clipped;
+    this.lastRemoteClipboardTs = Date.now();
+    try {
+      clipboard.writeText(clipped);
+    } catch {
+      // ignore
+    }
+    // Fan-out to other connected peers (mesh clipboard sync)
+    for (const [pid, p] of this.peers.entries()) {
+      if (pid === fromPeerId) continue;
+      this.sendToSpecificPeer(p, {
+        type: 'clipboard_sync',
+        text: clipped,
+        origin: fromPeerId || 'windows-host',
+        ts: Date.now(),
+      });
+    }
+  }
+
+  private async pushCurrentClipboardToPeer(peer?: PeerConnection, force = false): Promise<void> {
+    try {
+      const raw = await Promise.resolve(clipboard.readText());
+      const text = typeof raw === 'string' ? raw : '';
+      if (!text) return;
+      const clipped = text.length > 65536 ? text.slice(0, 65536) : text;
+      if (!force && clipped === this.lastSyncedClipboardText) return;
+      this.lastSyncedClipboardText = clipped;
+      const payload = {
+        type: 'clipboard_sync',
+        text: clipped,
+        origin: 'windows-host',
+        ts: Date.now(),
+      };
+      if (peer) {
+        this.sendToSpecificPeer(peer, payload);
+      } else {
+        this.broadcastToPeers(payload);
+        this.sendToLocal(payload);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private scheduleClipboardPushAfterCopy(peer: PeerConnection): void {
+    setTimeout(() => { void this.pushCurrentClipboardToPeer(peer, true); }, 80);
+    setTimeout(() => { void this.pushCurrentClipboardToPeer(peer, true); }, 220);
+  }
+
+  private startClipboardSyncWatcher(): void {
+    if (this.clipboardPollTimer) return;
+    void Promise.resolve(clipboard.readText())
+      .then((t) => {
+        if (typeof t === 'string') this.lastSyncedClipboardText = t;
+      })
+      .catch(() => {});
+    this.clipboardPollTimer = setInterval(() => {
+      if (this.peers.size === 0 && this.localControls.size === 0) return;
+      if (Date.now() - this.lastRemoteClipboardTs < 800) return;
+      void Promise.resolve(clipboard.readText())
+        .then((raw) => {
+          const cur = typeof raw === 'string' ? raw : '';
+          if (!cur || cur === this.lastSyncedClipboardText) return;
+          const clipped = cur.length > 65536 ? cur.slice(0, 65536) : cur;
+          this.lastSyncedClipboardText = clipped;
+          const payload = {
+            type: 'clipboard_sync',
+            text: clipped,
+            origin: 'windows-host',
+            ts: Date.now(),
+          };
+          if (this.peers.size > 0) this.broadcastToPeers(payload);
+          if (this.localControls.size > 0) this.sendToLocal(payload);
+        })
+        .catch(() => {});
+    }, 450);
+  }
 
   private schedulePeerImeFocusCheck(peer: PeerConnection, retrigger = true): void {
+    warmUpWin32Helper();
     const pid = peer.info.peerId;
     const prev = this.imeCheckTimers.get(pid);
     if (prev) prev.forEach((t) => clearTimeout(t));
@@ -254,9 +344,10 @@ export class DuoHubServer {
       }
     };
 
-    const t1 = setTimeout(() => { void runCheck(false); }, 95);
-    const t2 = setTimeout(() => { void runCheck(true); }, 280);
-    this.imeCheckTimers.set(pid, [t1, t2]);
+    const t1 = setTimeout(() => { void runCheck(false); }, 75);
+    const t2 = setTimeout(() => { void runCheck(true); }, 220);
+    const t3 = setTimeout(() => { void runCheck(true); }, 480);
+    this.imeCheckTimers.set(pid, [t1, t2, t3]);
   }
   private pwaIconCache: Buffer | null = null;
 
@@ -751,6 +842,8 @@ export class DuoHubServer {
     }
     const ifaces = getLocalNetworkInterfaces();
     this.netMesh.refreshWindowsNode(ifaces[0]?.ip || '127.0.0.1');
+    this.startClipboardSyncWatcher();
+    warmUpWin32Helper();
 
     return new Promise((resolve, reject) => {
       const onStartError = (err: Error) => {
@@ -821,6 +914,10 @@ export class DuoHubServer {
 
   public stop(): void {
     if (this.beaconTimer) clearInterval(this.beaconTimer);
+    if (this.clipboardPollTimer) {
+      clearInterval(this.clipboardPollTimer);
+      this.clipboardPollTimer = null;
+    }
     if (this.netStatusTimer) {
       clearInterval(this.netStatusTimer);
       this.netStatusTimer = null;
@@ -2970,19 +3067,39 @@ export class DuoHubServer {
         return;
       }
 
-      case 'key':
+      case 'key': {
+        const k = msg.key ? String(msg.key) : undefined;
+        const c = msg.code ? String(msg.code) : undefined;
+        const ctrl = Boolean(msg.ctrl);
+        if (ctrl && !msg.alt && !msg.meta && (k?.toLowerCase() === 'v' || c === 'KeyV')) {
+          if (typeof msg.text === 'string' && msg.text.length > 0) {
+            this.applyRemoteClipboardText(msg.text, peer.info.peerId);
+          }
+        }
         keyEvent(
           (msg.action as 'down' | 'up' | 'press') || 'press',
-          msg.code ? String(msg.code) : undefined,
-          msg.key ? String(msg.key) : undefined,
+          c,
+          k,
           {
-            ctrl: Boolean(msg.ctrl),
+            ctrl,
             alt: Boolean(msg.alt),
             shift: Boolean(msg.shift),
             meta: Boolean(msg.meta),
           }
         );
+        if (ctrl && !msg.alt && !msg.meta && (k?.toLowerCase() === 'c' || k?.toLowerCase() === 'x' || c === 'KeyC' || c === 'KeyX')) {
+          this.scheduleClipboardPushAfterCopy(peer);
+        }
         return;
+      }
+
+      case 'clipboard_sync': {
+        const text = typeof msg.text === 'string' ? msg.text : '';
+        if (text) {
+          this.applyRemoteClipboardText(text, peer.info.peerId);
+        }
+        return;
+      }
 
       case 'text':
         typeUnicodeText(String(msg.text || ''));
@@ -2992,9 +3109,17 @@ export class DuoHubServer {
         applyTextDelta(Number(msg.deleteBefore || 0), String(msg.text || ''));
         return;
 
-      case 'win_shortcut':
-        triggerWinShortcut(String(msg.shortcut || ''));
+      case 'win_shortcut': {
+        const sc = String(msg.shortcut || '');
+        if (sc === 'paste' && typeof msg.text === 'string' && msg.text.length > 0) {
+          this.applyRemoteClipboardText(msg.text, peer.info.peerId);
+        }
+        triggerWinShortcut(sc);
+        if (sc === 'copy' || sc === 'cut') {
+          this.scheduleClipboardPushAfterCopy(peer);
+        }
         return;
+      }
 
       case 'music_remote_control': {
         this.sendToLocal({

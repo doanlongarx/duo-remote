@@ -314,6 +314,8 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:shareFileNearby', filePath),
   copyFilesClipboard: (filePaths: string[], mode: 'copy' | 'cut'): Promise<{ ok: boolean; count: number; error?: string }> =>
     ipcRenderer.invoke('duo:copyFilesClipboard', filePaths, mode),
+  readClipboardText: (): Promise<string> => ipcRenderer.invoke('duo:readClipboardText'),
+  writeClipboardText: (text: string): Promise<boolean> => ipcRenderer.invoke('duo:writeClipboardText', text),
   pickAndSendFilesToRemoteHost: (hostIp: string, port?: number): Promise<unknown[]> =>
     ipcRenderer.invoke('duo:pickAndSendFilesToRemoteHost', hostIp, port),
   uploadFilePathsToRemoteHost: (hostIp: string, port: number, filePaths: string[]): Promise<unknown[]> =>

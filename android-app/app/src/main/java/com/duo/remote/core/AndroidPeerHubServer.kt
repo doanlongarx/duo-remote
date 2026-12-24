@@ -87,7 +87,8 @@ class AndroidPeerHubServer(
     private val onClaimHostRequested: (targetIp: String, targetPort: Int) -> Unit = { _, _ -> },
     private val onBecomeClientForHost: (hostIp: String, hostPort: Int, hostName: String, hostOs: String) -> Unit = { _, _, _, _ -> },
     private val onSecondOnlyConfirmNeeded: (clientName: String) -> Unit = {},
-    private val onHostDisconnectExitRequested: () -> Unit = {}
+    private val onHostDisconnectExitRequested: () -> Unit = {},
+    private val onRemoteClipboardReceived: (text: String) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
@@ -237,8 +238,27 @@ class AndroidPeerHubServer(
                     }
                 }
             }
+            DuoAccessibilityService.onClipboardCaptured = { clipText ->
+                broadcastClipboardToClients(clipText)
+            }
         } else {
             DuoAccessibilityService.onEditableFocusChanged = null
+        }
+    }
+
+    fun broadcastClipboardToClients(text: String, excludePeerId: String? = null) {
+        if (text.isEmpty() || controlClients.isEmpty()) return
+        val clipped = if (text.length > 65536) text.substring(0, 65536) else text
+        val payload = JSONObject()
+            .put("type", "clipboard_sync")
+            .put("text", clipped)
+            .put("origin", peerIdProvider())
+            .put("ts", System.currentTimeMillis())
+            .toString()
+        controlClients.forEach { c ->
+            if (excludePeerId == null || c.peerId != excludePeerId) {
+                c.sendText(payload)
+            }
         }
     }
 
@@ -955,7 +975,17 @@ class AndroidPeerHubServer(
                 )
             }
             "android_action" -> DuoAccessibilityService.instance?.handleSystemAction(json.optString("action"))
-            "key" -> DuoAccessibilityService.instance?.handleSpecialKey(json.optString("key"))
+            "clipboard_sync" -> {
+                val clip = json.optString("text", "")
+                if (clip.isNotEmpty()) {
+                    onRemoteClipboardReceived(clip)
+                    broadcastClipboardToClients(clip, excludePeerId = client.peerId)
+                }
+            }
+            "key" -> DuoAccessibilityService.instance?.handleSpecialKey(
+                json.optString("key"),
+                json.optString("text", "").takeIf { it.isNotEmpty() }
+            )
             "text" -> {
                 val txt = json.optString("text")
                 if (!multiDisplayManager.dispatchTextToExtendedClient(client.peerId, txt)) {

@@ -578,6 +578,7 @@ class MainActivity : ComponentActivity() {
         applyWindowKeepAwakeState()
         client.setForegroundState(true)
         client.refreshExternalNetworkNow()
+        client.syncHostClipboardNow(force = false)
     }
 
     override fun onPause() {

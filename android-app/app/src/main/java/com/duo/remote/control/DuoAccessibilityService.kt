@@ -131,6 +131,9 @@ class DuoAccessibilityService : AccessibilityService() {
         @Volatile
         var onEditableFocusChanged: ((focused: Boolean, retrigger: Boolean) -> Unit)? = null
 
+        @Volatile
+        var onClipboardCaptured: ((text: String) -> Unit)? = null
+
         private val _enabled = MutableStateFlow(false)
         val isServiceEnabled: StateFlow<Boolean> = _enabled.asStateFlow()
     }
@@ -200,6 +203,14 @@ class DuoAccessibilityService : AccessibilityService() {
     private var recentsOpenedAtMs = 0L
     private var lastMapZoomMs = 0L
     private val undoTextHistory = java.util.ArrayDeque<String>()
+    private val redoTextHistory = java.util.ArrayDeque<String>()
+
+    // Selection + clipboard capture (works even under Android 10+ background clipboard restrictions!)
+    private var lastSelectedText: String = ""
+    private var lastSelectedTextTs: Long = 0L
+    private var lastTapUpMs: Long = 0L
+    private var lastContentImeCheckMs: Long = 0L
+    private val postTapImeCheck3 = Runnable { evaluateEditableFocus(retrigger = true, tapX = lastTapCheckX, tapY = lastTapCheckY, onlyIfTrue = true) }
 
     private val longPressStartRunnable = Runnable {
         if (pointerDown && activeStroke == null && !strokeInFlight) {
@@ -230,21 +241,88 @@ class DuoAccessibilityService : AccessibilityService() {
                 }
             }
         }
-        if (onEditableFocusChanged != null && (
-                evType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+        // Track highlighted selection text so Copy/Cut on Android 10+ background ALWAYS syncs to Host!
+        if (evType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+            val src = event?.source
+            val extracted = extractSelectedText(src) ?: extractSelectedText(findActiveEditableNode())
+            if (!extracted.isNullOrEmpty()) {
+                lastSelectedText = extracted
+                lastSelectedTextTs = System.currentTimeMillis()
+            }
+        }
+        // Detect user tapping native Android floating "Copy / Sao chép / Cut / Cắt" toolbar buttons
+        if (evType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            val label = ((event?.text?.joinToString(" ") ?: "") + " " + (event?.contentDescription?.toString() ?: ""))
+                .trim()
+                .lowercase(java.util.Locale.ROOT)
+            if (label == "copy" || label == "sao chép" || label == "chép" ||
+                label == "cut" || label == "cắt" ||
+                label.contains("sao chép") || label.startsWith("copy") || label.startsWith("cut")
+            ) {
+                val snap = if (System.currentTimeMillis() - lastSelectedTextTs < 15_000L) lastSelectedText else ""
+                mainHandler.postDelayed({ captureAndEmitClipboard(snap) }, 70L)
+                mainHandler.postDelayed({ captureAndEmitClipboard(snap) }, 220L)
+            }
+        }
+        if (onEditableFocusChanged != null) {
+            if (evType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
                 evType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
                 evType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ||
                 evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            )
-        ) {
-            val srcEditable = runCatching { event?.source?.isEditable == true }.getOrDefault(false)
-            if (srcEditable && (evType == AccessibilityEvent.TYPE_VIEW_CLICKED || evType == AccessibilityEvent.TYPE_VIEW_FOCUSED)) {
-                lastReportedEditable = true
-                onEditableFocusChanged?.invoke(true, true)
-            } else {
-                evaluateEditableFocus(retrigger = evType == AccessibilityEvent.TYPE_VIEW_CLICKED)
+            ) {
+                val srcEditable = runCatching { isNodeEditableLike(event?.source) }.getOrDefault(false)
+                if (srcEditable && (evType == AccessibilityEvent.TYPE_VIEW_CLICKED || evType == AccessibilityEvent.TYPE_VIEW_FOCUSED)) {
+                    lastReportedEditable = true
+                    onEditableFocusChanged?.invoke(true, true)
+                } else {
+                    evaluateEditableFocus(retrigger = evType == AccessibilityEvent.TYPE_VIEW_CLICKED)
+                }
+            } else if (evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+                val now = System.currentTimeMillis()
+                if (now - lastTapUpMs < 1500L && now - lastContentImeCheckMs > 160L) {
+                    lastContentImeCheckMs = now
+                    evaluateEditableFocus(retrigger = true, onlyIfTrue = true)
+                }
             }
         }
+    }
+
+    private fun extractSelectedText(node: AccessibilityNodeInfo?): String? {
+        if (node == null) return null
+        return runCatching {
+            val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
+            if (isHint) return@runCatching null
+            val txt = node.text?.toString() ?: return@runCatching null
+            val s = node.textSelectionStart
+            val e = node.textSelectionEnd
+            if (s in 0..txt.length && e in 0..txt.length && e != s) {
+                txt.substring(minOf(s, e), maxOf(s, e))
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    fun writeClipboard(text: String) {
+        if (text.isEmpty()) return
+        mainHandler.post {
+            runCatching {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("duo_sync", text))
+            }
+        }
+    }
+
+    private fun readClipboardSafe(): String? {
+        return runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun captureAndEmitClipboard(fallbackText: String = "") {
+        val text = readClipboardSafe() ?: fallbackText.takeIf { it.isNotEmpty() } ?: return
+        onClipboardCaptured?.invoke(text)
     }
 
     fun setSuppressLocalIme(suppress: Boolean) {
@@ -524,12 +602,15 @@ class DuoAccessibilityService : AccessibilityService() {
 
                     // Check editable focus right after tap/selection release so Host keyboard pops up automatically!
                     if (action == "up") {
+                        lastTapUpMs = System.currentTimeMillis()
                         lastTapCheckX = px
                         lastTapCheckY = py
                         mainHandler.removeCallbacks(postTapImeCheck1)
                         mainHandler.removeCallbacks(postTapImeCheck2)
+                        mainHandler.removeCallbacks(postTapImeCheck3)
                         mainHandler.postDelayed(postTapImeCheck1, 120L)
                         mainHandler.postDelayed(postTapImeCheck2, 300L)
+                        mainHandler.postDelayed(postTapImeCheck3, 560L)
                     }
 
                     if (activeStroke != null || strokeInFlight) {
@@ -1116,10 +1197,11 @@ class DuoAccessibilityService : AccessibilityService() {
         if (undoTextHistory.peekLast() != text) {
             undoTextHistory.addLast(text)
             while (undoTextHistory.size > 30) undoTextHistory.removeFirst()
+            redoTextHistory.clear()
         }
     }
 
-    fun handleSpecialKey(key: String) {
+    fun handleSpecialKey(key: String, optionalText: String? = null) {
         mainHandler.post {
             when (key) {
                 "Insert", "Back", "Escape" -> {
@@ -1199,27 +1281,52 @@ class DuoAccessibilityService : AccessibilityService() {
                 }
                 "Copy" -> {
                     val node = findActiveEditableNode() ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                    val preSelected = extractSelectedText(node)
+                        ?: if (System.currentTimeMillis() - lastSelectedTextTs < 15_000L) lastSelectedText else ""
                     node?.performAction(AccessibilityNodeInfo.ACTION_COPY)
+                    if (preSelected.isNotEmpty()) {
+                        writeClipboard(preSelected)
+                    }
+                    mainHandler.postDelayed({ captureAndEmitClipboard(preSelected) }, 50L)
+                    mainHandler.postDelayed({ captureAndEmitClipboard(preSelected) }, 180L)
                     showFeedbackToast("Đã sao chép (Ctrl+C)")
                 }
                 "Paste" -> {
+                    val textOverride = optionalText?.takeIf { it.isNotEmpty() }
+                    if (textOverride != null) {
+                        writeClipboard(textOverride)
+                    }
                     val node = findActiveEditableNode()
                     if (node != null) {
                         val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
                         pushUndoSnapshot(if (isHint) "" else (node.text?.toString() ?: ""))
-                        node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                        val pasted = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                        if (!pasted) {
+                            val fallback = textOverride ?: readClipboardSafe()
+                            if (!fallback.isNullOrEmpty()) {
+                                handleTextDelta(0, fallback)
+                            }
+                        }
                     }
                 }
                 "Cut" -> {
                     val node = findActiveEditableNode() ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                    val preSelected = extractSelectedText(node)
+                        ?: if (System.currentTimeMillis() - lastSelectedTextTs < 15_000L) lastSelectedText else ""
                     if (node != null) {
                         val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
                         pushUndoSnapshot(if (isHint) "" else (node.text?.toString() ?: ""))
                         node.performAction(AccessibilityNodeInfo.ACTION_CUT)
                     }
+                    if (preSelected.isNotEmpty()) {
+                        writeClipboard(preSelected)
+                    }
+                    mainHandler.postDelayed({ captureAndEmitClipboard(preSelected) }, 50L)
+                    mainHandler.postDelayed({ captureAndEmitClipboard(preSelected) }, 180L)
                     showFeedbackToast("Đã cắt (Ctrl+X)")
                 }
                 "Undo" -> performUndoAction()
+                "Redo" -> performRedoAction()
                 "Save" -> clickActionButtonByLabel(listOf("save", "lưu", "done", "xong"), "Lưu (Ctrl+S)")
                 "New" -> clickActionButtonByLabel(listOf("new", "create", "tạo", "thêm", "add"), "Tạo mới (Ctrl+N)")
                 "OpenFile", "OpenFilesManager" -> openFileManagerOrDownloads()
@@ -1343,9 +1450,13 @@ class DuoAccessibilityService : AccessibilityService() {
     }
 
     private fun performUndoAction() {
-        val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val focused = findActiveEditableNode()
         if (focused != null && undoTextHistory.isNotEmpty()) {
+            val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
+            val cur = if (isHint) "" else (focused.text?.toString() ?: "")
             val prev = undoTextHistory.removeLast()
+            redoTextHistory.addLast(cur)
+            while (redoTextHistory.size > 30) redoTextHistory.removeFirst()
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, prev)
             }
@@ -1355,6 +1466,24 @@ class DuoAccessibilityService : AccessibilityService() {
             }
         }
         showFeedbackToast("Hoàn tác (Ctrl+Z)")
+    }
+
+    private fun performRedoAction() {
+        val focused = findActiveEditableNode()
+        if (focused != null && redoTextHistory.isNotEmpty()) {
+            val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
+            val cur = if (isHint) "" else (focused.text?.toString() ?: "")
+            val next = redoTextHistory.removeLast()
+            undoTextHistory.addLast(cur)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next)
+            }
+            if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                showFeedbackToast("Đã làm lại (Ctrl+Y)")
+                return
+            }
+        }
+        showFeedbackToast("Làm lại (Ctrl+Y)")
     }
 
     private fun findClickableByLabels(node: AccessibilityNodeInfo?, labels: List<String>, depth: Int = 0): AccessibilityNodeInfo? {

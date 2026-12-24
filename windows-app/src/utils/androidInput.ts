@@ -113,12 +113,37 @@ export function handleAndroidKeyboardDown(
   }
   if (ev.ctrlKey && !ev.altKey && !ev.metaKey) {
     const k = ev.key.toLowerCase();
+    if (k === 'z' && ev.shiftKey) {
+      ev.preventDefault();
+      sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'Redo' });
+      return;
+    }
+    if (k === 'v') {
+      ev.preventDefault();
+      const readClip = window.duo?.readClipboardText;
+      if (readClip) {
+        void readClip()
+          .then((clipText) => {
+            if (clipText) {
+              sendToPeer({ type: 'clipboard_sync', text: clipText, origin: 'windows-host', ts: Date.now() });
+            }
+            sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'Paste', text: clipText || '' });
+          })
+          .catch(() => {
+            sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'Paste' });
+          });
+      } else {
+        sendToPeer({ type: 'key', action: 'press', code: ev.code, key: 'Paste' });
+      }
+      return;
+    }
     const ctrlMap: Record<string, string> = {
       c: 'Copy',
       x: 'Cut',
       v: 'Paste',
       a: 'SelectAll',
       z: 'Undo',
+      y: 'Redo',
       s: 'Save',
       n: 'New',
       o: 'OpenFile',

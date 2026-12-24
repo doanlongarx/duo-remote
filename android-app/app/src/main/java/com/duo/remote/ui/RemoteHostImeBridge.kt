@@ -1,6 +1,8 @@
 package com.duo.remote.ui
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Color
 import android.text.Editable
 import android.text.InputType
@@ -12,6 +14,9 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 data class ImeTextDiff(
     val deleteBefore: Int,
@@ -248,19 +253,55 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
         }
     }
 
+    private fun findHostActivity(): Activity? {
+        var cur: Context? = context
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur
+            cur = cur.baseContext
+        }
+        return null
+    }
+
+    private fun showImeNow() {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        requestFocusFromTouch()
+        requestFocus()
+        findHostActivity()?.window?.let { win ->
+            runCatching {
+                WindowInsetsControllerCompat(win, this).show(WindowInsetsCompat.Type.ime())
+            }
+        }
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        @Suppress("DEPRECATION")
+        val shown = imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) ?: false
+        if (!shown) {
+            @Suppress("DEPRECATION")
+            imm?.showSoftInput(this, InputMethodManager.SHOW_FORCED)
+        }
+    }
+
     fun openSoftKeyboard() {
         resetComposingBuffer()
-        requestFocus()
-        post {
-            requestFocus()
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
-            onKeyboardVisibilityHint?.invoke(true)
-        }
+        showImeNow()
+        onKeyboardVisibilityHint?.invoke(true)
+        post { showImeNow() }
+        postDelayed({
+            val imeVisible = ViewCompat.getRootWindowInsets(this)
+                ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            if (!imeVisible) {
+                showImeNow()
+            }
+        }, 120L)
     }
 
     fun hideSoftKeyboard() {
         resetComposingBuffer()
+        findHostActivity()?.window?.let { win ->
+            runCatching {
+                WindowInsetsControllerCompat(win, this).hide(WindowInsetsCompat.Type.ime())
+            }
+        }
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(windowToken, 0)
         clearFocus()

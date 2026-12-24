@@ -279,6 +279,14 @@ export class RemoteHostClient {
         this.callbacks.onMusicControl?.(msg);
         return;
 
+      case 'clipboard_sync': {
+        const text = typeof msg.text === 'string' ? msg.text : '';
+        if (text) {
+          void window.duo?.writeClipboardText?.(text);
+        }
+        return;
+      }
+
       case 'set_language':
         if (msg.lang) this.callbacks.onLanguageSync(String(msg.lang));
         return;

@@ -399,6 +399,9 @@ class DuoClient(private val context: Context) {
         },
         onHostDisconnectExitRequested = {
             performHostDisconnectExit()
+        },
+        onRemoteClipboardReceived = { clipText ->
+            applyIncomingClipboard(clipText)
         }
     )
 
@@ -783,6 +786,123 @@ class DuoClient(private val context: Context) {
         DuoAccessibilityService.onCustomSlotKeyPressed = { slot -> executeOrLearnCustomSlot(slot) }
         DuoAccessibilityService.onHardwareLearnKeyCaptured = { keyCode -> consumeLearningDpadKey(keyCode) }
         DuoAccessibilityService.onToggleAutoRotateFallback = { onRotateScreenRequested?.invoke("next") }
+        DuoAccessibilityService.onClipboardCaptured = { clipText ->
+            pushClipboardTextToPeers(clipText)
+        }
+        registerClipboardSyncListener()
+    }
+
+    @Volatile
+    private var lastSyncedClipboardText: String = ""
+
+    @Volatile
+    private var lastRemoteClipboardAppliedMs: Long = 0L
+
+    private fun registerClipboardSyncListener() {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+            cm.addPrimaryClipChangedListener {
+                if (System.currentTimeMillis() - lastRemoteClipboardAppliedMs < 900L) return@addPrimaryClipChangedListener
+                syncHostClipboardNow(force = false)
+            }
+        }
+    }
+
+    fun readLocalClipboardText(): String {
+        return runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull()?.take(65536).orEmpty()
+    }
+
+    fun applyIncomingClipboard(text: String) {
+        if (text.isEmpty()) return
+        val clipped = if (text.length > 65536) text.substring(0, 65536) else text
+        if (clipped == lastSyncedClipboardText && System.currentTimeMillis() - lastRemoteClipboardAppliedMs < 1200L) {
+            return
+        }
+        lastSyncedClipboardText = clipped
+        lastRemoteClipboardAppliedMs = System.currentTimeMillis()
+        scope.launch(Dispatchers.Main) {
+            runCatching {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("duo_sync", clipped))
+            }
+            DuoAccessibilityService.instance?.writeClipboard(clipped)
+        }
+    }
+
+    private fun pushClipboardTextToPeers(text: String, force: Boolean = false) {
+        if (text.isEmpty()) return
+        val clipped = if (text.length > 65536) text.substring(0, 65536) else text
+        if (!force && clipped == lastSyncedClipboardText) return
+        lastSyncedClipboardText = clipped
+        if (_state.value.connected) {
+            sendControl(
+                JSONObject()
+                    .put("type", "clipboard_sync")
+                    .put("text", clipped)
+                    .put("origin", stablePeerId)
+                    .put("ts", System.currentTimeMillis())
+            )
+        }
+        peerHubServer.broadcastClipboardToClients(clipped)
+    }
+
+    fun syncHostClipboardNow(force: Boolean = false) {
+        val text = readLocalClipboardText()
+        if (text.isNotEmpty()) {
+            pushClipboardTextToPeers(text, force = force)
+        }
+    }
+
+    fun sendCopyToRemote() {
+        if (_state.value.remoteOs == "android") sendKeyToWindows("Copy")
+        else sendWinShortcut("copy")
+    }
+
+    fun sendCutToRemote() {
+        if (_state.value.remoteOs == "android") sendKeyToWindows("Cut")
+        else sendWinShortcut("cut")
+    }
+
+    fun sendSelectAllToRemote() {
+        if (_state.value.remoteOs == "android") sendKeyToWindows("SelectAll")
+        else sendWinShortcut("select_all")
+    }
+
+    fun sendUndoToRemote() {
+        if (_state.value.remoteOs == "android") sendKeyToWindows("Undo")
+        else sendWinShortcut("undo")
+    }
+
+    fun sendRedoToRemote() {
+        if (_state.value.remoteOs == "android") sendKeyToWindows("Redo")
+        else sendWinShortcut("redo")
+    }
+
+    fun sendPasteToRemote() {
+        val clip = readLocalClipboardText()
+        if (clip.isNotEmpty()) {
+            pushClipboardTextToPeers(clip, force = true)
+        }
+        if (_state.value.remoteOs == "android") {
+            sendControl(
+                JSONObject()
+                    .put("type", "key")
+                    .put("action", "press")
+                    .put("key", "Paste")
+                    .put("code", "KeyV")
+                    .apply { if (clip.isNotEmpty()) put("text", clip) }
+            )
+        } else {
+            sendControl(
+                JSONObject()
+                    .put("type", "win_shortcut")
+                    .put("shortcut", "paste")
+                    .apply { if (clip.isNotEmpty()) put("text", clip) }
+            )
+        }
     }
 
     fun dismissKeymapGuide3s() {
@@ -3802,9 +3922,18 @@ class DuoClient(private val context: Context) {
                         json.optDouble("x", 0.5).toFloat(),
                         json.optDouble("y", 0.5).toFloat()
                     )
-                    "key" -> ensureAccessibilityServiceOrNotify()?.handleSpecialKey(json.optString("key"))
+                    "key" -> ensureAccessibilityServiceOrNotify()?.handleSpecialKey(
+                json.optString("key"),
+                json.optString("text", "").takeIf { it.isNotEmpty() }
+            )
                     "text" -> ensureAccessibilityServiceOrNotify()?.handleTextInput(json.optString("text"))
                     "android_action" -> ensureAccessibilityServiceOrNotify()?.handleSystemAction(json.optString("action"))
+                }
+            }
+            "clipboard_sync" -> {
+                val clip = json.optString("text", "")
+                if (clip.isNotEmpty()) {
+                    applyIncomingClipboard(clip)
                 }
             }
             "remote_ime_state" -> {
@@ -3830,7 +3959,10 @@ class DuoClient(private val context: Context) {
                 json.optInt("deleteBefore", 0),
                 json.optString("text", "")
             )
-            "key" -> ensureAccessibilityServiceOrNotify()?.handleSpecialKey(json.optString("key"))
+            "key" -> ensureAccessibilityServiceOrNotify()?.handleSpecialKey(
+                json.optString("key"),
+                json.optString("text", "").takeIf { it.isNotEmpty() }
+            )
             "file_offer" -> downloadIncomingFile(json.optString("id"), json.optString("name", "file"), json.optLong("size", 0L), json.optString("downloadPath"))
             "audio_bridge_start" -> {
                 val dir = json.optString("direction")

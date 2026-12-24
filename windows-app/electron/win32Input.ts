@@ -910,6 +910,9 @@ export function triggerWinShortcut(shortcut: string): void {
     case 'undo':
       keyEvent('press', 'KeyZ', 'z', { ctrl: true });
       break;
+    case 'redo':
+      keyEvent('press', 'KeyY', 'y', { ctrl: true });
+      break;
     case 'select_all':
       keyEvent('press', 'KeyA', 'a', { ctrl: true });
       break;
@@ -1054,6 +1057,7 @@ function Test-DuoTextInputFocused {
     if ($null -eq $el) { return $false }
     $ct = $el.Current.ControlType
     $cls = [string]$el.Current.ClassName
+    $loc = ([string]$el.Current.LocalizedControlType).ToLowerInvariant()
     $vp = $null
     $hasVal = $el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)
     $isRo = $false
@@ -1067,9 +1071,33 @@ function Test-DuoTextInputFocused {
     if ($ct -eq [System.Windows.Automation.ControlType]::ComboBox -and $hasVal -and (-not $isRo)) {
       return $true
     }
-    if ($ct -eq [System.Windows.Automation.ControlType]::Document) {
+    if ($loc -match 'edit|search|text box|textbox|nhập') {
+      if (-not ($hasVal -and $isRo)) { return $true }
+    }
+    $tp = $null
+    $hasText = $el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)
+    if ($ct -eq [System.Windows.Automation.ControlType]::Document -or
+        $ct -eq [System.Windows.Automation.ControlType]::Group -or
+        $ct -eq [System.Windows.Automation.ControlType]::Custom -or
+        $ct -eq [System.Windows.Automation.ControlType]::Pane) {
       if ($hasVal -and (-not $isRo)) { return $true }
-      if ($cls -match 'RichEdit|_WwG|Scintilla|Notepad|TextBox|Edit|Term') { return $true }
+      if ($cls -match 'RichEdit|_WwG|Scintilla|Notepad|TextBox|Edit|Term|Console|Chrome_RenderWidgetHostHWND') {
+        if ($hasText) {
+          try {
+            $sel = $tp.GetSelection()
+            if ($null -ne $sel -and $sel.Length -gt 0) { return $true }
+          } catch {}
+        }
+        if ($cls -notmatch 'Chrome_RenderWidgetHostHWND') { return $true }
+      }
+      if ($hasText -and (-not ($hasVal -and $isRo))) {
+        try {
+          $sel = $tp.GetSelection()
+          if ($null -ne $sel -and $sel.Length -gt 0 -and $ct -eq [System.Windows.Automation.ControlType]::Document) {
+            return $true
+          }
+        } catch {}
+      }
     }
     return $false
   } catch {
@@ -1191,6 +1219,10 @@ function ensureVolHelper(): boolean {
   } catch {
     return false;
   }
+}
+
+export function warmUpWin32Helper(): void {
+  ensureVolHelper();
 }
 
 export function getWindowsTextInputFocused(): Promise<boolean> {

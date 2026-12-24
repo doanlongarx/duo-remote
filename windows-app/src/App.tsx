@@ -1284,6 +1284,19 @@ export const App: React.FC = () => {
               }
               break;
 
+            case 'clipboard_sync': {
+              const clipText = typeof msg.text === 'string' ? msg.text : '';
+              if (clipText && remotePcClientRef.current?.getSession()?.connected) {
+                remotePcClientRef.current.send({
+                  type: 'clipboard_sync',
+                  text: clipText,
+                  origin: 'windows-client',
+                  ts: Date.now(),
+                });
+              }
+              break;
+            }
+
             case 'remote_music_control': {
               const act = String(msg.action || 'toggle');
               if (act === 'toggle') {
