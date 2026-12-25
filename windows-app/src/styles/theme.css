@@ -1476,3 +1476,92 @@ input[type='range'].duo-slider::-webkit-slider-thumb {
 :root[data-theme='dark'] .duo-device-card.is-delete-revealed {
   border-color: #d95d24 !important;
 }
+
+/* Smooth FLIP card reordering + Disconnected frosted blur veil with crisp centered orange Wake bolt */
+.duo-device-card {
+  will-change: transform;
+  transition: border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.btn-pill.btn-gray-muted {
+  background: #6e6c68;
+  color: #ffffff;
+  border: 1px solid #6e6c68;
+}
+.btn-pill.btn-gray-muted:hover {
+  background: #5b5955;
+  border-color: #5b5955;
+}
+:root[data-theme='dark'] .btn-pill.btn-gray-muted {
+  background: #48474c;
+  color: #f4f2ee;
+  border-color: #5a5960;
+}
+:root[data-theme='dark'] .btn-pill.btn-gray-muted:hover {
+  background: #57565d;
+}
+
+.duo-device-card.is-disconnected-card .duo-card-disconnect-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  filter: blur(4.2px);
+  opacity: 0.78;
+  transform: scale(0.992);
+  transition:
+    filter 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms ease,
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.duo-device-card.is-disconnected-card:hover .duo-card-disconnect-content,
+.duo-device-card.is-disconnected-card:focus-within .duo-card-disconnect-content,
+.duo-device-card.is-disconnected-card.is-revealed .duo-card-disconnect-content,
+.duo-device-card.is-disconnected-card.is-delete-revealed .duo-card-disconnect-content {
+  filter: blur(0px);
+  opacity: 1;
+  transform: scale(1);
+}
+
+.duo-card-disconnect-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  background: rgba(16, 18, 24, 0.34);
+  backdrop-filter: blur(2.2px);
+  -webkit-backdrop-filter: blur(2.2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+:root[data-theme='dark'] .duo-card-disconnect-veil {
+  background: rgba(10, 12, 16, 0.48);
+}
+
+.duo-card-disconnect-bolt {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 0 12px rgba(217, 93, 36, 0.55));
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.duo-device-card.is-disconnected-card:hover .duo-card-disconnect-veil,
+.duo-device-card.is-disconnected-card:focus-within .duo-card-disconnect-veil,
+.duo-device-card.is-disconnected-card.is-revealed .duo-card-disconnect-veil,
+.duo-device-card.is-disconnected-card.is-delete-revealed .duo-card-disconnect-veil {
+  opacity: 0;
+  transform: scale(0.92);
+  pointer-events: none;
+}

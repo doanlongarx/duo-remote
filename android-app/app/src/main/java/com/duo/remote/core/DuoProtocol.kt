@@ -191,7 +191,8 @@ data class DiscoveredHost(
     val peerId: String = "",
     val version: String = "",
     val duoInstalled: Boolean = true,
-    val firstSeenMs: Long = 0L
+    val firstSeenMs: Long = 0L,
+    val transport: String = "" // "usb" | "hotspot" | "wifi"
 )
 
 data class TransferRecord(

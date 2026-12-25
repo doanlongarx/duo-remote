@@ -145,6 +145,8 @@ export interface DiscoveredDevice {
   port: number;
   os: 'android' | 'windows';
   mac?: string;
+  deviceModel?: string;
+  transport?: 'usb' | 'lan' | 'p2p' | 'cloud';
   screenWidth: number;
   screenHeight: number;
   screenOn: boolean;
@@ -1110,28 +1112,90 @@ export class DuoHubServer {
     return this.getPeers();
   }
 
+  private normalizeIdentityName(name: string): string {
+    const cleaned = (name || '')
+      .replace(/\s*[·•-]\s*USB(?:-C)?(?:\s*0ms)?$/i, '')
+      .replace(/\s*\(USB(?:-C)?\)$/i, '')
+      .trim();
+    if (!cleaned) return '';
+    const lower = cleaned.toLowerCase();
+    if (
+      lower === 'android' ||
+      lower === 'windows pc' ||
+      lower === 'remote host' ||
+      lower.startsWith('android (') ||
+      lower.startsWith('windows pc (') ||
+      /^\d{1,3}(\.\d{1,3}){3}$/.test(cleaned)
+    ) {
+      return '';
+    }
+    return lower.replace(/[^a-z0-9]/g, '');
+  }
+
+  private normalizeMac(mac?: string): string {
+    return (mac || '').toLowerCase().replace(/[^a-f0-9]/g, '');
+  }
+
+  private isPlaceholderDeviceId(id?: string): boolean {
+    const s = (id || '').trim().toLowerCase();
+    return !s || s.startsWith('ip-') || s.startsWith('lan-') || s.startsWith('usb-') || /^\d{1,3}(\.\d{1,3}){3}$/.test(s);
+  }
+
+  private inferDeviceTransport(ip: string, explicit?: 'usb' | 'lan' | 'p2p' | 'cloud'): 'usb' | 'lan' | 'p2p' | 'cloud' {
+    if (explicit) return explicit;
+    const clean = (ip || '').trim();
+    if (!clean || clean === '127.0.0.1' || clean === 'localhost' || clean.startsWith('192.168.42.')) return 'usb';
+    if (clean.startsWith('192.168.137.') || clean.startsWith('192.168.43.') || clean.startsWith('192.168.49.')) return 'p2p';
+    return 'lan';
+  }
+
   public getDiscoveredDevices(): DiscoveredDevice[] {
     const now = Date.now();
-    const connectedIds = new Set(Array.from(this.peers.keys()));
-    const connectedIps = new Set(Array.from(this.peers.values()).map((p) => p.info.remoteIp));
+    const activePeers = Array.from(this.peers.values());
+    const connectedIds = new Set(activePeers.map((p) => p.info.peerId));
+    const connectedIps = new Set(
+      activePeers.map((p) => p.info.remoteIp).filter((ip) => ip && ip !== '127.0.0.1' && ip !== 'localhost')
+    );
+    const connectedModelsOrNames = new Set<string>();
+    for (const p of activePeers) {
+      const m = this.normalizeIdentityName(p.info.deviceModel || '');
+      const n = this.normalizeIdentityName(p.info.deviceName || '');
+      if (m) connectedModelsOrNames.add(`${p.info.os}:${m}`);
+      if (n) connectedModelsOrNames.add(`${p.info.os}:${n}`);
+    }
     const list: DiscoveredDevice[] = [];
     for (const dev of this.discoveredDevices.values()) {
-      const isConn = connectedIds.has(dev.id) || (dev.ip !== '127.0.0.1' && connectedIps.has(dev.ip));
+      const normName = this.normalizeIdentityName(dev.name);
+      const normModel = this.normalizeIdentityName(dev.deviceModel || '');
+      const matchedPeer = activePeers.find(
+        (p) =>
+          p.info.peerId === dev.id ||
+          (dev.ip && dev.ip !== '127.0.0.1' && p.info.remoteIp === dev.ip) ||
+          (p.info.os === dev.os &&
+            ((normModel && this.normalizeIdentityName(p.info.deviceModel || '') === normModel) ||
+              (normName && this.normalizeIdentityName(p.info.deviceName || '') === normName)))
+      );
+      const isConn =
+        Boolean(matchedPeer) ||
+        connectedIds.has(dev.id) ||
+        (dev.ip !== '127.0.0.1' && connectedIps.has(dev.ip)) ||
+        (normModel ? connectedModelsOrNames.has(`${dev.os}:${normModel}`) : false) ||
+        (normName ? connectedModelsOrNames.has(`${dev.os}:${normName}`) : false);
       const isOnline = isConn || now - dev.lastSeenMs < 14_000;
       const fixedName = this.displayManager?.getAlias(dev.id, dev.name) || dev.name;
       list.push({
         ...dev,
         name: fixedName,
+        transport: matchedPeer?.info.transport || this.inferDeviceTransport(dev.ip, dev.transport),
         connected: isConn,
         online: isOnline,
       });
     }
+    // Stable ordering: connected devices FIRST, disconnected AFTER, strictly preserving firstSeenMs so cards NEVER jump!
     return list.sort(
       (a, b) =>
-        Number(b.connected || b.online) - Number(a.connected || a.online) ||
         Number(b.connected) - Number(a.connected) ||
         (a.firstSeenMs || Number.MAX_SAFE_INTEGER) - (b.firstSeenMs || Number.MAX_SAFE_INTEGER) ||
-        a.ip.localeCompare(b.ip) ||
         a.id.localeCompare(b.id)
     );
   }
@@ -1175,13 +1239,18 @@ export class DuoHubServer {
           const ipStr = String(item.ip);
           if (this.dismissedDeviceKeys.has(idStr) || this.dismissedDeviceKeys.has(ipStr)) continue;
           const devOs: 'android' | 'windows' = item.os === 'windows' ? 'windows' : 'android';
-          this.discoveredDevices.set(idStr, {
+          this.mergeKnownDeviceEntry({
             id: idStr,
             name: String(item.name || (devOs === 'windows' ? 'Windows PC' : 'Android')),
             ip: ipStr,
             port: Number(item.port || HUB_PORT),
             os: devOs,
             mac: item.mac ? String(item.mac) : undefined,
+            deviceModel: item.deviceModel ? String(item.deviceModel) : undefined,
+            transport:
+              item.transport === 'usb' || item.transport === 'lan' || item.transport === 'p2p' || item.transport === 'cloud'
+                ? item.transport
+                : this.inferDeviceTransport(ipStr),
             screenWidth: Number(item.screenWidth || (devOs === 'windows' ? 1920 : 1080)),
             screenHeight: Number(item.screenHeight || (devOs === 'windows' ? 1080 : 2400)),
             screenOn: false,
@@ -1194,9 +1263,119 @@ export class DuoHubServer {
           });
         }
       }
+      this.saveKnownDevices();
     } catch {
       // ignore
     }
+  }
+
+  private mergeKnownDeviceEntry(incoming: DiscoveredDevice): { key: string; changed: boolean } {
+    const incomingRealId = !this.isPlaceholderDeviceId(incoming.id) ? incoming.id : '';
+    const incomingMac = this.normalizeMac(incoming.mac);
+    const incomingNormName = this.normalizeIdentityName(incoming.name);
+    const incomingNormModel = this.normalizeIdentityName(incoming.deviceModel || '');
+    const incomingNonLoopIp =
+      incoming.ip && incoming.ip !== '127.0.0.1' && incoming.ip !== 'localhost' ? incoming.ip : '';
+
+    const matchedKeys: string[] = [];
+    for (const [k, existing] of this.discoveredDevices.entries()) {
+      const exRealId = !this.isPlaceholderDeviceId(existing.id) ? existing.id : '';
+      const conflictingRealIds = Boolean(incomingRealId && exRealId && incomingRealId !== exRealId);
+      if (conflictingRealIds) continue;
+
+      const exMac = this.normalizeMac(existing.mac);
+      const exNormName = this.normalizeIdentityName(existing.name);
+      const exNormModel = this.normalizeIdentityName(existing.deviceModel || '');
+      const exNonLoopIp =
+        existing.ip && existing.ip !== '127.0.0.1' && existing.ip !== 'localhost' ? existing.ip : '';
+
+      const sameId = Boolean(k === incoming.id || (incomingRealId && exRealId && incomingRealId === exRealId));
+      const sameMac = Boolean(incomingMac && exMac && incomingMac === exMac);
+      const sameOsModelOrName =
+        existing.os === incoming.os &&
+        Boolean(
+          (incomingNormModel && exNormModel && incomingNormModel === exNormModel) ||
+            (incomingNormModel && exNormName && incomingNormModel === exNormName) ||
+            (incomingNormName && exNormModel && incomingNormName === exNormModel) ||
+            (incomingNormName && exNormName && incomingNormName === exNormName)
+        );
+      const sameIp = Boolean(incomingNonLoopIp && exNonLoopIp && incomingNonLoopIp === exNonLoopIp);
+
+      if (sameId || sameMac || sameOsModelOrName || sameIp) {
+        matchedKeys.push(k);
+      }
+    }
+
+    const matchedEntries = matchedKeys.map((k) => this.discoveredDevices.get(k)!).filter(Boolean);
+    const prev = matchedEntries[0];
+    const preferredRealId =
+      incomingRealId ||
+      matchedEntries.map((e) => e.id).find((id) => !this.isPlaceholderDeviceId(id)) ||
+      incoming.id ||
+      `ip-${incoming.ip}`;
+
+    const earliestFirstSeen = matchedEntries.reduce(
+      (minVal, e) => (e.firstSeenMs && e.firstSeenMs < minVal ? e.firstSeenMs : minVal),
+      incoming.firstSeenMs || Date.now()
+    );
+    const mergedMac = incoming.mac || matchedEntries.map((e) => e.mac).find(Boolean);
+    const mergedModel = incoming.deviceModel || matchedEntries.map((e) => e.deviceModel).find(Boolean);
+    const mergedVersion = incoming.version || matchedEntries.map((e) => e.version).find(Boolean);
+    const mergedInstalled =
+      incoming.duoInstalled ?? matchedEntries.map((e) => e.duoInstalled).find((v) => typeof v === 'boolean') ?? (mergedVersion ? true : undefined);
+
+    const bestExistingName = matchedEntries
+      .map((e) => e.name)
+      .find((n) => !this.isGenericDeviceName(n, incoming.ip));
+    const cleanIncomingName = (incoming.name || '')
+      .replace(/\s*[·•-]\s*USB(?:-C)?(?:\s*0ms)?$/i, '')
+      .trim();
+    const resolvedRawName =
+      bestExistingName && this.isGenericDeviceName(cleanIncomingName, incoming.ip)
+        ? bestExistingName
+        : cleanIncomingName || bestExistingName || (incoming.os === 'windows' ? 'Windows PC' : 'Android');
+    const resolvedName = this.displayManager?.getAlias(preferredRealId, resolvedRawName) || resolvedRawName;
+
+    const merged: DiscoveredDevice = {
+      id: preferredRealId,
+      name: resolvedName,
+      ip: incoming.ip || prev?.ip || '127.0.0.1',
+      port: incoming.port || prev?.port || HUB_PORT,
+      os: incoming.os || prev?.os || 'android',
+      mac: mergedMac,
+      deviceModel: mergedModel,
+      transport: this.inferDeviceTransport(incoming.ip || prev?.ip || '', incoming.transport),
+      screenWidth: incoming.screenWidth || prev?.screenWidth || (incoming.os === 'windows' ? 1920 : 1080),
+      screenHeight: incoming.screenHeight || prev?.screenHeight || (incoming.os === 'windows' ? 1080 : 2400),
+      screenOn: incoming.screenOn,
+      online: incoming.online,
+      connected: incoming.connected || this.peers.has(preferredRealId),
+      version: mergedVersion,
+      duoInstalled: mergedInstalled,
+      firstSeenMs: earliestFirstSeen,
+      lastSeenMs: Math.max(incoming.lastSeenMs, prev?.lastSeenMs || 0),
+    };
+
+    for (const k of matchedKeys) {
+      if (k !== preferredRealId) {
+        this.discoveredDevices.delete(k);
+      }
+    }
+    const changed =
+      !prev ||
+      matchedKeys.length > 1 ||
+      prev.id !== merged.id ||
+      prev.name !== merged.name ||
+      prev.ip !== merged.ip ||
+      prev.port !== merged.port ||
+      prev.transport !== merged.transport ||
+      prev.os !== merged.os ||
+      prev.screenOn !== merged.screenOn ||
+      prev.version !== merged.version ||
+      prev.duoInstalled !== merged.duoInstalled ||
+      prev.online !== merged.online;
+    this.discoveredDevices.set(preferredRealId, merged);
+    return { key: preferredRealId, changed };
   }
 
   private saveKnownDevices(): void {
@@ -1259,6 +1438,8 @@ export class DuoHubServer {
     os?: 'android' | 'windows';
     port?: number;
     mac?: string;
+    deviceModel?: string;
+    transport?: 'usb' | 'lan' | 'p2p' | 'cloud';
     screenWidth?: number;
     screenHeight?: number;
     screenOn?: boolean;
@@ -1267,41 +1448,25 @@ export class DuoHubServer {
   }): void {
     if (!dev.ip || dev.ip === 'global-relay') return;
     const key = dev.id || `ip-${dev.ip}`;
-    if (this.dismissedDeviceKeys.has(key) || this.dismissedDeviceKeys.has(dev.ip)) return;
-    const prev = this.discoveredDevices.get(key);
-    const resolvedOs: 'android' | 'windows' = dev.os || prev?.os || 'android';
-    const candidateName = (dev.name || '').trim();
-    const resolvedRawName =
-      prev && !this.isGenericDeviceName(prev.name, dev.ip) && this.isGenericDeviceName(candidateName, dev.ip)
-        ? prev.name
-        : candidateName || prev?.name || (resolvedOs === 'windows' ? 'Windows PC' : 'Android');
-    const resolvedName = this.displayManager?.getAlias(key, resolvedRawName) || resolvedRawName;
-    const resolvedVersion = dev.version || prev?.version;
-    const resolvedInstalled = dev.duoInstalled ?? prev?.duoInstalled ?? (resolvedVersion ? true : undefined);
-    const changed =
-      !prev ||
-      prev.name !== resolvedName ||
-      prev.ip !== dev.ip ||
-      prev.os !== resolvedOs ||
-      prev.screenOn !== (dev.screenOn ?? true) ||
-      prev.version !== resolvedVersion ||
-      prev.duoInstalled !== resolvedInstalled ||
-      !prev.online;
-    this.discoveredDevices.set(key, {
+    if (this.dismissedDeviceKeys.has(key) || (dev.ip !== '127.0.0.1' && this.dismissedDeviceKeys.has(dev.ip))) return;
+    const resolvedOs: 'android' | 'windows' = dev.os || 'android';
+    const { changed } = this.mergeKnownDeviceEntry({
       id: key,
-      name: resolvedName,
+      name: (dev.name || '').trim() || (resolvedOs === 'windows' ? 'Windows PC' : 'Android'),
       ip: dev.ip,
-      port: dev.port || prev?.port || HUB_PORT,
+      port: dev.port || HUB_PORT,
       os: resolvedOs,
-      mac: dev.mac || prev?.mac,
-      screenWidth: dev.screenWidth || prev?.screenWidth || (resolvedOs === 'windows' ? 1920 : 1080),
-      screenHeight: dev.screenHeight || prev?.screenHeight || (resolvedOs === 'windows' ? 1080 : 2400),
+      mac: dev.mac,
+      deviceModel: dev.deviceModel,
+      transport: this.inferDeviceTransport(dev.ip, dev.transport),
+      screenWidth: dev.screenWidth || (resolvedOs === 'windows' ? 1920 : 1080),
+      screenHeight: dev.screenHeight || (resolvedOs === 'windows' ? 1080 : 2400),
       screenOn: dev.screenOn ?? true,
       online: true,
       connected: this.peers.has(key),
-      version: resolvedVersion,
-      duoInstalled: resolvedInstalled,
-      firstSeenMs: prev?.firstSeenMs || Date.now(),
+      version: dev.version,
+      duoInstalled: dev.duoInstalled,
+      firstSeenMs: Date.now(),
       lastSeenMs: Date.now(),
     });
     if (changed) {
@@ -2791,14 +2956,16 @@ export class DuoHubServer {
         } else if (typeof msg.accessibilityEnabled === 'boolean') {
           peer.info.accessibilityEnabled = msg.accessibilityEnabled;
         }
-        if (peer.info.remoteIp !== '127.0.0.1' || msg.localIp) {
+        if (peer.info.remoteIp !== '127.0.0.1' || msg.localIp || peer.info.transport === 'usb') {
           this.upsertDiscoveredDevice({
             id: peer.info.peerId,
             name: peer.info.deviceName,
-            ip: peer.info.remoteIp !== '127.0.0.1' ? peer.info.remoteIp : String(msg.localIp || peer.info.remoteIp),
+            ip: peer.info.remoteIp !== '127.0.0.1' ? peer.info.remoteIp : String(msg.localIp || peer.info.remoteIp || '127.0.0.1'),
             os: peer.info.os,
             port: Number(msg.port || HUB_PORT),
             mac: msg.mac ? String(msg.mac) : undefined,
+            deviceModel: peer.info.deviceModel,
+            transport: peer.info.transport,
             screenWidth: peer.info.screenWidth,
             screenHeight: peer.info.screenHeight,
             screenOn: true,

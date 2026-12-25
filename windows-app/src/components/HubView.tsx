@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
@@ -118,6 +118,9 @@ export const HubView: React.FC<HubViewProps> = ({
   const [usbStatus, setUsbStatus] = useState('');
   const [powerTarget, setPowerTarget] = useState<PeerInfo | null>(null);
   const [deleteRevealedId, setDeleteRevealedId] = useState<string | null>(null);
+  const [revealedCardId, setRevealedCardId] = useState<string | null>(null);
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const prevCardRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const holdTimerRef = React.useRef<number | null>(null);
   const holdTriggeredRef = React.useRef<boolean>(false);
 
@@ -199,15 +202,109 @@ export const HubView: React.FC<HubViewProps> = ({
   const deviceId = authState?.deviceId || host?.deviceId || '000-000-000';
   const relayConnected = Boolean(authState?.relayStatus?.connected);
 
-  // Merge connected peers + auto-discovered Android & Windows PC devices into one unified 1-click list!
-  const connectedPeerIds = new Set(peers.map((p) => p.peerId));
-  const connectedIps = new Set(peers.map((p) => p.remoteIp).filter((ip) => ip !== '127.0.0.1'));
-  if (remotePcSession?.connected) connectedIps.add(remotePcSession.hostIp);
+  const normalizeDevName = (name?: string): string => {
+    const clean = (name || '')
+      .replace(/\s*[·•-]\s*USB(?:-C)?(?:\s*0ms)?$/i, '')
+      .replace(/\s*\(USB(?:-C)?\)$/i, '')
+      .trim()
+      .toLowerCase();
+    if (!clean || clean === 'android' || clean === 'windows pc' || /^\d{1,3}(\.\d{1,3}){3}$/.test(clean)) {
+      return '';
+    }
+    return clean.replace(/[^a-z0-9]/g, '');
+  };
 
-  const nearbyOnly = discoveredDevices.filter(
-    (d) => !connectedPeerIds.has(d.id) && !connectedIps.has(d.ip)
+  const formatTransportLabel = (ip?: string, transport?: string, rtt?: number): string => {
+    const cleanIp = (ip || '').trim();
+    const isUsb =
+      transport === 'usb' ||
+      cleanIp === '127.0.0.1' ||
+      cleanIp === 'localhost' ||
+      cleanIp.startsWith('192.168.42.');
+    if (isUsb) return rtt && rtt > 0 ? `USB / Type-C · ${rtt}ms` : 'USB / Type-C · 0ms';
+    const isHotspot =
+      transport === 'p2p' ||
+      cleanIp.startsWith('192.168.137.') ||
+      cleanIp.startsWith('192.168.43.') ||
+      cleanIp.startsWith('192.168.49.');
+    if (isHotspot) return cleanIp ? `Hotspot · ${cleanIp}` : 'Hotspot';
+    if (cleanIp && cleanIp !== 'global-relay') return `Wi-Fi · ${cleanIp}`;
+    return transport === 'cloud' ? 'Cloud Relay' : 'Chưa có IP';
+  };
+
+  // Merge connected peers + auto-discovered Android & Windows PC devices into ONE deduplicated, stably ordered list!
+  // Connected devices ALWAYS come first (sorted stably by displaySlot/connectedAt);
+  // Disconnected devices follow in strictly stable firstSeenMs order (never jumping on online/IP changes!).
+  const sortedPeers = [...peers].sort(
+    (a, b) => (a.displaySlot || 99) - (b.displaySlot || 99) || (a.connectedAt || 0) - (b.connectedAt || 0) || a.peerId.localeCompare(b.peerId)
   );
-  const totalCount = peers.length + nearbyOnly.length + (remotePcSession?.connected ? 1 : 0);
+  const connectedPeerIds = new Set(sortedPeers.map((p) => p.peerId));
+  const connectedIps = new Set(
+    sortedPeers.map((p) => p.remoteIp).filter((ip) => ip && ip !== '127.0.0.1' && ip !== 'localhost')
+  );
+  const connectedNameKeys = new Set<string>();
+  for (const p of sortedPeers) {
+    const nm = normalizeDevName(p.deviceName);
+    const md = normalizeDevName(p.deviceModel);
+    if (nm) connectedNameKeys.add(`${p.os}:${nm}`);
+    if (md) connectedNameKeys.add(`${p.os}:${md}`);
+  }
+  if (remotePcSession?.connected) {
+    if (remotePcSession.hostIp && remotePcSession.hostIp !== '127.0.0.1') connectedIps.add(remotePcSession.hostIp);
+    const rnm = normalizeDevName(remotePcSession.hostName);
+    if (rnm) connectedNameKeys.add(`${remotePcSession.hostOs || 'windows'}:${rnm}`);
+  }
+
+  const nearbyOnly = discoveredDevices
+    .filter((d) => {
+      if (connectedPeerIds.has(d.id)) return false;
+      if (d.ip && d.ip !== '127.0.0.1' && connectedIps.has(d.ip)) return false;
+      const nm = normalizeDevName(d.name);
+      const md = normalizeDevName(d.deviceModel);
+      if (nm && connectedNameKeys.has(`${d.os}:${nm}`)) return false;
+      if (md && connectedNameKeys.has(`${d.os}:${md}`)) return false;
+      return true;
+    })
+    .sort(
+      (a, b) =>
+        (a.firstSeenMs || Number.MAX_SAFE_INTEGER) - (b.firstSeenMs || Number.MAX_SAFE_INTEGER) ||
+        a.id.localeCompare(b.id)
+    );
+  const totalCount = sortedPeers.length + nearbyOnly.length + (remotePcSession?.connected ? 1 : 0);
+
+  const cardOrderSig = [
+    remotePcSession ? `remote:${remotePcSession.hostIp}:${remotePcSession.port}` : '',
+    ...sortedPeers.map((p) => `peer:${p.peerId}`),
+    ...nearbyOnly.map((d) => `near:${d.id}`),
+  ].join('|');
+
+  // Smooth FLIP reorder animation whenever a device connects (glides smoothly to top) or disconnects (glides smoothly down)
+  useLayoutEffect(() => {
+    const nextRects = new Map<string, DOMRect>();
+    for (const [key, el] of cardRefs.current.entries()) {
+      if (!el || !el.isConnected) continue;
+      const rect = el.getBoundingClientRect();
+      nextRects.set(key, rect);
+      const prev = prevCardRectsRef.current.get(key);
+      if (prev) {
+        const dx = prev.left - rect.left;
+        const dy = prev.top - rect.top;
+        if (Math.abs(dx) > 1.5 || Math.abs(dy) > 1.5) {
+          el.style.transition = 'none';
+          el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+          void el.offsetWidth;
+          el.style.transition = 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)';
+          el.style.transform = 'translate3d(0, 0, 0)';
+        }
+      }
+    }
+    prevCardRectsRef.current = nextRects;
+  }, [cardOrderSig]);
+
+  const registerCardRef = (key: string) => (el: HTMLDivElement | null) => {
+    if (el) cardRefs.current.set(key, el);
+    else cardRefs.current.delete(key);
+  };
 
   const handleWake = async (idOrIp: string, targetOs?: 'android' | 'windows') => {
     setBusyWakeId(idOrIp);
@@ -518,13 +615,14 @@ export const HubView: React.FC<HubViewProps> = ({
             )}
 
             {/* Connected Incoming Peers (Android OR Another Windows PC connected as Monitor #2/#3!) */}
-            {peers.map((p) => {
+            {sortedPeers.map((p) => {
               const waking = busyWakeId === p.peerId;
               const isWinPeer = p.os === 'windows';
               const showDelete = deleteRevealedId === p.peerId;
               return (
                 <div
                   key={p.peerId}
+                  ref={registerCardRef(p.peerId)}
                   {...makeCardHoldProps(p.peerId)}
                   className={`duo-device-card${showDelete ? ' is-delete-revealed' : ''}`}
                   style={{
@@ -593,8 +691,7 @@ export const HubView: React.FC<HubViewProps> = ({
                         <div className="duo-device-card-sub">
                           <span className="status-dot online" />
                           <span>
-                            {t.deviceStatusConnected}
-                            {rttMs > 0 ? ` · ${rttMs}ms` : ''}
+                            {t.deviceStatusConnected} · {formatTransportLabel(p.remoteIp, p.transport, rttMs)}
                           </span>
                         </div>
                       </div>
@@ -678,16 +775,46 @@ export const HubView: React.FC<HubViewProps> = ({
               const connecting = busyConnectId === dev.id;
               const isPc = dev.os === 'windows';
               const showDelete = deleteRevealedId === dev.id;
+              const isRevealed = revealedCardId === dev.id || connecting || waking;
               return (
                 <div
                   key={dev.id}
+                  ref={registerCardRef(dev.id)}
                   {...makeCardHoldProps(dev.id, dev)}
-                  className={`duo-device-card${showDelete ? ' is-delete-revealed' : ''}`}
+                  className={`duo-device-card is-disconnected-card${isRevealed ? ' is-revealed' : ''}${showDelete ? ' is-delete-revealed' : ''}`}
                   style={{
                     background: '#FFFFFF',
                     border: showDelete ? '1.5px solid #D95D24' : '1px solid var(--border-hairline)',
                   }}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'touch' && revealedCardId !== dev.id) {
+                      setRevealedCardId(dev.id);
+                    }
+                  }}
+                  onMouseLeave={() => {
+                    cancelHoldForDelete();
+                    if (revealedCardId === dev.id) setRevealedCardId(null);
+                  }}
+                  onBlur={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null) && revealedCardId === dev.id) {
+                      setRevealedCardId(null);
+                    }
+                  }}
                 >
+                  {/* Soft Frosted Disconnect Blur Veil with ONLY a crisp centered orange Lightning Bolt */}
+                  <div
+                    className="duo-card-disconnect-veil"
+                    title="Đưa chuột, chạm hoặc dùng D-pad để hiện rõ thiết bị · Nhấn tia sét để đánh thức"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setRevealedCardId(dev.id);
+                    }}
+                  >
+                    <div className="duo-card-disconnect-bolt">
+                      <Zap size={32} color="#D95D24" fill="#D95D24" strokeWidth={1.8} />
+                    </div>
+                  </div>
+
                   {showDelete && (
                     <button
                       type="button"
@@ -711,99 +838,103 @@ export const HubView: React.FC<HubViewProps> = ({
                         alignItems: 'center',
                         justifyContent: 'center',
                         cursor: 'pointer',
-                        zIndex: 4,
+                        zIndex: 5,
                       }}
                     >
                       <X size={14} strokeWidth={2.5} />
                     </button>
                   )}
-                  <div className="duo-device-card-header">
-                    <div className="duo-device-card-identity">
-                      <div
-                        style={{
-                          width: 40,
-                          height: 40,
-                          borderRadius: '50%',
-                          background: 'var(--bg-canvas)',
-                          border: '1px solid var(--border-hairline)',
-                          color: '#0B0B0B',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {isPc ? <Laptop size={18} /> : <Smartphone size={18} />}
-                      </div>
-                      <div className="duo-device-card-meta">
-                        <div className="duo-device-card-title-row">
-                          <span className="duo-device-card-name" style={{ color: '#0B0B0B' }} title={dev.name}>
-                            {dev.name}
-                          </span>
-                          <span className="mono-badge" style={{ fontSize: 10, padding: '1px 6px', flexShrink: 0 }}>
-                            {isPc ? 'Windows PC' : 'Android'}
-                          </span>
-                        </div>
-                        <div className="duo-device-card-sub">
-                          <span className={`status-dot ${dev.online ? 'online' : ''}`} />
-                          <span>
-                            {dev.online ? t.deviceStatusReady : t.deviceStatusSleeping} · {dev.ip}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
 
-                  {isPc ? (
-                    <div className="duo-device-card-actions-nearby">
-                      <button
-                        className="btn-pill btn-dark duo-action-connect"
-                        onClick={() => onConnectRemotePc(dev.ip, dev.port || 19840, dev.name, false)}
-                      >
-                        <span>{t.connectPcNow}</span>
-                      </button>
-                      <button
-                        className="btn-pill btn-accent duo-action-monitor2"
-                        disabled={connecting}
-                        onClick={() => void handleActAsMonitor2(dev)}
-                      >
-                        <span>{t.actAsMonitor2}</span>
-                      </button>
-                      <button
-                        className="btn-pill btn-light duo-action-wake-icon"
-                        disabled={waking}
-                        onClick={() => void handleWake(dev.id, 'windows')}
-                        title={t.wakeBtn}
-                      >
-                        <Zap size={13} color="#D95D24" />
-                      </button>
+                  <div className="duo-card-disconnect-content">
+                    <div className="duo-device-card-header">
+                      <div className="duo-device-card-identity">
+                        <div
+                          style={{
+                            width: 40,
+                            height: 40,
+                            borderRadius: '50%',
+                            background: 'var(--bg-canvas)',
+                            border: '1px solid var(--border-hairline)',
+                            color: '#0B0B0B',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {isPc ? <Laptop size={18} /> : <Smartphone size={18} />}
+                        </div>
+                        <div className="duo-device-card-meta">
+                          <div className="duo-device-card-title-row">
+                            <span className="duo-device-card-name" style={{ color: '#0B0B0B' }} title={dev.name}>
+                              {dev.name}
+                            </span>
+                            <span className="mono-badge" style={{ fontSize: 10, padding: '1px 6px', flexShrink: 0 }}>
+                              {isPc ? 'Windows PC' : 'Android'}
+                            </span>
+                          </div>
+                          <div className="duo-device-card-sub">
+                            <span className={`status-dot ${dev.online ? 'online' : ''}`} />
+                            <span>
+                              {dev.online ? t.deviceStatusReady : t.deviceStatusSleeping} ·{' '}
+                              {formatTransportLabel(dev.ip, dev.transport)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                  ) : (
-                    <div className="duo-device-card-actions-nearby">
-                      <button
-                        className="btn-pill btn-dark duo-action-connect"
-                        disabled={connecting}
-                        onClick={() => void handleConnectNearby(dev)}
-                      >
-                        <span>{connecting ? t.connectingBtn : t.connectNowBtn}</span>
-                      </button>
-                      <button
-                        className="btn-pill btn-accent duo-action-monitor2"
-                        disabled={connecting}
-                        onClick={() => void handleActAsMonitor2(dev)}
-                      >
-                        <span>{t.actAsMonitor2}</span>
-                      </button>
-                      <button
-                        className="btn-pill btn-light duo-action-wake-icon"
-                        disabled={waking}
-                        onClick={() => void handleWake(dev.id, 'android')}
-                        title={t.wakeBtn}
-                      >
-                        <Zap size={13} color="#D95D24" />
-                      </button>
-                    </div>
-                  )}
+
+                    {isPc ? (
+                      <div className="duo-device-card-actions-nearby">
+                        <button
+                          className="btn-pill btn-dark duo-action-connect"
+                          onClick={() => onConnectRemotePc(dev.ip, dev.port || 19840, dev.name, false)}
+                        >
+                          <span>{t.connectPcNow}</span>
+                        </button>
+                        <button
+                          className="btn-pill btn-gray-muted duo-action-monitor2"
+                          disabled={connecting}
+                          onClick={() => void handleActAsMonitor2(dev)}
+                        >
+                          <span>{t.actAsMonitor2}</span>
+                        </button>
+                        <button
+                          className="btn-pill btn-light duo-action-wake-icon"
+                          disabled={waking}
+                          onClick={() => void handleWake(dev.id, 'windows')}
+                          title={t.wakeBtn}
+                        >
+                          <Zap size={13} color="#D95D24" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="duo-device-card-actions-nearby">
+                        <button
+                          className="btn-pill btn-dark duo-action-connect"
+                          disabled={connecting}
+                          onClick={() => void handleConnectNearby(dev)}
+                        >
+                          <span>{connecting ? t.connectingBtn : t.connectNowBtn}</span>
+                        </button>
+                        <button
+                          className="btn-pill btn-gray-muted duo-action-monitor2"
+                          disabled={connecting}
+                          onClick={() => void handleActAsMonitor2(dev)}
+                        >
+                          <span>{t.actAsMonitor2}</span>
+                        </button>
+                        <button
+                          className="btn-pill btn-light duo-action-wake-icon"
+                          disabled={waking}
+                          onClick={() => void handleWake(dev.id, 'android')}
+                          title={t.wakeBtn}
+                        >
+                          <Zap size={13} color="#D95D24" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               );
             })}

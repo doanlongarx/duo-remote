@@ -1,8 +1,16 @@
 package com.duo.remote.ui
 
 import com.duo.remote.bonding.AdaptiveBondingCard
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,10 +60,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -117,6 +128,7 @@ fun ConnectScreen(
     var remoteDeviceId by remember(savedRemoteId) { mutableStateOf(savedRemoteId) }
     var wakingHostIp by remember { mutableStateOf("") }
     var deleteRevealedIp by remember { mutableStateOf<String?>(null) }
+    var revealedDisconnectedKey by remember { mutableStateOf<String?>(null) }
     var selectedActionHost by remember { mutableStateOf<DiscoveredHost?>(null) }
     val actionDialogFirstFocus = remember { FocusRequester() }
     val firstDiscoveredFocus = remember { FocusRequester() }
@@ -780,13 +792,14 @@ fun ConnectScreen(
                 }
             }
 
-            // 2. AUTO-DISCOVERED & SAVED WINDOWS PCs — 1 Tap to Connect OR 1 Tap to Wake!
+            // 2. AUTO-DISCOVERED & SAVED DEVICES — Connected First, Disconnected After (Stable Smooth Order + Frosted Blur Veil!)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(DuoColors.Surface)
                     .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
+                    .animateContentSize(animationSpec = tween(320))
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -814,186 +827,313 @@ fun ConnectScreen(
                         )
                     }
                 } else {
-                    discoveredHosts.forEachIndexed { idx, host ->
-                        key(host.ip) {
-                        val isWaking = wakingHostIp == host.ip
-                        val isDeleteShown = deleteRevealedIp == host.ip
-                        val hostCardModifier = Modifier
-                            .fillMaxWidth()
-                            .then(if (idx == 0) Modifier.focusRequester(firstDiscoveredFocus) else Modifier)
-                            .then(if (idx == 0 && !state.connected) Modifier.focusRequester(contentEntryFocus) else Modifier)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(DuoColors.Canvas)
-                            .border(
-                                if (isDeleteShown) 1.5.dp else 1.dp,
-                                if (isDeleteShown) DuoColors.Accent
-                                else if (host.online) DuoColors.Hairline
-                                else DuoColors.Hairline.copy(alpha = 0.7f),
-                                RoundedCornerShape(16.dp)
-                            )
-                            .duoInteractiveHoldable(
-                                shape = RoundedCornerShape(16.dp),
-                                onLongClick = {
-                                    deleteRevealedIp = if (isDeleteShown) null else host.ip
-                                }
-                            ) {
-                                if (isDeleteShown) {
-                                    deleteRevealedIp = null
-                                } else {
-                                    selectedActionHost = host
-                                }
-                            }
-                            .padding(horizontal = 13.dp, vertical = 11.dp)
-
-                        val hostInfoBlock: @Composable (Modifier) -> Unit = { infoMod ->
-                            Row(
-                                modifier = infoMod,
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(if (host.online) DuoColors.InkPrimary else DuoColors.Subtle),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        if (host.os == "android") Icons.Default.Smartphone else Icons.Default.Computer,
-                                        contentDescription = null,
-                                        tint = if (host.online) DuoColors.OnInkPrimary else DuoColors.InkMuted,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = host.name,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = DuoColors.InkPrimary,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${if (host.os == "android") "Android" else "Windows PC"} · ${if (host.online) strings.pcOnline else strings.pcSleeping} · ${host.ip}",
-                                        fontSize = 11.sp,
-                                        color = if (host.online) DuoColors.Accent else DuoColors.InkMuted,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                    val normalizeName: (String) -> String = { raw ->
+                        raw.trim()
+                            .replace(Regex("\\s*[·•-]\\s*USB(?:-C)?(?:\\s*0ms)?$", RegexOption.IGNORE_CASE), "")
+                            .lowercase()
+                            .replace(Regex("[^a-z0-9]"), "")
+                    }
+                    val formatHostTransport: (DiscoveredHost) -> String = { h ->
+                        val ip = h.ip.trim()
+                        val isUsb = h.transport.equals("usb", ignoreCase = true) ||
+                            ip == "127.0.0.1" || ip == "localhost" || ip.startsWith("192.168.42.")
+                        val isHotspot = h.transport.equals("hotspot", ignoreCase = true) ||
+                            ip.startsWith("192.168.137.") || ip.startsWith("192.168.43.") || ip.startsWith("192.168.49.")
+                        when {
+                            isUsb -> "USB / Type-C · 0ms"
+                            isHotspot -> if (ip.isNotBlank()) "Hotspot · $ip" else "Hotspot"
+                            ip.isNotBlank() -> "Wi-Fi · $ip"
+                            else -> "Chưa có IP"
                         }
+                    }
+                    val isHostCurrentlyConnected: (DiscoveredHost) -> Boolean = { h ->
+                        val hNorm = normalizeName(h.name)
+                        val matchActiveHost = state.connected && (
+                            (h.ip.isNotBlank() && h.ip == state.hostIp && (h.ip != "127.0.0.1" || h.port == state.hostPort)) ||
+                                (hNorm.isNotBlank() && hNorm == normalizeName(state.hostName))
+                            )
+                        val matchClient = hostClients.any { hc ->
+                            (h.peerId.isNotBlank() && hc.peerId == h.peerId) ||
+                                (h.ip.isNotBlank() && h.ip != "127.0.0.1" && hc.ip == h.ip) ||
+                                (hNorm.isNotBlank() && hNorm == normalizeName(hc.deviceName))
+                        }
+                        matchActiveHost || matchClient
+                    }
+                    // Strictly stable sort: Connected FIRST, Disconnected AFTER, preserving firstSeenMs (no random jumping!)
+                    val orderedHosts = remember(discoveredHosts, state.connected, state.hostIp, state.hostName, hostClients) {
+                        discoveredHosts.sortedWith(
+                            compareByDescending<DiscoveredHost> { isHostCurrentlyConnected(it) }
+                                .thenBy { it.firstSeenMs.takeIf { ts -> ts > 0L } ?: Long.MAX_VALUE }
+                                .thenBy { it.peerId.ifBlank { it.name.lowercase() } }
+                        )
+                    }
 
-                        val hostActionButtons: @Composable () -> Unit = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(DuoColors.Surface)
-                                        .border(1.dp, DuoColors.Hairline, CircleShape)
-                                        .focusProperties { canFocus = false }
-                                        .duoInteractive(CircleShape) {
-                                            wakingHostIp = host.ip
-                                            onWakeHost(host)
-                                        }
-                                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                    orderedHosts.forEachIndexed { idx, host ->
+                        val hostKey = host.peerId.ifBlank { "${host.os}:${normalizeName(host.name).ifBlank { host.ip }}" }
+                        key(hostKey) {
+                            val isConnectedCard = isHostCurrentlyConnected(host)
+                            val isWaking = wakingHostIp == hostKey
+                            val isDeleteShown = deleteRevealedIp == hostKey
+                            val hoverInteraction = remember { MutableInteractionSource() }
+                            val isHovered by hoverInteraction.collectIsHoveredAsState()
+                            var isFocused by remember { mutableStateOf(false) }
+                            val isRevealed = isConnectedCard || isHovered || isFocused || revealedDisconnectedKey == hostKey || isDeleteShown || isWaking
+                            val blurDp by animateDpAsState(
+                                targetValue = if (isRevealed) 0.dp else 4.5.dp,
+                                animationSpec = tween(260),
+                                label = "hostCardBlur"
+                            )
+                            val veilAlpha by animateFloatAsState(
+                                targetValue = if (isRevealed) 0f else 1f,
+                                animationSpec = tween(260),
+                                label = "hostCardVeil"
+                            )
+                            val transportText = formatHostTransport(host)
+
+                            val hostCardInnerModifier = Modifier
+                                .fillMaxWidth()
+                                .background(DuoColors.Canvas)
+                                .padding(horizontal = 13.dp, vertical = 11.dp)
+
+                            val hostInfoBlock: @Composable (Modifier) -> Unit = { infoMod ->
+                                Row(
+                                    modifier = infoMod,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Icon(Icons.Default.Bolt, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(13.dp))
-                                        Text(
-                                            text = if (isWaking) "..." else strings.wakePcBtn,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = DuoColors.InkPrimary,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-
-                                if (host.online && !isDeleteShown) {
                                     Box(
                                         modifier = Modifier
+                                            .size(36.dp)
                                             .clip(CircleShape)
-                                            .background(DuoColors.InkPrimary)
-                                            .focusProperties { canFocus = false }
-                                            .duoInteractive(CircleShape) { onConnect(host.ip, host.port) }
-                                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                                            .background(if (isConnectedCard || host.online) DuoColors.InkPrimary else DuoColors.Subtle),
+                                        contentAlignment = Alignment.Center
                                     ) {
+                                        Icon(
+                                            if (host.os == "android") Icons.Default.Smartphone else Icons.Default.Computer,
+                                            contentDescription = null,
+                                            tint = if (isConnectedCard || host.online) DuoColors.OnInkPrimary else DuoColors.InkMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            text = strings.tapToConnect,
-                                            fontSize = 11.sp,
+                                            text = host.name,
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = DuoColors.OnInkPrimary,
-                                            maxLines = 1
+                                            color = DuoColors.InkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${if (host.os == "android") "Android" else "Windows PC"} · ${
+                                                when {
+                                                    isConnectedCard -> "Đã kết nối"
+                                                    host.online -> strings.pcOnline
+                                                    else -> strings.pcSleeping
+                                                }
+                                            } · $transportText",
+                                            fontSize = 11.sp,
+                                            color = if (isConnectedCard || host.online) DuoColors.Accent else DuoColors.InkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
+                            }
 
-                                if (isDeleteShown) {
+                            val hostActionButtons: @Composable () -> Unit = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(32.dp)
                                             .clip(CircleShape)
-                                            .background(DuoColors.Accent)
-                                            .border(1.dp, DuoColors.InkPrimary, CircleShape)
+                                            .background(DuoColors.Surface)
+                                            .border(1.dp, DuoColors.Hairline, CircleShape)
                                             .focusProperties { canFocus = false }
                                             .duoInteractive(CircleShape) {
-                                                deleteRevealedIp = null
-                                                onRemoveHost(host.ip)
+                                                wakingHostIp = hostKey
+                                                onWakeHost(host)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Icon(Icons.Default.Bolt, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(13.dp))
+                                            Text(
+                                                text = if (isWaking) "..." else strings.wakePcBtn,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = DuoColors.InkPrimary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+
+                                    if (!isConnectedCard && !isDeleteShown) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF6B6965))
+                                                .focusProperties { canFocus = false }
+                                                .duoInteractive(CircleShape) { onConnect(host.ip, host.port) }
+                                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(
+                                                text = "Làm màn hình #2",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+
+                                    if ((host.online || isConnectedCard) && !isDeleteShown) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(if (isConnectedCard) DuoColors.Accent else DuoColors.InkPrimary)
+                                                .focusProperties { canFocus = false }
+                                                .duoInteractive(CircleShape) { onConnect(host.ip, host.port) }
+                                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(
+                                                text = if (isConnectedCard) "Đã kết nối" else strings.tapToConnect,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isConnectedCard) DuoColors.OnAccent else DuoColors.OnInkPrimary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+
+                                    if (isDeleteShown) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(DuoColors.Accent)
+                                                .border(1.dp, DuoColors.InkPrimary, CircleShape)
+                                                .focusProperties { canFocus = false }
+                                                .duoInteractive(CircleShape) {
+                                                    deleteRevealedIp = null
+                                                    onRemoveHost(host.peerId.ifBlank { host.ip })
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Xóa thiết bị",
+                                                tint = DuoColors.OnAccent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (idx == 0) Modifier.focusRequester(firstDiscoveredFocus) else Modifier)
+                                    .then(if (idx == 0 && !state.connected) Modifier.focusRequester(contentEntryFocus) else Modifier)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .border(
+                                        if (isDeleteShown || isConnectedCard) 1.5.dp else 1.dp,
+                                        when {
+                                            isDeleteShown || isConnectedCard -> DuoColors.Accent
+                                            host.online -> DuoColors.Hairline
+                                            else -> DuoColors.Hairline.copy(alpha = 0.7f)
+                                        },
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                    .hoverable(hoverInteraction)
+                                    .onFocusChanged { fs ->
+                                        isFocused = fs.isFocused || fs.hasFocus
+                                        if (isFocused && !isConnectedCard) {
+                                            revealedDisconnectedKey = hostKey
+                                        }
+                                    }
+                                    .duoInteractiveHoldable(
+                                        shape = RoundedCornerShape(16.dp),
+                                        onLongClick = {
+                                            revealedDisconnectedKey = hostKey
+                                            deleteRevealedIp = if (isDeleteShown) null else hostKey
+                                        }
+                                    ) {
+                                        if (isDeleteShown) {
+                                            deleteRevealedIp = null
+                                        } else if (!isConnectedCard && revealedDisconnectedKey != hostKey) {
+                                            // First tap smoothly clears the frosted disconnect blur to reveal full sharp controls!
+                                            revealedDisconnectedKey = hostKey
+                                        } else {
+                                            selectedActionHost = host
+                                        }
+                                    }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (blurDp > 0.1.dp) Modifier.blur(blurDp) else Modifier)
+                                        .alpha(if (isRevealed) 1f else 0.78f)
+                                ) {
+                                    if (metrics.isWide) {
+                                        Row(
+                                            modifier = hostCardInnerModifier,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            hostInfoBlock(Modifier.weight(1f).padding(end = 10.dp))
+                                            hostActionButtons()
+                                        }
+                                    } else {
+                                        Column(
+                                            modifier = hostCardInnerModifier,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            hostInfoBlock(Modifier.fillMaxWidth())
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End
+                                            ) {
+                                                hostActionButtons()
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Soft Frosted Disconnect Blur Veil with ONLY a crisp centered orange Lightning Bolt
+                                if (!isConnectedCard && veilAlpha > 0.02f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(
+                                                Color(0xFF0E1015).copy(
+                                                    alpha = (if (DuoColors.isDark) 0.50f else 0.34f) * veilAlpha
+                                                )
+                                            )
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) {
+                                                revealedDisconnectedKey = hostKey
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = "Xóa thiết bị",
-                                            tint = DuoColors.OnAccent,
-                                            modifier = Modifier.size(16.dp)
+                                            imageVector = Icons.Default.Bolt,
+                                            contentDescription = "Chạm để hiện thiết bị / Đánh thức",
+                                            tint = DuoColors.Accent.copy(alpha = veilAlpha),
+                                            modifier = Modifier.size(32.dp)
                                         )
                                     }
                                 }
                             }
                         }
-
-                        if (metrics.isWide) {
-                            Row(
-                                modifier = hostCardModifier,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                hostInfoBlock(Modifier.weight(1f).padding(end = 10.dp))
-                                hostActionButtons()
-                            }
-                        } else {
-                            Column(
-                                modifier = hostCardModifier,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                hostInfoBlock(Modifier.fillMaxWidth())
-                                if (host.online || isDeleteShown) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End
-                                    ) {
-                                        hostActionButtons()
-                                    }
-                                } else {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End
-                                    ) {
-                                        hostActionButtons()
-                                    }
-                                }
-                            }
-                        }
-                        }
                     }
                     Text(
-                        text = "Nhấn giữ chuột, chạm hoặc OK D-Pad trên thiết bị để hiện ✕ xóa",
+                        text = "Chạm hoặc đưa chuột / D-Pad vào thẻ mờ để hiện rõ · Nhấn giữ để xóa",
                         fontSize = 10.5.sp,
                         color = DuoColors.InkMuted
                     )

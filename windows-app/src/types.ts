@@ -223,6 +223,8 @@ export interface DiscoveredAndroidDevice {
   port?: number;
   os: 'android' | 'windows';
   mac?: string;
+  deviceModel?: string;
+  transport?: 'usb' | 'lan' | 'p2p' | 'cloud';
   screenWidth: number;
   screenHeight: number;
   screenOn: boolean;
