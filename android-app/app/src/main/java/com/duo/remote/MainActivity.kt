@@ -822,7 +822,12 @@ private fun DuoAndroidApp(
     val usbConnectPrompt by client.usbConnectPrompt.collectAsState()
     val customKeyBindings by client.prefsStore.customKeyBindings.collectAsState()
     val learningDpadSlot by client.learningDpadSlot.collectAsState()
-    val accessibilityEnabled by DuoAccessibilityService.isServiceEnabled.collectAsState()
+    val a11yCheckCtx = LocalContext.current.applicationContext
+    val accessibilityServiceBound by DuoAccessibilityService.isServiceEnabled.collectAsState()
+    val accessibilityEnabled = accessibilityServiceBound ||
+        remember(accessibilityServiceBound, state.connected) {
+            DuoAccessibilityService.isEnabledInOsSettings(a11yCheckCtx)
+        }
     val customDownloadLabel by client.prefsStore.customDownloadLabel.collectAsState()
     val customDownloadTreeUri by client.prefsStore.customDownloadTreeUri.collectAsState()
     val langPref by client.prefsStore.langPref.collectAsState()

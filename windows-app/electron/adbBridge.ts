@@ -244,37 +244,63 @@ export async function forwardPortToHost(
 /**
  * Safely enables DUO Accessibility Service on Android via ADB without removing
  * any existing accessibility services configured by the user.
+ * If already enabled in Settings yet unbound by Android (e.g. Android 9 CR FGSA DEAD),
+ * performs a clean re-toggle cycle while preserving all other enabled services.
  */
 export async function ensureAndroidAccessibilityViaAdb(
-  remoteIpOrSerial: string
-): Promise<{ ok: boolean; serial?: string }> {
+  remoteIpOrSerial: string,
+  forceRebind = false
+): Promise<{ ok: boolean; serial?: string; bound?: boolean }> {
   try {
     const serial = await resolveSerialForPeer(remoteIpOrSerial);
     if (!serial) return { ok: false };
+    const isBoundNow = async (): Promise<boolean> => {
+      const dump = await runAdb(['-s', serial, 'shell', 'dumpsys', 'accessibility'], 3000).catch(() => '');
+      return dump.includes('DUO Remote Touch Control') || dump.includes('DuoAccessibilityService');
+    };
     const cur = (
       await runAdb(['-s', serial, 'shell', 'settings', 'get', 'secure', 'enabled_accessibility_services'])
     ).trim();
     const cleaned = cur && cur !== 'null' ? cur : '';
     const parts = cleaned ? cleaned.split(':').filter(Boolean) : [];
-    const alreadyEnabled = parts.some(
+    const withoutDuo = parts.filter(
       (p) =>
-        p === DUO_ACCESSIBILITY_COMPONENT ||
-        p === 'com.duo.remote/.control.DuoAccessibilityService'
+        p !== DUO_ACCESSIBILITY_COMPONENT &&
+        p !== 'com.duo.remote/.control.DuoAccessibilityService' &&
+        !p.startsWith('com.duo.remote/')
     );
-    if (!alreadyEnabled) {
-      const next = [...parts, DUO_ACCESSIBILITY_COMPONENT].join(':');
-      await runAdb(['-s', serial, 'shell', 'settings', 'put', 'secure', 'enabled_accessibility_services', next]);
+    const alreadyEnabled = withoutDuo.length !== parts.length;
+    if (alreadyEnabled && !forceRebind && (await isBoundNow())) {
+      return { ok: true, serial, bound: true };
     }
+    if (alreadyEnabled) {
+      // Unbound while enabled in Settings: cleanly remove -> wait -> re-add without touching other services
+      await runAdb([
+        '-s',
+        serial,
+        'shell',
+        'settings',
+        'put',
+        'secure',
+        'enabled_accessibility_services',
+        withoutDuo.join(':'),
+      ]);
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    const next = [...withoutDuo, DUO_ACCESSIBILITY_COMPONENT].join(':');
+    await runAdb(['-s', serial, 'shell', 'settings', 'put', 'secure', 'enabled_accessibility_services', next]);
     await runAdb(['-s', serial, 'shell', 'settings', 'put', 'secure', 'accessibility_enabled', '1']);
-    return { ok: true, serial };
+    await new Promise((r) => setTimeout(r, 350));
+    const bound = await isBoundNow();
+    return { ok: true, serial, bound };
   } catch {
     return { ok: false };
   }
 }
 
 /**
- * Seamless ADB Input fallback if DuoAccessibilityService is temporarily off
- * on a LAN/USB-connected Android device.
+ * Seamless ADB Input fallback if DuoAccessibilityService is temporarily off or OS-unbound
+ * on a LAN/USB-connected Android device (supports both Control Window & KVM Mouse/Keyboard!).
  */
 export async function injectAndroidInputViaAdb(
   remoteIpOrSerial: string,
@@ -288,12 +314,59 @@ export async function injectAndroidInputViaAdb(
 
     const w = Math.max(320, screenWidth || 1280);
     const h = Math.max(320, screenHeight || 720);
-    const type = String(msg.type || '');
+    const rawType = String(msg.type || '');
+
+    // Translate KVM packets (`type: 'kvm_input'`) into unified touch/scroll/key/text/action handling
+    let type = rawType;
+    let payload: Record<string, unknown> = msg;
+    if (rawType === 'kvm_input') {
+      const kind = String(msg.kind || '');
+      if (kind === 'mouse_move') {
+        if (!msg.dragging) return true; // Hover cursor is already drawn smoothly by DuoBackgroundService overlay
+        const px = Math.round(Math.max(0, Math.min(1, Number(msg.x ?? 0.5))) * (w - 1));
+        const py = Math.round(Math.max(0, Math.min(1, Number(msg.y ?? 0.5))) * (h - 1));
+        const st = adbTouchState.get(serial);
+        if (st) {
+          adbTouchState.set(serial, { ...st, downX: st.downX, downY: st.downY });
+        } else {
+          adbTouchState.set(serial, { downX: px, downY: py, downTs: Date.now() });
+        }
+        return true;
+      }
+      if (kind === 'mouse_button') {
+        const btn = String(msg.button || 'left');
+        const act = String(msg.action || 'click');
+        if (btn === 'right') {
+          if (act !== 'click' && act !== 'up') return true;
+          type = 'android_action';
+          payload = { action: 'back' };
+        } else if (btn === 'middle') {
+          if (act !== 'click' && act !== 'up') return true;
+          type = 'android_action';
+          payload = { action: 'home' };
+        } else if (act === 'click') {
+          const px = Math.round(Math.max(0, Math.min(1, Number(msg.x ?? 0.5))) * (w - 1));
+          const py = Math.round(Math.max(0, Math.min(1, Number(msg.y ?? 0.5))) * (h - 1));
+          return enqueueAdbInput(serial, async () => {
+            await runAdb(['-s', serial, 'shell', 'input', 'tap', String(px), String(py)], 3000);
+            return true;
+          });
+        } else {
+          type = 'touch';
+          payload = { action: act, x: msg.x, y: msg.y };
+        }
+      } else if (kind === 'mouse_scroll' || kind === 'key' || kind === 'text' || kind === 'android_action') {
+        type = kind;
+        payload = msg;
+      } else {
+        return false;
+      }
+    }
 
     if (type === 'touch') {
-      const action = String(msg.action || '');
-      const px = Math.round(Math.max(0, Math.min(1, Number(msg.x ?? 0.5))) * (w - 1));
-      const py = Math.round(Math.max(0, Math.min(1, Number(msg.y ?? 0.5))) * (h - 1));
+      const action = String(payload.action || '');
+      const px = Math.round(Math.max(0, Math.min(1, Number(payload.x ?? 0.5))) * (w - 1));
+      const py = Math.round(Math.max(0, Math.min(1, Number(payload.y ?? 0.5))) * (h - 1));
       if (action === 'down') {
         adbTouchState.set(serial, { downX: px, downY: py, downTs: Date.now() });
         return true;
@@ -319,10 +392,10 @@ export async function injectAndroidInputViaAdb(
     }
 
     if (type === 'mouse_scroll') {
-      const cx = Math.round(Math.max(0.12, Math.min(0.88, Number(msg.x ?? 0.5))) * w);
-      const cy = Math.round(Math.max(0.15, Math.min(0.85, Number(msg.y ?? 0.5))) * h);
-      const dx = Number(msg.dx || 0);
-      const dy = Number(msg.dy || 0);
+      const cx = Math.round(Math.max(0.12, Math.min(0.88, Number(payload.x ?? 0.5))) * w);
+      const cy = Math.round(Math.max(0.15, Math.min(0.85, Number(payload.y ?? 0.5))) * h);
+      const dx = Number(payload.dx || 0);
+      const dy = Number(payload.dy || 0);
       const ex = Math.max(20, Math.min(w - 20, Math.round(cx + (dx ? (dx > 0 ? 1 : -1) * w * 0.2 : 0))));
       const ey = Math.max(20, Math.min(h - 20, Math.round(cy + (dy ? (dy > 0 ? 1 : -1) * h * 0.22 : 0))));
       return enqueueAdbInput(serial, async () => {
@@ -332,18 +405,28 @@ export async function injectAndroidInputViaAdb(
     }
 
     if (type === 'android_action') {
-      const act = String(msg.action || '');
+      const act = String(payload.action || '');
       const keyMap: Record<string, string> = {
         back: '4',
         home: '3',
         recents: '187',
         volume_up: '24',
         volume_down: '25',
+        volume_mute: '164',
+        media_play_pause: '85',
+        media_next: '87',
+        media_prev: '88',
         power: '26',
       };
       if (act === 'notifications') {
         return enqueueAdbInput(serial, async () => {
           await runAdb(['-s', serial, 'shell', 'cmd', 'statusbar', 'expand-notifications'], 3000);
+          return true;
+        });
+      }
+      if (act === 'quick_settings') {
+        return enqueueAdbInput(serial, async () => {
+          await runAdb(['-s', serial, 'shell', 'cmd', 'statusbar', 'expand-settings'], 3000);
           return true;
         });
       }
@@ -357,7 +440,7 @@ export async function injectAndroidInputViaAdb(
     }
 
     if (type === 'key') {
-      const k = String(msg.key || '');
+      const k = String(payload.key || '');
       const map: Record<string, string> = {
         Backspace: '67',
         Enter: '66',
@@ -368,6 +451,18 @@ export async function injectAndroidInputViaAdb(
         ArrowDown: '20',
         ArrowLeft: '21',
         ArrowRight: '22',
+        Home: '122',
+        End: '123',
+        PageUp: '92',
+        PageDown: '93',
+        Space: '62',
+        ' ': '62',
+        VolumeUp: '24',
+        VolumeDown: '25',
+        VolumeMute: '164',
+        MediaPlayPause: '85',
+        MediaTrackNext: '87',
+        MediaTrackPrevious: '88',
       };
       if (map[k]) {
         return enqueueAdbInput(serial, async () => {
@@ -375,11 +470,19 @@ export async function injectAndroidInputViaAdb(
           return true;
         });
       }
+      const keyText = String(payload.text || (k.length === 1 ? k : ''));
+      if (keyText && /^[\x20-\x7E]+$/.test(keyText)) {
+        const escaped = keyText.replace(/\s/g, '%s').replace(/([\\'"`$&|;<>()*?[\]#~])/g, '\\$1');
+        return enqueueAdbInput(serial, async () => {
+          await runAdb(['-s', serial, 'shell', 'input', 'text', escaped], 3000);
+          return true;
+        });
+      }
       return false;
     }
 
     if (type === 'text') {
-      const raw = String(msg.text || '');
+      const raw = String(payload.text || '');
       if (!raw) return false;
       const escaped = raw.replace(/\s/g, '%s').replace(/([\\'"`$&|;<>()*?[\]#~])/g, '\\$1');
       return enqueueAdbInput(serial, async () => {

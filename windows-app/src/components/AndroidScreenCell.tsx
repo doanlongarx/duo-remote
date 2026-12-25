@@ -402,7 +402,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
               {peer.rttMs}ms
             </span>
           )}
-          {peer.accessibilityEnabled === false && (
+          {peer.accessibilityEnabled === false && !peer.adbInputFallbackActive && !peer.accessibilitySettingsEnabled && (
             <button
               type="button"
               onClick={() => sendToThisPeer({ type: 'enable_accessibility' })}
@@ -420,6 +420,22 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
             >
               Bật chạm
             </button>
+          )}
+          {peer.accessibilityEnabled === false && peer.adbInputFallbackActive && (
+            <span
+              title="Trợ năng đã bật — đang điều khiển KVM dự phòng qua ADB"
+              style={{
+                borderRadius: 99,
+                padding: '2px 7px',
+                background: 'rgba(217,93,36,0.16)',
+                color: '#FF9E6B',
+                fontSize: 10,
+                fontWeight: 700,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              ADB KVM
+            </span>
           )}
         </div>
 

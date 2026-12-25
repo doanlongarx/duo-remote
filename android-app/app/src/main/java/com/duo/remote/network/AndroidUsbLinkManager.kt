@@ -94,6 +94,7 @@ class AndroidUsbLinkManager(
     private var activeSession: ActiveUsbMuxSession? = null
     private val permissionRequestedAt = ConcurrentHashMap<String, Long>()
     private val handshakeAttemptedAt = ConcurrentHashMap<String, Long>()
+    private val nonAoaDevices = ConcurrentHashMap.newKeySet<String>()
     private val sessionLock = Any()
 
     private val usbReceiver = object : BroadcastReceiver() {
@@ -325,16 +326,18 @@ class AndroidUsbLinkManager(
             openHostAoaSession(dev)
         } else {
             // Switch peer Android device into AOA Accessory mode (re-enumerates as 0x18D1:0x2D00/0x2D01)
-            val key = "hs:${dev.deviceId}:${dev.vendorId}:${dev.productId}"
+            val devKey = "${dev.deviceId}:${dev.vendorId}:${dev.productId}"
+            if (nonAoaDevices.contains(devKey)) return
+            val key = "hs:$devKey"
             val now = System.currentTimeMillis()
             val prev = handshakeAttemptedAt[key] ?: 0L
             if (now - prev < 4000L) return
             handshakeAttemptedAt[key] = now
-            initiateAoaSwitch(dev)
+            initiateAoaSwitch(dev, devKey)
         }
     }
 
-    private fun initiateAoaSwitch(dev: UsbDevice) {
+    private fun initiateAoaSwitch(dev: UsbDevice, devKey: String) {
         val mgr = usbManager ?: return
         val conn = runCatching { mgr.openDevice(dev) }.getOrNull() ?: return
         try {
@@ -344,7 +347,8 @@ class AndroidUsbLinkManager(
                 (verBuf[0].toInt() and 0xFF) or ((verBuf[1].toInt() and 0xFF) shl 8)
             } else -1
             if (aoaVer < 1) {
-                DuoLogger.info("network", "USB device ${dev.deviceName} does not support AOA (proto=$aoaVer, len=$protoLen)")
+                nonAoaDevices.add(devKey)
+                DuoLogger.info("network", "USB device ${dev.deviceName} does not support AOA (proto=$aoaVer, len=$protoLen) -> skipped")
                 return
             }
             DuoLogger.info("network", "USB Android peer supports AOA v$aoaVer! Switching ${dev.deviceName} into DUO USB-C Link mode...")

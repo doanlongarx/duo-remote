@@ -114,6 +114,8 @@ export interface PeerInfo {
   netInterfaces: string[];
   estimatedMbps: number;
   accessibilityEnabled: boolean;
+  accessibilitySettingsEnabled?: boolean;
+  adbInputFallbackActive?: boolean;
   version?: string;
   connectedAt: number;
 }
@@ -749,10 +751,39 @@ export class DuoHubServer {
       this.sendToLocal({ type: 'bonding_pair_prompt', prompt });
     });
 
+    const kvmAdbFallbackLastPing = new Map<string, number>();
     this.kvm = new KvmController({
       sendToPeer: (peerId, msg) => {
         const p = this.peers.get(peerId);
-        if (p) this.sendToSpecificPeer(p, msg);
+        if (!p) return;
+        this.sendToSpecificPeer(p, msg);
+        // Seamless ADB fallback for KVM Mouse & Keyboard when Android AccessibilityService is OS-unbound
+        // (e.g. Android 9 CR FGSA DEAD on HTC 5G Hub after APK update) — keeps KVM 100% functional with ZERO nag!
+        if (
+          p.info.os === 'android' &&
+          !p.info.accessibilityEnabled &&
+          p.info.transport !== 'cloud' &&
+          msg.type === 'kvm_input' &&
+          !(msg.kind === 'mouse_move' && !msg.dragging)
+        ) {
+          void injectAndroidInputViaAdb(
+            p.info.usbSerial || p.info.remoteIp,
+            msg,
+            p.info.screenWidth,
+            p.info.screenHeight
+          ).then((ok) => {
+            if (!ok) return;
+            const now = Date.now();
+            const changed = !p.info.adbInputFallbackActive;
+            p.info.adbInputFallbackActive = true;
+            if (changed) this.emitPeersState();
+            const lastPing = kvmAdbFallbackLastPing.get(peerId) || 0;
+            if (changed || now - lastPing > 10_000) {
+              kvmAdbFallbackLastPing.set(peerId, now);
+              this.sendToSpecificPeer(p, { type: 'kvm_adb_fallback_active', active: true });
+            }
+          });
+        }
       },
       getPeerOs: (peerId) => this.peers.get(peerId)?.info.os,
       onFocusChanged: (kvmState) => {
@@ -2529,9 +2560,12 @@ export class DuoHubServer {
             const targetId = String(msg.targetPeerId || this.activePeerId || '');
             const peer = this.peers.get(targetId);
             if (peer) {
-              void ensureAndroidAccessibilityViaAdb(peer.info.remoteIp).then((res) => {
-                if (!res.ok) {
-                  this.sendToSpecificPeer(peer, { type: 'open_accessibility_settings' });
+              void ensureAndroidAccessibilityViaAdb(peer.info.usbSerial || peer.info.remoteIp, true).then((res) => {
+                if (res.ok && res.bound) {
+                  peer.info.accessibilityEnabled = true;
+                  this.emitPeersState();
+                } else if (!res.ok && !peer.info.accessibilitySettingsEnabled) {
+                  this.sendToSpecificPeer(peer, { type: 'open_accessibility_settings', force: true });
                 }
               });
             }
@@ -2953,8 +2987,14 @@ export class DuoHubServer {
         }
         if (peer.info.os === 'windows') {
           peer.info.accessibilityEnabled = true;
-        } else if (typeof msg.accessibilityEnabled === 'boolean') {
-          peer.info.accessibilityEnabled = msg.accessibilityEnabled;
+          peer.info.accessibilitySettingsEnabled = true;
+        } else {
+          if (typeof msg.accessibilityEnabled === 'boolean') {
+            peer.info.accessibilityEnabled = msg.accessibilityEnabled;
+          }
+          if (typeof msg.accessibilitySettingsEnabled === 'boolean') {
+            peer.info.accessibilitySettingsEnabled = msg.accessibilitySettingsEnabled;
+          }
         }
         if (peer.info.remoteIp !== '127.0.0.1' || msg.localIp || peer.info.transport === 'usb') {
           this.upsertDiscoveredDevice({
@@ -2973,9 +3013,16 @@ export class DuoHubServer {
             duoInstalled: true,
           });
         }
-        // Automatically enable DUO Accessibility Service via ADB if Android connected locally/USB and currently OFF!
+        // Automatically enable/rebind DUO Accessibility Service via ADB if Android connected locally/USB and currently unbound!
         if (peer.info.os === 'android' && !peer.info.accessibilityEnabled && peer.info.transport !== 'cloud') {
-          void ensureAndroidAccessibilityViaAdb(peer.info.usbSerial || peer.info.remoteIp);
+          void ensureAndroidAccessibilityViaAdb(peer.info.usbSerial || peer.info.remoteIp, true).then((res) => {
+            if (res.ok && !res.bound) {
+              // ADB is online and ready to seamlessly carry KVM input even if OS holds CR FGSA DEAD
+              peer.info.adbInputFallbackActive = true;
+              this.sendToSpecificPeer(peer, { type: 'kvm_adb_fallback_active', active: true });
+              this.emitPeersState();
+            }
+          });
         }
         this.netMesh.upsertPeerNode({
           peerId: peer.info.peerId,
@@ -3084,6 +3131,20 @@ export class DuoHubServer {
 
       case 'accessibility_status':
         peer.info.accessibilityEnabled = Boolean(msg.enabled);
+        if (typeof msg.settingsEnabled === 'boolean') {
+          peer.info.accessibilitySettingsEnabled = msg.settingsEnabled;
+        }
+        if (peer.info.accessibilityEnabled) {
+          peer.info.adbInputFallbackActive = false;
+        } else if (peer.info.os === 'android' && peer.info.transport !== 'cloud') {
+          void ensureAndroidAccessibilityViaAdb(peer.info.usbSerial || peer.info.remoteIp, false).then((res) => {
+            if (res.ok && !res.bound) {
+              peer.info.adbInputFallbackActive = true;
+              this.sendToSpecificPeer(peer, { type: 'kvm_adb_fallback_active', active: true });
+              this.emitPeersState();
+            }
+          });
+        }
         this.emitPeersState();
         return;
 

@@ -887,20 +887,73 @@ class DuoClient(private val context: Context) {
     private var learnDpadTimeoutJob: Job? = null
     private var keymap3sDismissJob: Job? = null
     private var lastA11yAlertMs: Long = 0L
+    private var lastStuckA11yNoticeMs: Long = 0L
+    @Volatile
+    private var kvmAdbFallbackActiveMs: Long = 0L
+
+    private fun isKvmAdbFallbackLive(): Boolean =
+        System.currentTimeMillis() - kvmAdbFallbackActiveMs < 30_000L
 
     private fun ensureAccessibilityServiceOrNotify(): DuoAccessibilityService? {
         val svc = DuoAccessibilityService.instance
         if (svc != null) return svc
         val now = System.currentTimeMillis()
-        if (now - lastA11yAlertMs > 5000L) {
+        val settingsEnabled = DuoAccessibilityService.isEnabledInOsSettings(context)
+        if (settingsEnabled) {
+            // Accessibility is ALREADY turned ON by the user in Android Settings, but OS hasn't bound it
+            // (e.g., Android 9 AccessibilityManagerService CR FGSA DEAD after an app update).
+            // Kick silent self-heal rebind + let Windows Host use seamless ADB KVM fallback — NEVER nag the user!
+            DuoAccessibilityService.attemptSelfHealRebind(context)
+            if (now - lastA11yAlertMs > 15_000L) {
+                lastA11yAlertMs = now
+                sendControl(
+                    JSONObject()
+                        .put("type", "accessibility_status")
+                        .put("enabled", false)
+                        .put("settingsEnabled", true)
+                )
+                DuoLogger.info(
+                    "control",
+                    "DuoAccessibilityService enabled in Settings but OS-unbound (adbFallback=${isKvmAdbFallbackLive()}) -> self-heal & silent fallback"
+                )
+            }
+            // Only if Windows ADB fallback is NOT handling input after a short grace window, show ONE non-spamming hint (max 1x / 10 min)
+            if (!isKvmAdbFallbackLive() && now - lastStuckA11yNoticeMs > 600_000L) {
+                lastStuckA11yNoticeMs = now
+                scope.launch {
+                    delay(2500L)
+                    if (DuoAccessibilityService.instance == null && !isKvmAdbFallbackLive()) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            runCatching {
+                                android.widget.Toast.makeText(
+                                    context.applicationContext,
+                                    "Trợ năng DUO đã bật nhưng Android đang treo dịch vụ — khởi động lại máy nếu chuột không bấm được",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        if (isKvmAdbFallbackLive()) return null
+
+        if (now - lastA11yAlertMs > 15_000L) {
             lastA11yAlertMs = now
-            sendControl(JSONObject().put("type", "accessibility_status").put("enabled", false))
-            DuoLogger.warn("control", "Received input while DuoAccessibilityService is unbound")
+            sendControl(
+                JSONObject()
+                    .put("type", "accessibility_status")
+                    .put("enabled", false)
+                    .put("settingsEnabled", false)
+            )
+            DuoLogger.warn("control", "Received input while DuoAccessibilityService is disabled in Settings")
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 runCatching {
                     android.widget.Toast.makeText(
                         context.applicationContext,
-                        "Bật lại Trợ năng 'DUO Remote Touch Control' để nhận chuột & phím!",
+                        "Bật Trợ năng 'DUO Remote Touch Control' để nhận chuột & phím!",
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -1215,9 +1268,18 @@ class DuoClient(private val context: Context) {
         scope.launch {
             DuoAccessibilityService.isServiceEnabled.collect { enabled ->
                 if (_state.value.connected) {
-                    sendControl(JSONObject().put("type", "accessibility_status").put("enabled", enabled))
+                    sendControl(
+                        JSONObject()
+                            .put("type", "accessibility_status")
+                            .put("enabled", enabled)
+                            .put("settingsEnabled", enabled || DuoAccessibilityService.isEnabledInOsSettings(context))
+                    )
                 }
             }
+        }
+        scope.launch {
+            delay(1800L)
+            DuoAccessibilityService.attemptSelfHealRebind(context)
         }
         scope.launch {
             _state.collect { st ->
@@ -1759,6 +1821,11 @@ class DuoClient(private val context: Context) {
                             put("netInterfaces", JSONArray(netTel.interfaces))
                             put("estimatedMbps", netTel.estimatedMbps)
                             put("accessibilityEnabled", DuoAccessibilityService.isServiceEnabled.value)
+                            put(
+                                "accessibilitySettingsEnabled",
+                                DuoAccessibilityService.isServiceEnabled.value ||
+                                    DuoAccessibilityService.isEnabledInOsSettings(context)
+                            )
                             if (hostLabel == "127.0.0.1" || hostLabel == "localhost") {
                                 put("transport", "usb")
                                 if (lastKnownUsbSerial.isNotBlank()) put("usbSerial", lastKnownUsbSerial)
@@ -4876,7 +4943,22 @@ class DuoClient(private val context: Context) {
             )
             "mouse_scroll" -> ensureAccessibilityServiceOrNotify()?.handleScroll(json.optDouble("dx", 0.0).toFloat(), json.optDouble("dy", 0.0).toFloat(), json.optDouble("x", 0.5).toFloat(), json.optDouble("y", 0.5).toFloat())
             "android_action" -> ensureAccessibilityServiceOrNotify()?.handleSystemAction(json.optString("action"))
-            "open_accessibility_settings" -> onOpenAccessibilityRequested?.invoke()
+            "kvm_adb_fallback_active" -> {
+                if (json.optBoolean("active", true)) {
+                    kvmAdbFallbackActiveMs = System.currentTimeMillis()
+                } else {
+                    kvmAdbFallbackActiveMs = 0L
+                }
+            }
+            "open_accessibility_settings" -> {
+                val forceOpen = json.optBoolean("force", false)
+                if (!forceOpen && DuoAccessibilityService.isEnabledInOsSettings(context)) {
+                    DuoAccessibilityService.attemptSelfHealRebind(context)
+                    DuoLogger.info("control", "Skipped opening Accessibility Settings because DUO Accessibility is already ON")
+                } else {
+                    onOpenAccessibilityRequested?.invoke()
+                }
+            }
             "text" -> ensureAccessibilityServiceOrNotify()?.handleTextInput(json.optString("text"))
             "text_delta" -> ensureAccessibilityServiceOrNotify()?.handleTextDelta(
                 json.optInt("deleteBefore", 0),

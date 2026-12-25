@@ -212,6 +212,8 @@ export interface PeerInfo {
   netInterfaces: string[];
   estimatedMbps: number;
   accessibilityEnabled?: boolean;
+  accessibilitySettingsEnabled?: boolean;
+  adbInputFallbackActive?: boolean;
   version?: string;
   connectedAt: number;
 }

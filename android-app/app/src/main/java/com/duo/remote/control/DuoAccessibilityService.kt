@@ -136,6 +136,69 @@ class DuoAccessibilityService : AccessibilityService() {
 
         private val _enabled = MutableStateFlow(false)
         val isServiceEnabled: StateFlow<Boolean> = _enabled.asStateFlow()
+
+        @Volatile
+        private var lastSelfHealMs: Long = 0L
+
+        /**
+         * Returns true if DUO Accessibility Service is ALREADY toggled ON in Android System Settings
+         * (even if Android 9's AccessibilityManagerService is stuck in `CR FGSA DEAD` after an app upgrade).
+         */
+        fun isEnabledInOsSettings(context: Context): Boolean {
+            val enabledServices = runCatching {
+                Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ).orEmpty()
+            }.getOrDefault("")
+            val inSettings = enabledServices.split(':').any { entry ->
+                val trimmed = entry.trim()
+                trimmed.startsWith("${context.packageName}/") &&
+                    trimmed.contains("DuoAccessibilityService")
+            }
+            if (inSettings) return true
+            val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE)
+                as? android.view.accessibility.AccessibilityManager
+            return runCatching {
+                am?.getEnabledAccessibilityServiceList(
+                    android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+                )?.any { it.resolveInfo?.serviceInfo?.packageName == context.packageName } == true
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Attempts to unstick Android's `AccessibilityManagerService` (`CR FGSA DEAD` after APK update)
+         * by toggling our own service component DISABLED -> ENABLED (rate-limited to once per 60s).
+         */
+        fun attemptSelfHealRebind(context: Context): Boolean {
+            if (instance != null) return false
+            if (!isEnabledInOsSettings(context)) return false
+            val now = System.currentTimeMillis()
+            if (now - lastSelfHealMs < 60_000L) return false
+            lastSelfHealMs = now
+            val appCtx = context.applicationContext
+            val cmp = android.content.ComponentName(appCtx, DuoAccessibilityService::class.java)
+            return runCatching {
+                val pm = appCtx.packageManager
+                Log.i(TAG, "DuoAccessibilityService enabled in Settings but unbound -> attempting component self-heal rebind")
+                pm.setComponentEnabledSetting(
+                    cmp,
+                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP
+                )
+                Handler(Looper.getMainLooper()).postDelayed({
+                    runCatching {
+                        pm.setComponentEnabledSetting(
+                            cmp,
+                            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                            android.content.pm.PackageManager.DONT_KILL_APP
+                        )
+                        Log.i(TAG, "DuoAccessibilityService component re-enabled after self-heal kick")
+                    }
+                }, 400L)
+                true
+            }.getOrDefault(false)
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -2007,40 +2070,14 @@ class DuoAccessibilityService : AccessibilityService() {
     /**
      * Captures the live display bitmap via Android 11+ AccessibilityService.takeScreenshot()
      * WITHOUT using MediaProjection (zero conflict with USB DAC Bridge / AudioPlaybackCapture apps!).
+     * Isolated in Api30AccessibilityScreenshot so Android 9/10 ART never hits NoClassDefFoundError.
      */
     fun captureDisplayBitmap(onResult: (android.graphics.Bitmap?, Int) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             onResult(null, -1)
             return
         }
-        runCatching {
-            takeScreenshot(
-                android.view.Display.DEFAULT_DISPLAY,
-                screenshotExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        val hb = screenshot.hardwareBuffer
-                        val copy = try {
-                            val hw = android.graphics.Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
-                            val sw = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-                            hw?.recycle()
-                            sw
-                        } catch (_: Throwable) {
-                            null
-                        } finally {
-                            runCatching { hb.close() }
-                        }
-                        onResult(copy, 0)
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        onResult(null, errorCode)
-                    }
-                }
-            )
-        }.onFailure {
-            onResult(null, -2)
-        }
+        Api30AccessibilityScreenshot.capture(this, screenshotExecutor, onResult)
     }
 
     private fun dispatchOneShotPath(
@@ -2074,6 +2111,44 @@ class DuoAccessibilityService : AccessibilityService() {
             if (fallbackClickX != null && fallbackClickY != null) {
                 performNodeClickAt(fallbackClickX, fallbackClickY)
             }
+        }
+    }
+}
+
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+private object Api30AccessibilityScreenshot {
+    fun capture(
+        service: AccessibilityService,
+        executor: java.util.concurrent.Executor,
+        onResult: (android.graphics.Bitmap?, Int) -> Unit
+    ) {
+        runCatching {
+            service.takeScreenshot(
+                android.view.Display.DEFAULT_DISPLAY,
+                executor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        val hb = screenshot.hardwareBuffer
+                        val copy = try {
+                            val hw = android.graphics.Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
+                            val sw = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                            hw?.recycle()
+                            sw
+                        } catch (_: Throwable) {
+                            null
+                        } finally {
+                            runCatching { hb.close() }
+                        }
+                        onResult(copy, 0)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        onResult(null, errorCode)
+                    }
+                }
+            )
+        }.onFailure {
+            onResult(null, -2)
         }
     }
 }
