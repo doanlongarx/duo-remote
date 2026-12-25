@@ -5006,13 +5006,7 @@ class DuoClient(private val context: Context) {
                 }
             }
             "open_accessibility_settings" -> {
-                val forceOpen = json.optBoolean("force", false)
-                if (!forceOpen && DuoAccessibilityService.isEnabledInOsSettings(context)) {
-                    DuoAccessibilityService.attemptSelfHealRebind(context)
-                    DuoLogger.info("control", "Skipped opening Accessibility Settings because DUO Accessibility is already ON")
-                } else {
-                    onOpenAccessibilityRequested?.invoke()
-                }
+                onOpenAccessibilityRequested?.invoke()
             }
             "text" -> ensureAccessibilityServiceOrNotify()?.handleTextInput(json.optString("text"))
             "text_delta" -> ensureAccessibilityServiceOrNotify()?.handleTextDelta(

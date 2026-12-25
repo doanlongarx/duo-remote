@@ -257,38 +257,14 @@ class DuoAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * Attempts to unstick Android's `AccessibilityManagerService` (`CR FGSA DEAD` after APK update
-         * or HarmonyOS/MIUI unbind) by toggling our own service component DISABLED -> ENABLED (rate-limited to once per 60s).
+         * Ensures our AccessibilityService component is enabled in PackageManager without EVER disabling it.
+         * CRITICAL: Calling `COMPONENT_ENABLED_STATE_DISABLED` on an AccessibilityService causes Android 10+
+         * & Huawei HarmonyOS to immediately revoke it from `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`!
          */
         fun attemptSelfHealRebind(context: Context): Boolean {
             ensureComponentEnabled(context)
-            if (instance != null) return false
-            if (!refreshSettingsEnabledState(context)) return false
-            val now = System.currentTimeMillis()
-            if (now - lastSelfHealMs < 60_000L) return false
-            lastSelfHealMs = now
-            val appCtx = context.applicationContext
-            val cmp = android.content.ComponentName(appCtx, DuoAccessibilityService::class.java)
-            return runCatching {
-                val pm = appCtx.packageManager
-                Log.i(TAG, "DuoAccessibilityService enabled in Settings but unbound -> attempting component self-heal rebind")
-                pm.setComponentEnabledSetting(
-                    cmp,
-                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    android.content.pm.PackageManager.DONT_KILL_APP
-                )
-                Handler(Looper.getMainLooper()).postDelayed({
-                    runCatching {
-                        pm.setComponentEnabledSetting(
-                            cmp,
-                            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                            android.content.pm.PackageManager.DONT_KILL_APP
-                        )
-                        Log.i(TAG, "DuoAccessibilityService component re-enabled after self-heal kick")
-                    }
-                }, 400L)
-                true
-            }.getOrDefault(false)
+            refreshSettingsEnabledState(context)
+            return false
         }
     }
 
