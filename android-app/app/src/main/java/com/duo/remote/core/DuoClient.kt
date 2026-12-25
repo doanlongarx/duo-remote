@@ -963,7 +963,12 @@ class DuoClient(private val context: Context) {
 
         if (isKvmAdbFallbackLive()) return null
 
-        if (now - lastA11yAlertMs > 15_000L) {
+        val everGranted = runCatching {
+            context.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
+                .getBoolean("a11y_granted_once", false)
+        }.getOrDefault(false)
+
+        if (now - lastA11yAlertMs > (if (everGranted) 120_000L else 15_000L)) {
             lastA11yAlertMs = now
             sendControl(
                 JSONObject()
@@ -971,12 +976,16 @@ class DuoClient(private val context: Context) {
                     .put("enabled", false)
                     .put("settingsEnabled", false)
             )
-            DuoLogger.warn("control", "Received input while DuoAccessibilityService is disabled in Settings")
+            DuoLogger.warn("control", "Received input while DuoAccessibilityService is disabled in Settings (everGranted=$everGranted)")
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 runCatching {
                     android.widget.Toast.makeText(
                         context.applicationContext,
-                        "Bật Trợ năng 'DUO Remote Touch Control' để nhận chuột & phím!",
+                        if (everGranted) {
+                            "Hệ thống vừa tạm tắt Trợ năng DUO chạy nền — mở Cài đặt > Trợ năng để bật lại!"
+                        } else {
+                            "Bật Trợ năng 'DUO Remote Touch Control' để nhận chuột & phím!"
+                        },
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                 }

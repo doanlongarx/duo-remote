@@ -3648,10 +3648,10 @@ export class DuoHubServer {
     const dedicated = this.localVideoSockets.get(peerId);
     const target = dedicated || this.localVideoSockets.get('default');
     if (!target || target.readyState !== WebSocket.OPEN) return;
-    // If an Android peer starts streaming to the main viewer, keep activePeerId locked to that exact screen!
-    if (!dedicated && this.activePeerId !== peerId && this.peers.has(peerId)) {
-      this.activePeerId = peerId;
-      this.emitPeersState();
+    // Only route frames to the shared 'default' viewer if this peer IS the user-selected activePeerId
+    // (NEVER overwrite activePeerId from background video packets — fixes 5-device selection jumping!).
+    if (!dedicated && this.activePeerId && this.activePeerId !== peerId) {
+      return;
     }
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
     const flags = buf.length > 5 ? buf[4] : 0;

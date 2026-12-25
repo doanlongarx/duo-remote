@@ -1374,11 +1374,14 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
         onCancel={() => setShowScreenPicker(false)}
         onConfirm={(selectedIds) => {
           setShowScreenPicker(false);
+          setShowArrangement(false);
           setLockedScreens({});
           onStartMultiAndroid(selectedIds);
-          if (stageRef.current && !document.fullscreenElement) {
-            void stageRef.current.requestFullscreen().catch(() => undefined);
-          }
+          window.requestAnimationFrame(() => {
+            if (stageRef.current && !document.fullscreenElement) {
+              void stageRef.current.requestFullscreen().catch(() => undefined);
+            }
+          });
         }}
       />
     </div>

@@ -534,12 +534,12 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                 </div>
               )}
               {/* Top row: Platform icon + status + rename button */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 3, width: '100%', minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flex: 1, overflow: 'hidden' }}>
                   {node.platform === 'windows' ? (
-                    <Laptop size={12} color={node.isPrimary || isSelected ? '#D95D24' : '#0B0B0B'} style={{ flexShrink: 0 }} />
+                    <Laptop size={11} color={node.isPrimary || isSelected ? '#D95D24' : '#0B0B0B'} style={{ flexShrink: 0 }} />
                   ) : (
-                    <Smartphone size={12} color="#D95D24" style={{ flexShrink: 0 }} />
+                    <Smartphone size={11} color="#D95D24" style={{ flexShrink: 0 }} />
                   )}
                   <span
                     style={{
@@ -552,9 +552,9 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                   />
                   <span
                     style={{
-                      fontSize: Math.max(8, 9.5 * ts),
+                      fontSize: Math.max(7.5, 9 * ts),
                       fontWeight: 700,
-                      letterSpacing: '0.03em',
+                      letterSpacing: '0.02em',
                       color:
                         kvmFocusedDeviceId === node.deviceId
                           ? '#34C759'
@@ -563,33 +563,38 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                             : '#706D67',
                       textTransform: 'uppercase',
                       whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      minWidth: 0,
                     }}
                   >
                     {getNodeStatusText(node)}
                   </span>
                 </div>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    startEditAlias(node);
-                  }}
-                  title="Đổi tên thiết bị (Custom Alias)"
-                  style={{
-                    border: 'none',
-                    background: node.isPrimary || isSelected ? 'rgba(255,255,255,0.14)' : 'rgba(11,11,11,0.07)',
-                    color: node.isPrimary || isSelected ? '#FFFFFF' : '#0B0B0B',
-                    width: 20,
-                    height: 20,
-                    borderRadius: 99,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                    flexShrink: 0,
-                  }}
-                >
-                  <Pencil size={10} />
-                </button>
+                {wPx >= 90 && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      startEditAlias(node);
+                    }}
+                    title="Đổi tên thiết bị (Custom Alias)"
+                    style={{
+                      border: 'none',
+                      background: node.isPrimary || isSelected ? 'rgba(255,255,255,0.14)' : 'rgba(11,11,11,0.07)',
+                      color: node.isPrimary || isSelected ? '#FFFFFF' : '#0B0B0B',
+                      width: 18,
+                      height: 18,
+                      borderRadius: 99,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Pencil size={9} />
+                  </button>
+                )}
               </div>
 
               {/* Center: Huge Display Number + Device Name / Custom Alias */}
@@ -643,8 +648,8 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                 )}
               </div>
 
-              {/* Bottom specs + inline mode controls directly inside each frame */}
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: hPx < 135 ? 2 : Math.max(3, Math.round(5 * ts)), width: '100%' }}>
+              {/* Bottom specs + inline mode controls directly inside each frame (strictly overflow-safe across 1..10 monitors!) */}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: hPx < 145 ? 2 : Math.max(3, Math.round(4 * ts)), width: '100%', minWidth: 0, overflow: 'hidden' }}>
                 <div
                   style={{
                     fontSize: hPx < 135 ? 8 : Math.max(7.5, 9 * ts),
@@ -662,8 +667,8 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                     : `${node.width}×${node.height} · ${node.refreshRate}Hz`}
                 </div>
 
-                {/* Per-display Minimum FPS Target + Live FPS readout directly inside each secondary monitor frame */}
-                {!node.isPrimary && (() => {
+                {/* Inline FPS dropdown only when the card has comfortable height & width; compact cards edit FPS in the footer bar below! */}
+                {!node.isPrimary && hPx >= 155 && wPx >= 155 && (() => {
                   const targetMin = node.minFps && node.minFps > 0 ? node.minFps : 20;
                   const isAuto = !node.minFps || node.minFps <= 0;
                   const hasLive = typeof node.liveFps === 'number' && node.liveFps > 0;
@@ -677,7 +682,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                         alignItems: 'center',
                         justifyContent: 'center',
                         gap: 4,
-                        flexWrap: 'wrap',
+                        flexWrap: 'nowrap',
                         maxWidth: '100%',
                       }}
                     >
@@ -733,7 +738,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                   );
                 })()}
 
-                {!node.isPrimary && (
+                {!node.isPrimary && hPx >= 115 && wPx >= 112 && (
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
                     style={{
@@ -783,8 +788,8 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                                 ? '#E5E1D8'
                                 : '#2B2A27',
                             borderRadius: 99,
-                            padding: hPx < 135 ? '1px 4.5px' : '2px 7px',
-                            fontSize: hPx < 135 ? 8.2 : Math.max(8, Math.min(10, Math.round(9.5 * ts))),
+                            padding: hPx < 145 || wPx < 145 ? '1px 4px' : '2px 6.5px',
+                            fontSize: hPx < 145 || wPx < 145 ? 7.8 : Math.max(8, Math.min(9.5, Math.round(9 * ts))),
                             fontWeight: activeMode ? 700 : 600,
                             lineHeight: 1.2,
                             cursor: 'pointer',
@@ -882,6 +887,70 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                 {activeNode.width}×{activeNode.height} · {activeNode.refreshRate}Hz · Pos ({activeNode.x}, {activeNode.y}) · ID: {activeNode.deviceId}
               </div>
             </div>
+            {!activeNode.isPrimary && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                <select
+                  value={activeNode.minFps && activeNode.minFps > 0 ? activeNode.minFps : 0}
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value) || 0;
+                    setDraft((prev) =>
+                      prev.map((d) => (d.deviceId === activeNode.deviceId ? { ...d, minFps: nextVal } : d))
+                    );
+                    if (onSetDeviceMinFps) {
+                      void onSetDeviceMinFps(activeNode.deviceId, nextVal);
+                    } else {
+                      void window.duo?.setDisplayMinFps?.(activeNode.deviceId, nextVal);
+                    }
+                  }}
+                  style={{
+                    height: 24,
+                    fontSize: 10.5,
+                    padding: '0 6px',
+                    borderRadius: 8,
+                    border: '1px solid #D8D2C8',
+                    background: '#FFFFFF',
+                    color: '#0B0B0B',
+                    cursor: 'pointer',
+                  }}
+                  title="Đặt FPS tối thiểu cho màn hình đang chọn"
+                >
+                  <option value={0}>FPS: Auto (≥20)</option>
+                  <option value={15}>FPS: Min 15</option>
+                  <option value={20}>FPS: Min 20</option>
+                  <option value={24}>FPS: Min 24</option>
+                  <option value={30}>FPS: Min 30</option>
+                  <option value={45}>FPS: Min 45</option>
+                  <option value={60}>FPS: Min 60</option>
+                </select>
+                {(
+                  [
+                    ['extend', 'Extend'],
+                    ['kvm', 'KVM'],
+                    ['duplicate', 'Duplicate'],
+                    ['second_only', 'Màn phụ'],
+                    ['source_only', 'Tắt'],
+                  ] as Array<[ProjectMode, string]>
+                ).map(([m, label]) => {
+                  const activeMode = activeNode.mode === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => {
+                        setDraft((prev) =>
+                          prev.map((d) => (d.deviceId === activeNode.deviceId ? { ...d, mode: m } : d))
+                        );
+                        void onSetDeviceMode(activeNode.deviceId, m);
+                      }}
+                      className={`btn-pill ${activeMode ? 'btn-accent' : 'btn-light'}`}
+                      style={{ height: 24, padding: '0 9px', fontSize: 10.5 }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

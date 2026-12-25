@@ -148,14 +148,15 @@ class DuoAccessibilityService : AccessibilityService() {
 
         /**
          * Pure helper for parsing `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` across all OEMs
-         * (supports both full `pkg/pkg.control.DuoAccessibilityService` and short `pkg/.control.DuoAccessibilityService`).
+         * (supports full `pkg/pkg.control.DuoAccessibilityService`, short `pkg/.control.DuoAccessibilityService`,
+         * and case-insensitive HarmonyOS / MIUI / HyperOS / ColorOS component entries).
          */
         fun isComponentListedInEnabledServices(rawEnabledServices: String?, packageName: String): Boolean {
             if (rawEnabledServices.isNullOrBlank() || packageName.isBlank()) return false
-            val prefix = "$packageName/"
+            val prefix = "${packageName.lowercase(java.util.Locale.ROOT)}/"
             return rawEnabledServices.split(':').any { entry ->
-                val trimmed = entry.trim()
-                trimmed.startsWith(prefix) && trimmed.contains("DuoAccessibilityService")
+                val trimmed = entry.trim().lowercase(java.util.Locale.ROOT)
+                trimmed.startsWith(prefix) && trimmed.contains("duoaccessibilityservice")
             }
         }
 
@@ -233,16 +234,26 @@ class DuoAccessibilityService : AccessibilityService() {
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
                 ).orEmpty()
             }.getOrDefault("")
-            if (isComponentListedInEnabledServices(enabledServices, context.packageName)) {
+            val matchedSettings = isComponentListedInEnabledServices(enabledServices, context.packageName)
+            val matchedManager = if (!matchedSettings) {
+                val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE)
+                    as? android.view.accessibility.AccessibilityManager
+                runCatching {
+                    am?.getEnabledAccessibilityServiceList(
+                        android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+                    )?.any { it.resolveInfo?.serviceInfo?.packageName == context.packageName } == true
+                }.getOrDefault(false)
+            } else true
+            if (matchedSettings || matchedManager) {
+                runCatching {
+                    context.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("a11y_granted_once", true)
+                        .apply()
+                }
                 return true
             }
-            val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE)
-                as? android.view.accessibility.AccessibilityManager
-            return runCatching {
-                am?.getEnabledAccessibilityServiceList(
-                    android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK
-                )?.any { it.resolveInfo?.serviceInfo?.packageName == context.packageName } == true
-            }.getOrDefault(false)
+            return false
         }
 
         /**

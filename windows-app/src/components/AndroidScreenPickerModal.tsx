@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, LayoutGrid, Maximize2, Monitor, Smartphone, X } from 'lucide-react';
 import { DisplayNode, PeerInfo } from '../types';
 
@@ -26,19 +26,35 @@ export const AndroidScreenPickerModal: React.FC<AndroidScreenPickerModalProps> =
 }) => {
   const androidPeers = peers.filter((p) => p.os === 'android');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const wasOpenRef = useRef(false);
 
+  // Initialize selection ONLY when the modal transitions closed -> open; while open, preserve the user's
+  // picks and only prune peers that actually disconnected (never jump selection on telemetry updates!).
   useEffect(() => {
-    if (!open) return;
-    if (androidPeers.length === 0) {
-      setSelectedIds([]);
+    if (!open) {
+      wasOpenRef.current = false;
       return;
     }
-    const defaultId =
-      activePeerId && androidPeers.some((p) => p.peerId === activePeerId)
-        ? activePeerId
-        : androidPeers[0].peerId;
-    setSelectedIds([defaultId]);
-  }, [open, activePeerId, peers.length]);
+    const onlineIds = new Set(androidPeers.map((p) => p.peerId));
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      if (androidPeers.length === 0) {
+        setSelectedIds([]);
+        return;
+      }
+      const defaultId =
+        activePeerId && onlineIds.has(activePeerId)
+          ? activePeerId
+          : androidPeers[0].peerId;
+      setSelectedIds([defaultId]);
+    } else {
+      setSelectedIds((prev) => {
+        const kept = prev.filter((id) => onlineIds.has(id));
+        if (kept.length > 0) return kept.length === prev.length ? prev : kept;
+        return androidPeers.length > 0 ? [androidPeers[0].peerId] : [];
+      });
+    }
+  }, [open, activePeerId, peers]);
 
   if (!open) return null;
 
