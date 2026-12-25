@@ -3807,6 +3807,10 @@ export const App: React.FC = () => {
       <TitleBar
         t={t}
         isHost={!remotePcSession?.connected}
+        remotePcConnected={Boolean(remotePcSession?.connected)}
+        remotePcHostIp={remotePcSession?.hostIp || ''}
+        softApActive={Boolean(softApState?.active)}
+        hasExternalNetwork={hasExternalNetwork}
         section={section}
         onSelectSection={setSection}
         peer={peer}

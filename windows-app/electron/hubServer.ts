@@ -2585,8 +2585,13 @@ export class DuoHubServer {
 
     // Peer (Android OR another Windows PC!) connected! Keep ALL simultaneous devices alive in `this.peers`!
     const peerId = this.resolvePeerKey(remoteIp, paramPeerId);
+    const isHotspotSubnet =
+      remoteIp.startsWith('192.168.49.') ||
+      remoteIp.startsWith('192.168.137.') ||
+      remoteIp.startsWith('192.168.43.') ||
+      (Boolean(this.softAp?.getSnapshot().active) && !this.getNetworkConnectivitySnapshot().hasExternalNetwork);
     const transport: 'usb' | 'lan' | 'p2p' =
-      remoteIp === '127.0.0.1' ? 'usb' : remoteIp.startsWith('192.168.49.') ? 'p2p' : 'lan';
+      remoteIp === '127.0.0.1' ? 'usb' : isHotspotSubnet ? 'p2p' : 'lan';
     const peer = this.registerPeer(peerId, remoteIp, transport, ws, paramOs);
 
     ws.on('message', (data) => {

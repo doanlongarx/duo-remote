@@ -1,5 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Battery, BatteryCharging, Gauge, Minus, Monitor, MonitorOff, Send, Settings, Square, X } from 'lucide-react';
+import {
+  Battery,
+  BatteryCharging,
+  Gauge,
+  Minus,
+  Monitor,
+  MonitorOff,
+  Radio,
+  Send,
+  Settings,
+  Square,
+  Unplug,
+  Usb,
+  Wifi,
+  X,
+} from 'lucide-react';
 import { DuoStrings } from '../i18n';
 import { NavSection, NetworkSpeedSnapshot, OnlineUpdateInfo, PeerInfo, ProjectMode, WindowsBatterySnapshot } from '../types';
 import { speedColorForScore } from './NetworkSpeedModal';
@@ -24,6 +39,10 @@ interface TitleBarProps {
   installerSendPercent: number | null;
   errorCount?: number;
   isHost?: boolean;
+  remotePcConnected?: boolean;
+  remotePcHostIp?: string;
+  softApActive?: boolean;
+  hasExternalNetwork?: boolean;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -46,16 +65,52 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   installerSendPercent,
   errorCount = 0,
   isHost = true,
+  remotePcConnected = false,
+  remotePcHostIp = '',
+  softApActive = false,
+  hasExternalNetwork = true,
 }) => {
-  const [isPortraitWin, setIsPortraitWin] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false
+  const [winSize, setWinSize] = useState<{ w: number; h: number }>(() =>
+    typeof window !== 'undefined' ? { w: window.innerWidth, h: window.innerHeight } : { w: 1280, h: 800 }
   );
 
   useEffect(() => {
-    const onResize = () => setIsPortraitWin(window.innerHeight > window.innerWidth);
+    const onResize = () => setWinSize({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  const isPortraitWin = winSize.h > winSize.w;
+  const stackStatusUnderVersion = isPortraitWin || winSize.w < 1180;
+
+  const isHotspotIp = (ip?: string): boolean => {
+    const s = (ip || '').trim();
+    return s.startsWith('192.168.137.') || s.startsWith('192.168.43.') || s.startsWith('192.168.49.');
+  };
+
+  let usbCount = 0;
+  let wifiCount = 0;
+  let hotspotCount = 0;
+  for (const p of peers) {
+    if (p.transport === 'usb' || p.remoteIp === '127.0.0.1' || p.remoteIp === 'localhost') {
+      usbCount++;
+    } else if (p.transport === 'p2p' || isHotspotIp(p.remoteIp) || (softApActive && !hasExternalNetwork)) {
+      hotspotCount++;
+    } else {
+      wifiCount++;
+    }
+  }
+  if (remotePcConnected) {
+    const rip = (remotePcHostIp || '').trim();
+    if (rip === '127.0.0.1' || rip === 'localhost') {
+      usbCount++;
+    } else if (isHotspotIp(rip) || (!hasExternalNetwork && rip !== '')) {
+      hotspotCount++;
+    } else {
+      wifiCount++;
+    }
+  }
+  const totalTransportConnections = usbCount + wifiCount + hotspotCount;
 
   const navItems: { id: NavSection; num: string; label: string }[] = [
     { id: 'connect', num: '01', label: t.navConnect },
@@ -65,7 +120,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   ];
 
   const gaugeColor = speedColorForScore(networkSpeed.score);
-  const isConnected = peers.length > 0;
+  const isConnected = totalTransportConnections > 0;
   const gearBg = updateInfo?.updateAvailable
     ? '#D95D24'
     : isPortraitWin
@@ -74,6 +129,65 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         : '#8E8A82'
       : 'var(--bg-surface)';
   const gearFg = updateInfo?.updateAvailable || isPortraitWin ? '#FFFFFF' : 'var(--ink-primary)';
+
+  const statusIconSize = stackStatusUnderVersion ? 10 : 12;
+  const statusFontSize = stackStatusUnderVersion ? 9.5 : 10.5;
+  const statusOrange = '#D95D24';
+  const statusGray = '#8E8A82';
+
+  const renderTransportStatus = () => (
+    <span
+      className="duo-transport-status"
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: stackStatusUnderVersion ? 5 : 7,
+        lineHeight: 1,
+        fontFamily: 'var(--font-mono)',
+        fontSize: statusFontSize,
+        fontWeight: 700,
+      }}
+    >
+      {totalTransportConnections === 0 ? (
+        <span
+          style={{ display: 'inline-flex', alignItems: 'center', color: statusGray }}
+          title="Chưa có kết nối"
+        >
+          <Unplug size={statusIconSize} strokeWidth={2.2} color={statusGray} />
+        </span>
+      ) : (
+        <>
+          {usbCount > 0 && (
+            <span
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: statusOrange }}
+              title={`USB / Type-C: ${usbCount} thiết bị`}
+            >
+              <Usb size={statusIconSize} strokeWidth={2.2} color={statusOrange} />
+              <span>{usbCount}</span>
+            </span>
+          )}
+          {wifiCount > 0 && (
+            <span
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: statusOrange }}
+              title={`Wi-Fi / LAN: ${wifiCount} thiết bị`}
+            >
+              <Wifi size={statusIconSize} strokeWidth={2.2} color={statusOrange} />
+              <span>{wifiCount}</span>
+            </span>
+          )}
+          {hotspotCount > 0 && (
+            <span
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: statusOrange }}
+              title={`Hotspot (không có Internet): ${hotspotCount} thiết bị`}
+            >
+              <Radio size={statusIconSize} strokeWidth={2.2} color={statusOrange} />
+              <span>{hotspotCount}</span>
+            </span>
+          )}
+        </>
+      )}
+    </span>
+  );
 
   return (
     <header className="duo-titlebar">
@@ -86,9 +200,30 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           />
         </div>
         <span className="duo-wordmark">DUO</span>
-        <span className="duo-version-tag" style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
-          v{updateInfo?.currentVersion || '6.5.0'}
-        </span>
+        {stackStatusUnderVersion ? (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'flex-start',
+              justifyContent: 'center',
+              gap: 2,
+              lineHeight: 1.05,
+            }}
+          >
+            <span className="duo-version-tag" style={{ fontSize: 10, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)', lineHeight: 1 }}>
+              v{updateInfo?.currentVersion || '6.5.0'}
+            </span>
+            {renderTransportStatus()}
+          </div>
+        ) : (
+          <>
+            <span className="duo-version-tag" style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
+              v{updateInfo?.currentVersion || '6.5.0'}
+            </span>
+            {renderTransportStatus()}
+          </>
+        )}
       </div>
 
       <nav className="duo-nav" aria-label="Primary navigation">

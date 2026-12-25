@@ -1248,6 +1248,8 @@ class DuoClient(private val context: Context) {
         val transportLabel = when {
             cleanIp == "127.0.0.1" || cleanIp == "localhost" -> "USB 0ms"
             cleanIp.startsWith("192.168.49.") -> "Wi-Fi Direct"
+            cleanIp.startsWith("192.168.137.") || cleanIp.startsWith("192.168.43.") -> "Hotspot"
+            !_hasExternalNetwork.value || hotspotManager.state.value.active -> "Hotspot"
             else -> "LAN Wi-Fi"
         }
         val pid = URLEncoder.encode(stablePeerId, "UTF-8")

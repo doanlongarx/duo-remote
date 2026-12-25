@@ -64,8 +64,12 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Monitor
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -903,13 +907,71 @@ private fun DuoAndroidApp(
                             softWrap = false,
                             color = DuoColors.InkPrimary
                         )
-                        Text(
-                            text = "v${AppUpdater.CURRENT_VERSION}",
-                            fontSize = if (isPortrait) 9.sp else 10.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                            color = DuoColors.InkMuted
-                        )
+                        val isHotspotIp: (String) -> Boolean = { ip ->
+                            val clean = ip.trim()
+                            clean.startsWith("192.168.137.") ||
+                                clean.startsWith("192.168.43.") ||
+                                clean.startsWith("192.168.49.")
+                        }
+                        var usbCount = 0
+                        var wifiCount = 0
+                        var hotspotCount = 0
+                        if (state.connected) {
+                            when {
+                                state.transport.contains("USB", ignoreCase = true) ||
+                                    state.hostIp == "127.0.0.1" ||
+                                    state.hostIp == "localhost" -> usbCount++
+                                state.transport.contains("Hotspot", ignoreCase = true) ||
+                                    state.transport.contains("Wi-Fi Direct", ignoreCase = true) ||
+                                    isHotspotIp(state.hostIp) ||
+                                    hotspotState.active ||
+                                    !hasExternalNetwork -> hotspotCount++
+                                else -> wifiCount++
+                            }
+                        }
+                        hostClients.forEach { hc ->
+                            val hip = hc.ip.trim()
+                            when {
+                                hip == "127.0.0.1" || hip == "localhost" -> usbCount++
+                                isHotspotIp(hip) || hotspotState.active || !hasExternalNetwork -> hotspotCount++
+                                else -> wifiCount++
+                            }
+                        }
+                        if (isPortrait) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                horizontalAlignment = Alignment.Start
+                            ) {
+                                Text(
+                                    text = "v${AppUpdater.CURRENT_VERSION}",
+                                    fontSize = 9.sp,
+                                    lineHeight = 10.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = DuoColors.InkMuted
+                                )
+                                DuoTransportStatusIcons(
+                                    usbCount = usbCount,
+                                    wifiCount = wifiCount,
+                                    hotspotCount = hotspotCount,
+                                    compact = true
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "v${AppUpdater.CURRENT_VERSION}",
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = DuoColors.InkMuted
+                            )
+                            DuoTransportStatusIcons(
+                                usbCount = usbCount,
+                                wifiCount = wifiCount,
+                                hotspotCount = hotspotCount,
+                                compact = false
+                            )
+                        }
                     }
 
                     Row(
@@ -1556,5 +1618,101 @@ private fun DuoAndroidApp(
             syncAllDevicesLang = syncAllDevicesLang,
             onChangeSyncAllDevicesLang = { syncAllDevicesLang = it }
         )
+    }
+}
+
+@Composable
+private fun DuoTransportStatusIcons(
+    usbCount: Int,
+    wifiCount: Int,
+    hotspotCount: Int,
+    compact: Boolean
+) {
+    val total = usbCount + wifiCount + hotspotCount
+    val iconSize = if (compact) 9.5.dp else 12.dp
+    val fontSize = if (compact) 9.sp else 10.sp
+    val lineHeight = if (compact) 10.sp else 11.sp
+    val activeOrange = DuoColors.Accent
+    val disconnectedGray = Color(0xFF8E8A82)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
+    ) {
+        if (total == 0) {
+            Icon(
+                imageVector = Icons.Rounded.LinkOff,
+                contentDescription = "Chưa có kết nối",
+                tint = disconnectedGray,
+                modifier = Modifier.size(iconSize)
+            )
+        } else {
+            if (usbCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Usb,
+                        contentDescription = "USB ($usbCount)",
+                        tint = activeOrange,
+                        modifier = Modifier.size(iconSize)
+                    )
+                    Text(
+                        text = "$usbCount",
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = activeOrange
+                    )
+                }
+            }
+            if (wifiCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = "Wi-Fi ($wifiCount)",
+                        tint = activeOrange,
+                        modifier = Modifier.size(iconSize)
+                    )
+                    Text(
+                        text = "$wifiCount",
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = activeOrange
+                    )
+                }
+            }
+            if (hotspotCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WifiTethering,
+                        contentDescription = "Hotspot ($hotspotCount)",
+                        tint = activeOrange,
+                        modifier = Modifier.size(iconSize)
+                    )
+                    Text(
+                        text = "$hotspotCount",
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = activeOrange
+                    )
+                }
+            }
+        }
     }
 }

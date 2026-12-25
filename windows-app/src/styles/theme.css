@@ -312,8 +312,8 @@ select {
     padding: 0 12px;
     gap: 8px;
   }
-  .duo-version-tag {
-    display: none;
+  .duo-brand {
+    gap: 7px;
   }
   .duo-nav-btn {
     padding: 6px 10px;
