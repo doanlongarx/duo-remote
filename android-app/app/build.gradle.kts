@@ -14,8 +14,8 @@ android {
         applicationId = "com.duo.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 111
-        versionName = "6.11.30"
+        versionCode = 112
+        versionName = "6.11.31"
 
         val localProps = Properties().apply {
             val f = rootProject.file("local.properties")
