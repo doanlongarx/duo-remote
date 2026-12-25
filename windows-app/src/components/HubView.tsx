@@ -13,11 +13,13 @@ import {
   Play,
   Power,
   QrCode,
+  Radio,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Unplug,
   Usb,
+  Wifi,
   X,
   Zap,
 } from 'lucide-react';
@@ -230,6 +232,24 @@ export const HubView: React.FC<HubViewProps> = ({
     if (isHotspot) return cleanIp ? `Hotspot · ${cleanIp}` : 'Hotspot';
     if (cleanIp && cleanIp !== 'global-relay') return `Wi-Fi · ${cleanIp}`;
     return transport === 'cloud' ? 'Cloud Relay' : 'Chưa có IP';
+  };
+
+  const renderTransportIcon = (ip?: string, transport?: string) => {
+    const cleanIp = (ip || '').trim();
+    const isUsb =
+      transport === 'usb' ||
+      cleanIp === '127.0.0.1' ||
+      cleanIp === 'localhost' ||
+      cleanIp.startsWith('192.168.42.');
+    if (isUsb) return <Usb size={12} color="#D95D24" strokeWidth={2.3} style={{ flexShrink: 0 }} />;
+    const isHotspot =
+      transport === 'p2p' ||
+      cleanIp.startsWith('192.168.137.') ||
+      cleanIp.startsWith('192.168.43.') ||
+      cleanIp.startsWith('192.168.49.');
+    if (isHotspot) return <Radio size={12} color="#D95D24" strokeWidth={2.3} style={{ flexShrink: 0 }} />;
+    if (transport === 'cloud') return <Globe size={12} color="#D95D24" strokeWidth={2.2} style={{ flexShrink: 0 }} />;
+    return <Wifi size={12} color="#D95D24" strokeWidth={2.3} style={{ flexShrink: 0 }} />;
   };
 
   // Merge connected peers + auto-discovered Android & Windows PC devices into ONE deduplicated, stably ordered list!
@@ -552,7 +572,11 @@ export const HubView: React.FC<HubViewProps> = ({
                         {remotePcSession.hostName}
                       </div>
                       <div className="duo-device-card-sub" style={{ color: '#B4B0A8' }}>
-                        <span className={`status-dot ${remotePcSession.connected ? 'online' : ''}`} />
+                        {remotePcSession.connected ? (
+                          renderTransportIcon(remotePcSession.hostIp, remotePcSession.isUsb ? 'usb' : undefined)
+                        ) : (
+                          <span className="status-dot" />
+                        )}
                         <span>
                           {remotePcSession.hostOs === 'android' ? 'Android Host ↔ PC' : 'PC Host ↔ PC'} ·{' '}
                           {remotePcSession.connected ? t.deviceStatusConnected : t.connectingBtn}
@@ -689,7 +713,7 @@ export const HubView: React.FC<HubViewProps> = ({
                           </span>
                         </div>
                         <div className="duo-device-card-sub">
-                          <span className="status-dot online" />
+                          {renderTransportIcon(p.remoteIp, p.transport)}
                           <span>
                             {t.deviceStatusConnected} · {formatTransportLabel(p.remoteIp, p.transport, rttMs)}
                           </span>
@@ -801,18 +825,21 @@ export const HubView: React.FC<HubViewProps> = ({
                     }
                   }}
                 >
-                  {/* Soft Frosted Disconnect Blur Veil with ONLY a crisp centered orange Lightning Bolt */}
+                  {/* Soft Frosted Disconnect Blur Veil with compact orange Lightning Bolt + crisp white device name */}
                   <div
                     className="duo-card-disconnect-veil"
-                    title="Đưa chuột, chạm hoặc dùng D-pad để hiện rõ thiết bị · Nhấn tia sét để đánh thức"
+                    title="Đưa chuột, chạm hoặc dùng D-pad để hiện rõ thiết bị"
                     onClick={(e) => {
                       e.stopPropagation();
                       setRevealedCardId(dev.id);
                     }}
                   >
                     <div className="duo-card-disconnect-bolt">
-                      <Zap size={32} color="#D95D24" fill="#D95D24" strokeWidth={1.8} />
+                      <Zap size={20} color="#D95D24" fill="#D95D24" strokeWidth={1.9} />
                     </div>
+                    <span className="duo-card-disconnect-name" title={dev.name}>
+                      {dev.name}
+                    </span>
                   </div>
 
                   {showDelete && (

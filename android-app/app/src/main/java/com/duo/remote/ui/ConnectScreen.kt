@@ -924,19 +924,41 @@ fun ConnectScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            text = "${if (host.os == "android") "Android" else "Windows PC"} · ${
-                                                when {
-                                                    isConnectedCard -> "Đã kết nối"
-                                                    host.online -> strings.pcOnline
-                                                    else -> strings.pcSleeping
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (isConnectedCard) {
+                                                val connIcon = when {
+                                                    host.transport.equals("usb", ignoreCase = true) ||
+                                                        host.ip == "127.0.0.1" || host.ip == "localhost" || host.ip.startsWith("192.168.42.") ->
+                                                        Icons.Default.Usb
+                                                    host.transport.equals("hotspot", ignoreCase = true) ||
+                                                        host.ip.startsWith("192.168.137.") || host.ip.startsWith("192.168.43.") || host.ip.startsWith("192.168.49.") ->
+                                                        Icons.Default.WifiTethering
+                                                    else -> Icons.Default.Wifi
                                                 }
-                                            } · $transportText",
-                                            fontSize = 11.sp,
-                                            color = if (isConnectedCard || host.online) DuoColors.Accent else DuoColors.InkMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                                Icon(
+                                                    imageVector = connIcon,
+                                                    contentDescription = transportText,
+                                                    tint = DuoColors.Accent,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = "${if (host.os == "android") "Android" else "Windows PC"} · ${
+                                                    when {
+                                                        isConnectedCard -> "Đã kết nối"
+                                                        host.online -> strings.pcOnline
+                                                        else -> strings.pcSleeping
+                                                    }
+                                                } · $transportText",
+                                                fontSize = 11.sp,
+                                                color = if (isConnectedCard || host.online) DuoColors.Accent else DuoColors.InkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1103,14 +1125,14 @@ fun ConnectScreen(
                                     }
                                 }
 
-                                // Soft Frosted Disconnect Blur Veil with ONLY a crisp centered orange Lightning Bolt
+                                // Soft Frosted Disconnect Blur Veil with compact orange Lightning Bolt + crisp white device name
                                 if (!isConnectedCard && veilAlpha > 0.02f) {
                                     Box(
                                         modifier = Modifier
                                             .matchParentSize()
                                             .background(
                                                 Color(0xFF0E1015).copy(
-                                                    alpha = (if (DuoColors.isDark) 0.50f else 0.34f) * veilAlpha
+                                                    alpha = (if (DuoColors.isDark) 0.52f else 0.36f) * veilAlpha
                                                 )
                                             )
                                             .clickable(
@@ -1118,15 +1140,29 @@ fun ConnectScreen(
                                                 indication = null
                                             ) {
                                                 revealedDisconnectedKey = hostKey
-                                            },
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Bolt,
-                                            contentDescription = "Chạm để hiện thiết bị / Đánh thức",
-                                            tint = DuoColors.Accent.copy(alpha = veilAlpha),
-                                            modifier = Modifier.size(32.dp)
-                                        )
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Bolt,
+                                                contentDescription = "Chạm để hiện thiết bị / Đánh thức",
+                                                tint = DuoColors.Accent.copy(alpha = veilAlpha),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Text(
+                                                text = host.name,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White.copy(alpha = veilAlpha),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
