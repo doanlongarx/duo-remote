@@ -4887,19 +4887,21 @@ class DuoClient(private val context: Context) {
                     val mode = json.optString("mode", "").lowercase()
                     val safeW = devW.coerceAtLeast(320)
                     val safeH = devH.coerceAtLeast(240)
-                    val (reqW, reqH) = if (mode in setOf("auto", "high", "medium", "low")) {
-                        // Always use exact aspect-ratio 16px-aligned scaling from live device resolution for presets
-                        // (prevents oversized raw width/height from overflowing OEM encoder levels or stretching!)
+                    val (reqW, reqH) = if (mode == "custom" && json.optInt("width", 0) >= 320 && json.optInt("height", 0) >= 240) {
+                        com.duo.remote.media.H264CodecSupport.alignTo(json.optInt("width", safeW), 16, 320, 3840) to
+                            com.duo.remote.media.H264CodecSupport.alignTo(json.optInt("height", safeH), 16, 240, 3840)
+                    } else {
+                        // ALWAYS derive capture dimensions from THIS device's live orientation & exact aspect ratio
+                        // (immune to stale remote orientation or mismatched presets across every aspect ratio!)
                         val maxLong = when (mode) {
-                            "high" -> maxOf(safeW, safeH).coerceAtMost(2560)
-                            "medium" -> maxOf(safeW, safeH).coerceAtMost(1280)
+                            "4k" -> maxOf(safeW, safeH).coerceAtMost(3840)
+                            "high", "native", "1440p" -> maxOf(safeW, safeH).coerceAtMost(2560)
+                            "1080p", "portrait_1080" -> maxOf(safeW, safeH).coerceAtMost(1920)
+                            "medium", "720p", "portrait_720" -> maxOf(safeW, safeH).coerceAtMost(1280)
                             "low" -> maxOf(safeW, safeH).coerceAtMost(854)
-                            else -> maxOf(safeW, safeH).coerceAtMost(1600)
+                            else -> maxOf(safeW, safeH).coerceAtMost(1600) // auto
                         }
                         com.duo.remote.media.H264CodecSupport.fitAspectAligned(safeW, safeH, maxLong, alignment = 16)
-                    } else {
-                        com.duo.remote.media.H264CodecSupport.alignTo(json.optInt("width", devW), 16, 320, 3840) to
-                            com.duo.remote.media.H264CodecSupport.alignTo(json.optInt("height", devH), 16, 240, 3840)
                     }
                     val fps = json.optInt("fps", if (mode == "low") 30 else 60)
                     val mbps = json.optDouble(

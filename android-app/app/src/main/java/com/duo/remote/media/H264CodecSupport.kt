@@ -292,3 +292,36 @@ object H264CodecSupport {
         return null
     }
 }
+
+/**
+ * Process-wide mutual-exclusion guard for live screen-capture encoders (`H264HardwareEncoder`
+ * and `AccessibilityH264Encoder`). Guarantees that starting ANY new screen-capture encoder
+ * automatically stops any previously active one so two encoders can NEVER run concurrently
+ * and interleave mismatched resolutions on the same video socket.
+ */
+object ActiveScreenEncoderGuard {
+    private val lock = Any()
+    private var activeToken: Any? = null
+    private var activeStopFn: (() -> Unit)? = null
+
+    fun claim(token: Any, stopPrevious: () -> Unit) {
+        val prevStop: (() -> Unit)?
+        synchronized(lock) {
+            prevStop = if (activeToken !== token) activeStopFn else null
+            activeToken = token
+            activeStopFn = stopPrevious
+        }
+        if (prevStop != null) {
+            runCatching { prevStop.invoke() }
+        }
+    }
+
+    fun release(token: Any) {
+        synchronized(lock) {
+            if (activeToken === token) {
+                activeToken = null
+                activeStopFn = null
+            }
+        }
+    }
+}

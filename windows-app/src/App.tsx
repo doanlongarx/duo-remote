@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { WindowsAudioBridge } from './codecs/audioBridge';
-import { alignEven } from './codecs/h264Utils';
+import { alignEven, fitAspectAligned16 } from './codecs/h264Utils';
 import { SyncMusicEngine, SyncMusicTelemetry } from './codecs/syncMusicEngine';
 import {
   DEFAULT_GAIN_RAMP_MS,
@@ -116,88 +116,49 @@ function computeTargetResolution(
       height: alignEven(settings.customHeight, 240, 3840),
     };
   }
-  if (settings.mode === 'portrait_720') return { width: 720, height: 1280 };
-  if (settings.mode === 'portrait_1080') return { width: 1080, height: 1920 };
+  const srcW =
+    direction === 'win_to_android'
+      ? host?.screenWidth || 1920
+      : peer?.screenWidth || 1080;
+  const srcH =
+    direction === 'win_to_android'
+      ? host?.screenHeight || 1080
+      : peer?.screenHeight || 2400;
+
+  if (settings.mode === 'portrait_720') {
+    const pw = Math.min(srcW, srcH);
+    const ph = Math.max(srcW, srcH);
+    return fitAspectAligned16(pw, ph, 1280);
+  }
+  if (settings.mode === 'portrait_1080') {
+    const pw = Math.min(srcW, srcH);
+    const ph = Math.max(srcW, srcH);
+    return fitAspectAligned16(pw, ph, 1920);
+  }
   if (settings.mode === '4k') {
-    const srcW = direction === 'win_to_android' ? host?.screenWidth || 3840 : peer?.screenWidth || 3840;
-    const srcH = direction === 'win_to_android' ? host?.screenHeight || 2160 : peer?.screenHeight || 2160;
-    const aspect = srcW / Math.max(1, srcH);
-    return srcW >= srcH
-      ? { width: 3840, height: alignEven(3840 / aspect, 240, 3840) }
-      : { width: alignEven(3840 * aspect, 240, 3840), height: 3840 };
+    return fitAspectAligned16(srcW, srcH, 3840);
+  }
+  if (settings.mode === 'native' || settings.mode === 'high') {
+    return fitAspectAligned16(srcW, srcH, direction === 'win_to_android' ? 3840 : 2560);
+  }
+  if (settings.mode === '1440p') {
+    return fitAspectAligned16(srcW, srcH, 2560);
+  }
+  if (settings.mode === '1080p') {
+    return fitAspectAligned16(srcW, srcH, 1920);
+  }
+  if (settings.mode === '720p' || settings.mode === 'medium') {
+    return fitAspectAligned16(srcW, srcH, 1280);
+  }
+  if (settings.mode === 'low') {
+    return fitAspectAligned16(srcW, srcH, 854);
   }
   if (direction === 'win_to_android') {
-    const srcW = host?.screenWidth || 1920;
-    const srcH = host?.screenHeight || 1080;
-    const aspect = srcW / Math.max(1, srcH);
-    if (settings.mode === 'native' || settings.mode === 'high') {
-      return { width: alignEven(srcW, 320, 3840), height: alignEven(srcH, 240, 3840) };
-    }
-    if (settings.mode === 'low') {
-      const targetLong = Math.min(Math.max(srcW, srcH), 854);
-      return srcW >= srcH
-        ? { width: alignEven(targetLong, 320, 3840), height: alignEven(targetLong / aspect, 240, 2160) }
-        : { width: alignEven(targetLong * aspect, 320, 2160), height: alignEven(targetLong, 240, 3840) };
-    }
-    if (settings.mode === '720p' || settings.mode === 'medium') {
-      const targetLong = Math.min(Math.max(srcW, srcH), 1280);
-      return srcW >= srcH
-        ? { width: alignEven(targetLong, 320, 3840), height: alignEven(targetLong / aspect, 240, 2160) }
-        : { width: alignEven(targetLong * aspect, 320, 2160), height: alignEven(targetLong, 240, 3840) };
-    }
-    if (settings.mode === '1080p') {
-      return srcW >= srcH
-        ? { width: 1920, height: alignEven(1920 / aspect, 240, 2160) }
-        : { width: alignEven(1920 * aspect, 240, 2160), height: 1920 };
-    }
-    if (settings.mode === '1440p') {
-      return srcW >= srcH
-        ? { width: 2560, height: alignEven(2560 / aspect, 240, 2560) }
-        : { width: alignEven(2560 * aspect, 240, 2560), height: 2560 };
-    }
     const peerLong = peer ? Math.max(peer.screenWidth, peer.screenHeight) : 1920;
-    const targetLong = Math.min(Math.max(srcW, srcH), Math.min(1920, Math.max(1280, peerLong)));
-    return srcW >= srcH
-      ? { width: alignEven(targetLong), height: alignEven(targetLong / aspect, 240, 2160) }
-      : { width: alignEven(targetLong * aspect, 240, 2160), height: alignEven(targetLong) };
-  } else {
-    const srcW = peer?.screenWidth || 1080;
-    const srcH = peer?.screenHeight || 2400;
-    const aspect = srcW / Math.max(1, srcH);
-    if (settings.mode === 'native' || settings.mode === 'high') {
-      const maxLong = Math.min(Math.max(srcW, srcH), 2560);
-      return srcH >= srcW
-        ? { width: alignEven(maxLong * aspect, 320, 3840), height: alignEven(maxLong, 240, 3840) }
-        : { width: alignEven(maxLong, 320, 3840), height: alignEven(maxLong / aspect, 240, 3840) };
-    }
-    if (settings.mode === 'low') {
-      const maxLong = Math.min(Math.max(srcW, srcH), 854);
-      return srcH >= srcW
-        ? { width: alignEven(maxLong * aspect, 320, 2160), height: alignEven(maxLong, 240, 2160) }
-        : { width: alignEven(maxLong, 320, 2160), height: alignEven(maxLong / aspect, 240, 2160) };
-    }
-    if (settings.mode === '720p' || settings.mode === 'medium') {
-      const maxLong = Math.min(Math.max(srcW, srcH), 1280);
-      return srcH >= srcW
-        ? { width: alignEven(maxLong * aspect, 320, 2160), height: alignEven(maxLong, 240, 2160) }
-        : { width: alignEven(maxLong, 320, 2160), height: alignEven(maxLong / aspect, 240, 2160) };
-    }
-    if (settings.mode === '1080p') {
-      return srcH >= srcW
-        ? { width: alignEven(1920 * aspect), height: 1920 }
-        : { width: 1920, height: alignEven(1920 / aspect) };
-    }
-    if (settings.mode === '1440p') {
-      return srcH >= srcW
-        ? { width: alignEven(2560 * aspect), height: 2560 }
-        : { width: 2560, height: alignEven(2560 / aspect) };
-    }
-    const maxLong = 1600;
-    const longSide = Math.min(Math.max(srcW, srcH), maxLong);
-    return srcH >= srcW
-      ? { width: alignEven(longSide * aspect), height: alignEven(longSide) }
-      : { width: alignEven(longSide), height: alignEven(longSide / aspect) };
+    const targetLong = Math.min(1920, Math.max(1280, peerLong));
+    return fitAspectAligned16(srcW, srcH, targetLong);
   }
+  return fitAspectAligned16(srcW, srcH, 1600);
 }
 
 export const App: React.FC = () => {

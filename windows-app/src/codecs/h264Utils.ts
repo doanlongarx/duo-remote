@@ -214,6 +214,35 @@ export function alignEven(n: number, min = 320, max = 3840): number {
  */
 export function align16(n: number, min = 240, max = 3840): number {
   const clamped = Math.max(min, Math.min(max, Math.round(n)));
-  const down = Math.floor(clamped / 16) * 16;
-  return down >= min ? down : Math.ceil(min / 16) * 16;
+  const nearest = Math.round(clamped / 16) * 16;
+  const bounded = Math.max(min, Math.min(max, nearest));
+  const aligned = Math.floor(bounded / 16) * 16;
+  return aligned >= min ? aligned : Math.ceil(min / 16) * 16;
+}
+
+/**
+ * Scales (srcW x srcH) so the longest edge is <= maxLong, strictly preserving exact aspect ratio
+ * across ALL orientations & screen shapes (16:9, 16:10, 10:16, 4:3, 1:1, 19.5:9, 20:9, 21:9, 32:9)
+ * and aligning both edges to 16-pixel H.264 macroblock boundaries.
+ */
+export function fitAspectAligned16(
+  srcW: number,
+  srcH: number,
+  maxLong: number,
+  minEdge = 240,
+  maxEdge = 3840
+): { width: number; height: number } {
+  const safeW = Math.max(minEdge, Math.round(srcW || 1920));
+  const safeH = Math.max(minEdge, Math.round(srcH || 1080));
+  const cap = Math.max(minEdge, Math.min(maxEdge, Math.round(maxLong)));
+  const aspect = safeW / safeH;
+  if (safeW >= safeH) {
+    const width = align16(Math.min(safeW, cap), minEdge, maxEdge);
+    const height = align16(Math.round(width / aspect), minEdge, maxEdge);
+    return { width, height };
+  } else {
+    const height = align16(Math.min(safeH, cap), minEdge, maxEdge);
+    const width = align16(Math.round(height * aspect), minEdge, maxEdge);
+    return { width, height };
+  }
 }

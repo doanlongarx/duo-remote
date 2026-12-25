@@ -6,6 +6,7 @@ import {
   containsSpsOrPps,
   extractCodecFromSps,
   extractSpsPps,
+  fitAspectAligned16,
   packVideoFrame,
   unpackVideoFrame,
   VIDEO_FLAG_CONFIG,
@@ -82,10 +83,10 @@ export class WindowsScreenSender {
     if (clamped === this.scaleIdx) return;
     // CRITICAL: Preserve exact native aspect ratio across EVERY adaptive scale step.
     // Never clamp width/height independently (which distorted portrait 1080x1920 into 640x806!).
-    const minScale = Math.max(640 / Math.max(1, this.nativeWidth), 360 / Math.max(1, this.nativeHeight));
+    const minScale = Math.max(360 / Math.max(1, this.nativeWidth), 360 / Math.max(1, this.nativeHeight));
     const scale = Math.min(1.0, Math.max(this.scaleLadder[clamped], minScale));
-    const nextW = align16(Math.round(this.nativeWidth * scale), 320, 3840);
-    const nextH = align16(Math.round(this.nativeHeight * scale), 240, 3840);
+    const targetLong = Math.round(Math.max(this.nativeWidth, this.nativeHeight) * scale);
+    const { width: nextW, height: nextH } = fitAspectAligned16(this.nativeWidth, this.nativeHeight, targetLong, 240, 3840);
     try {
       const scaledBitrate = Math.max(1_500_000, Math.round(this.targetBitrate * scale * scale + 500_000));
       const cfg = await this.pickBestEncoderConfig(nextW, nextH, this.targetFps, scaledBitrate, this.forceSoftwareEncoder);
@@ -290,6 +291,7 @@ export class WindowsScreenSender {
         }
       }, 1000);
 
+      let lastAspectReconfigTs = 0;
       const pump = async () => {
         while (this.running) {
           const { value: frame, done } = await reader.read();
@@ -297,6 +299,46 @@ export class WindowsScreenSender {
           if (!this.running || !this.encoder || this.encoder.state !== 'configured') {
             frame.close();
             break;
+          }
+          // Live aspect-ratio watchdog: if the Windows display rotates or changes aspect ratio mid-stream
+          // (e.g. 16:9 <-> 9:16, 4:3, 21:9, 32:9), immediately reconfigure VideoEncoder so it NEVER stretches!
+          const fw = frame.displayWidth || frame.codedWidth || 0;
+          const fh = frame.displayHeight || frame.codedHeight || 0;
+          if (fw > 0 && fh > 0 && this.currentWidth > 0 && this.currentHeight > 0) {
+            const frameAspect = fw / fh;
+            const encAspect = this.currentWidth / this.currentHeight;
+            const aspectDrift = Math.abs(frameAspect - encAspect) / Math.max(0.1, frameAspect);
+            const nowTs = performance.now();
+            if (aspectDrift > 0.035 && nowTs - lastAspectReconfigTs > 450) {
+              lastAspectReconfigTs = nowTs;
+              const maxLong = Math.max(this.nativeWidth, this.nativeHeight, 1280);
+              const fitted = fitAspectAligned16(fw, fh, maxLong, 240, 3840);
+              try {
+                const cfg = await this.pickBestEncoderConfig(
+                  fitted.width,
+                  fitted.height,
+                  this.targetFps,
+                  this.targetBitrate,
+                  this.forceSoftwareEncoder
+                );
+                if (this.running && this.encoder && this.encoder.state === 'configured') {
+                  this.encoder.configure(cfg);
+                  this.nativeWidth = fitted.width;
+                  this.nativeHeight = fitted.height;
+                  this.currentWidth = fitted.width;
+                  this.currentHeight = fitted.height;
+                  this.scaleIdx = 0;
+                  this.forceNextKeyframe = true;
+                  void window.duo?.addLog?.(
+                    'info',
+                    'video',
+                    `Live capture aspect changed (${fw}x${fh}) -> reconfigured encoder to ${fitted.width}x${fitted.height}`
+                  );
+                }
+              } catch {
+                // keep existing encoder config on transient reconfigure failure
+              }
+            }
           }
           try {
             this.lastFrame?.close();

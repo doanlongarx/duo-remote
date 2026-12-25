@@ -27,6 +27,10 @@ class SurfaceH264Encoder(
 
     @Volatile
     private var running = false
+    var actualWidth: Int = 1280
+        private set
+    var actualHeight: Int = 720
+        private set
     private var currentWidth = 1280
     private var currentHeight = 720
     private var cachedConfig: ByteArray? = null
@@ -35,9 +39,16 @@ class SurfaceH264Encoder(
     @Synchronized
     fun start(width: Int, height: Int, fps: Int = 60, bitrateMbps: Float = 8f): Surface? {
         stop()
+        // Strictly preserve exact aspect ratio when capping to 1920px max edge across every display ratio!
+        val (fitW, fitH) = H264CodecSupport.fitAspectAligned(
+            srcW = width.coerceAtLeast(240),
+            srcH = height.coerceAtLeast(240),
+            maxLong = 1920,
+            alignment = 16
+        )
         val configured = H264CodecSupport.createConfiguredEncoder(
-            reqWidth = width.coerceAtMost(1920),
-            reqHeight = height.coerceAtMost(1920),
+            reqWidth = fitW,
+            reqHeight = fitH,
             fps = fps.coerceIn(15, 60),
             bitrateMbps = bitrateMbps.coerceIn(2f, 20f),
             forceSoftware = false
@@ -49,6 +60,8 @@ class SurfaceH264Encoder(
 
         currentWidth = chosenW
         currentHeight = chosenH
+        actualWidth = chosenW
+        actualHeight = chosenH
         cachedConfig = null
         val surface = try {
             val s = activeCodec.createInputSurface()

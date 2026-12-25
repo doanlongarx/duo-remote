@@ -481,18 +481,17 @@ class AndroidMultiDisplayManager(
         val sess = sessions[peerId] ?: return null
         stopExtendSessionOnly(sess)
 
-        val aspect = reqWidth.toFloat() / reqHeight.coerceAtLeast(1).toFloat()
-        val maxLong = 1280
-        val (w, h) = if (reqWidth >= reqHeight) {
-            val cw = reqWidth.coerceIn(640, maxLong)
-            DuoProtocol.alignEven(cw, 320, 1920) to DuoProtocol.alignEven((cw / aspect).toInt(), 240, 1920)
-        } else {
-            val ch = reqHeight.coerceIn(480, maxLong)
-            DuoProtocol.alignEven((ch * aspect).toInt(), 320, 1920) to DuoProtocol.alignEven(ch, 240, 1920)
-        }
+        val (reqFitW, reqFitH) = H264CodecSupport.fitAspectAligned(
+            srcW = reqWidth.coerceAtLeast(320),
+            srcH = reqHeight.coerceAtLeast(240),
+            maxLong = 1280,
+            alignment = 16
+        )
 
         val enc = SurfaceH264Encoder(sess.displayIndex, sendVideoPacket)
-        val surface = enc.start(w, h, fps, bitrateMbps) ?: return null
+        val surface = enc.start(reqFitW, reqFitH, fps, bitrateMbps) ?: return null
+        val w = enc.actualWidth
+        val h = enc.actualHeight
 
         val alias = getAlias(peerId, sess.deviceName)
         val desktop = DuoExtendedDesktopState(context.applicationContext, sess.displayIndex, alias, w, h)

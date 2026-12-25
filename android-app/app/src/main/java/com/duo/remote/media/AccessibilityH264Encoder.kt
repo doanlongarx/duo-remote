@@ -44,7 +44,9 @@ class AccessibilityH264Encoder(
 
     @Synchronized
     fun start(width: Int, height: Int, fps: Int, bitrateMbps: Float): Boolean {
+        ActiveScreenEncoderGuard.claim(this) { stop() }
         stop()
+        ActiveScreenEncoderGuard.claim(this) { stop() }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         if (DuoAccessibilityService.instance == null) return false
 
@@ -256,6 +258,7 @@ class AccessibilityH264Encoder(
 
     @Synchronized
     fun stop() {
+        ActiveScreenEncoderGuard.release(this)
         running = false
         captureThread?.interrupt()
         captureThread = null

@@ -49,7 +49,9 @@ class H264HardwareEncoder(
 
     @Synchronized
     fun start(width: Int, height: Int, fps: Int, bitrateMbps: Float, forceSoftware: Boolean = false): Boolean {
+        ActiveScreenEncoderGuard.claim(this) { stop() }
         stop()
+        ActiveScreenEncoderGuard.claim(this) { stop() }
         currentFps = fps.coerceIn(15, 120)
         currentBitrateMbps = bitrateMbps.coerceIn(1.5f, 30f)
 
@@ -231,6 +233,7 @@ class H264HardwareEncoder(
 
     @Synchronized
     fun stop() {
+        ActiveScreenEncoderGuard.release(this)
         running = false
         watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         watchdogRunnable = null

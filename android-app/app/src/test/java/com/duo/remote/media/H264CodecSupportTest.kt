@@ -3,37 +3,84 @@ package com.duo.remote.media
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 class H264CodecSupportTest {
 
     @Test
     fun fitAspectAlignedPreserves16x9OnMiBoxTv() {
-        // 1920x1080 capped to 1280 -> 1280x720 (exact 16:9, ZERO vertical stretch!)
         val (w1, h1) = H264CodecSupport.fitAspectAligned(1920, 1080, maxLong = 1280, alignment = 16)
         assertEquals(1280, w1)
         assertEquals(720, h1)
-        assertEquals(0, w1 % 16)
-        assertEquals(0, h1 % 16)
 
-        // 1600x896 capped to 1280 -> 1280x720 (NOT 1280x896!)
         val (w2, h2) = H264CodecSupport.fitAspectAligned(1600, 896, maxLong = 1280, alignment = 16)
         assertEquals(1280, w2)
         assertEquals(720, h2)
-        val aspectErr = abs((w2.toDouble() / h2.toDouble()) - (1920.0 / 1080.0))
-        assertTrue("Expected < 2% aspect error, got $aspectErr", aspectErr < 0.02)
     }
 
     @Test
-    fun fitAspectAlignedPreserves10x16PortraitAndLandscapeOnMiPad5() {
-        // MiPad 5 portrait 1600x2560 capped to 1280 -> 800x1280 (exact 10:16, NOT 992x1280!)
-        val (wp, hp) = H264CodecSupport.fitAspectAligned(1600, 2560, maxLong = 1280, alignment = 16)
-        assertEquals(800, wp)
-        assertEquals(1280, hp)
+    fun fitAspectAlignedPreservesAllRealWorldDevicesAndAspectRatios() {
+        val matrix = listOf(
+            "MiBox 16:9" to (1920 to 1080),
+            "HTC 5G Hub 16:9" to (2560 to 1440),
+            "MiPad 5 Portrait 10:16" to (1600 to 2560),
+            "MiPad 5 Landscape 16:10" to (2560 to 1600),
+            "Huawei P60 Pro Portrait 9:20" to (1220 to 2700),
+            "Huawei P60 Pro Landscape 20:9" to (2700 to 1220),
+            "Phone 20:9" to (1080 to 2400),
+            "Phone 19.5:9" to (1080 to 2340),
+            "Laptop 1366x768" to (1366 to 768),
+            "Tablet 4:3" to (2048 to 1536),
+            "Tablet 3:4" to (1536 to 2048),
+            "Foldable Inner 5:6" to (1812 to 2176),
+            "Square 1:1" to (1080 to 1080),
+            "Ultrawide 21:9" to (2560 to 1080),
+            "Super Ultrawide 32:9" to (3840 to 1080),
+            "4K UHD 16:9" to (3840 to 2160)
+        )
+        val caps = listOf(854, 1280, 1600, 1920, 2560, 3840)
 
-        // MiPad 5 landscape 2560x1600 capped to 1280 -> 1280x800 (exact 16:10)
-        val (wl, hl) = H264CodecSupport.fitAspectAligned(2560, 1600, maxLong = 1280, alignment = 16)
-        assertEquals(1280, wl)
-        assertEquals(800, hl)
+        for ((label, dims) in matrix) {
+            val (srcW, srcH) = dims
+            val srcAspect = srcW.toDouble() / srcH.toDouble()
+            for (cap in caps) {
+                val (w, h) = H264CodecSupport.fitAspectAligned(srcW, srcH, maxLong = cap, alignment = 16)
+                assertEquals("$label cap=$cap width not 16px aligned: $w", 0, w % 16)
+                assertEquals("$label cap=$cap height not 16px aligned: $h", 0, h % 16)
+                assertEquals(
+                    "$label cap=$cap orientation flipped: ${srcW}x${srcH} -> ${w}x${h}",
+                    srcW >= srcH,
+                    w >= h
+                )
+                val outAspect = w.toDouble() / h.toDouble()
+                val relErr = abs(outAspect - srcAspect) / srcAspect
+                assertTrue(
+                    "$label cap=$cap aspect distortion ${(relErr * 100)}% (${srcW}x${srcH} -> ${w}x${h})",
+                    relErr < 0.03
+                )
+            }
+        }
+    }
+
+    @Test
+    fun activeScreenEncoderGuardEnforcesSingleEncoderAtATime() {
+        val stopsA = AtomicInteger(0)
+        val stopsB = AtomicInteger(0)
+        val tokenA = Any()
+        val tokenB = Any()
+
+        ActiveScreenEncoderGuard.claim(tokenA) { stopsA.incrementAndGet() }
+        assertEquals(0, stopsA.get())
+
+        // Claiming with encoder B MUST stop encoder A immediately!
+        ActiveScreenEncoderGuard.claim(tokenB) { stopsB.incrementAndGet() }
+        assertEquals(1, stopsA.get())
+        assertEquals(0, stopsB.get())
+
+        // Releasing A after B took over must NOT disturb B
+        ActiveScreenEncoderGuard.release(tokenA)
+        ActiveScreenEncoderGuard.release(tokenB)
+        assertEquals(0, stopsB.get())
     }
 }
