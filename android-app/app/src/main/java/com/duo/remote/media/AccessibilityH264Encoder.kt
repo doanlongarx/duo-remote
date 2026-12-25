@@ -48,9 +48,19 @@ class AccessibilityH264Encoder(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         if (DuoAccessibilityService.instance == null) return false
 
+        // Strictly preserve exact aspect ratio when capping to 1280px max edge!
+        // Previously clamping width & height independently to 1280 squashed 1920x1080 -> 1280x1080
+        // (vertical stretch on MiBox/TV) and 992x1600 -> 992x1280 (squashed portrait on MiPad 5).
+        val (fitW, fitH) = H264CodecSupport.fitAspectAligned(
+            srcW = width.coerceAtLeast(240),
+            srcH = height.coerceAtLeast(240),
+            maxLong = 1280,
+            alignment = 16
+        )
+
         val configured = H264CodecSupport.createConfiguredEncoder(
-            reqWidth = width.coerceAtMost(1280),
-            reqHeight = height.coerceAtMost(1280),
+            reqWidth = fitW,
+            reqHeight = fitH,
             fps = fps.coerceIn(10, 30),
             bitrateMbps = bitrateMbps.coerceIn(1.5f, 10f),
             forceSoftware = false
@@ -174,7 +184,27 @@ class AccessibilityH264Encoder(
                     try {
                         val canvas = surf.lockCanvas(null)
                         try {
-                            canvas.drawBitmap(bmp, null, destRect, paint)
+                            val bmpW = bmp.width.coerceAtLeast(1)
+                            val bmpH = bmp.height.coerceAtLeast(1)
+                            val srcAspect = bmpW.toFloat() / bmpH.toFloat()
+                            val dstAspect = currentWidth.toFloat() / currentHeight.toFloat()
+                            val diff = kotlin.math.abs(srcAspect - dstAspect) / dstAspect.coerceAtLeast(0.1f)
+                            if (diff <= 0.035f) {
+                                canvas.drawBitmap(bmp, null, destRect, paint)
+                            } else {
+                                // Never stretch non-uniformly if screenshot aspect differs (e.g., mid-rotation)!
+                                canvas.drawColor(android.graphics.Color.BLACK)
+                                val fitRect = if (srcAspect > dstAspect) {
+                                    val h = (currentWidth / srcAspect).toInt().coerceIn(1, currentHeight)
+                                    val top = (currentHeight - h) / 2
+                                    Rect(0, top, currentWidth, top + h)
+                                } else {
+                                    val w = (currentHeight * srcAspect).toInt().coerceIn(1, currentWidth)
+                                    val left = (currentWidth - w) / 2
+                                    Rect(left, 0, left + w, currentHeight)
+                                }
+                                canvas.drawBitmap(bmp, null, fitRect, paint)
+                            }
                         } finally {
                             surf.unlockCanvasAndPost(canvas)
                         }

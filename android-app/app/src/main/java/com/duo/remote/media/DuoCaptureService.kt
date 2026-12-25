@@ -196,6 +196,17 @@ class DuoCaptureService : Service() {
         audioEngine?.stopCapture()
     }
 
+    fun stopVideoOnly(reason: String = "switch") {
+        val hadVideo = encoder != null || a11yEncoder != null
+        encoder?.stop()
+        encoder = null
+        a11yEncoder?.stop()
+        a11yEncoder = null
+        if (hadVideo) {
+            DuoLogger.info("video", "DuoCaptureService.stopVideoOnly", "reason=$reason")
+        }
+    }
+
     fun stopStreaming(reason: String = "manual") {
         val hadActive = encoder != null || a11yEncoder != null || audioEngine != null
         encoder?.stop()

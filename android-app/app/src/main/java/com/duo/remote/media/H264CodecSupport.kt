@@ -100,8 +100,10 @@ object H264CodecSupport {
     fun alignTo(value: Int, alignment: Int = 16, min: Int = 240, max: Int = 3840): Int {
         val step = alignment.coerceAtLeast(2)
         val clamped = value.coerceIn(min, max)
-        val down = (clamped / step) * step
-        return if (down >= min) down else ((min + step - 1) / step) * step
+        val nearest = ((clamped + step / 2) / step) * step
+        val bounded = nearest.coerceIn(min, max)
+        val aligned = (bounded / step) * step
+        return if (aligned >= min) aligned else ((min + step - 1) / step) * step
     }
 
     /**

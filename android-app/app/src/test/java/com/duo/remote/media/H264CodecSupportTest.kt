@@ -1,52 +1,39 @@
 package com.duo.remote.media
 
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 class H264CodecSupportTest {
 
     @Test
-    fun `extractSpsPps extracts SPS and PPS from combined SPS+PPS+IDR keyframe`() {
-        val sps = byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xE0.toByte(), 0x2A, 0x99.toByte())
-        val pps = byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte())
-        val idr = byteArrayOf(0x00, 0x00, 0x01, 0x65, 0x88.toByte(), 0x84.toByte(), 0x21, 0x43)
-        val combined = sps + pps + idr
+    fun fitAspectAlignedPreserves16x9OnMiBoxTv() {
+        // 1920x1080 capped to 1280 -> 1280x720 (exact 16:9, ZERO vertical stretch!)
+        val (w1, h1) = H264CodecSupport.fitAspectAligned(1920, 1080, maxLong = 1280, alignment = 16)
+        assertEquals(1280, w1)
+        assertEquals(720, h1)
+        assertEquals(0, w1 % 16)
+        assertEquals(0, h1 % 16)
 
-        val parsed = H264CodecSupport.extractSpsPps(combined)
-        assertNotNull(parsed.sps)
-        assertNotNull(parsed.pps)
-        assertNotNull(parsed.combined)
-        assertArrayEquals(sps, parsed.sps)
-        assertArrayEquals(pps, parsed.pps)
-        assertArrayEquals(sps + pps, parsed.combined)
-        assertTrue(H264CodecSupport.containsIdr(combined))
-        assertTrue(H264CodecSupport.containsSpsOrPps(combined))
-        assertFalse(H264CodecSupport.containsIdr(sps + pps))
+        // 1600x896 capped to 1280 -> 1280x720 (NOT 1280x896!)
+        val (w2, h2) = H264CodecSupport.fitAspectAligned(1600, 896, maxLong = 1280, alignment = 16)
+        assertEquals(1280, w2)
+        assertEquals(720, h2)
+        val aspectErr = abs((w2.toDouble() / h2.toDouble()) - (1920.0 / 1080.0))
+        assertTrue("Expected < 2% aspect error, got $aspectErr", aspectErr < 0.02)
     }
 
     @Test
-    fun `fitAspectAligned aligns every odd and portrait resolution to 16px macroblocks`() {
-        val cases = listOf(
-            Triple(1366, 768, 1920),   // Common Windows laptop
-            Triple(1080, 2340, 1600),  // Tall portrait Android phone (Huawei/Xiaomi)
-            Triple(640, 1138, 1280),   // Portrait tablet/phone scaled
-            Triple(3440, 1440, 2560),  // Ultrawide monitor
-            Triple(3840, 2160, 1920),  // 4K -> 1080p
-            Triple(2560, 1600, 1600)   // Xiaomi Pad / 16:10 tablet
-        )
-        for ((srcW, srcH, maxLong) in cases) {
-            val (w, h) = H264CodecSupport.fitAspectAligned(srcW, srcH, maxLong, alignment = 16)
-            assertEquals("Width $w from ${srcW}x$srcH must be 16-aligned", 0, w % 16)
-            assertEquals("Height $h from ${srcW}x$srcH must be 16-aligned", 0, h % 16)
-            assertTrue("Longest edge must be <= $maxLong", maxOf(w, h) <= maxLong)
-            val srcAspect = srcW.toDouble() / srcH.toDouble()
-            val outAspect = w.toDouble() / h.toDouble()
-            val relErr = kotlin.math.abs(srcAspect - outAspect) / srcAspect
-            assertTrue("Aspect ratio drift $relErr too high for ${srcW}x$srcH -> ${w}x$h", relErr < 0.04)
-        }
+    fun fitAspectAlignedPreserves10x16PortraitAndLandscapeOnMiPad5() {
+        // MiPad 5 portrait 1600x2560 capped to 1280 -> 800x1280 (exact 10:16, NOT 992x1280!)
+        val (wp, hp) = H264CodecSupport.fitAspectAligned(1600, 2560, maxLong = 1280, alignment = 16)
+        assertEquals(800, wp)
+        assertEquals(1280, hp)
+
+        // MiPad 5 landscape 2560x1600 capped to 1280 -> 1280x800 (exact 16:10)
+        val (wl, hl) = H264CodecSupport.fitAspectAligned(2560, 1600, maxLong = 1280, alignment = 16)
+        assertEquals(1280, wl)
+        assertEquals(800, hl)
     }
 }

@@ -294,8 +294,27 @@ class DuoClient(private val context: Context) {
     private var projectionContendedUntilMs: Long = 0L
     @Volatile
     private var lastProjectionAutoRecoverMs: Long = 0L
+    private val localEncoderLock = Any()
+    @Volatile
     private var standaloneA11yEncoder: com.duo.remote.media.AccessibilityH264Encoder? = null
     private var remoteVideoStartupWatchdogJob: Job? = null
+
+    /**
+     * Atomically stops ALL active local video capture encoders (`standaloneA11yEncoder` AND
+     * `DuoCaptureService` HW/A11y encoders) so two encoders can NEVER run simultaneously and
+     * interleave different-aspect frames onto the same video channel (fixes MiPad 5 stretching loop!).
+     */
+    private fun stopAllLocalVideoEncoders(stopCaptureServiceAudio: Boolean = false) {
+        synchronized(localEncoderLock) {
+            runCatching { standaloneA11yEncoder?.stop() }
+            standaloneA11yEncoder = null
+            if (stopCaptureServiceAudio) {
+                runCatching { DuoCaptureService.instance?.stopStreaming("switch_or_stop") }
+            } else {
+                runCatching { DuoCaptureService.instance?.stopVideoOnly("switch_encoder") }
+            }
+        }
+    }
 
     val peerHubServer: AndroidPeerHubServer = AndroidPeerHubServer(
         context = context,
@@ -314,19 +333,19 @@ class DuoClient(private val context: Context) {
             fun startZeroConflictA11yFallback(): Boolean {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
                 if (DuoAccessibilityService.instance == null) return false
-                val svc = DuoCaptureService.instance
-                val started = if (svc != null) {
-                    standaloneA11yEncoder?.stop()
-                    standaloneA11yEncoder = null
-                    svc.startAccessibilityVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
-                        sendVideo(pkt)
+                val started = synchronized(localEncoderLock) {
+                    stopAllLocalVideoEncoders(stopCaptureServiceAudio = false)
+                    val svc = DuoCaptureService.instance
+                    if (svc != null) {
+                        svc.startAccessibilityVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
+                            sendVideo(pkt)
+                        }
+                    } else {
+                        val enc = com.duo.remote.media.AccessibilityH264Encoder { pkt -> sendVideo(pkt) }
+                        val ok = enc.start(req.width, req.height, req.fps, req.bitrateMbps)
+                        if (ok) standaloneA11yEncoder = enc else enc.stop()
+                        ok
                     }
-                } else {
-                    standaloneA11yEncoder?.stop()
-                    val enc = com.duo.remote.media.AccessibilityH264Encoder { pkt -> sendVideo(pkt) }
-                    val ok = enc.start(req.width, req.height, req.fps, req.bitrateMbps)
-                    if (ok) standaloneA11yEncoder = enc else enc.stop()
-                    ok
                 }
                 if (started) {
                     scope.launch {
@@ -368,8 +387,12 @@ class DuoClient(private val context: Context) {
                                 }
                             }
                         }
-                        val videoOk = svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
-                            sendVideo(pkt)
+                        val videoOk = synchronized(localEncoderLock) {
+                            // Always tear down any running standaloneA11yEncoder BEFORE starting HW encoder!
+                            stopAllLocalVideoEncoders(stopCaptureServiceAudio = false)
+                            svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
+                                sendVideo(pkt)
+                            }
                         }
                         if (!videoOk) {
                             if (allowProjectionRetry) {
@@ -2087,7 +2110,8 @@ class DuoClient(private val context: Context) {
         // (prevents EMUI/MIUI keyboard/inset onConfigurationChanged bursts from restarting & stretching the stream!).
         val st = _state.value
         val svc = DuoCaptureService.instance
-        if (st.streamActive && st.streamDirection == "android_to_win" && svc != null && svc.hasProjection()) {
+        val streamingLocally = (svc != null && svc.isVideoStreaming()) || standaloneA11yEncoder != null
+        if (st.streamActive && st.streamDirection == "android_to_win" && streamingLocally) {
             val prevLandscape = st.streamWidth >= st.streamHeight
             val nextLandscape = sw >= sh
             val prevAspect = st.streamWidth.toFloat() / st.streamHeight.coerceAtLeast(1).toFloat()
@@ -2661,19 +2685,19 @@ class DuoClient(private val context: Context) {
         fun startClientA11yFallback(): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
             if (DuoAccessibilityService.instance == null) return false
-            val svc = DuoCaptureService.instance
-            val started = if (svc != null) {
-                standaloneA11yEncoder?.stop()
-                standaloneA11yEncoder = null
-                svc.startAccessibilityVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
-                    sendVideoPacket(pkt)
+            val started = synchronized(localEncoderLock) {
+                stopAllLocalVideoEncoders(stopCaptureServiceAudio = false)
+                val svc = DuoCaptureService.instance
+                if (svc != null) {
+                    svc.startAccessibilityVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
+                        sendVideoPacket(pkt)
+                    }
+                } else {
+                    val enc = com.duo.remote.media.AccessibilityH264Encoder { pkt -> sendVideoPacket(pkt) }
+                    val ok = enc.start(req.width, req.height, req.fps, req.bitrateMbps)
+                    if (ok) standaloneA11yEncoder = enc else enc.stop()
+                    ok
                 }
-            } else {
-                standaloneA11yEncoder?.stop()
-                val enc = com.duo.remote.media.AccessibilityH264Encoder { pkt -> sendVideoPacket(pkt) }
-                val ok = enc.start(req.width, req.height, req.fps, req.bitrateMbps)
-                if (ok) standaloneA11yEncoder = enc else enc.stop()
-                ok
             }
             if (started) {
                 _state.value = _state.value.copy(
@@ -2720,8 +2744,13 @@ class DuoClient(private val context: Context) {
                             }
                         }
                     }
-                    val ok = svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
-                        sendVideoPacket(pkt)
+                    val ok = synchronized(localEncoderLock) {
+                        // CRITICAL: Always stop any standaloneA11yEncoder BEFORE starting H264HardwareEncoder
+                        // so two encoders NEVER interleave different-aspect frames on the same video socket!
+                        stopAllLocalVideoEncoders(stopCaptureServiceAudio = false)
+                        svc.startVideoStream(req.width, req.height, req.fps, req.bitrateMbps) { pkt ->
+                            sendVideoPacket(pkt)
+                        }
                     }
                     if (!ok) {
                         if (allowRetry) {
