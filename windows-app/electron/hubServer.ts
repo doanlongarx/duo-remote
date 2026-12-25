@@ -1188,34 +1188,36 @@ export class DuoHubServer {
     const now = Date.now();
     const activePeers = Array.from(this.peers.values());
     const connectedIds = new Set(activePeers.map((p) => p.info.peerId));
-    const connectedIps = new Set(
-      activePeers.map((p) => p.info.remoteIp).filter((ip) => ip && ip !== '127.0.0.1' && ip !== 'localhost')
-    );
-    const connectedModelsOrNames = new Set<string>();
-    for (const p of activePeers) {
-      const m = this.normalizeIdentityName(p.info.deviceModel || '');
-      const n = this.normalizeIdentityName(p.info.deviceName || '');
-      if (m) connectedModelsOrNames.add(`${p.info.os}:${m}`);
-      if (n) connectedModelsOrNames.add(`${p.info.os}:${n}`);
-    }
     const list: DiscoveredDevice[] = [];
     for (const dev of this.discoveredDevices.values()) {
+      const devHasRealId = !this.isPlaceholderDeviceId(dev.id);
       const normName = this.normalizeIdentityName(dev.name);
       const normModel = this.normalizeIdentityName(dev.deviceModel || '');
-      const matchedPeer = activePeers.find(
-        (p) =>
-          p.info.peerId === dev.id ||
-          (dev.ip && dev.ip !== '127.0.0.1' && p.info.remoteIp === dev.ip) ||
-          (p.info.os === dev.os &&
-            ((normModel && this.normalizeIdentityName(p.info.deviceModel || '') === normModel) ||
-              (normName && this.normalizeIdentityName(p.info.deviceName || '') === normName)))
-      );
-      const isConn =
-        Boolean(matchedPeer) ||
-        connectedIds.has(dev.id) ||
-        (dev.ip !== '127.0.0.1' && connectedIps.has(dev.ip)) ||
-        (normModel ? connectedModelsOrNames.has(`${dev.os}:${normModel}`) : false) ||
-        (normName ? connectedModelsOrNames.has(`${dev.os}:${normName}`) : false);
+      const devNonLoopIp =
+        dev.ip && dev.ip !== '127.0.0.1' && dev.ip !== 'localhost' ? dev.ip : '';
+
+      const matchedPeer = activePeers.find((p) => {
+        if (p.info.peerId === dev.id) return true;
+        const peerHasRealId = !this.isPlaceholderDeviceId(p.info.peerId);
+        // CRITICAL: Two devices with DIFFERENT real peerIds (e.g. two HTC 5G Hubs!) are NEVER the same device!
+        if (devHasRealId && peerHasRealId && p.info.peerId !== dev.id) return false;
+        const peerNonLoopIp =
+          p.info.remoteIp && p.info.remoteIp !== '127.0.0.1' && p.info.remoteIp !== 'localhost'
+            ? p.info.remoteIp
+            : '';
+        if (devNonLoopIp && peerNonLoopIp) {
+          return devNonLoopIp === peerNonLoopIp;
+        }
+        // Only fall back to model/name matching when one side is a placeholder/loopback USB entry (not two distinct LAN IPs!)
+        return (
+          p.info.os === dev.os &&
+          Boolean(
+            (normModel && this.normalizeIdentityName(p.info.deviceModel || '') === normModel) ||
+              (normName && this.normalizeIdentityName(p.info.deviceName || '') === normName)
+          )
+        );
+      });
+      const isConn = Boolean(matchedPeer) || connectedIds.has(dev.id);
       const isOnline = isConn || now - dev.lastSeenMs < 14_000;
       const fixedName = this.displayManager?.getAlias(dev.id, dev.name) || dev.name;
       list.push({
@@ -1319,14 +1321,20 @@ export class DuoHubServer {
       if (conflictingRealIds) continue;
 
       const exMac = this.normalizeMac(existing.mac);
+      const conflictingMacs = Boolean(incomingMac && exMac && incomingMac !== exMac);
+      if (conflictingMacs) continue;
+
       const exNormName = this.normalizeIdentityName(existing.name);
       const exNormModel = this.normalizeIdentityName(existing.deviceModel || '');
       const exNonLoopIp =
         existing.ip && existing.ip !== '127.0.0.1' && existing.ip !== 'localhost' ? existing.ip : '';
+      const distinctLanIps = Boolean(incomingNonLoopIp && exNonLoopIp && incomingNonLoopIp !== exNonLoopIp);
 
       const sameId = Boolean(k === incoming.id || (incomingRealId && exRealId && incomingRealId === exRealId));
       const sameMac = Boolean(incomingMac && exMac && incomingMac === exMac);
+      // NEVER merge two identical hardware models (e.g. 2x HTC 5G Hub) that have distinct LAN IPs unless they share real peerId or MAC!
       const sameOsModelOrName =
+        !distinctLanIps &&
         existing.os === incoming.os &&
         Boolean(
           (incomingNormModel && exNormModel && incomingNormModel === exNormModel) ||

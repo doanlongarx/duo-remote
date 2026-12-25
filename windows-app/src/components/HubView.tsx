@@ -258,31 +258,54 @@ export const HubView: React.FC<HubViewProps> = ({
   const sortedPeers = [...peers].sort(
     (a, b) => (a.displaySlot || 99) - (b.displaySlot || 99) || (a.connectedAt || 0) - (b.connectedAt || 0) || a.peerId.localeCompare(b.peerId)
   );
+  const isPlaceholderDevId = (id?: string): boolean => {
+    const clean = (id || '').trim();
+    return (
+      !clean ||
+      clean.startsWith('ip-') ||
+      clean.startsWith('usb-') ||
+      clean.startsWith('win-192.') ||
+      clean.startsWith('win-10.') ||
+      clean.startsWith('win-172.')
+    );
+  };
   const connectedPeerIds = new Set(sortedPeers.map((p) => p.peerId));
   const connectedIps = new Set(
     sortedPeers.map((p) => p.remoteIp).filter((ip) => ip && ip !== '127.0.0.1' && ip !== 'localhost')
   );
-  const connectedNameKeys = new Set<string>();
+  const connectedUsbNameKeys = new Set<string>();
   for (const p of sortedPeers) {
-    const nm = normalizeDevName(p.deviceName);
-    const md = normalizeDevName(p.deviceModel);
-    if (nm) connectedNameKeys.add(`${p.os}:${nm}`);
-    if (md) connectedNameKeys.add(`${p.os}:${md}`);
+    if (p.transport === 'usb' || p.remoteIp === '127.0.0.1') {
+      const nm = normalizeDevName(p.deviceName);
+      const md = normalizeDevName(p.deviceModel);
+      if (nm) connectedUsbNameKeys.add(`${p.os}:${nm}`);
+      if (md) connectedUsbNameKeys.add(`${p.os}:${md}`);
+    }
   }
   if (remotePcSession?.connected) {
     if (remotePcSession.hostIp && remotePcSession.hostIp !== '127.0.0.1') connectedIps.add(remotePcSession.hostIp);
-    const rnm = normalizeDevName(remotePcSession.hostName);
-    if (rnm) connectedNameKeys.add(`${remotePcSession.hostOs || 'windows'}:${rnm}`);
   }
 
   const nearbyOnly = discoveredDevices
     .filter((d) => {
       if (connectedPeerIds.has(d.id)) return false;
-      if (d.ip && d.ip !== '127.0.0.1' && connectedIps.has(d.ip)) return false;
-      const nm = normalizeDevName(d.name);
-      const md = normalizeDevName(d.deviceModel);
-      if (nm && connectedNameKeys.has(`${d.os}:${nm}`)) return false;
-      if (md && connectedNameKeys.has(`${d.os}:${md}`)) return false;
+      const hasRealId = !isPlaceholderDevId(d.id);
+      const nonLoopIp = d.ip && d.ip !== '127.0.0.1' && d.ip !== 'localhost' ? d.ip : '';
+      if (nonLoopIp && connectedIps.has(nonLoopIp)) {
+        // Only hide by IP if no connected peer at that IP has a conflicting real peerId
+        const conflict = sortedPeers.some(
+          (p) => p.remoteIp === nonLoopIp && hasRealId && !isPlaceholderDevId(p.peerId) && p.peerId !== d.id
+        );
+        if (!conflict) return false;
+      }
+      // NEVER hide a distinct physical device (e.g. 2x HTC 5G Hub with different real peerIds) by model/name!
+      // Only collapse placeholder/loopback USB shadow entries against a USB-connected peer.
+      if (!hasRealId && !nonLoopIp) {
+        const nm = normalizeDevName(d.name);
+        const md = normalizeDevName(d.deviceModel);
+        if (nm && connectedUsbNameKeys.has(`${d.os}:${nm}`)) return false;
+        if (md && connectedUsbNameKeys.has(`${d.os}:${md}`)) return false;
+      }
       return true;
     })
     .sort(

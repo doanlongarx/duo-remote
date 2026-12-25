@@ -90,12 +90,15 @@ class LanDiscovery(
             val exPid = ex.peerId.trim()
             if (incPid.isNotBlank() && exPid.isNotBlank() && incPid != exPid) continue
             val exMac = normalizeMac(ex.mac)
+            if (incMac.isNotBlank() && exMac.isNotBlank() && incMac != exMac) continue
             val exNameNorm = normalizeIdentityName(ex.name, ex.ip)
             val exNonLoopIp = ex.ip.trim().takeIf { it.isNotBlank() && it != "127.0.0.1" && it != "localhost" } ?: ""
+            val distinctLanIps = incNonLoopIp.isNotBlank() && exNonLoopIp.isNotBlank() && incNonLoopIp != exNonLoopIp
 
             val samePid = incPid.isNotBlank() && exPid == incPid
             val sameMac = incMac.isNotBlank() && exMac == incMac
-            val sameOsAndName = ex.os == incoming.os && incNameNorm.isNotBlank() && exNameNorm == incNameNorm
+            // Never merge two distinct identical-model devices (e.g. 2x HTC 5G Hub) sitting on different LAN IPs!
+            val sameOsAndName = !distinctLanIps && ex.os == incoming.os && incNameNorm.isNotBlank() && exNameNorm == incNameNorm
             val sameIp = incNonLoopIp.isNotBlank() && exNonLoopIp == incNonLoopIp
             val sameLoopbackPort = (incoming.ip == "127.0.0.1" || incoming.ip == "localhost") &&
                 (ex.ip == "127.0.0.1" || ex.ip == "localhost") &&
