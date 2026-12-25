@@ -461,7 +461,15 @@ class DuoAccessibilityService : AccessibilityService() {
         mainHandler.post { removeKvmCursorView() }
     }
 
-    fun updateKvmCursor(visible: Boolean, nx: Float, ny: Float, scale: Float = 1f, shape: String = "crosshair") {
+    fun updateKvmCursor(
+        visible: Boolean,
+        nx: Float,
+        ny: Float,
+        scale: Float = 1f,
+        shape: String = "crosshair",
+        pressed: Boolean = false,
+        clickPulse: String = ""
+    ) {
         mainHandler.post {
             if (!visible || suppressOverlayWhileAppForeground) {
                 mainHandler.removeCallbacks(hideKvmCursorRunnable)
@@ -470,7 +478,7 @@ class DuoAccessibilityService : AccessibilityService() {
             }
             val nowMs = System.currentTimeMillis()
             val minIntervalMs = if (isTelevisionDevice) 24L else 14L
-            if (cursorView != null && nowMs - lastCursorDrawMs < minIntervalMs) {
+            if (cursorView != null && clickPulse.isEmpty() && nowMs - lastCursorDrawMs < minIntervalMs) {
                 return@post
             }
             lastCursorDrawMs = nowMs
@@ -498,7 +506,7 @@ class DuoAccessibilityService : AccessibilityService() {
                         y = 0
                     }
                     val v = KvmPointerView(this)
-                    v.setPointer(true, px, py, scale, shape)
+                    v.setPointer(true, px, py, scale, shape, pressed, clickPulse)
                     wm.addView(v, lp)
                     cursorView = v
                     isOverlayAttached = true
@@ -509,7 +517,7 @@ class DuoAccessibilityService : AccessibilityService() {
             } else {
                 cursorView?.let { v ->
                     if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
-                    v.setPointer(true, px, py, scale, shape)
+                    v.setPointer(true, px, py, scale, shape, pressed, clickPulse)
                 }
             }
             if (nowMs - lastCursorTimeoutRefreshMs > 2500L) {
@@ -559,6 +567,7 @@ class DuoAccessibilityService : AccessibilityService() {
 
             when (action) {
                 "down" -> {
+                    cursorView?.setTouchEffect(true, px, py)
                     mainHandler.removeCallbacks(longPressStartRunnable)
                     if (activeStroke != null && !strokeInFlight) {
                         finishContinuousStroke(strokeLastX, strokeLastY)
@@ -578,6 +587,7 @@ class DuoAccessibilityService : AccessibilityService() {
 
                 "move" -> {
                     if (!pointerDown) return@post
+                    cursorView?.setTouchEffect(true, px, py)
                     latestX = px
                     latestY = py
                     val last = activePoints.lastOrNull()
@@ -593,6 +603,7 @@ class DuoAccessibilityService : AccessibilityService() {
                 }
 
                 "up", "cancel" -> {
+                    cursorView?.setTouchEffect(false, px, py)
                     mainHandler.removeCallbacks(longPressStartRunnable)
                     latestX = px
                     latestY = py
@@ -793,6 +804,7 @@ class DuoAccessibilityService : AccessibilityService() {
 
             when (action) {
                 "down" -> {
+                    cursorView?.setTouchEffect(true, p0x, p0y)
                     mainHandler.removeCallbacks(longPressStartRunnable)
                     if (pointerDown || activeStroke != null) {
                         pointerDown = false

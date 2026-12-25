@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { WindowsAudioBridge } from './codecs/audioBridge';
 import { alignEven } from './codecs/h264Utils';
 import { SyncMusicEngine, SyncMusicTelemetry } from './codecs/syncMusicEngine';
@@ -337,6 +338,54 @@ export const App: React.FC = () => {
   const [allSyncStatus, setAllSyncStatus] = useState<string>('');
   const allSyncTimerRef = useRef<number | null>(null);
   const handleAllSyncMusicRef = useRef<() => Promise<void>>(async () => {});
+  const [loadingDevices, setLoadingDevices] = useState<Record<string, string>>({});
+  const loadingTimersRef = useRef<Map<string, number>>(new Map());
+  const [secondaryModeLoading, setSecondaryModeLoading] = useState<{
+    displaySlot: number;
+    deviceName: string;
+    mode: string;
+    modeLabel: string;
+    hostName: string;
+  } | null>(null);
+  const secondaryLoadingTimerRef = useRef<number | null>(null);
+  const [kvmMouseSpeed, setKvmMouseSpeed] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem('duo_kvm_mouse_speed') || '1.0');
+      return Number.isFinite(saved) ? Math.max(0.3, Math.min(3.0, Math.round(saved * 10) / 10)) : 1.0;
+    } catch {
+      return 1.0;
+    }
+  });
+
+  const formatProjectModeLabel = useCallback((mode: string): string => {
+    switch (mode) {
+      case 'extend':
+        return 'Mở rộng (Extend)';
+      case 'duplicate':
+        return 'Nhân đôi (Duplicate)';
+      case 'second_only':
+        return 'Chỉ màn hình phụ';
+      case 'kvm':
+        return 'Chuột chung (KVM)';
+      case 'control':
+      case 'device_control':
+        return 'Điều khiển thiết bị';
+      default:
+        return 'Đang kết nối...';
+    }
+  }, []);
+
+  useEffect(() => {
+    void window.duo?.setKvmMouseSpeed?.(kvmMouseSpeed);
+    try {
+      localStorage.setItem('duo_kvm_mouse_speed', kvmMouseSpeed.toFixed(1));
+    } catch {
+      // ignore
+    }
+    if (remotePcClientRef.current?.getSession()?.connected) {
+      remotePcClientRef.current.send({ type: 'kvm_mouse_speed', speed: kvmMouseSpeed });
+    }
+  }, [kvmMouseSpeed]);
 
   useEffect(() => {
     if (!installerSendProgress) return;
@@ -508,6 +557,59 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const markDeviceLoading = useCallback(
+    (peerId: string, mode: string, targetPeer?: PeerInfo | null) => {
+      if (!peerId) return;
+      const label = formatProjectModeLabel(mode);
+      setLoadingDevices((prev) => ({ ...prev, [peerId]: label }));
+      const prevTimer = loadingTimersRef.current.get(peerId);
+      if (prevTimer) window.clearTimeout(prevTimer);
+      const tId = window.setTimeout(() => {
+        loadingTimersRef.current.delete(peerId);
+        setLoadingDevices((prev) => {
+          if (!prev[peerId]) return prev;
+          const next = { ...prev };
+          delete next[peerId];
+          return next;
+        });
+      }, 12000);
+      loadingTimersRef.current.set(peerId, tId);
+      const pObj = targetPeer || peersRef.current.find((x) => x.peerId === peerId);
+      sendControl({
+        type: 'mode_loading',
+        active: true,
+        targetPeerId: peerId,
+        mode,
+        modeLabel: label,
+        displaySlot: pObj?.displaySlot || 2,
+        deviceName: pObj?.deviceName || peerId,
+        hostName: hostRef.current?.deviceName || 'Windows PC',
+      });
+    },
+    [formatProjectModeLabel, sendControl]
+  );
+
+  const clearDeviceLoading = useCallback(
+    (peerId: string, notifyPeer = false) => {
+      if (!peerId) return;
+      const prevTimer = loadingTimersRef.current.get(peerId);
+      if (prevTimer) {
+        window.clearTimeout(prevTimer);
+        loadingTimersRef.current.delete(peerId);
+      }
+      setLoadingDevices((prev) => {
+        if (!prev[peerId]) return prev;
+        const next = { ...prev };
+        delete next[peerId];
+        return next;
+      });
+      if (notifyPeer) {
+        sendControl({ type: 'mode_loading', active: false, targetPeerId: peerId });
+      }
+    },
+    [sendControl]
+  );
+
   const sendVideoBinary = useCallback((buf: ArrayBuffer) => {
     const ws = videoWsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -641,6 +743,7 @@ export const App: React.FC = () => {
       screenSenderRef.current?.stop();
       for (const id of targets) {
         stopExtendedSender(id);
+        markDeviceLoading(id, 'control');
       }
       videoReceiverRef.current?.reset();
 
@@ -1031,6 +1134,7 @@ export const App: React.FC = () => {
         }
       },
       onVideoBinary: (buf) => {
+        setSecondaryModeLoading(null);
         receiver.handleBinaryMessage(buf, true);
       },
       onAudioBinary: (buf) => {
@@ -1065,6 +1169,23 @@ export const App: React.FC = () => {
       },
       onControlMessage: (msg) => {
         const type = String(msg.type || '');
+        if (type === 'mode_loading') {
+          if (msg.active) {
+            if (secondaryLoadingTimerRef.current) window.clearTimeout(secondaryLoadingTimerRef.current);
+            setSecondaryModeLoading({
+              displaySlot: Number(msg.displaySlot || 2),
+              deviceName: String(msg.deviceName || hostRef.current?.deviceName || 'Windows PC'),
+              mode: String(msg.mode || ''),
+              modeLabel: String(msg.modeLabel || formatProjectModeLabel(String(msg.mode || ''))),
+              hostName: String(msg.hostName || remotePcClientRef.current?.getSession()?.hostName || 'Host'),
+            });
+            secondaryLoadingTimerRef.current = window.setTimeout(() => setSecondaryModeLoading(null), 12000);
+          } else {
+            if (secondaryLoadingTimerRef.current) window.clearTimeout(secondaryLoadingTimerRef.current);
+            setSecondaryModeLoading(null);
+          }
+          return;
+        }
         if (type === 'usb_role_claimed' || type === 'hello') {
           setUsbAttachEvent(null);
           setUsbModeChooserPeer(null);
@@ -1487,6 +1608,7 @@ export const App: React.FC = () => {
 
             case 'second_screen_frame_ready': {
               const readyPid = String(msg.peerId || '');
+              if (readyPid) clearDeviceLoading(readyPid, false);
               setPendingSecondOnlyConfirm((prev) =>
                 prev && (!readyPid || prev.peerId === readyPid) ? { ...prev, peerFrameReady: true } : prev
               );
@@ -1497,6 +1619,7 @@ export const App: React.FC = () => {
               const readyPeerId = String(msg.peerId || '');
               screenSenderRef.current?.requestKeyframe();
               if (readyPeerId) {
+                clearDeviceLoading(readyPeerId, false);
                 extendedSendersRef.current.get(readyPeerId)?.sender.requestKeyframe();
                 setPendingSecondOnlyConfirm((prev) =>
                   prev && prev.peerId === readyPeerId ? { ...prev, peerFrameReady: true } : prev
@@ -1657,6 +1780,7 @@ export const App: React.FC = () => {
               const sw = Number(msg.width || 0);
               const sh = Number(msg.height || 0);
               if (pid) {
+                if (fps > 0) clearDeviceLoading(pid, false);
                 const ext = extendedSendersRef.current.get(pid);
                 if (ext) {
                   ext.sender.reportReceiverStats(fps);
@@ -2497,6 +2621,8 @@ export const App: React.FC = () => {
             bitrateMbps: cfg.bitrateMbps,
             includeAudio: false,
             minFps: displayNodes.find((n) => n.deviceId === targetPeer.peerId)?.minFps ?? 0,
+            // Dedicated Extend uses 60Hz zero-lag overlay arrow cursor (fixes invisible cursor on MNA-AL00 & rotated VDD!)
+            cursorMode: 'never',
           },
           (buf) => {
             if (extWs.readyState === WebSocket.OPEN) extWs.send(buf);
@@ -2598,6 +2724,11 @@ export const App: React.FC = () => {
     setDirection(targetDir);
     setVddAlert('');
     if (targetPeer) {
+      if (mode === 'source_only') {
+        clearDeviceLoading(targetPeer.peerId, true);
+      } else {
+        markDeviceLoading(targetPeer.peerId, mode, targetPeer);
+      }
       setDisplayNodes((prev) =>
         prev.map((n) => (n.deviceId === targetPeer.peerId ? { ...n, mode } : n))
       );
@@ -2663,6 +2794,11 @@ export const App: React.FC = () => {
           setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
         }
         sendControl({ type: 'stream_stop', targetPeerId: targetPeer.peerId });
+        if (mode === 'kvm') {
+          window.setTimeout(() => clearDeviceLoading(targetPeer.peerId, true), 650);
+        } else {
+          clearDeviceLoading(targetPeer.peerId, true);
+        }
         return;
       }
 
@@ -3751,6 +3887,11 @@ export const App: React.FC = () => {
           setSpatialConfig(next);
           void window.duo?.saveSpatialAudioConfig?.(next);
         }}
+        kvmMouseSpeed={kvmMouseSpeed}
+        onChangeKvmMouseSpeed={(sp) => {
+          const clamped = Math.max(0.3, Math.min(3.0, Math.round(sp * 10) / 10));
+          setKvmMouseSpeed(clamped);
+        }}
         onOpenGuide={() => {
           setGuideInitialStep(0);
           setShowGuide(true);
@@ -3870,10 +4011,12 @@ export const App: React.FC = () => {
           setUsbModeChooserPeer(null);
           setUsbAttachEvent(null);
           if (mode === 'device_control') {
+            markDeviceLoading(usbPeer.peerId, 'control', usbPeer);
             setControlledPeerIds([usbPeer.peerId]);
             setDirection('android_to_win');
             setSection('display');
             void window.duo?.openFloatingControlWindow?.([usbPeer.peerId]);
+            window.setTimeout(() => clearDeviceLoading(usbPeer.peerId, false), 2600);
           } else {
             void handleApplyProjectMode(mode, 'win_to_android', usbPeer);
             setSection('display');
@@ -4294,6 +4437,7 @@ export const App: React.FC = () => {
                   }
                 }}
                 kvmFocusedDeviceId={kvmFocusedDeviceId}
+                loadingDevices={loadingDevices}
                 onFocusKvmPeer={async (pid) => {
                   const st = await window.duo?.focusKvmPeer?.(pid);
                   if (st?.focusedDeviceId) setKvmFocusedDeviceId(st.focusedDeviceId);
@@ -4732,6 +4876,51 @@ export const App: React.FC = () => {
                   </button>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Secondary Device Mode-Connecting Loading Overlay (when Windows acts as non-Host Client) */}
+      {secondaryModeLoading && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99997,
+            background: 'rgba(8, 8, 11, 0.88)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+          }}
+        >
+          <div
+            style={{
+              minWidth: 320,
+              maxWidth: 480,
+              borderRadius: 26,
+              background: '#0B0B0E',
+              border: '2.5px solid #D95D24',
+              padding: '32px 36px',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 14,
+              textAlign: 'center',
+              boxShadow: '0 24px 64px rgba(0,0,0,0.55)',
+            }}
+          >
+            <Loader2 size={58} color="#D95D24" strokeWidth={2.4} className="duo-spin" />
+            <div style={{ fontSize: 22, fontWeight: 800, color: '#FFFFFF' }}>
+              #{secondaryModeLoading.displaySlot} · {secondaryModeLoading.deviceName}
+            </div>
+            <div style={{ fontSize: 15, fontWeight: 700, color: '#D95D24' }}>
+              {secondaryModeLoading.modeLabel}
+            </div>
+            <div style={{ fontSize: 12.5, color: '#B8B4AC' }}>
+              Đang kết nối từ Host {secondaryModeLoading.hostName}...
             </div>
           </div>
         </div>

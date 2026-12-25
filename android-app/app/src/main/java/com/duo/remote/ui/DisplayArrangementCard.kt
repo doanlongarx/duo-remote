@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -64,6 +65,7 @@ import kotlin.math.roundToInt
 @Composable
 fun DisplayArrangementCard(
     displays: List<DisplayNode>,
+    loadingDevices: Map<String, String> = emptyMap(),
     onApply: (List<DisplayNode>) -> Unit,
     onRename: (deviceId: String, customName: String) -> Unit,
     onIdentify: () -> Unit,
@@ -340,6 +342,36 @@ fun DisplayArrangementCard(
                                 color = sub,
                                 maxLines = 1
                             )
+                        }
+
+                        val loadingLabel = loadingDevices[node.deviceId]
+                        if (!loadingLabel.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xC80B0B0E)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = DuoColors.Accent,
+                                        strokeWidth = 2.2.dp
+                                    )
+                                    Text(
+                                        text = loadingLabel,
+                                        fontSize = 7.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }

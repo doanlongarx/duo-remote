@@ -63,8 +63,16 @@ class DuoBackgroundService : Service() {
             }
         }
 
-        fun updateFallbackCursor(visible: Boolean, nx: Float, ny: Float, scale: Float, shape: String) {
-            instance?.updateFallbackCursor(visible, nx, ny, scale, shape)
+        fun updateFallbackCursor(
+            visible: Boolean,
+            nx: Float,
+            ny: Float,
+            scale: Float,
+            shape: String,
+            pressed: Boolean = false,
+            clickPulse: String = ""
+        ) {
+            instance?.updateFallbackCursor(visible, nx, ny, scale, shape, pressed, clickPulse)
         }
 
         /**
@@ -210,7 +218,15 @@ class DuoBackgroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    fun updateFallbackCursor(visible: Boolean, nx: Float, ny: Float, scale: Float, shape: String) {
+    fun updateFallbackCursor(
+        visible: Boolean,
+        nx: Float,
+        ny: Float,
+        scale: Float,
+        shape: String,
+        pressed: Boolean = false,
+        clickPulse: String = ""
+    ) {
         mainHandler.post {
             mainHandler.removeCallbacks(hideFallbackRunnable)
             val a11yHandlesIt = DuoAccessibilityService.instance != null && DuoAccessibilityService.isOverlayAttached
@@ -249,7 +265,7 @@ class DuoBackgroundService : Service() {
                         y = 0
                     }
                     val v = KvmPointerView(applicationContext)
-                    v.setPointer(true, px, py, scale, shape)
+                    v.setPointer(true, px, py, scale, shape, pressed, clickPulse)
                     wm.addView(v, lp)
                     fallbackCursorView = v
                     v.invalidate()
@@ -257,7 +273,7 @@ class DuoBackgroundService : Service() {
             } else {
                 fallbackCursorView?.let { v ->
                     if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
-                    v.setPointer(true, px, py, scale, shape)
+                    v.setPointer(true, px, py, scale, shape, pressed, clickPulse)
                     v.invalidate()
                 }
             }

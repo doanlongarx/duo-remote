@@ -131,14 +131,32 @@ export class ExtendedDisplayManager {
   private cachedPnp: { ts: number; data: { installed: boolean; active: boolean; name: string } } | null = null;
   private pnpInFlight: Promise<{ installed: boolean; active: boolean; name: string }> | null = null;
 
-  // 2x2 corner DWM flush helpers: forces WGC to immediately emit clean frames when cursor leaves OR moves on idle monitors!
+  // 2x2 corner DWM flush helpers + 60Hz Extend cursor stream (fixes invisible hardware cursor on portrait/MttVDD monitors like MNA-AL00!)
   private cursorHelpers = new Map<string, { win: BrowserWindow; phase: number; lastPulseMs: number; tailTimers: NodeJS.Timeout[] }>();
   private cursorWatchTimer: NodeJS.Timeout | null = null;
-  private cursorWatchMonitors: Array<{ deviceName: string; x: number; y: number; width: number; height: number; isPrimary: boolean }> = [];
+  private cursorWatchMonitors: Array<{
+    deviceName: string;
+    peerId?: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    isPrimary: boolean;
+  }> = [];
   private lastCursorDev: string | null = null;
+  private lastCursorPeerId: string | null = null;
   private lastCursorX = -999999;
   private lastCursorY = -999999;
   private cursorHelperSyncLock: Promise<void> = Promise.resolve();
+  private extendCursorHandler:
+    | ((peerId: string, payload: { visible: boolean; nx: number; ny: number; shape: 'arrow'; scale: number }) => void)
+    | null = null;
+
+  public setExtendCursorHandler(
+    cb: (peerId: string, payload: { visible: boolean; nx: number; ny: number; shape: 'arrow'; scale: number }) => void
+  ): void {
+    this.extendCursorHandler = cb;
+  }
 
   constructor(userDataDir?: string) {
     const baseDir = userDataDir || path.join(os.homedir(), '.duo-remote');
@@ -1081,16 +1099,50 @@ export class ExtendedDisplayManager {
     return null;
   }
 
+  private emitExtendCursor(
+    mon: { peerId?: string; x: number; y: number; width: number; height: number; isPrimary: boolean } | undefined,
+    pt: { x: number; y: number }
+  ): void {
+    if (!this.extendCursorHandler || !mon || mon.isPrimary || !mon.peerId) return;
+    const nx = Math.max(0, Math.min(1, (pt.x - mon.x) / Math.max(1, mon.width - 1)));
+    const ny = Math.max(0, Math.min(1, (pt.y - mon.y) / Math.max(1, mon.height - 1)));
+    this.extendCursorHandler(mon.peerId, {
+      visible: true,
+      nx,
+      ny,
+      shape: 'arrow',
+      scale: 1.0,
+    });
+  }
+
+  private hideExtendCursorForPeer(peerId: string | null | undefined): void {
+    if (!this.extendCursorHandler || !peerId) return;
+    this.extendCursorHandler(peerId, {
+      visible: false,
+      nx: 0.5,
+      ny: 0.5,
+      shape: 'arrow',
+      scale: 1.0,
+    });
+  }
+
   private startCursorWatchLoop(): void {
     if (this.cursorWatchTimer || process.platform !== 'win32') return;
     this.cursorWatchTimer = setInterval(() => {
-      if (this.cursorHelpers.size === 0 || this.cursorWatchMonitors.length === 0) return;
+      if (this.cursorWatchMonitors.length === 0) return;
       const pt = getWin32CursorPos();
       if (!pt) return;
       const curDev = this.findMonitorAtPoint(pt.x, pt.y);
+      const curMon = curDev
+        ? this.cursorWatchMonitors.find((mon) => mon.deviceName.toUpperCase() === curDev)
+        : undefined;
+      const curPeerId = curMon && !curMon.isPrimary ? curMon.peerId || null : null;
       const moved = pt.x !== this.lastCursorX || pt.y !== this.lastCursorY;
 
-      if (curDev !== this.lastCursorDev) {
+      if (curDev !== this.lastCursorDev || curPeerId !== this.lastCursorPeerId) {
+        if (this.lastCursorPeerId && this.lastCursorPeerId !== curPeerId) {
+          this.hideExtendCursorForPeer(this.lastCursorPeerId);
+        }
         if (this.lastCursorDev) {
           this.scheduleMonitorExitFlush(this.lastCursorDev);
         }
@@ -1098,20 +1150,24 @@ export class ExtendedDisplayManager {
           this.scheduleMonitorExitFlush(curDev);
         }
         this.lastCursorDev = curDev;
+        this.lastCursorPeerId = curPeerId;
         this.lastCursorX = pt.x;
         this.lastCursorY = pt.y;
+        if (curMon && !curMon.isPrimary) {
+          this.emitExtendCursor(curMon, pt);
+        }
         return;
       }
 
       if (moved && curDev) {
         this.lastCursorX = pt.x;
         this.lastCursorY = pt.y;
-        const m = this.cursorWatchMonitors.find((mon) => mon.deviceName.toUpperCase() === curDev);
-        if (m && !m.isPrimary) {
+        if (curMon && !curMon.isPrimary) {
           this.scheduleMonitorActiveFlush(curDev);
+          this.emitExtendCursor(curMon, pt);
         }
       }
-    }, 20);
+    }, 16);
   }
 
   private stopCursorWatchLoop(): void {
@@ -1119,7 +1175,11 @@ export class ExtendedDisplayManager {
       clearInterval(this.cursorWatchTimer);
       this.cursorWatchTimer = null;
     }
+    if (this.lastCursorPeerId) {
+      this.hideExtendCursorForPeer(this.lastCursorPeerId);
+    }
     this.lastCursorDev = null;
+    this.lastCursorPeerId = null;
     this.lastCursorX = -999999;
     this.lastCursorY = -999999;
   }
@@ -1152,18 +1212,19 @@ export class ExtendedDisplayManager {
       }
 
       const osDisplays = preloadedDisplays || (await this.getOsDisplays(false));
-      const neededMonitors = new Map<string, OsDisplayInfo>();
+      const neededMonitors = new Map<string, { info: OsDisplayInfo; peerId?: string }>();
       const primaryOs = osDisplays.find((d) => d.isPrimary);
-      if (primaryOs?.osDeviceName) neededMonitors.set(primaryOs.osDeviceName.toUpperCase(), primaryOs);
+      if (primaryOs?.osDeviceName) neededMonitors.set(primaryOs.osDeviceName.toUpperCase(), { info: primaryOs });
       for (const slot of activeExtends) {
         const osMon = this.findSlotOsMonitor(slot, osDisplays);
         if (osMon?.osDeviceName) {
-          neededMonitors.set(osMon.osDeviceName.toUpperCase(), osMon);
+          neededMonitors.set(osMon.osDeviceName.toUpperCase(), { info: osMon, peerId: slot.peerId });
         }
       }
 
-      this.cursorWatchMonitors = Array.from(neededMonitors.values()).map((d) => ({
+      this.cursorWatchMonitors = Array.from(neededMonitors.values()).map(({ info: d, peerId }) => ({
         deviceName: d.osDeviceName,
+        peerId,
         x: d.x,
         y: d.y,
         width: d.width,
@@ -1185,7 +1246,7 @@ export class ExtendedDisplayManager {
         }
       }
 
-      for (const [key, mon] of neededMonitors.entries()) {
+      for (const [key, { info: mon }] of neededMonitors.entries()) {
         const dipX = mon.dipX ?? Math.round(mon.x / (mon.scaleFactor || 1));
         const dipY = mon.dipY ?? Math.round(mon.y / (mon.scaleFactor || 1));
         const existing = this.cursorHelpers.get(key);

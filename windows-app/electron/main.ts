@@ -469,6 +469,11 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('duo:getKvmStatus', () => hubServer?.getKvmStatus() || null);
   ipcMain.handle('duo:focusKvmPeer', (_ev, peerId: string | null) => hubServer?.focusKvmPeer(peerId) || null);
+  ipcMain.handle('duo:setKvmMouseSpeed', (_ev, speed: number, peerId?: string) => ({
+    ok: true,
+    speed: hubServer?.setKvmMouseSpeed(speed, peerId) ?? 1.0,
+  }));
+  ipcMain.handle('duo:getKvmMouseSpeed', (_ev, peerId?: string) => hubServer?.getKvmMouseSpeed(peerId) ?? 1.0);
   ipcMain.handle('duo:runNetworkSpeedTest', () => runWindowsNetworkSpeedTest());
   ipcMain.handle('duo:getBatteryStatus', () => getWindowsBatteryStatus());
   ipcMain.handle('duo:injectLocalInput', (_ev, msg: Record<string, unknown>) => {

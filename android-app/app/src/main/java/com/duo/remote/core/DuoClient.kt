@@ -95,7 +95,19 @@ data class KvmCursorOverlayState(
     val ny: Float,
     val scale: Float = 1f,
     val shape: String = "crosshair",
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val pressed: Boolean = false,
+    val clickPulseTs: Long = 0L,
+    val extendOverlay: Boolean = false
+)
+
+data class ModeLoadingOverlayState(
+    val displaySlot: Int,
+    val deviceName: String,
+    val mode: String,
+    val modeLabel: String,
+    val hostName: String,
+    val startedAtMs: Long = System.currentTimeMillis()
 )
 
 data class RemoteImeSignal(
@@ -578,6 +590,70 @@ class DuoClient(private val context: Context) {
     private val _kvmCursor = MutableStateFlow<KvmCursorOverlayState?>(null)
     val kvmCursor: StateFlow<KvmCursorOverlayState?> = _kvmCursor.asStateFlow()
 
+    private val _modeLoadingOverlay = MutableStateFlow<ModeLoadingOverlayState?>(null)
+    val modeLoadingOverlay: StateFlow<ModeLoadingOverlayState?> = _modeLoadingOverlay.asStateFlow()
+    private var modeLoadingDismissJob: Job? = null
+
+    private val _hostLoadingDevices = MutableStateFlow<Map<String, String>>(emptyMap())
+    val hostLoadingDevices: StateFlow<Map<String, String>> = _hostLoadingDevices.asStateFlow()
+
+    private val _kvmMouseSpeed = MutableStateFlow(
+        context.getSharedPreferences("duo_prefs", Context.MODE_PRIVATE)
+            .getFloat("kvm_mouse_speed", 1.0f)
+            .coerceIn(0.3f, 3.0f)
+    )
+    val kvmMouseSpeed: StateFlow<Float> = _kvmMouseSpeed.asStateFlow()
+
+    fun setKvmMouseSpeed(speed: Float) {
+        val clean = (kotlin.math.round(speed.coerceIn(0.3f, 3.0f) * 10f) / 10f)
+        _kvmMouseSpeed.value = clean
+        context.getSharedPreferences("duo_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putFloat("kvm_mouse_speed", clean)
+            .apply()
+        if (_state.value.connected) {
+            sendControl(JSONObject().put("type", "kvm_mouse_speed").put("speed", clean.toDouble()))
+        }
+        DuoLogger.info("control", "KVM mouse speed set -> ${String.format("%.1f", clean)}x")
+    }
+
+    private fun formatModeLoadingLabel(mode: String): String = when (mode.lowercase()) {
+        "extend" -> "Mở rộng (Extend)"
+        "duplicate" -> "Nhân đôi (Duplicate)"
+        "second_only" -> "Chỉ màn hình phụ"
+        "kvm" -> "Chuột chung (KVM)"
+        "control", "device_control" -> "Điều khiển thiết bị"
+        else -> "Đang kết nối..."
+    }
+
+    private fun showModeLoadingOverlay(
+        mode: String,
+        modeLabel: String = "",
+        displaySlot: Int = _state.value.displaySlot,
+        deviceName: String = Build.MODEL ?: "Android",
+        hostName: String = _state.value.hostName
+    ) {
+        val label = modeLabel.ifBlank { formatModeLoadingLabel(mode) }
+        modeLoadingDismissJob?.cancel()
+        _modeLoadingOverlay.value = ModeLoadingOverlayState(
+            displaySlot = displaySlot,
+            deviceName = deviceName.ifBlank { Build.MODEL ?: "Android" },
+            mode = mode,
+            modeLabel = label,
+            hostName = hostName.ifBlank { "Host" },
+            startedAtMs = System.currentTimeMillis()
+        )
+        modeLoadingDismissJob = scope.launch {
+            delay(12_000L)
+            _modeLoadingOverlay.value = null
+        }
+    }
+
+    fun clearModeLoadingOverlay() {
+        modeLoadingDismissJob?.cancel()
+        _modeLoadingOverlay.value = null
+    }
+
     private val _learningDpadSlot = MutableStateFlow<String?>(null)
     val learningDpadSlot: StateFlow<String?> = _learningDpadSlot.asStateFlow()
 
@@ -829,6 +905,12 @@ class DuoClient(private val context: Context) {
 
     val decoder = H264HardwareDecoder(
         onStats = { w, h, fps, mbps ->
+            if (w > 0 && fps > 0) {
+                val curLoad = _modeLoadingOverlay.value
+                if (curLoad != null && curLoad.mode in setOf("extend", "duplicate", "second_only", "")) {
+                    clearModeLoadingOverlay()
+                }
+            }
             _state.value = _state.value.copy(
                 streamActive = true,
                 streamDirection = "win_to_android",
@@ -1919,6 +2001,7 @@ class DuoClient(private val context: Context) {
         scheduledSyncPlayJob?.cancel()
         kvmCursorHideJob?.cancel()
         _kvmCursor.value = null
+        clearModeLoadingOverlay()
         DuoAccessibilityService.instance?.updateKvmCursor(false, 0.5f, 0.5f)
         DuoCaptureService.instance?.stopStreaming()
         decoder.reset()
@@ -2171,6 +2254,7 @@ class DuoClient(private val context: Context) {
                     streamFps = req.fps,
                     streamBitrateMbps = req.bitrateMbps
                 )
+                clearModeLoadingOverlay()
             }
             return started
         }
@@ -2233,6 +2317,7 @@ class DuoClient(private val context: Context) {
                         streamFps = req.fps,
                         streamBitrateMbps = req.bitrateMbps
                     )
+                    clearModeLoadingOverlay()
                 } else if (allowRetry) {
                     onRequestMediaProjection?.invoke { launchEncoder(false) }
                 } else {
@@ -2676,6 +2761,45 @@ class DuoClient(private val context: Context) {
     }
 
     fun setHostClientMode(peerId: String, mode: String) {
+        val targets = if (peerId == "all") _hostClients.value else _hostClients.value.filter { it.peerId == peerId }
+        val modeLabel = formatModeLoadingLabel(mode)
+        if (mode != "source_only") {
+            val nextMap = _hostLoadingDevices.value.toMutableMap()
+            targets.forEach { hc ->
+                nextMap[hc.peerId] = modeLabel
+                peerHubServer.sendControlToPeer(
+                    hc.peerId,
+                    JSONObject()
+                        .put("type", "mode_loading")
+                        .put("active", true)
+                        .put("mode", mode)
+                        .put("modeLabel", modeLabel)
+                        .put("displaySlot", hc.displayIndex)
+                        .put("deviceName", hc.deviceName)
+                        .put("hostName", Build.MODEL ?: "Android")
+                )
+            }
+            _hostLoadingDevices.value = nextMap
+            val targetIds = targets.map { it.peerId }
+            scope.launch {
+                delay(if (mode == "kvm") 900L else 2600L)
+                val updated = _hostLoadingDevices.value.toMutableMap()
+                targetIds.forEach { tid ->
+                    updated.remove(tid)
+                    if (mode == "kvm") {
+                        peerHubServer.sendControlToPeer(tid, JSONObject().put("type", "mode_loading").put("active", false))
+                    }
+                }
+                _hostLoadingDevices.value = updated
+            }
+        } else {
+            val nextMap = _hostLoadingDevices.value.toMutableMap()
+            targets.forEach { hc ->
+                nextMap.remove(hc.peerId)
+                peerHubServer.sendControlToPeer(hc.peerId, JSONObject().put("type", "mode_loading").put("active", false))
+            }
+            _hostLoadingDevices.value = nextMap
+        }
         if (peerId == "all") {
             peerHubServer.sendProjectModeToAll(mode)
         } else {
@@ -2733,14 +2857,17 @@ class DuoClient(private val context: Context) {
     fun sendHostKvmMoveRelative(dxNorm: Float, dyNorm: Float, dragging: Boolean = false) {
         val kvmList = _hostClients.value.filter { it.mode == "kvm" }.ifEmpty { _hostClients.value }
         if (kvmList.isEmpty()) return
+        val speedMult = _kvmMouseSpeed.value.coerceIn(0.3f, 3.0f)
+        val scaledDx = dxNorm * speedMult
+        val scaledDy = dyNorm * speedMult
         var curId = _activeHostKvmPeerId.value
         if (curId == null || kvmList.none { it.peerId == curId }) {
             curId = kvmList.first().peerId
             _activeHostKvmPeerId.value = curId
         }
         val (oldX, oldY) = _hostKvmCursor.value
-        var nx = oldX + dxNorm
-        val ny = (oldY + dyNorm).coerceIn(0f, 1f)
+        var nx = oldX + scaledDx
+        val ny = (oldY + scaledDy).coerceIn(0f, 1f)
 
         if (!dragging && kvmList.size > 1) {
             val idx = kvmList.indexOfFirst { it.peerId == curId }
@@ -4003,6 +4130,10 @@ class DuoClient(private val context: Context) {
                     displaySlot = json.optInt("displaySlot", 2)
                 )
                 sendControl(JSONObject().put("type", "get_display_layout"))
+                val savedKvmSp = _kvmMouseSpeed.value
+                if (kotlin.math.abs(savedKvmSp - 1.0f) > 0.01f) {
+                    sendControl(JSONObject().put("type", "kvm_mouse_speed").put("speed", savedKvmSp.toDouble()))
+                }
             }
             "display_layout_state" -> {
                 val arr = json.optJSONArray("displays") ?: json.optJSONArray("nodes")
@@ -4082,12 +4213,36 @@ class DuoClient(private val context: Context) {
                 val delaySec = json.optInt("delaySec", 0).coerceAtLeast(0)
                 handleRemotePowerCommand(action, delaySec)
             }
+            "mode_loading" -> {
+                val act = json.optBoolean("active", false)
+                if (act) {
+                    val m = json.optString("mode", "")
+                    val label = json.optString("modeLabel", "")
+                    val slot = json.optInt("displaySlot", _state.value.displaySlot)
+                    val dName = json.optString("deviceName", Build.MODEL ?: "Android")
+                    val hName = json.optString("hostName", _state.value.hostName)
+                    showModeLoadingOverlay(m, label, slot, dName, hName)
+                } else {
+                    clearModeLoadingOverlay()
+                }
+            }
             "project_mode_state" -> {
                 val m = json.optString("mode", "source_only")
                 val d = json.optString("direction", _state.value.projectDirection)
                 val slot = json.optInt("displaySlot", _state.value.displaySlot)
                 val receiveHost = d == "win_to_android" && m !in listOf("source_only", "kvm")
                 DuoLogger.info("project", "Host project state: $m ($d) slot=#$slot")
+                if (m == "source_only") {
+                    clearModeLoadingOverlay()
+                } else if (receiveHost && _state.value.streamFps <= 0) {
+                    showModeLoadingOverlay(m, displaySlot = slot)
+                } else if (m == "kvm") {
+                    showModeLoadingOverlay("kvm", displaySlot = slot)
+                    scope.launch {
+                        delay(850L)
+                        if (_modeLoadingOverlay.value?.mode == "kvm") clearModeLoadingOverlay()
+                    }
+                }
                 if (m != "source_only") {
                     lockUsbSessionAsNonHost("project_mode_state:$m")
                     triggerFirstPairingKeymapGuideIfNeeded()
@@ -4148,21 +4303,50 @@ class DuoClient(private val context: Context) {
                 val ny = json.optDouble("ny", 0.5).toFloat().coerceIn(0f, 1f)
                 val scale = json.optDouble("scale", 1.0).toFloat().coerceIn(0.55f, 1.85f)
                 val shape = json.optString("shape", "crosshair")
+                val pressed = json.optBoolean("pressed", false)
+                val clickPulse = json.optString("clickPulse", "")
+                val extendOverlay = json.optBoolean("extendOverlay", false)
                 kvmCursorHideJob?.cancel()
-                if (visible) {
-                    // CRITICAL FIX: NEVER spam FULL_WAKE_LOCK + FullScreenIntent + startActivity on every
-                    // kvm_cursor packet (60-120Hz)! That froze Android UI and caused severe KVM lag.
-                    // Only wake once (throttled 3s) if the screen is actually OFF (!isInteractive).
+                if (extendOverlay) {
+                    // Dedicated 60Hz Windows Extend Arrow Cursor overlay (fixes missing hardware cursor on MNA-AL00 & portrait VDD!)
+                    if (visible) {
+                        _kvmCursor.value = KvmCursorOverlayState(
+                            visible = true,
+                            nx = nx,
+                            ny = ny,
+                            scale = scale,
+                            shape = "arrow",
+                            updatedAtMs = System.currentTimeMillis(),
+                            pressed = false,
+                            extendOverlay = true
+                        )
+                        kvmCursorHideJob = scope.launch {
+                            delay(30_000L)
+                            if (_kvmCursor.value?.extendOverlay == true) _kvmCursor.value = null
+                        }
+                    } else if (_kvmCursor.value?.extendOverlay == true) {
+                        _kvmCursor.value = null
+                    }
+                } else if (visible) {
                     val nowWake = System.currentTimeMillis()
                     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
                     if (pm?.isInteractive == false && nowWake - lastKvmWakeMs > 3000L) {
                         lastKvmWakeMs = nowWake
                         wakeAndroidScreen()
                     }
-                    DuoAccessibilityService.instance?.updateKvmCursor(true, nx, ny, scale, shape)
-                    // Avoid double-cursor ghosting: only render Compose fallback overlay when native overlay is NOT attached
+                    DuoAccessibilityService.instance?.updateKvmCursor(true, nx, ny, scale, shape, pressed, clickPulse)
                     if (!DuoAccessibilityService.isOverlayAttached) {
-                        _kvmCursor.value = KvmCursorOverlayState(true, nx, ny, scale, shape, System.currentTimeMillis())
+                        _kvmCursor.value = KvmCursorOverlayState(
+                            visible = true,
+                            nx = nx,
+                            ny = ny,
+                            scale = scale,
+                            shape = shape,
+                            updatedAtMs = System.currentTimeMillis(),
+                            pressed = pressed,
+                            clickPulseTs = if (clickPulse.isNotEmpty()) System.currentTimeMillis() else 0L,
+                            extendOverlay = false
+                        )
                         kvmCursorHideJob = scope.launch {
                             delay(120_000L)
                             _kvmCursor.value = null
@@ -4170,11 +4354,12 @@ class DuoClient(private val context: Context) {
                     } else {
                         _kvmCursor.value = null
                     }
+                    DuoBackgroundService.updateFallbackCursor(!DuoAccessibilityService.isOverlayAttached, nx, ny, scale, shape, pressed, clickPulse)
                 } else {
                     _kvmCursor.value = null
-                    DuoAccessibilityService.instance?.updateKvmCursor(false, nx, ny, scale, shape)
+                    DuoAccessibilityService.instance?.updateKvmCursor(false, nx, ny, scale, shape, false, "")
+                    DuoBackgroundService.updateFallbackCursor(false, nx, ny, scale, shape, false, "")
                 }
-                DuoBackgroundService.updateFallbackCursor(visible && !DuoAccessibilityService.isOverlayAttached, nx, ny, scale, shape)
             }
             "stream_status" -> {
                 val act = json.optBoolean("active", false)
@@ -4209,6 +4394,9 @@ class DuoClient(private val context: Context) {
             "stream_start", "stream_config" -> {
                 val dir = json.optString("direction", _state.value.streamDirection)
                 if (dir == "android_to_win") {
+                    if (json.optString("type") == "stream_start" && !_state.value.streamActive) {
+                        showModeLoadingOverlay("control")
+                    }
                     val (devW, devH) = getDeviceResolution()
                     val mode = json.optString("mode", "").lowercase()
                     val (reqW, reqH) = if (mode in setOf("auto", "high", "medium", "low") && !json.has("width")) {
@@ -4241,6 +4429,7 @@ class DuoClient(private val context: Context) {
             }
             "stream_stop" -> {
                 val shouldExit = json.optBoolean("exitSecondaryApp", false)
+                clearModeLoadingOverlay()
                 stopAllStreams(notifyHost = false)
                 if (shouldExit) {
                     performHostDisconnectExit()

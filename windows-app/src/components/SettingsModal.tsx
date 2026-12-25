@@ -58,6 +58,8 @@ interface SettingsModalProps {
   onToggleStartup?: (enabled: boolean) => void;
   spatialCardTransparencyPct?: number;
   onChangeSpatialCardTransparency?: (pct: number) => void;
+  kvmMouseSpeed?: number;
+  onChangeKvmMouseSpeed?: (speed: number) => void;
   onOpenGuide?: () => void;
 }
 
@@ -103,6 +105,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleStartup,
   spatialCardTransparencyPct = 50,
   onChangeSpatialCardTransparency,
+  kvmMouseSpeed = 1.0,
+  onChangeKvmMouseSpeed,
   onOpenGuide,
 }) => {
   if (!open) return null;
@@ -747,6 +751,83 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     Thiết bị loa · Trong suốt {Math.round(spatialCardTransparencyPct)}%
                   </div>
+                </div>
+              </div>
+
+              {/* KVM Mouse Speed on Secondary Devices */}
+              <div
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 20,
+                  padding: 18,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div
+                      style={{
+                        width: 38,
+                        height: 38,
+                        borderRadius: '50%',
+                        background: 'var(--accent)',
+                        color: '#FFFFFF',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <MousePointer size={17} />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                        Tốc độ chuột KVM trên thiết bị phụ
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                        Điều chỉnh độ nhạy di chuyển con trỏ chuột khi dùng chế độ Chuột chung (KVM) sang thiết bị phụ.
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                    <span
+                      style={{
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 13,
+                        fontWeight: 800,
+                        color: '#D95D24',
+                        minWidth: 42,
+                        textAlign: 'right',
+                      }}
+                    >
+                      {kvmMouseSpeed.toFixed(1)}×
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-pill btn-light"
+                      style={{ height: 28, padding: '0 10px', fontSize: 11 }}
+                      onClick={() => onChangeKvmMouseSpeed?.(1.0)}
+                    >
+                      Mặc định 1.0×
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>0.3× (Chậm)</span>
+                  <input
+                    type="range"
+                    className="duo-slider"
+                    min={0.3}
+                    max={3.0}
+                    step={0.1}
+                    value={Math.max(0.3, Math.min(3.0, Number(kvmMouseSpeed.toFixed(1))))}
+                    onChange={(e) => onChangeKvmMouseSpeed?.(Number(e.target.value))}
+                    style={{ flex: 1 }}
+                  />
+                  <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>3.0× (Nhanh)</span>
                 </div>
               </div>
 

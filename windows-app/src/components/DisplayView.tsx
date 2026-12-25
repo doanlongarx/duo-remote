@@ -67,6 +67,7 @@ interface DisplayViewProps {
   onExtendAllPeers: () => Promise<void>;
   onKvmAllPeers: () => Promise<void>;
   kvmFocusedDeviceId?: string;
+  loadingDevices?: Record<string, string>;
   onFocusKvmPeer?: (peerId: string | null) => Promise<void>;
   mesh?: MeshSnapshot | null;
   onSetMeshMode?: (mode: MeshMode) => void;
@@ -130,6 +131,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   onExtendAllPeers,
   onKvmAllPeers,
   kvmFocusedDeviceId,
+  loadingDevices,
   onFocusKvmPeer,
   mesh,
   onSetMeshMode,
@@ -922,6 +924,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           onExtendAll={onExtendAllPeers}
           onKvmAll={onKvmAllPeers}
           kvmFocusedDeviceId={kvmFocusedDeviceId}
+          loadingDevices={loadingDevices}
           onClose={() => setShowArrangement(false)}
         />
       )}

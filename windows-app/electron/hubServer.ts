@@ -397,6 +397,20 @@ export class DuoHubServer {
 
   public setDisplayManager(dm: ExtendedDisplayManager): void {
     this.displayManager = dm;
+    dm.setExtendCursorHandler((peerId, payload) => {
+      const p = this.peers.get(peerId);
+      if (p) {
+        this.sendToSpecificPeer(p, {
+          type: 'kvm_cursor',
+          visible: payload.visible,
+          nx: payload.nx,
+          ny: payload.ny,
+          shape: payload.shape,
+          scale: payload.scale,
+          extendOverlay: true,
+        });
+      }
+    });
   }
 
   public setPeerDisconnectedHandler(cb: (peerId: string) => void): void {
@@ -453,6 +467,14 @@ export class DuoHubServer {
   public focusKvmPeer(peerId: string | null): KvmFocusState {
     this.kvm.focusPeer(peerId);
     return this.kvm.getStatus();
+  }
+
+  public setKvmMouseSpeed(speed: number, peerId?: string): number {
+    return this.kvm.setMouseSpeed(speed, peerId);
+  }
+
+  public getKvmMouseSpeed(peerId?: string): number {
+    return this.kvm.getMouseSpeed(peerId);
   }
 
   public async identifyAllDisplays(durationMs = 3000): Promise<DisplayNode[]> {
@@ -3319,6 +3341,14 @@ export class DuoHubServer {
           this.activeAudioSourcePeerId = null;
         }
         this.sendToLocal({ ...msg, fromPeerId: peer.info.peerId });
+        return;
+      }
+
+      case 'kvm_mouse_speed': {
+        const sp = Number(msg.speed ?? 1.0);
+        if (Number.isFinite(sp)) {
+          this.kvm.setMouseSpeed(sp, peer.info.peerId);
+        }
         return;
       }
 

@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Monitor
 import androidx.compose.material.icons.rounded.Speed
@@ -323,6 +324,7 @@ class MainActivity : ComponentActivity() {
             var spatialCardTransparencyPct by remember {
                 mutableStateOf(duoPrefs.getInt("spatial_card_transparency_pct", 50).coerceIn(0, 100))
             }
+            val kvmMouseSpeed by client.kvmMouseSpeed.collectAsState()
             DuoTheme(themeMode = themeModePref) {
                 var permissionsGranted by remember {
                     mutableStateOf(inspectMandatoryPermissions(this@MainActivity).allMandatoryGranted)
@@ -355,6 +357,8 @@ class MainActivity : ComponentActivity() {
                                 curSpatial.copy(speakerCardTransparencyPct = clean)
                             )
                         },
+                        kvmMouseSpeed = kvmMouseSpeed,
+                        onChangeKvmMouseSpeed = { sp -> client.setKvmMouseSpeed(sp) },
                         onOpenAccessibility = {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         },
@@ -892,12 +896,11 @@ private fun DuoAndroidApp(
                         val isLocalMusicHost = state.musicPlaying &&
                             state.currentTrack?.source == "android" &&
                             (!state.connected || state.currentTrack?.streamPath?.contains(client.stablePeerId) == true)
-                        DuoLogoMark(
-                            isHost = state.isActingAsHost ||
-                                state.actingAsAudioSyncHost ||
-                                hostClients.isNotEmpty() ||
-                                isLocalMusicHost
-                        )
+                        val isDeviceHost = state.isActingAsHost ||
+                            state.actingAsAudioSyncHost ||
+                            hostClients.isNotEmpty() ||
+                            isLocalMusicHost
+                        DuoLogoMark(isHost = isDeviceHost)
                         Text(
                             text = "DUO",
                             fontSize = if (isPortrait) 13.sp else 14.sp,
@@ -951,6 +954,8 @@ private fun DuoAndroidApp(
                                     color = DuoColors.InkMuted
                                 )
                                 DuoTransportStatusIcons(
+                                    isHost = isDeviceHost,
+                                    isConnected = state.connected || hostClients.isNotEmpty(),
                                     usbCount = usbCount,
                                     wifiCount = wifiCount,
                                     hotspotCount = hotspotCount,
@@ -966,6 +971,8 @@ private fun DuoAndroidApp(
                                 color = DuoColors.InkMuted
                             )
                             DuoTransportStatusIcons(
+                                isHost = isDeviceHost,
+                                isConnected = state.connected || hostClients.isNotEmpty(),
                                 usbCount = usbCount,
                                 wifiCount = wifiCount,
                                 hotspotCount = hotspotCount,
@@ -1572,10 +1579,12 @@ private fun DuoAndroidApp(
             )
         }
 
+        val modeLoadingOverlay by client.modeLoadingOverlay.collectAsState()
         DuoSpeakerAndIdentifyOverlays(
             state = state,
             fileReceivedToast = fileReceivedToast,
             identifyOverlay = identifyOverlay,
+            modeLoadingOverlay = modeLoadingOverlay,
             screenOffMode = screenOffMode,
             onToggleScreenOffMode = onToggleScreenOffMode,
             kvmCursor = kvmCursor,
@@ -1623,6 +1632,8 @@ private fun DuoAndroidApp(
 
 @Composable
 private fun DuoTransportStatusIcons(
+    isHost: Boolean,
+    isConnected: Boolean,
     usbCount: Int,
     wifiCount: Int,
     hotspotCount: Int,
@@ -1639,7 +1650,14 @@ private fun DuoTransportStatusIcons(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
     ) {
-        if (total == 0) {
+        if (!isHost) {
+            Icon(
+                imageVector = if (isConnected) Icons.Rounded.Link else Icons.Rounded.LinkOff,
+                contentDescription = if (isConnected) "Đã kết nối với Host" else "Chưa có kết nối",
+                tint = if (isConnected) activeOrange else disconnectedGray,
+                modifier = Modifier.size(iconSize)
+            )
+        } else if (total == 0) {
             Icon(
                 imageVector = Icons.Rounded.LinkOff,
                 contentDescription = "Chưa có kết nối",

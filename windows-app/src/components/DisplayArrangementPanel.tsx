@@ -4,6 +4,7 @@ import {
   Eye,
   Laptop,
   Layers,
+  Loader2,
   Monitor,
   Pencil,
   Power,
@@ -36,6 +37,7 @@ interface DisplayArrangementPanelProps {
     delaySec?: number;
   }) => Promise<{ ok: boolean; message: string; scheduledFor?: number }>;
   kvmFocusedDeviceId?: string;
+  loadingDevices?: Record<string, string>;
   onClose?: () => void;
 }
 
@@ -52,6 +54,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
   onKvmAll,
   onSendPowerCommand,
   kvmFocusedDeviceId,
+  loadingDevices,
   onClose,
 }) => {
   const [powerModalNode, setPowerModalNode] = useState<DisplayNode | null>(null);
@@ -451,6 +454,7 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
           const isSnappedAnchor = snappedTargetId === node.deviceId;
           const isEditing = editingAliasId === node.deviceId;
           const ts = layoutMetrics.textScale;
+          const loadingModeLabel = loadingDevices?.[node.deviceId] || '';
 
           return (
             <div
@@ -473,13 +477,15 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                     ? '#1C1B1A'
                     : '#FFFFFF',
                 color: node.isPrimary || isSelected ? '#FFFFFF' : '#0B0B0B',
-                border: isDragging
+                border: loadingModeLabel
                   ? '2.5px solid #D95D24'
-                  : isSnappedAnchor
-                    ? '2px dashed #D95D24'
-                    : isSelected
-                      ? '2px solid #D95D24'
-                      : '1.5px solid #CFC9BE',
+                  : isDragging
+                    ? '2.5px solid #D95D24'
+                    : isSnappedAnchor
+                      ? '2px dashed #D95D24'
+                      : isSelected
+                        ? '2px solid #D95D24'
+                        : '1.5px solid #CFC9BE',
                 boxShadow: isDragging
                   ? '0 18px 40px rgba(217,93,36,0.28)'
                   : isSelected
@@ -496,6 +502,37 @@ export const DisplayArrangementPanel: React.FC<DisplayArrangementPanelProps> = (
                 overflow: 'hidden',
               }}
             >
+              {loadingModeLabel && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    zIndex: 30,
+                    background: 'rgba(11, 11, 14, 0.76)',
+                    backdropFilter: 'blur(2px)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 5,
+                    padding: 8,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <Loader2 size={Math.max(20, Math.min(34, Math.round(hPx * 0.24)))} color="#D95D24" strokeWidth={2.6} className="duo-spin" />
+                  <span
+                    style={{
+                      fontSize: Math.max(8.5, 10 * ts),
+                      fontWeight: 700,
+                      color: '#FFFFFF',
+                      textAlign: 'center',
+                      lineHeight: 1.2,
+                    }}
+                  >
+                    {loadingModeLabel}
+                  </span>
+                </div>
+              )}
               {/* Top row: Platform icon + status + rename button */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>

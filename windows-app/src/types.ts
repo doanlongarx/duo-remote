@@ -586,6 +586,8 @@ export interface DuoBridgeApi {
   identifyDisplays: (durationMs?: number) => Promise<DisplayNode[]>;
   getKvmStatus?: () => Promise<KvmFocusState | null>;
   focusKvmPeer?: (peerId: string | null) => Promise<KvmFocusState | null>;
+  setKvmMouseSpeed?: (speed: number, peerId?: string) => Promise<{ ok: boolean; speed: number }>;
+  getKvmMouseSpeed?: (peerId?: string) => Promise<number>;
   injectLocalInput?: (msg: Record<string, unknown>) => Promise<boolean>;
   getVddStatus: () => Promise<VddStatusSnapshot | null>;
   installVddDriver: (count?: number) => Promise<{ ok: boolean; error?: string; status?: VddStatusSnapshot }>;

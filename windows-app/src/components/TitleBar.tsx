@@ -3,6 +3,7 @@ import {
   Battery,
   BatteryCharging,
   Gauge,
+  Link2,
   Minus,
   Monitor,
   MonitorOff,
@@ -148,7 +149,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         fontWeight: 700,
       }}
     >
-      {totalTransportConnections === 0 ? (
+      {!isHost ? (
+        remotePcConnected ? (
+          <span
+            style={{ display: 'inline-flex', alignItems: 'center', color: statusOrange }}
+            title="Thiết bị phụ đã kết nối với Host"
+          >
+            <Link2 size={statusIconSize} strokeWidth={2.4} color={statusOrange} />
+          </span>
+        ) : (
+          <span
+            style={{ display: 'inline-flex', alignItems: 'center', color: statusGray }}
+            title="Chưa có kết nối"
+          >
+            <Unplug size={statusIconSize} strokeWidth={2.2} color={statusGray} />
+          </span>
+        )
+      ) : totalTransportConnections === 0 ? (
         <span
           style={{ display: 'inline-flex', alignItems: 'center', color: statusGray }}
           title="Chưa có kết nối"

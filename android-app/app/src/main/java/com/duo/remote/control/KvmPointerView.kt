@@ -6,13 +6,14 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.os.SystemClock
 import android.view.View
 import kotlin.math.hypot
 
 /**
- * Shared transparent outline-only KVM pointer View.
- * - "crosshair": crisp "+" shape for Android targets (matches "Điều khiển Android" mode)
- * - "arrow": classic outline arrow for Windows targets
+ * Shared transparent KVM / Extend pointer View.
+ * - "crosshair": crisp "+" shape for Android targets with orange press/drag ring & tap ripple (identical to "Điều khiển Android")
+ * - "arrow": crisp white-filled, black-outlined Windows arrow pointer (for Extend / Windows targets)
  * Scales dynamically with physical display dimensions + target/host ratio (`scale`).
  */
 class KvmPointerView(context: Context) : View(context) {
@@ -23,6 +24,10 @@ class KvmPointerView(context: Context) : View(context) {
     private var curY = -1000f
     private var curScale = 1f
     private var curShape = "crosshair"
+    private var curPressed = false
+    private var tapPulseStartMs = 0L
+    private var tapPulseX = -1000f
+    private var tapPulseY = -1000f
     private var dpadFocusRect: RectF? = null
     private val arrowPath = Path()
 
@@ -32,7 +37,7 @@ class KvmPointerView(context: Context) : View(context) {
     }
 
     private val outerOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(224, 0, 0, 0)
+        color = Color.argb(232, 0, 0, 0)
         style = Paint.Style.STROKE
         strokeWidth = 3.2f * density
         strokeJoin = Paint.Join.ROUND
@@ -47,10 +52,26 @@ class KvmPointerView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
     }
 
+    private val arrowFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+
     private val centerAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#D95D24")
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
+        strokeWidth = 1.6f * density
+    }
+
+    private val touchRingStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#D95D24")
+        style = Paint.Style.STROKE
+        strokeWidth = 2.0f * density
+    }
+
+    private val touchRingFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(72, 217, 93, 36)
+        style = Paint.Style.FILL
     }
 
     private val dpadFocusStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -64,12 +85,28 @@ class KvmPointerView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
 
-    fun setPointer(visible: Boolean, x: Float, y: Float, scale: Float = 1f, shape: String = "crosshair") {
+    fun setPointer(
+        visible: Boolean,
+        x: Float,
+        y: Float,
+        scale: Float = 1f,
+        shape: String = "crosshair",
+        pressed: Boolean = curPressed,
+        clickPulse: String = ""
+    ) {
         val nextShape = if (shape == "arrow") "arrow" else "crosshair"
         val nextScale = scale.coerceIn(0.55f, 1.85f)
+        val hasPulse = clickPulse == "up" || clickPulse == "right"
+        if (hasPulse) {
+            tapPulseStartMs = SystemClock.uptimeMillis()
+            tapPulseX = x
+            tapPulseY = y
+        }
         if (visible == showPointer &&
             nextShape == curShape &&
             nextScale == curScale &&
+            pressed == curPressed &&
+            !hasPulse &&
             kotlin.math.abs(x - curX) < 0.75f &&
             kotlin.math.abs(y - curY) < 0.75f
         ) {
@@ -80,6 +117,21 @@ class KvmPointerView(context: Context) : View(context) {
         curY = y
         curScale = nextScale
         curShape = nextShape
+        curPressed = if (visible) pressed else false
+        postInvalidateOnAnimation()
+    }
+
+    fun setTouchEffect(pressed: Boolean, x: Float, y: Float) {
+        if (!showPointer) return
+        val wasPressed = curPressed
+        curPressed = pressed
+        curX = x
+        curY = y
+        if (wasPressed && !pressed) {
+            tapPulseStartMs = SystemClock.uptimeMillis()
+            tapPulseX = x
+            tapPulseY = y
+        }
         postInvalidateOnAnimation()
     }
 
@@ -110,9 +162,31 @@ class KvmPointerView(context: Context) : View(context) {
         val physRatio = (diagIn / 8.5f).coerceIn(0.65f, 1.45f)
         val s = (24f * density * physRatio * curScale).coerceIn(18f * density, 52f * density)
 
+        val nowUptime = SystemClock.uptimeMillis()
+        val pulseElapsed = nowUptime - tapPulseStartMs
+        if (tapPulseStartMs > 0L && pulseElapsed in 0L..230L) {
+            val t = pulseElapsed / 230f
+            val r = (10f + 12f * t) * density
+            val alphaStroke = ((1f - t) * 235f).toInt().coerceIn(0, 235)
+            val alphaFill = ((1f - t) * 56f).toInt().coerceIn(0, 56)
+            touchRingFillPaint.alpha = alphaFill
+            touchRingStrokePaint.alpha = alphaStroke
+            canvas.drawCircle(tapPulseX, tapPulseY, r, touchRingFillPaint)
+            canvas.drawCircle(tapPulseX, tapPulseY, r, touchRingStrokePaint)
+            postInvalidateOnAnimation()
+        }
+
         canvas.save()
         canvas.translate(curX, curY)
         if (curShape == "crosshair") {
+            if (curPressed) {
+                // Exact same orange click/drag ring as "Điều khiển Android" (24dp diameter, 2dp #D95D24 stroke, 28% fill)
+                val r = 12f * density
+                touchRingFillPaint.alpha = 72
+                touchRingStrokePaint.alpha = 255
+                canvas.drawCircle(0f, 0f, r, touchRingFillPaint)
+                canvas.drawCircle(0f, 0f, r, touchRingStrokePaint)
+            }
             val arm = s * 0.56f
             val gap = 3.2f * density
             // 4 open crosshair "+" arms leaving center see-through + hollow contrast outlines
@@ -135,9 +209,9 @@ class KvmPointerView(context: Context) : View(context) {
             arrowPath.lineTo(s * 0.43f, s * 0.68f)
             arrowPath.lineTo(s * 0.74f, s * 0.68f)
             arrowPath.close()
+            canvas.drawPath(arrowPath, arrowFillPaint)
             canvas.drawPath(arrowPath, outerOutlinePaint)
             canvas.drawPath(arrowPath, innerOutlinePaint)
-            canvas.drawCircle(0f, 0f, 2.2f * density, centerAccentPaint)
         }
         canvas.restore()
     }

@@ -699,9 +699,11 @@ fun DisplayScreen(
             }
         }
 
+        val hostLoadingDevices by client.hostLoadingDevices.collectAsState()
         if (!isFullscreen && showArrangement) {
             DisplayArrangementCard(
                 displays = displayLayout,
+                loadingDevices = hostLoadingDevices,
                 onApply = { nodes -> client.applyDisplayLayout(nodes) },
                 onRename = { id, name -> client.setDisplayAlias(id, name) },
                 onIdentify = { client.triggerIdentifyDisplays(3000L) },

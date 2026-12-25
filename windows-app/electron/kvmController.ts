@@ -431,6 +431,26 @@ export class KvmController extends EventEmitter {
   private stdoutBuf = '';
   private rects: KvmRect[] = [];
   private handlers: KvmForwardHandlers;
+  private globalMouseSpeed = 1.0;
+  private peerMouseSpeeds = new Map<string, number>();
+
+  public setMouseSpeed(speed: number, peerId?: string): number {
+    const clean = Math.max(0.3, Math.min(3.0, Math.round(Number(speed || 1) * 10) / 10));
+    if (peerId && peerId.trim()) {
+      this.peerMouseSpeeds.set(peerId.trim(), clean);
+    } else {
+      this.globalMouseSpeed = clean;
+    }
+    duoLogger.info('control', `KVM mouse speed set -> ${clean.toFixed(1)}x${peerId ? ` (${peerId})` : ' (global)'}`);
+    return clean;
+  }
+
+  public getMouseSpeed(peerId?: string): number {
+    if (peerId && this.peerMouseSpeeds.has(peerId)) {
+      return this.peerMouseSpeeds.get(peerId)!;
+    }
+    return this.globalMouseSpeed;
+  }
 
   private focusedDeviceId = 'windows-host';
   private cursorX = 0;
@@ -821,6 +841,7 @@ export class KvmController extends EventEmitter {
         ny,
         scale,
         shape: cursorShape,
+        pressed: this.leftButtonDown,
         targetWidth: node.width,
         targetHeight: node.height,
         hostWidth: hostW,
@@ -859,8 +880,10 @@ export class KvmController extends EventEmitter {
       return;
     }
 
-    const nextX = this.cursorX + dx;
-    const nextY = this.cursorY + dy;
+    const peerMult = this.peerMouseSpeeds.get(curNode.deviceId) ?? 1.0;
+    const effectiveSpeed = Math.max(0.25, Math.min(4.0, this.globalMouseSpeed * peerMult));
+    const nextX = this.cursorX + dx * effectiveSpeed;
+    const nextY = this.cursorY + dy * effectiveSpeed;
 
     if (
       nextX >= curNode.x &&
@@ -942,8 +965,26 @@ export class KvmController extends EventEmitter {
       if (btn === 'left') {
         this.leftButtonDown = action === 'down';
         this.handlers.sendToPeer(node.deviceId, { type: 'touch', action, pointerId: 0, x: nx, y: ny });
+        this.handlers.sendToPeer(node.deviceId, {
+          type: 'kvm_cursor',
+          visible: true,
+          nx,
+          ny,
+          shape: 'crosshair',
+          pressed: this.leftButtonDown,
+          clickPulse: action,
+        });
       } else if (btn === 'right' && action === 'down') {
         this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'back' });
+        this.handlers.sendToPeer(node.deviceId, {
+          type: 'kvm_cursor',
+          visible: true,
+          nx,
+          ny,
+          shape: 'crosshair',
+          pressed: false,
+          clickPulse: 'right',
+        });
       } else if (btn === 'middle' && action === 'down') {
         this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'home' });
       }

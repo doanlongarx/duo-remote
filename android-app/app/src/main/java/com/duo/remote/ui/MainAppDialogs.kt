@@ -37,6 +37,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -79,6 +80,7 @@ import com.duo.remote.core.InstallerPushOffer
 import com.duo.remote.core.InstallerPushProgress
 import com.duo.remote.core.InstallerSendState
 import com.duo.remote.core.KvmCursorOverlayState
+import com.duo.remote.core.ModeLoadingOverlayState
 import com.duo.remote.core.UsbConnectPromptState
 import com.duo.remote.media.SpatialAudioEngine
 import com.duo.remote.network.HotspotSyncState
@@ -95,6 +97,8 @@ data class DuoHostUiActions(
     val onToggleAutoStartBoot: (Boolean) -> Unit,
     val spatialCardTransparencyPct: Int,
     val onChangeSpatialCardTransparency: (Int) -> Unit,
+    val kvmMouseSpeed: Float = 1.0f,
+    val onChangeKvmMouseSpeed: (Float) -> Unit = {},
     val onOpenAccessibility: () -> Unit,
     val onRequestRuntimePermissions: () -> Unit,
     val onPickFiles: (((List<Uri>) -> Unit)?) -> Unit,
@@ -795,6 +799,69 @@ private fun DuoAppearanceSettingsTab(hostActions: DuoHostUiActions) {
             }
         }
 
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(DuoColors.Surface)
+                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Tốc độ chuột KVM",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.InkPrimary
+                    )
+                    Text(
+                        text = "Độ nhạy di chuyển chuột khi Host dùng chế độ KVM điều khiển máy này.",
+                        fontSize = 11.sp,
+                        color = DuoColors.InkSecondary
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.1f×", hostActions.kvmMouseSpeed),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = DuoColors.Accent
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { hostActions.onChangeKvmMouseSpeed(1.0f) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("1.0×", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                    }
+                }
+            }
+            Slider(
+                value = hostActions.kvmMouseSpeed.coerceIn(0.3f, 3.0f),
+                onValueChange = { hostActions.onChangeKvmMouseSpeed(it) },
+                valueRange = 0.3f..3.0f,
+                steps = 26,
+                colors = SliderDefaults.colors(
+                    thumbColor = DuoColors.Accent,
+                    activeTrackColor = DuoColors.Accent,
+                    inactiveTrackColor = DuoColors.Hairline
+                )
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -842,6 +909,7 @@ fun BoxScope.DuoSpeakerAndIdentifyOverlays(
     state: DuoUiState,
     fileReceivedToast: String?,
     identifyOverlay: IdentifyOverlayState?,
+    modeLoadingOverlay: ModeLoadingOverlayState? = null,
     screenOffMode: Boolean,
     onToggleScreenOffMode: (Boolean) -> Unit,
     kvmCursor: KvmCursorOverlayState?,
@@ -1003,11 +1071,79 @@ fun BoxScope.DuoSpeakerAndIdentifyOverlays(
         }
     }
 
+    if (modeLoadingOverlay != null && identifyOverlay == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xE8000000)),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.86f)
+                    .widthIn(max = 460.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(Color(0xFF0B0B0E))
+                    .border(2.5.dp, DuoColors.Accent, RoundedCornerShape(28.dp))
+                    .padding(horizontal = 32.dp, vertical = 30.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(62.dp),
+                    color = DuoColors.Accent,
+                    strokeWidth = 5.dp
+                )
+                Text(
+                    text = "#${modeLoadingOverlay.displaySlot} · ${modeLoadingOverlay.deviceName}",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = modeLoadingOverlay.modeLabel,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.Accent
+                )
+                Text(
+                    text = "Đang kết nối từ Host ${modeLoadingOverlay.hostName}...",
+                    fontSize = 12.5.sp,
+                    color = Color(0xFFCBC6BE)
+                )
+            }
+        }
+    }
+
     if (kvmCursor != null && kvmCursor.visible) {
         val dm = LocalContext.current.resources.displayMetrics
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val px = kvmCursor.nx * size.width
-            val py = kvmCursor.ny * size.height
+            // Map normalized coordinates into the exact aspect-fitted video rect when rendering Windows Extend cursor!
+            val (px, py) = if (kvmCursor.extendOverlay &&
+                state.streamActive &&
+                state.streamDirection == "win_to_android" &&
+                state.streamWidth > 0 &&
+                state.streamHeight > 0
+            ) {
+                val srcAspect = state.streamWidth.toFloat() / state.streamHeight.toFloat().coerceAtLeast(1f)
+                val dstAspect = size.width / size.height.coerceAtLeast(1f)
+                val fitW: Float
+                val fitH: Float
+                if (srcAspect > dstAspect) {
+                    fitW = size.width
+                    fitH = size.width / srcAspect
+                } else {
+                    fitH = size.height
+                    fitW = size.height * srcAspect
+                }
+                val offX = (size.width - fitW) / 2f
+                val offY = (size.height - fitH) / 2f
+                (offX + kvmCursor.nx * fitW) to (offY + kvmCursor.ny * fitH)
+            } else {
+                (kvmCursor.nx * size.width) to (kvmCursor.ny * size.height)
+            }
             val diagIn = kotlin.math.hypot(
                 (size.width / dm.xdpi.coerceAtLeast(72f)).toDouble(),
                 (size.height / dm.ydpi.coerceAtLeast(72f)).toDouble()
@@ -1026,9 +1162,22 @@ fun BoxScope.DuoSpeakerAndIdentifyOverlays(
                     lineTo(px + s * 0.74f, py + s * 0.68f)
                     close()
                 }
-                drawPath(p, color = Color(0xD8000000), style = Stroke(width = 3.0.dp.toPx(), join = StrokeJoin.Round))
-                drawPath(p, color = Color.White, style = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round))
+                drawPath(p, color = Color.White)
+                drawPath(p, color = Color(0xE8000000), style = Stroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round))
             } else {
+                if (kvmCursor.pressed) {
+                    drawCircle(
+                        color = Color(0x47D95D24),
+                        radius = 12.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(px, py)
+                    )
+                    drawCircle(
+                        color = DuoColors.Accent,
+                        radius = 12.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(px, py),
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                }
                 val arm = s * 0.56f
                 val gap = 3.2.dp.toPx()
                 listOf(
@@ -1040,13 +1189,13 @@ fun BoxScope.DuoSpeakerAndIdentifyOverlays(
                     drawLine(col, androidx.compose.ui.geometry.Offset(px, py - arm), androidx.compose.ui.geometry.Offset(px, py - gap), strokeWidth = sw)
                     drawLine(col, androidx.compose.ui.geometry.Offset(px, py + gap), androidx.compose.ui.geometry.Offset(px, py + arm), strokeWidth = sw)
                 }
+                drawCircle(
+                    color = DuoColors.Accent,
+                    radius = 2.2.dp.toPx(),
+                    center = androidx.compose.ui.geometry.Offset(px, py),
+                    style = Stroke(width = 1.4.dp.toPx())
+                )
             }
-            drawCircle(
-                color = DuoColors.Accent,
-                radius = 2.2.dp.toPx(),
-                center = androidx.compose.ui.geometry.Offset(px, py),
-                style = Stroke(width = 1.4.dp.toPx())
-            )
         }
     }
 

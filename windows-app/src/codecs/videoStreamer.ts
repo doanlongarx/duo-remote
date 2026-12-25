@@ -21,6 +21,8 @@ export interface SenderConfig {
   includeAudio: boolean;
   /** Minimum FPS target for adaptive resolution scaling (0 = Auto >= 20 FPS). */
   minFps?: number;
+  /** Cursor capture policy: 'never' for Extend (60Hz zero-lag overlay arrow) or 'always' for Mirror/Duplicate. */
+  cursorMode?: 'always' | 'never';
 }
 
 export interface StreamStatsCallback {
@@ -127,25 +129,24 @@ export class WindowsScreenSender {
     this.currentWidth = targetW;
     this.currentHeight = targetH;
 
+    const videoConstraints = {
+      width: { ideal: targetW },
+      height: { ideal: targetH },
+      frameRate: { ideal: fps },
+      cursor: config.cursorMode || 'always',
+    } as MediaTrackConstraints;
+
     let media: MediaStream;
     try {
       media = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: targetW },
-          height: { ideal: targetH },
-          frameRate: { ideal: fps },
-        },
+        video: videoConstraints,
         audio: config.includeAudio,
       });
     } catch (audioErr) {
       if (!config.includeAudio) throw audioErr;
       void window.duo?.addLog?.('warn', 'video', 'Loopback audio unavailable in getDisplayMedia; retrying video-only capture');
       media = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: targetW },
-          height: { ideal: targetH },
-          frameRate: { ideal: fps },
-        },
+        video: videoConstraints,
         audio: false,
       });
     }
