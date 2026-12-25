@@ -807,13 +807,13 @@ class DuoClient(private val context: Context) {
             startedAtMs = now,
             fadingOut = false
         )
-        // Play the clean 3.0s DUO Intro, then smoothly fade out (550ms) directly into the main screen!
+        // Play crisp 3.0s DUO Intro, then 2.0s progressive focus-reveal transition (5.0s total) into main screen!
         modeLoadingDismissJob = scope.launch {
-            delay(2700L)
+            delay(3000L)
             val cur = _modeLoadingOverlay.value
             if (cur != null && cur.startedAtMs == now) {
                 _modeLoadingOverlay.value = cur.copy(fadingOut = true)
-                delay(580L)
+                delay(2050L)
                 if (_modeLoadingOverlay.value?.startedAtMs == now) {
                     _modeLoadingOverlay.value = null
                 }
@@ -830,7 +830,7 @@ class DuoClient(private val context: Context) {
         }
         if (cur.fadingOut) return
         val elapsed = (System.currentTimeMillis() - cur.startedAtMs).coerceAtLeast(0L)
-        val waitBeforeFadeMs = (2650L - elapsed).coerceAtLeast(0L)
+        val waitBeforeFadeMs = (3000L - elapsed).coerceAtLeast(0L)
         val originTs = cur.startedAtMs
         modeLoadingDismissJob?.cancel()
         modeLoadingDismissJob = scope.launch {
@@ -838,7 +838,7 @@ class DuoClient(private val context: Context) {
             val latest = _modeLoadingOverlay.value
             if (latest != null && latest.startedAtMs == originTs) {
                 _modeLoadingOverlay.value = latest.copy(fadingOut = true)
-                delay(580L)
+                delay(2050L)
                 if (_modeLoadingOverlay.value?.startedAtMs == originTs) {
                     _modeLoadingOverlay.value = null
                 }

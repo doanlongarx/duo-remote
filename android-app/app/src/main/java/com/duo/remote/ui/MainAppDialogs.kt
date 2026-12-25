@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Build
 import android.view.Surface
 import android.view.TextureView
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -60,7 +62,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -2004,17 +2008,27 @@ fun DuoSecondaryModals(
 }
 
 /**
- * Fullscreen 3.0s DUO Cinematic Intro Overlay on secondary Android devices when connecting
- * into Control / Project / Extend / KVM mode. Uses TextureView so the entire video + caption
- * smoothly fades out (alpha 1 -> 0 over 560ms) directly into the live main screen underneath.
+ * Fullscreen 5.0s DUO Cinematic Intro Overlay on secondary Android devices:
+ * - 0.0s -> 3.0s: Crisp 1080p DUO smoke & logo animation at full clarity
+ * - 3.0s -> 5.0s: 2.0s progressive dissolve + focus-reveal smoothly transitioning into the sharp main screen underneath.
  */
 @Composable
 private fun DuoSecondaryIntroOverlay(overlay: ModeLoadingOverlayState) {
     val ctx = LocalContext.current
     val overlayAlpha by animateFloatAsState(
         targetValue = if (overlay.fadingOut) 0f else 1f,
-        animationSpec = tween(durationMillis = 560),
+        animationSpec = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
         label = "duoIntroFadeOut"
+    )
+    val introScale by animateFloatAsState(
+        targetValue = if (overlay.fadingOut) 1.045f else 1.0f,
+        animationSpec = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
+        label = "duoIntroScale"
+    )
+    val introBlur by animateDpAsState(
+        targetValue = if (overlay.fadingOut) 6.dp else 0.dp,
+        animationSpec = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
+        label = "duoIntroDissolveBlur"
     )
     val mpHolder = remember(overlay.startedAtMs) { arrayOfNulls<MediaPlayer>(1) }
 
@@ -2036,7 +2050,10 @@ private fun DuoSecondaryIntroOverlay(overlay: ModeLoadingOverlayState) {
         contentAlignment = Alignment.Center
     ) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(scaleX = introScale, scaleY = introScale)
+                .then(if (introBlur > 0.2.dp) Modifier.blur(introBlur) else Modifier),
             factory = { viewCtx ->
                 TextureView(viewCtx).apply {
                     val tvRef = this

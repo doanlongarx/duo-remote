@@ -371,8 +371,8 @@ export const App: React.FC = () => {
           setSecondaryModeLoading((cur) => (cur && cur.startedAtMs === now ? { ...cur, fadingOut: true } : cur));
           secondaryFadeTimerRef.current = window.setTimeout(() => {
             setSecondaryModeLoading((cur) => (cur && cur.startedAtMs === now ? null : cur));
-          }, 580);
-        }, 2700);
+          }, 2050);
+        }, 3000);
         return { ...payload, startedAtMs: now, fadingOut: false };
       });
     },
@@ -389,7 +389,7 @@ export const App: React.FC = () => {
     setSecondaryModeLoading((cur) => {
       if (!cur || cur.fadingOut) return cur;
       const elapsed = Math.max(0, Date.now() - cur.startedAtMs);
-      const waitBeforeFade = Math.max(0, 2650 - elapsed);
+      const waitBeforeFade = Math.max(0, 3000 - elapsed);
       const originTs = cur.startedAtMs;
       if (secondaryLoadingTimerRef.current) window.clearTimeout(secondaryLoadingTimerRef.current);
       if (secondaryFadeTimerRef.current) window.clearTimeout(secondaryFadeTimerRef.current);
@@ -397,7 +397,7 @@ export const App: React.FC = () => {
         setSecondaryModeLoading((latest) => (latest && latest.startedAtMs === originTs ? { ...latest, fadingOut: true } : latest));
         secondaryFadeTimerRef.current = window.setTimeout(() => {
           setSecondaryModeLoading((latest) => (latest && latest.startedAtMs === originTs ? null : latest));
-        }, 580);
+        }, 2050);
       }, waitBeforeFade);
       return cur;
     });
@@ -5008,19 +5008,21 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Secondary Device 3s Cinematic DUO Intro Overlay -> smooth fade-out into main screen */}
+      {/* Secondary Device 5s Cinematic DUO Intro Overlay (3s crisp Intro + 2s progressive focus-reveal into main screen) */}
       {secondaryModeLoading && (
         <div
           style={{
             position: 'fixed',
             inset: 0,
             zIndex: 99997,
-            background: '#050507',
+            background: secondaryModeLoading.fadingOut ? 'rgba(5, 5, 7, 0)' : 'rgba(5, 5, 7, 1)',
+            backdropFilter: secondaryModeLoading.fadingOut ? 'blur(0px)' : 'blur(14px)',
+            WebkitBackdropFilter: secondaryModeLoading.fadingOut ? 'blur(0px)' : 'blur(14px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            opacity: secondaryModeLoading.fadingOut ? 0 : 1,
-            transition: 'opacity 560ms cubic-bezier(0.22, 1, 0.36, 1)',
+            transition:
+              'background 2000ms cubic-bezier(0.22, 1, 0.36, 1), backdrop-filter 2000ms cubic-bezier(0.22, 1, 0.36, 1)',
             pointerEvents: secondaryModeLoading.fadingOut ? 'none' : 'auto',
           }}
         >
@@ -5034,6 +5036,11 @@ export const App: React.FC = () => {
               height: '100%',
               objectFit: 'contain',
               background: '#050507',
+              opacity: secondaryModeLoading.fadingOut ? 0 : 1,
+              transform: secondaryModeLoading.fadingOut ? 'scale(1.045)' : 'scale(1)',
+              filter: secondaryModeLoading.fadingOut ? 'blur(6px)' : 'blur(0px)',
+              transition:
+                'opacity 2000ms cubic-bezier(0.22, 1, 0.36, 1), transform 2000ms cubic-bezier(0.22, 1, 0.36, 1), filter 2000ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
           />
           <div
@@ -5045,6 +5052,8 @@ export const App: React.FC = () => {
               display: 'flex',
               justifyContent: 'center',
               pointerEvents: 'none',
+              opacity: secondaryModeLoading.fadingOut ? 0 : 1,
+              transition: 'opacity 1400ms ease',
             }}
           >
             <span

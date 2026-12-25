@@ -95,6 +95,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -931,10 +932,21 @@ private fun DuoAndroidApp(
         showAndroidSecondOnlyConfirm ||
         pendingAndroidWakePrompt != null
 
+    val activeIntroOverlay by client.modeLoadingOverlay.collectAsState()
+    val mainScreenIntroBlur by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (activeIntroOverlay != null && !activeIntroOverlay!!.fadingOut) 14.dp else 0.dp,
+        animationSpec = androidx.compose.animation.core.tween(
+            durationMillis = if (activeIntroOverlay?.fadingOut == true) 2000 else 120,
+            easing = androidx.compose.animation.core.FastOutSlowInEasing
+        ),
+        label = "mainScreenIntroFocusReveal"
+    )
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (mainScreenIntroBlur > 0.2.dp) Modifier.blur(mainScreenIntroBlur) else Modifier)
                 .focusProperties { canFocus = !modalBlockingMainFocus }
                 .background(if (showChrome) DuoColors.Canvas else DuoColors.DarkStage)
                 .then(
