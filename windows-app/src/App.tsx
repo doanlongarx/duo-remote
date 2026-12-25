@@ -736,11 +736,24 @@ export const App: React.FC = () => {
     [sendControl]
   );
 
+  const winTxDropUntilKeyRef = useRef(false);
+
   const sendVideoBinary = useCallback((buf: ArrayBuffer) => {
     const ws = videoWsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(buf);
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const view = new Uint8Array(buf);
+    const isCritical = view.byteLength > 5 && (view[4] & 0x03) !== 0;
+    if (isCritical) {
+      winTxDropUntilKeyRef.current = false;
+    } else if (winTxDropUntilKeyRef.current) {
+      return;
     }
+    if (!isCritical && ws.bufferedAmount > 393_216) {
+      winTxDropUntilKeyRef.current = true;
+      screenSenderRef.current?.requestKeyframe();
+      return;
+    }
+    ws.send(buf);
   }, []);
 
   const sendAudioBinary = useCallback((buf: ArrayBuffer) => {
@@ -881,6 +894,14 @@ export const App: React.FC = () => {
         void window.duo.setActivePeer(targets[0]);
       }
 
+      // Smart multi-screen bitrate scaling: prevent 3-5 simultaneous Android screens from saturating Wi-Fi!
+      const perScreenBitrateMbps =
+        targets.length <= 1
+          ? Math.min(cfg.bitrateMbps, cfg.mode === 'auto' ? 8 : cfg.bitrateMbps)
+          : targets.length === 2
+            ? Math.min(cfg.bitrateMbps, 5)
+            : Math.min(cfg.bitrateMbps, 3.5);
+
       const firstPeer = peersRef.current.find((p) => p.peerId === targets[0]) || peerRef.current;
       const firstDim = computeTargetResolution(cfg, 'android_to_win', hostRef.current, firstPeer);
       setTelemetry((prev) => ({
@@ -890,7 +911,7 @@ export const App: React.FC = () => {
         width: firstDim.width,
         height: firstDim.height,
         fps: cfg.fps,
-        bitrateMbps: cfg.bitrateMbps,
+        bitrateMbps: perScreenBitrateMbps,
         encoderLabel: 'HW H.264 Decode',
       }));
 
@@ -905,7 +926,7 @@ export const App: React.FC = () => {
           width: dim.width,
           height: dim.height,
           fps: cfg.fps,
-          bitrateMbps: cfg.bitrateMbps,
+          bitrateMbps: perScreenBitrateMbps,
           includeAudio: cfg.includeAudio,
           viewerWidth: window.innerWidth,
           viewerHeight: window.innerHeight,

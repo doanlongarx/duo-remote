@@ -26,8 +26,10 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Embedded Pure-Kotlin HTTP + RFC 6455 WebSocket Hub Server running on Android (:19840).
@@ -105,12 +107,74 @@ class AndroidPeerHubServer(
         var remoteIp: String = ""
     ) {
         private val writeLock = Any()
+        // Dedicated non-blocking async video queue so a slow Wi-Fi peer NEVER stalls the encoder drain thread or other peers!
+        private val videoQueue: ArrayBlockingQueue<ByteArray>? =
+            if (channel == "video") ArrayBlockingQueue(8) else null
+        private val queuedVideoBytes = AtomicInteger(0)
+        @Volatile
+        private var dropVideoUntilKey = false
+        @Volatile
+        private var closed = false
+        private var videoWriterThread: Thread? = null
+
+        init {
+            if (channel == "video") {
+                runCatching {
+                    socket.tcpNoDelay = true
+                    socket.sendBufferSize = 192 * 1024
+                }
+                videoWriterThread = Thread({
+                    val q = videoQueue ?: return@Thread
+                    while (!closed && !socket.isClosed) {
+                        val pkt = try {
+                            q.take()
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        queuedVideoBytes.addAndGet(-pkt.size)
+                        if (closed || socket.isClosed) break
+                        sendFrame(0x2, pkt)
+                    }
+                }, "duo-hub-vid-tx-$peerId").apply {
+                    isDaemon = true
+                    priority = Thread.MAX_PRIORITY
+                    start()
+                }
+            }
+        }
 
         fun sendText(text: String) {
             sendFrame(0x1, text.toByteArray(Charsets.UTF_8))
         }
 
         fun sendBinary(bytes: ByteArray) {
+            val q = videoQueue
+            if (q != null) {
+                if (closed || socket.isClosed) return
+                val isCritical = bytes.size > 5 && ((bytes[4].toInt() and 0x03) != 0)
+                if (isCritical) {
+                    // Keyframe/SPS+PPS arrived: clear stale queued delta frames so viewer jumps straight to live!
+                    dropVideoUntilKey = false
+                    while (q.size >= 4) {
+                        val dropped = q.poll() ?: break
+                        queuedVideoBytes.addAndGet(-dropped.size)
+                    }
+                } else {
+                    if (dropVideoUntilKey) return
+                    if (q.size >= 4 || queuedVideoBytes.get() > 262_144) {
+                        dropVideoUntilKey = true
+                        DuoCaptureService.instance?.requestKeyframe()
+                        return
+                    }
+                }
+                if (q.offer(bytes)) {
+                    queuedVideoBytes.addAndGet(bytes.size)
+                } else if (!isCritical) {
+                    dropVideoUntilKey = true
+                    DuoCaptureService.instance?.requestKeyframe()
+                }
+                return
+            }
             sendFrame(0x2, bytes)
         }
 
@@ -122,31 +186,40 @@ class AndroidPeerHubServer(
             synchronized(writeLock) {
                 runCatching {
                     val len = payload.size
-                    val header = ByteArrayOutputStream(10)
-                    header.write(0x80 or (opcode and 0x0F))
+                    val headerLen = when {
+                        len <= 125 -> 2
+                        len <= 65535 -> 4
+                        else -> 10
+                    }
+                    val frame = ByteArray(headerLen + len)
+                    frame[0] = (0x80 or (opcode and 0x0F)).toByte()
                     when {
-                        len <= 125 -> header.write(len)
+                        len <= 125 -> frame[1] = len.toByte()
                         len <= 65535 -> {
-                            header.write(126)
-                            header.write((len shr 8) and 0xFF)
-                            header.write(len and 0xFF)
+                            frame[1] = 126.toByte()
+                            frame[2] = ((len shr 8) and 0xFF).toByte()
+                            frame[3] = (len and 0xFF).toByte()
                         }
                         else -> {
-                            header.write(127)
+                            frame[1] = 127.toByte()
                             val l = len.toLong()
-                            for (shift in 56 downTo 0 step 8) {
-                                header.write(((l shr shift) and 0xFF).toInt())
+                            for (i in 0 until 8) {
+                                frame[2 + i] = ((l shr (56 - i * 8)) and 0xFF).toByte()
                             }
                         }
                     }
-                    out.write(header.toByteArray())
-                    out.write(payload)
+                    System.arraycopy(payload, 0, frame, headerLen, len)
+                    out.write(frame)
                     out.flush()
                 }
             }
         }
 
         fun close() {
+            closed = true
+            videoWriterThread?.interrupt()
+            videoQueue?.clear()
+            queuedVideoBytes.set(0)
             runCatching { socket.close() }
         }
     }

@@ -59,7 +59,7 @@ class H264HardwareDecoder(
 
     private fun requestKeyframeThrottled(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && now - lastKeyframeReqMs < 1200L) return
+        if (!force && now - lastKeyframeReqMs < 500L) return
         lastKeyframeReqMs = now
         onRequestKeyframe()
     }
@@ -154,8 +154,8 @@ class H264HardwareDecoder(
                     waitingForKeyframe = false
                     lastFedSeq = -1
                 }
-            } else if (!isKey && !isConfig && lastFedSeq >= 0 && packet.seq != lastFedSeq + 1) {
-                // Sequence gap detected! Never feed orphaned P-frames (prevents green/blocky smearing corruption!)
+            } else if (!isKey && !isConfig && lastFedSeq >= 0 && packet.seq != ((lastFedSeq + 1) and 0xFFFF)) {
+                // Sequence gap detected (16-bit wraparound-safe)! Never feed orphaned P-frames.
                 waitingForKeyframe = true
                 requestKeyframeThrottled(force = true)
                 return
@@ -171,7 +171,7 @@ class H264HardwareDecoder(
             }
 
             try {
-                val inputIndex = mc.dequeueInputBuffer(3_000)
+                val inputIndex = mc.dequeueInputBuffer(8_000)
                 if (inputIndex >= 0) {
                     val inputBuf = mc.getInputBuffer(inputIndex) ?: return
                     inputBuf.clear()
@@ -259,6 +259,10 @@ class H264HardwareDecoder(
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                } else {
+                    // Vendor low-latency hints for Android 9/10 Qualcomm/Kirin/MTK decoders (Tier 2 bare format safely catches unsupported OEMs)
+                    setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+                    setInteger("vendor.low-latency.enable", 1)
                 }
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, safeMaxInput)
                 attachCsdBuffers(this)

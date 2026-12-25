@@ -292,6 +292,7 @@ export class WindowsScreenSender {
       }, 1000);
 
       let lastAspectReconfigTs = 0;
+      let lastCloneTs = 0;
       const pump = async () => {
         while (this.running) {
           const { value: frame, done } = await reader.read();
@@ -304,11 +305,11 @@ export class WindowsScreenSender {
           // (e.g. 16:9 <-> 9:16, 4:3, 21:9, 32:9), immediately reconfigure VideoEncoder so it NEVER stretches!
           const fw = frame.displayWidth || frame.codedWidth || 0;
           const fh = frame.displayHeight || frame.codedHeight || 0;
+          const nowTs = performance.now();
           if (fw > 0 && fh > 0 && this.currentWidth > 0 && this.currentHeight > 0) {
             const frameAspect = fw / fh;
             const encAspect = this.currentWidth / this.currentHeight;
             const aspectDrift = Math.abs(frameAspect - encAspect) / Math.max(0.1, frameAspect);
-            const nowTs = performance.now();
             if (aspectDrift > 0.035 && nowTs - lastAspectReconfigTs > 450) {
               lastAspectReconfigTs = nowTs;
               const maxLong = Math.max(this.nativeWidth, this.nativeHeight, 1280);
@@ -340,15 +341,19 @@ export class WindowsScreenSender {
               }
             }
           }
-          try {
-            this.lastFrame?.close();
-          } catch {
-            // ignore
-          }
-          try {
-            this.lastFrame = frame.clone();
-          } catch {
-            this.lastFrame = null;
+          // Clone keepalive frame at most 4x/sec instead of 60x/sec to eliminate per-frame GPU texture copy overhead
+          if (!this.lastFrame || nowTs - lastCloneTs >= 250) {
+            lastCloneTs = nowTs;
+            try {
+              this.lastFrame?.close();
+            } catch {
+              // ignore
+            }
+            try {
+              this.lastFrame = frame.clone();
+            } catch {
+              this.lastFrame = null;
+            }
           }
           encodeVideoFrame(frame, false);
           frame.close();
@@ -689,7 +694,7 @@ export class AndroidVideoReceiver {
 
   private requestKeyframeThrottled(force = false): void {
     const now = performance.now();
-    if (!force && now - this.lastKeyframeReqTs < 1200) return;
+    if (!force && now - this.lastKeyframeReqTs < 600) return;
     this.lastKeyframeReqTs = now;
     this.onRequestKeyframe?.();
   }
@@ -807,8 +812,8 @@ export class AndroidVideoReceiver {
       }
       this.waitingForKeyframe = false;
       this.lastDecodedSeq = null;
-    } else if (!isKey && this.lastDecodedSeq !== null && packet.seq !== ((this.lastDecodedSeq + 1) >>> 0)) {
-      // Sequence gap detected! NEVER feed an orphaned P-frame into VideoDecoder (prevents green/blocky smearing noise!).
+    } else if (!isKey && this.lastDecodedSeq !== null && packet.seq !== ((this.lastDecodedSeq + 1) & 0xFFFF)) {
+      // Sequence gap detected (16-bit wraparound-safe)! NEVER feed an orphaned P-frame into VideoDecoder.
       this.waitingForKeyframe = true;
       this.requestKeyframeThrottled(true);
       return;
@@ -821,8 +826,8 @@ export class AndroidVideoReceiver {
 
     try {
       if (this.decoder && this.decoder.state === 'configured') {
-        if (this.decoder.decodeQueueSize > 4 && !isKey) {
-          // Never silently drop a single P-frame and corrupt the rest of the GOP -> resync cleanly on next IDR!
+        if (this.decoder.decodeQueueSize > 10 && !isKey) {
+          // Only resync on real decoder saturation (>10 queued frames); normal Wi-Fi bursts drain cleanly in <20ms.
           this.waitingForKeyframe = true;
           this.requestKeyframeThrottled(true);
           return;

@@ -373,7 +373,7 @@ class DuoClient(private val context: Context) {
                                 lastProjectionAutoRecoverMs = revNow
                                 // Mark MediaProjection contended for 10 min so we seamlessly coexist with USB DAC Bridge
                                 // instead of fighting it in an endless permission loop!
-                                projectionContendedUntilMs = revNow + 600_000L
+                                projectionContendedUntilMs = revNow + 45_000L
                                 scope.launch(Dispatchers.Default) {
                                     delay(300L)
                                     if (!peerHubServer.hasActiveMirrorViewers()) return@launch
@@ -2602,7 +2602,7 @@ class DuoClient(private val context: Context) {
             // Skip remaining delta frames of a broken GOP until the freshly requested IDR arrives!
             return
         }
-        if (!isCritical && ws.queueSize() > 1024 * 1024L) {
+        if (!isCritical && ws.queueSize() > 262_144L) {
             dropVideoUntilNextKey = true
             DuoCaptureService.instance?.requestKeyframe()
             return
@@ -2739,7 +2739,7 @@ class DuoClient(private val context: Context) {
                             revNow - lastProjectionAutoRecoverMs > 1800L
                         ) {
                             lastProjectionAutoRecoverMs = revNow
-                            projectionContendedUntilMs = revNow + 600_000L
+                            projectionContendedUntilMs = revNow + 45_000L
                             scope.launch(Dispatchers.Default) {
                                 delay(300L)
                                 if (_state.value.streamActive &&

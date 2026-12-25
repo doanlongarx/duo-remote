@@ -429,7 +429,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
       return;
     }
     const now = performance.now();
-    if (now - lastMoveTsRef.current < 14) return;
+    if (now - lastMoveTsRef.current < 10) return;
     lastMoveTsRef.current = now;
     const { x, y } = getNormalizedCoords(ev);
     onSendRemotePcControl({ type: 'mouse_move', x, y });

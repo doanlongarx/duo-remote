@@ -3669,7 +3669,7 @@ export class DuoHubServer {
     } else if (this.peerVideoDropUntilKey.has(peerId)) {
       return;
     }
-    if (!isCritical && target.bufferedAmount > 1_048_576) {
+    if (!isCritical && target.bufferedAmount > 262_144) {
       this.droppedVideoFrames++;
       this.peerVideoDropUntilKey.add(peerId);
       const p = this.peers.get(peerId);
@@ -3743,7 +3743,7 @@ export class DuoHubServer {
           } else if (this.winVideoDropUntilKey.has(target)) {
             continue;
           }
-          if (!isCritical && target.bufferedAmount > 1_048_576) {
+          if (!isCritical && target.bufferedAmount > 262_144) {
             this.droppedVideoFrames++;
             this.winVideoDropUntilKey.add(target);
             this.sendToLocal({ type: 'request_keyframe' });

@@ -691,9 +691,23 @@ class DuoAccessibilityService : AccessibilityService() {
         }
     }
 
+    private var cachedScreenW = 0f
+    private var cachedScreenH = 0f
+    private var cachedScreenTsMs = 0L
+    private var lastTouchEffectDrawMs = 0L
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        cachedScreenTsMs = 0L
+    }
+
     private fun screenSize(): Pair<Float, Float> {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val now = System.currentTimeMillis()
+        if (cachedScreenW > 0f && cachedScreenH > 0f && now - cachedScreenTsMs < 1500L) {
+            return cachedScreenW to cachedScreenH
+        }
+        val wm = cachedWm ?: (getSystemService(Context.WINDOW_SERVICE) as WindowManager).also { cachedWm = it }
+        val dims = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val b = wm.currentWindowMetrics.bounds
             b.width().toFloat() to b.height().toFloat()
         } else {
@@ -702,6 +716,10 @@ class DuoAccessibilityService : AccessibilityService() {
             wm.defaultDisplay.getRealMetrics(dm)
             dm.widthPixels.toFloat() to dm.heightPixels.toFloat()
         }
+        cachedScreenW = dims.first
+        cachedScreenH = dims.second
+        cachedScreenTsMs = now
+        return dims
     }
 
     fun handleTouch(action: String, nx: Float, ny: Float) {
@@ -734,7 +752,11 @@ class DuoAccessibilityService : AccessibilityService() {
 
                 "move" -> {
                     if (!pointerDown) return@post
-                    cursorView?.setTouchEffect(true, px, py)
+                    val nowMoveMs = System.currentTimeMillis()
+                    if (nowMoveMs - lastTouchEffectDrawMs >= 16L) {
+                        lastTouchEffectDrawMs = nowMoveMs
+                        cursorView?.setTouchEffect(true, px, py)
+                    }
                     latestX = px
                     latestY = py
                     val last = activePoints.lastOrNull()
@@ -743,9 +765,9 @@ class DuoAccessibilityService : AccessibilityService() {
                     }
 
                     val distFromDown = hypot((px - downX).toDouble(), (py - downY).toDouble())
-                    if (activeStroke == null && !strokeInFlight && !continuousWasCancelled && distFromDown >= 10.0) {
+                    if (activeStroke == null && !strokeInFlight && !continuousWasCancelled && distFromDown >= 6.0) {
                         mainHandler.removeCallbacks(longPressStartRunnable)
-                        beginContinuousStroke(downX, downY, px, py, 32L)
+                        beginContinuousStroke(downX, downY, px, py, 18L)
                     }
                 }
 
@@ -758,8 +780,8 @@ class DuoAccessibilityService : AccessibilityService() {
                     pointerDown = false
                     activePoints.add(px to py)
 
-                    // Check editable focus right after tap/selection release so Host keyboard pops up automatically!
-                    if (action == "up") {
+                    // Only scan Accessibility window tree when an Android Host listener actually wants remote IME focus updates!
+                    if (action == "up" && onEditableFocusChanged != null) {
                         lastTapUpMs = System.currentTimeMillis()
                         lastTapCheckX = px
                         lastTapCheckY = py
@@ -803,7 +825,7 @@ class DuoAccessibilityService : AccessibilityService() {
             val ty = (downY + 1f).coerceAtMost(screenH - 2f)
             path.moveTo(downX, downY)
             path.lineTo(tx, ty)
-            val tapDuration = if (elapsed > 380L) elapsed.coerceIn(540L, 950L) else 45L
+            val tapDuration = if (elapsed > 380L) elapsed.coerceIn(540L, 950L) else 24L
             dispatchOneShotPath(path, tapDuration, fallbackClickX = downX, fallbackClickY = downY)
         } else {
             if (isTelevisionDevice && dist >= 60.0) {
@@ -839,7 +861,7 @@ class DuoAccessibilityService : AccessibilityService() {
                 endY = y1
             }
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(30L), true)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(16L), true)
         activeStroke = stroke
         // CRITICAL: store exact path end coordinates so continueStroke() matches to 0.0px!
         strokeLastX = endX
@@ -869,7 +891,7 @@ class DuoAccessibilityService : AccessibilityService() {
                 endY = strokeLastY
             }
         }
-        val segDur = if (isFinal) 24L else 28L
+        val segDur = if (isFinal) 14L else 16L
         val next = runCatching { prev.continueStroke(path, 0L, segDur, !isFinal) }.getOrNull()
         if (next == null) {
             resetStrokeState()
@@ -2171,7 +2193,7 @@ class DuoAccessibilityService : AccessibilityService() {
         fallbackClickY: Float? = null
     ) {
         val ok = runCatching {
-            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(35L))
+            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(20L))
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             dispatchGesture(
                 gesture,

@@ -218,12 +218,15 @@ object H264CodecSupport {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, br)
                 setInteger(MediaFormat.KEY_FRAME_RATE, f)
-                // 1-second IDR cadence guarantees instant recovery from any wireless glitch with zero smearing
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                // 3-second IDR cadence avoids 1-second Wi-Fi IDR burst spikes while on-demand requestKeyframe() recovers instantly
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3)
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                 if (withLatencyKey) {
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     setInteger(MediaFormat.KEY_LATENCY, 0)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(f, 60))
+                    }
                 }
                 if (withRepeatFrame) {
                     setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)

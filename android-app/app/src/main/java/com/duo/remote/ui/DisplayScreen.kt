@@ -830,6 +830,7 @@ fun DisplayScreen(
                                     view.translationY = lockedPanY
                                 }
 
+                                var lastHoverSendMs = 0L
                                 // ===== PHYSICAL USB/BLUETOOTH MOUSE HOVER & SCROLL WHEEL =====
                                 setOnGenericMotionListener { v, ev ->
                                     if (!latestStreamActive || latestStreamDirection != "win_to_android") return@setOnGenericMotionListener false
@@ -854,7 +855,11 @@ fun DisplayScreen(
 
                                     when (ev.actionMasked) {
                                         MotionEvent.ACTION_HOVER_MOVE -> {
-                                            client.sendMouseMoveAbsolute(nx, ny)
+                                            val nowMs = android.os.SystemClock.uptimeMillis()
+                                            if (nowMs - lastHoverSendMs >= 10L) {
+                                                lastHoverSendMs = nowMs
+                                                client.sendMouseMoveAbsolute(nx, ny)
+                                            }
                                             true
                                         }
                                         MotionEvent.ACTION_SCROLL -> {
@@ -913,6 +918,9 @@ fun DisplayScreen(
                                 var twoFingerStartMidNy = 0.5f
                                 var twoFingerMovedDist = 0f
                                 var androidMultiActive = false
+                                var lastTouchMoveSendMs = 0L
+                                var pendingRelDx = 0f
+                                var pendingRelDy = 0f
                                 var pendingLongPressRunnable: Runnable? = null
 
                                 fun cancelLongPressTimer(view: android.view.View) {
@@ -1043,7 +1051,11 @@ fun DisplayScreen(
                                                 }
                                             }
                                             MotionEvent.ACTION_MOVE -> {
-                                                client.sendMouseMoveAbsolute(nx, ny)
+                                                val nowMs = android.os.SystemClock.uptimeMillis()
+                                                if (nowMs - lastTouchMoveSendMs >= 10L) {
+                                                    lastTouchMoveSendMs = nowMs
+                                                    client.sendMouseMoveAbsolute(nx, ny)
+                                                }
                                             }
                                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                                 if (activeMouseButtons.remove(activeMouseBtn)) {
@@ -1074,14 +1086,19 @@ fun DisplayScreen(
                                                 }
                                             }
                                             MotionEvent.ACTION_MOVE -> {
-                                                if (androidMultiActive && ev.pointerCount >= 2) {
-                                                    val x0 = (ev.getX(0) / w).coerceIn(0f, 1f)
-                                                    val y0 = (ev.getY(0) / h).coerceIn(0f, 1f)
-                                                    val x1 = (ev.getX(1) / w).coerceIn(0f, 1f)
-                                                    val y1 = (ev.getY(1) / h).coerceIn(0f, 1f)
-                                                    client.sendMultiTouchToRemote("move", x0, y0, x1, y1)
-                                                } else if (!androidMultiActive) {
-                                                    client.sendTouchToRemote("move", nx, ny)
+                                                // Coalesce 240-300Hz touchscreen sampling -> 100Hz (10ms) to eliminate Wi-Fi/WS control flood!
+                                                val nowMs = android.os.SystemClock.uptimeMillis()
+                                                if (nowMs - lastTouchMoveSendMs >= 10L) {
+                                                    lastTouchMoveSendMs = nowMs
+                                                    if (androidMultiActive && ev.pointerCount >= 2) {
+                                                        val x0 = (ev.getX(0) / w).coerceIn(0f, 1f)
+                                                        val y0 = (ev.getY(0) / h).coerceIn(0f, 1f)
+                                                        val x1 = (ev.getX(1) / w).coerceIn(0f, 1f)
+                                                        val y1 = (ev.getY(1) / h).coerceIn(0f, 1f)
+                                                        client.sendMultiTouchToRemote("move", x0, y0, x1, y1)
+                                                    } else if (!androidMultiActive) {
+                                                        client.sendTouchToRemote("move", nx, ny)
+                                                    }
                                                 }
                                             }
                                             MotionEvent.ACTION_POINTER_UP -> {
@@ -1202,11 +1219,16 @@ fun DisplayScreen(
                                                         cancelLongPressTimer(v)
                                                         longPressArmed = false
                                                         directLeftDragging = true
+                                                        lastTouchMoveSendMs = android.os.SystemClock.uptimeMillis()
                                                         // Start left-drag at original press anchor so drag-to-select (bôi đen) starts accurately!
                                                         client.sendMouseButton("left", "down", downNx, downNy)
                                                         client.sendMouseMoveAbsolute(nx, ny)
                                                     } else if (directLeftDragging) {
-                                                        client.sendMouseMoveAbsolute(nx, ny)
+                                                        val nowMs = android.os.SystemClock.uptimeMillis()
+                                                        if (nowMs - lastTouchMoveSendMs >= 10L) {
+                                                            lastTouchMoveSendMs = nowMs
+                                                            client.sendMouseMoveAbsolute(nx, ny)
+                                                        }
                                                     }
                                                 } else {
                                                     if (longPressArmed && !trackpadDragging && totalDist >= 14f) {
@@ -1218,7 +1240,15 @@ fun DisplayScreen(
                                                         cancelLongPressTimer(v)
                                                     }
                                                     if (abs(dx) > 0.5f || abs(dy) > 0.5f) {
-                                                        client.sendMouseMoveRelative(dx * 1.65f, dy * 1.65f)
+                                                        pendingRelDx += dx * 1.65f
+                                                        pendingRelDy += dy * 1.65f
+                                                        val nowMs = android.os.SystemClock.uptimeMillis()
+                                                        if (nowMs - lastTouchMoveSendMs >= 10L) {
+                                                            lastTouchMoveSendMs = nowMs
+                                                            client.sendMouseMoveRelative(pendingRelDx, pendingRelDy)
+                                                            pendingRelDx = 0f
+                                                            pendingRelDy = 0f
+                                                        }
                                                     }
                                                 }
                                                 prevX = ev.x
@@ -1227,6 +1257,11 @@ fun DisplayScreen(
                                         }
                                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                             cancelLongPressTimer(v)
+                                            if (abs(pendingRelDx) > 0.1f || abs(pendingRelDy) > 0.1f) {
+                                                client.sendMouseMoveRelative(pendingRelDx, pendingRelDy)
+                                                pendingRelDx = 0f
+                                                pendingRelDy = 0f
+                                            }
                                             val isCancel = ev.actionMasked == MotionEvent.ACTION_CANCEL
                                             if (isCancel) {
                                                 if (directLeftDragging) client.sendMouseButton("left", "up", nx, ny)

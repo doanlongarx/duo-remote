@@ -221,7 +221,7 @@ class H264HardwareEncoder(
 
     fun requestKeyframe() {
         val now = System.currentTimeMillis()
-        if (now - lastKeyframeReqMs < 650L) return
+        if (now - lastKeyframeReqMs < 350L) return
         lastKeyframeReqMs = now
         runCatching {
             val params = Bundle().apply {

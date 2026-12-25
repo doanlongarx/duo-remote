@@ -151,7 +151,7 @@ class AccessibilityH264Encoder(
         captureThread = Thread({
             val destRect = Rect(0, 0, currentWidth, currentHeight)
             val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-            var intervalMs = 110L
+            var intervalMs = 55L
             var rateLimitLogged = false
             var consecutiveSuccess = 0
             while (running) {
@@ -215,9 +215,9 @@ class AccessibilityH264Encoder(
                     } finally {
                         runCatching { bmp.recycle() }
                     }
-                    if (consecutiveSuccess >= 15 && intervalMs > 120L) {
+                    if (consecutiveSuccess >= 15 && intervalMs > 65L) {
                         // Gently probe slightly faster cadence if OS allows it
-                        intervalMs = (intervalMs - 40L).coerceAtLeast(120L)
+                        intervalMs = (intervalMs - 30L).coerceAtLeast(65L)
                         consecutiveSuccess = 0
                     }
                 } else if (err == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {

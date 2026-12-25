@@ -58,6 +58,8 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
 }) => {
   const cellBoxRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rippleElRef = useRef<HTMLDivElement | null>(null);
+  const rippleHideTimerRef = useRef<number | null>(null);
   const receiverRef = useRef<AndroidVideoReceiver | null>(null);
   const pointerDownRef = useRef(false);
   const lastMoveTsRef = useRef(0);
@@ -69,17 +71,16 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
   onVideoDimRef.current = onVideoDimensions;
 
   const [stats, setStats] = useState<{ w: number; h: number; fps: number }>({ w: 0, h: 0, fps: 0 });
-  const [ripple, setRipple] = useState<{ left: number; top: number; dragging: boolean } | null>(null);
   const [hudCollapsed, setHudCollapsed] = useState(true);
   const [screenPreset, setScreenPreset] = useState<'auto' | 'high' | 'medium' | 'low'>('auto');
   const [showScreenMenu, setShowScreenMenu] = useState(false);
   const [dotOffset, setDotOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const SCREEN_PRESETS: Array<{ id: 'auto' | 'high' | 'medium' | 'low'; label: string; fps: number; bitrateMbps: number }> = [
-    { id: 'auto', label: 'Độ phân giải tự động (mặc định)', fps: 60, bitrateMbps: 10 },
-    { id: 'high', label: 'Độ phân giải cao nhất', fps: 60, bitrateMbps: 16 },
-    { id: 'medium', label: 'Độ phân giải trung bình', fps: 60, bitrateMbps: 8 },
-    { id: 'low', label: 'Độ phân giải thấp', fps: 30, bitrateMbps: 4 },
+    { id: 'auto', label: 'Độ phân giải tự động (mặc định)', fps: 60, bitrateMbps: 8 },
+    { id: 'high', label: 'Độ phân giải cao nhất', fps: 60, bitrateMbps: 14 },
+    { id: 'medium', label: 'Độ phân giải trung bình', fps: 60, bitrateMbps: 6 },
+    { id: 'low', label: 'Độ phân giải thấp', fps: 30, bitrateMbps: 3 },
   ];
 
   const applyCellScreenPreset = (presetId: 'auto' | 'high' | 'medium' | 'low') => {
@@ -215,6 +216,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
       alive = false;
       clearTimeout(kfWatchdog);
       clearTimeout(restartWatchdog);
+      if (rippleHideTimerRef.current !== null) clearTimeout(rippleHideTimerRef.current);
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);
       try { ws?.close(); } catch { /* ignore */ }
       receiver.destroy();
@@ -227,11 +229,29 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
     };
   }, [peer.peerId]);
 
+  // Zero-re-render DOM touch indicator (previously calling setRipple triggered 70Hz full React re-renders during drag!)
   const updateRipple = (ev: React.PointerEvent<HTMLCanvasElement>, dragging: boolean) => {
     const box = cellBoxRef.current;
-    if (!box) return;
+    const el = rippleElRef.current;
+    if (!box || !el) return;
     const sr = box.getBoundingClientRect();
-    setRipple({ left: ev.clientX - sr.left, top: ev.clientY - sr.top, dragging });
+    const x = ev.clientX - sr.left - 12;
+    const y = ev.clientY - sr.top - 12;
+    if (rippleHideTimerRef.current !== null) {
+      clearTimeout(rippleHideTimerRef.current);
+      rippleHideTimerRef.current = null;
+    }
+    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    el.style.background = dragging ? 'rgba(217, 93, 36, 0.28)' : 'rgba(217, 93, 36, 0.12)';
+    el.style.opacity = '1';
+  };
+
+  const fadeRipple = () => {
+    if (rippleHideTimerRef.current !== null) clearTimeout(rippleHideTimerRef.current);
+    rippleHideTimerRef.current = window.setTimeout(() => {
+      rippleHideTimerRef.current = null;
+      if (rippleElRef.current) rippleElRef.current.style.opacity = '0';
+    }, 180);
   };
 
   const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
@@ -290,7 +310,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
     }
     if (!pointerDownRef.current) return;
     const now = performance.now();
-    if (now - lastMoveTsRef.current < 14) return;
+    if (now - lastMoveTsRef.current < 10) return;
     lastMoveTsRef.current = now;
     const { x, y } = getNormalizedCanvasCoords(canvasRef.current, ev.clientX, ev.clientY);
     updateRipple(ev, true);
@@ -315,7 +335,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
     try { ev.currentTarget.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
     const { x, y } = getNormalizedCanvasCoords(canvasRef.current, ev.clientX, ev.clientY);
     updateRipple(ev, false);
-    setTimeout(() => setRipple((prev) => (prev && !prev.dragging ? null : prev)), 220);
+    fadeRipple();
     sendToThisPeer({ type: 'touch', action: 'up', pointerId: 0, x, y });
   };
 
@@ -743,21 +763,24 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
           </div>
         )}
 
-        {ripple && !locked && (
-          <div
-            style={{
-              position: 'absolute',
-              left: ripple.left - 12,
-              top: ripple.top - 12,
-              width: 24,
-              height: 24,
-              borderRadius: '50%',
-              border: '2px solid #D95D24',
-              background: ripple.dragging ? 'rgba(217, 93, 36, 0.28)' : 'rgba(217, 93, 36, 0.12)',
-              pointerEvents: 'none',
-            }}
-          />
-        )}
+        <div
+          ref={rippleElRef}
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            width: 24,
+            height: 24,
+            borderRadius: '50%',
+            border: '2px solid #D95D24',
+            background: 'rgba(217, 93, 36, 0.28)',
+            opacity: 0,
+            willChange: 'transform, opacity',
+            transition: 'opacity 140ms ease',
+            pointerEvents: 'none',
+            display: locked ? 'none' : 'block',
+          }}
+        />
 
         {!locked && (
           <div className="stage-hud-bottom" style={{ bottom: 8, padding: '3px 6px', gap: 4 }}>
