@@ -3,7 +3,6 @@ import {
   Battery,
   BatteryCharging,
   Gauge,
-  Link2,
   Minus,
   Monitor,
   MonitorOff,
@@ -151,12 +150,28 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     >
       {!isHost ? (
         remotePcConnected ? (
-          <span
-            style={{ display: 'inline-flex', alignItems: 'center', color: statusOrange }}
-            title="Thiết bị phụ đã kết nối với Host"
-          >
-            <Link2 size={statusIconSize} strokeWidth={2.4} color={statusOrange} />
-          </span>
+          usbCount > 0 ? (
+            <span
+              style={{ display: 'inline-flex', alignItems: 'center', color: statusOrange }}
+              title="Thiết bị phụ đã kết nối với Host qua USB / Type-C"
+            >
+              <Usb size={statusIconSize} strokeWidth={2.3} color={statusOrange} />
+            </span>
+          ) : hotspotCount > 0 ? (
+            <span
+              style={{ display: 'inline-flex', alignItems: 'center', color: statusOrange }}
+              title="Thiết bị phụ đã kết nối với Host qua Hotspot"
+            >
+              <Radio size={statusIconSize} strokeWidth={2.3} color={statusOrange} />
+            </span>
+          ) : (
+            <span
+              style={{ display: 'inline-flex', alignItems: 'center', color: statusOrange }}
+              title="Thiết bị phụ đã kết nối với Host qua Wi-Fi"
+            >
+              <Wifi size={statusIconSize} strokeWidth={2.3} color={statusOrange} />
+            </span>
+          )
         ) : (
           <span
             style={{ display: 'inline-flex', alignItems: 'center', color: statusGray }}

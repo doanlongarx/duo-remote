@@ -1712,9 +1712,15 @@ private fun DuoTransportStatusIcons(
         horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
     ) {
         if (!isHost) {
+            val (secIcon, secDesc) = when {
+                !isConnected -> Icons.Rounded.LinkOff to "Chưa có kết nối"
+                usbCount > 0 -> Icons.Rounded.Usb to "Đã kết nối với Host qua USB / Type-C"
+                hotspotCount > 0 -> Icons.Rounded.WifiTethering to "Đã kết nối với Host qua Hotspot"
+                else -> Icons.Rounded.Wifi to "Đã kết nối với Host qua Wi-Fi"
+            }
             Icon(
-                imageVector = if (isConnected) Icons.Rounded.Link else Icons.Rounded.LinkOff,
-                contentDescription = if (isConnected) "Đã kết nối với Host" else "Chưa có kết nối",
+                imageVector = secIcon,
+                contentDescription = secDesc,
                 tint = if (isConnected) activeOrange else disconnectedGray,
                 modifier = Modifier.size(iconSize)
             )
