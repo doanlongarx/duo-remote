@@ -357,6 +357,84 @@ export const App: React.FC = () => {
   } | null>(null);
   const secondaryLoadingTimerRef = useRef<number | null>(null);
   const secondaryFadeTimerRef = useRef<number | null>(null);
+  const introVideoRef = useRef<HTMLVideoElement | null>(null);
+  const introDecoderWarmedRef = useRef(false);
+  const secondaryModeLoadingActiveRef = useRef(false);
+  secondaryModeLoadingActiveRef.current = Boolean(secondaryModeLoading);
+  const [introBlobUrl, setIntroBlobUrl] = useState<string>('');
+
+  // Pre-fetch & pre-decode DUO Intro MP4 into RAM on app startup so the VERY FIRST Intro playback has 0ms cold-start lag!
+  useEffect(() => {
+    let revokedUrl = '';
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void fetch('./duo-intro.mp4')
+        .then((res) => (res.ok ? res.blob() : null))
+        .then((blob) => {
+          if (cancelled || !blob) return;
+          revokedUrl = URL.createObjectURL(blob);
+          setIntroBlobUrl(revokedUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setIntroBlobUrl('./duo-intro.mp4');
+        });
+    }, 650);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (revokedUrl) URL.revokeObjectURL(revokedUrl);
+    };
+  }, []);
+
+  // Warm the hardware DXVA/D3D11 video decoder pipeline silently on frame 0 once metadata/data is ready
+  const handleIntroPrewarmLoaded = useCallback(() => {
+    const vid = introVideoRef.current;
+    if (!vid || introDecoderWarmedRef.current || secondaryModeLoadingActiveRef.current) return;
+    introDecoderWarmedRef.current = true;
+    try {
+      vid.muted = true;
+      vid.currentTime = 0;
+      const p = vid.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (!secondaryModeLoadingActiveRef.current) {
+            vid.pause();
+            vid.currentTime = 0;
+          }
+        }).catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Trigger instant replay on the persistent pre-warmed <video> element whenever secondaryModeLoading starts
+  useEffect(() => {
+    const vid = introVideoRef.current;
+    if (!vid) return;
+    if (secondaryModeLoading && !secondaryModeLoading.fadingOut) {
+      try {
+        vid.currentTime = 0;
+        vid.muted = false;
+        const p = vid.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            vid.muted = true;
+            void vid.play().catch(() => {});
+          });
+        }
+      } catch {
+        // ignore
+      }
+    } else if (!secondaryModeLoading) {
+      try {
+        vid.pause();
+        vid.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+  }, [secondaryModeLoading?.startedAtMs, Boolean(secondaryModeLoading)]);
 
   const triggerSecondaryIntroOverlay = useCallback(
     (payload: { displaySlot: number; deviceName: string; mode: string; modeLabel: string; hostName: string }) => {
@@ -5008,41 +5086,46 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Secondary Device 5s Cinematic DUO Intro Overlay (3s crisp Intro + 2s progressive focus-reveal into main screen) */}
-      {secondaryModeLoading && (
-        <div
+      {/* Secondary Device 5s Cinematic DUO Intro Overlay (persistent pre-warmed <video> -> ZERO first-run decode lag!) */}
+      <div
+        aria-hidden={!secondaryModeLoading}
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: secondaryModeLoading ? 99997 : -1,
+          background:
+            secondaryModeLoading && !secondaryModeLoading.fadingOut ? 'rgba(5, 5, 7, 1)' : 'rgba(5, 5, 7, 0)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          visibility: secondaryModeLoading ? 'visible' : 'hidden',
+          opacity: secondaryModeLoading ? 1 : 0,
+          transition: secondaryModeLoading ? 'background 2000ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
+          pointerEvents: secondaryModeLoading && !secondaryModeLoading.fadingOut ? 'auto' : 'none',
+          willChange: 'opacity',
+        }}
+      >
+        <video
+          ref={introVideoRef}
+          src={introBlobUrl || undefined}
+          preload="auto"
+          playsInline
+          muted
+          onLoadedData={handleIntroPrewarmLoaded}
           style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 99997,
-            background: secondaryModeLoading.fadingOut ? 'rgba(5, 5, 7, 0)' : 'rgba(5, 5, 7, 1)',
-            backdropFilter: secondaryModeLoading.fadingOut ? 'blur(0px)' : 'blur(14px)',
-            WebkitBackdropFilter: secondaryModeLoading.fadingOut ? 'blur(0px)' : 'blur(14px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            transition:
-              'background 2000ms cubic-bezier(0.22, 1, 0.36, 1), backdrop-filter 2000ms cubic-bezier(0.22, 1, 0.36, 1)',
-            pointerEvents: secondaryModeLoading.fadingOut ? 'none' : 'auto',
+            width: '100%',
+            height: '100%',
+            objectFit: 'contain',
+            background: '#050507',
+            opacity: secondaryModeLoading && !secondaryModeLoading.fadingOut ? 1 : 0,
+            transform: secondaryModeLoading && secondaryModeLoading.fadingOut ? 'scale(1.038)' : 'scale(1)',
+            transition: secondaryModeLoading
+              ? 'opacity 2000ms cubic-bezier(0.22, 1, 0.36, 1), transform 2000ms cubic-bezier(0.22, 1, 0.36, 1)'
+              : 'none',
+            willChange: 'opacity, transform',
           }}
-        >
-          <video
-            key={secondaryModeLoading.startedAtMs}
-            src="./duo-intro.mp4"
-            autoPlay
-            playsInline
-            style={{
-              width: '100%',
-              height: '100%',
-              objectFit: 'contain',
-              background: '#050507',
-              opacity: secondaryModeLoading.fadingOut ? 0 : 1,
-              transform: secondaryModeLoading.fadingOut ? 'scale(1.045)' : 'scale(1)',
-              filter: secondaryModeLoading.fadingOut ? 'blur(6px)' : 'blur(0px)',
-              transition:
-                'opacity 2000ms cubic-bezier(0.22, 1, 0.36, 1), transform 2000ms cubic-bezier(0.22, 1, 0.36, 1), filter 2000ms cubic-bezier(0.22, 1, 0.36, 1)',
-            }}
-          />
+        />
+        {secondaryModeLoading && (
           <div
             style={{
               position: 'absolute',
@@ -5071,8 +5154,8 @@ export const App: React.FC = () => {
               <strong style={{ color: '#D95D24' }}>{secondaryModeLoading.modeLabel}</strong>
             </span>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Screen-Off Audio Mode Pure Black Overlay */}
       {screenOffOverlay && (

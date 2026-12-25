@@ -60,6 +60,10 @@ android {
             useLegacyPackaging = true
         }
     }
+    androidResources {
+        // Keep bundled Intro MP4 uncompressed so openRawResourceFd() maps zero-copy with instant seek & zero CPU inflate lag
+        noCompress += listOf("mp4")
+    }
 }
 
 dependencies {

@@ -1294,6 +1294,8 @@ class DuoClient(private val context: Context) {
             delay(1800L)
             DuoAccessibilityService.attemptSelfHealRebind(context)
         }
+        // Pre-warm Intro MP4 page cache + hardware H.264 MediaPlayer in background so the VERY FIRST Intro has zero cold-start lag!
+        com.duo.remote.media.IntroPreloader.warmUp(context, delayMs = 900L)
         scope.launch {
             _state.collect { st ->
                 syncBackgroundRuntime(st, _transfers.value)

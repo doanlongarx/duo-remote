@@ -105,6 +105,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -951,20 +952,28 @@ private fun DuoAndroidApp(
         pendingAndroidWakePrompt != null
 
     val activeIntroOverlay by client.modeLoadingOverlay.collectAsState()
-    val mainScreenIntroBlur by androidx.compose.animation.core.animateDpAsState(
-        targetValue = if (activeIntroOverlay != null && !activeIntroOverlay!!.fadingOut) 14.dp else 0.dp,
+    // Pure GPU-composited scale reveal (eliminates cold first-frame RenderEffect blur shader compilation lag on Android 12+!)
+    val mainScreenIntroScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (activeIntroOverlay != null && !activeIntroOverlay!!.fadingOut) 0.985f else 1.0f,
         animationSpec = androidx.compose.animation.core.tween(
             durationMillis = if (activeIntroOverlay?.fadingOut == true) 2000 else 120,
             easing = androidx.compose.animation.core.FastOutSlowInEasing
         ),
-        label = "mainScreenIntroFocusReveal"
+        label = "mainScreenIntroFocusScale"
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (mainScreenIntroBlur > 0.2.dp) Modifier.blur(mainScreenIntroBlur) else Modifier)
+                .then(
+                    if (mainScreenIntroScale < 0.999f) {
+                        Modifier.graphicsLayer {
+                            scaleX = mainScreenIntroScale
+                            scaleY = mainScreenIntroScale
+                        }
+                    } else Modifier
+                )
                 .focusProperties { canFocus = !modalBlockingMainFocus }
                 .background(if (showChrome) DuoColors.Canvas else DuoColors.DarkStage)
                 .then(
