@@ -99,10 +99,10 @@ fun inspectMandatoryPermissions(context: Context): PermissionSnapshot {
             ?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
             ?.any { it.resolveInfo?.serviceInfo?.packageName == context.packageName } == true
     }.getOrDefault(false)
-    val enabledInSettings = enabledServices.split(':').any { entry ->
-        val trimmed = entry.trim()
-        trimmed.startsWith("${context.packageName}/") && trimmed.contains("DuoAccessibilityService")
-    } || enabledServices.contains(context.packageName)
+    val enabledInSettings = DuoAccessibilityService.isComponentListedInEnabledServices(
+        enabledServices,
+        context.packageName
+    ) || enabledServices.contains(context.packageName)
     val prefs = context.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
     if (DuoAccessibilityService.instance != null || boundByOs || enabledInSettings) {
         prefs.edit().putBoolean("a11y_granted_once", true).apply()

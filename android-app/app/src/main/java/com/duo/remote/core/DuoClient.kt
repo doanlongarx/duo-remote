@@ -1265,6 +1265,7 @@ class DuoClient(private val context: Context) {
         refreshNetTelemetry()
         startExternalNetworkMonitor()
         startUsbCableAutoMonitor()
+        DuoAccessibilityService.startSettingsObserver(context)
         scope.launch {
             DuoAccessibilityService.isServiceEnabled.collect { enabled ->
                 if (_state.value.connected) {
@@ -1273,6 +1274,18 @@ class DuoClient(private val context: Context) {
                             .put("type", "accessibility_status")
                             .put("enabled", enabled)
                             .put("settingsEnabled", enabled || DuoAccessibilityService.isEnabledInOsSettings(context))
+                    )
+                }
+            }
+        }
+        scope.launch {
+            DuoAccessibilityService.isEnabledInSettings.collect { settingsOn ->
+                if (_state.value.connected) {
+                    sendControl(
+                        JSONObject()
+                            .put("type", "accessibility_status")
+                            .put("enabled", DuoAccessibilityService.isServiceEnabled.value)
+                            .put("settingsEnabled", settingsOn)
                     )
                 }
             }

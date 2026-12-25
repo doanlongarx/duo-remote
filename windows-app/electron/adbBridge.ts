@@ -22,6 +22,14 @@ let resolvedAdbPath: string | null = null;
 const bridgedSerials = new Set<string>();
 const usbPortAllocations = new Map<string, { localMediaPort: number; localHubPort: number; model: string }>();
 const serialCache = new Map<string, { serial: string; ts: number }>();
+const wifiAdbConnectAttemptedAt = new Map<string, number>();
+
+function isPrivateLanIpv4(host: string): boolean {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;
+  if (host.startsWith('192.168.') || host.startsWith('10.')) return true;
+  const parts = host.split('.').map(Number);
+  return parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31;
+}
 
 export interface UsbPortMapping {
   serial: string;
@@ -156,13 +164,26 @@ async function resolveSerialForPeer(remoteIpOrSerial: string): Promise<string | 
 
   const devices = await listAdbDevices();
   const online = devices.filter((d) => d.state === 'device');
-  if (online.length === 0) return null;
-
   let match = online.find(
     (d) => d.serial === remoteIpOrSerial || d.serial.startsWith(`${remoteIpOrSerial}:`)
   );
   if (!match && (remoteIpOrSerial === '127.0.0.1' || remoteIpOrSerial === 'localhost')) {
     match = online.find((d) => !d.serial.includes(':')) || online[0];
+  }
+  // If peer is on LAN and not yet attached in `adb devices`, attempt a fast rate-limited `adb connect <ip>:5555`
+  // so Android devices with ADB Wi-Fi enabled work seamlessly after PC reboot without manual `adb connect`!
+  if (!match && isPrivateLanIpv4(remoteIpOrSerial)) {
+    const now = Date.now();
+    const lastTry = wifiAdbConnectAttemptedAt.get(remoteIpOrSerial) || 0;
+    if (now - lastTry > 90_000) {
+      wifiAdbConnectAttemptedAt.set(remoteIpOrSerial, now);
+      const target = `${remoteIpOrSerial}:5555`;
+      const out = await runAdb(['connect', target], 1800).catch(() => '');
+      if (out.includes('connected to') || out.includes('already connected')) {
+        const refreshed = await listAdbDevices();
+        match = refreshed.find((d) => d.state === 'device' && d.serial === target);
+      }
+    }
   }
   if (!match) return null;
   serialCache.set(remoteIpOrSerial, { serial: match.serial, ts: Date.now() });

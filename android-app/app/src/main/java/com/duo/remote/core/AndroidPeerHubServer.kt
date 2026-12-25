@@ -952,7 +952,9 @@ class AndroidPeerHubServer(
                 val nx = json.optDouble("x", 0.5).toFloat()
                 val ny = json.optDouble("y", 0.5).toFloat()
                 if (!multiDisplayManager.dispatchPointerToExtendedClient(client.peerId, act, nx, ny)) {
-                    DuoAccessibilityService.instance?.handleTouch(act, nx, ny)
+                    val svc = DuoAccessibilityService.instance
+                    if (svc != null) svc.handleTouch(act, nx, ny)
+                    else DuoAccessibilityService.attemptSelfHealRebind(context)
                 }
             }
             "touch_multi" -> {

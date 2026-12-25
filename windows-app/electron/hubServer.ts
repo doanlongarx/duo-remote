@@ -402,7 +402,28 @@ export class DuoHubServer {
   private onIncomingInstallerOffer?: (offer: InstallerPushOffer) => void;
   private pendingInstallerOffers = new Map<string, InstallerPushOffer>();
   private lastAudioDropWarnTs = 0;
+  private adbFallbackLastPing = new Map<string, number>();
   private kvm: KvmController;
+
+  private dispatchAdbFallbackInput(peer: PeerConnection, msg: Record<string, unknown>): void {
+    void injectAndroidInputViaAdb(
+      peer.info.usbSerial || peer.info.remoteIp,
+      msg,
+      peer.info.screenWidth,
+      peer.info.screenHeight
+    ).then((ok) => {
+      if (!ok) return;
+      const now = Date.now();
+      const changed = !peer.info.adbInputFallbackActive;
+      peer.info.adbInputFallbackActive = true;
+      if (changed) this.emitPeersState();
+      const lastPing = this.adbFallbackLastPing.get(peer.info.peerId) || 0;
+      if (changed || now - lastPing > 10_000) {
+        this.adbFallbackLastPing.set(peer.info.peerId, now);
+        this.sendToSpecificPeer(peer, { type: 'kvm_adb_fallback_active', active: true });
+      }
+    });
+  }
 
   public setDisplayManager(dm: ExtendedDisplayManager): void {
     this.displayManager = dm;
@@ -751,14 +772,13 @@ export class DuoHubServer {
       this.sendToLocal({ type: 'bonding_pair_prompt', prompt });
     });
 
-    const kvmAdbFallbackLastPing = new Map<string, number>();
     this.kvm = new KvmController({
       sendToPeer: (peerId, msg) => {
         const p = this.peers.get(peerId);
         if (!p) return;
         this.sendToSpecificPeer(p, msg);
         // Seamless ADB fallback for KVM Mouse & Keyboard when Android AccessibilityService is OS-unbound
-        // (e.g. Android 9 CR FGSA DEAD on HTC 5G Hub after APK update) — keeps KVM 100% functional with ZERO nag!
+        // (e.g. Android 9 CR FGSA DEAD / HarmonyOS / MIUI delayed bind) — keeps KVM 100% functional with ZERO nag!
         if (
           p.info.os === 'android' &&
           !p.info.accessibilityEnabled &&
@@ -766,23 +786,7 @@ export class DuoHubServer {
           msg.type === 'kvm_input' &&
           !(msg.kind === 'mouse_move' && !msg.dragging)
         ) {
-          void injectAndroidInputViaAdb(
-            p.info.usbSerial || p.info.remoteIp,
-            msg,
-            p.info.screenWidth,
-            p.info.screenHeight
-          ).then((ok) => {
-            if (!ok) return;
-            const now = Date.now();
-            const changed = !p.info.adbInputFallbackActive;
-            p.info.adbInputFallbackActive = true;
-            if (changed) this.emitPeersState();
-            const lastPing = kvmAdbFallbackLastPing.get(peerId) || 0;
-            if (changed || now - lastPing > 10_000) {
-              kvmAdbFallbackLastPing.set(peerId, now);
-              this.sendToSpecificPeer(p, { type: 'kvm_adb_fallback_active', active: true });
-            }
-          });
+          this.dispatchAdbFallbackInput(p, msg);
         }
       },
       getPeerOs: (peerId) => this.peers.get(peerId)?.info.os,
@@ -2806,12 +2810,7 @@ export class DuoHubServer {
                 type === 'key' ||
                 type === 'text')
             ) {
-              void injectAndroidInputViaAdb(
-                peer.info.usbSerial || peer.info.remoteIp,
-                msg,
-                peer.info.screenWidth,
-                peer.info.screenHeight
-              );
+              this.dispatchAdbFallbackInput(peer, msg);
             }
           }
         } catch {

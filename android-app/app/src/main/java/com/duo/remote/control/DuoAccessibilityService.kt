@@ -137,26 +137,105 @@ class DuoAccessibilityService : AccessibilityService() {
         private val _enabled = MutableStateFlow(false)
         val isServiceEnabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
+        private val _settingsEnabled = MutableStateFlow(false)
+        val isEnabledInSettings: StateFlow<Boolean> = _settingsEnabled.asStateFlow()
+
         @Volatile
         private var lastSelfHealMs: Long = 0L
 
+        @Volatile
+        private var settingsObserverRegistered: Boolean = false
+
+        /**
+         * Pure helper for parsing `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` across all OEMs
+         * (supports both full `pkg/pkg.control.DuoAccessibilityService` and short `pkg/.control.DuoAccessibilityService`).
+         */
+        fun isComponentListedInEnabledServices(rawEnabledServices: String?, packageName: String): Boolean {
+            if (rawEnabledServices.isNullOrBlank() || packageName.isBlank()) return false
+            val prefix = "$packageName/"
+            return rawEnabledServices.split(':').any { entry ->
+                val trimmed = entry.trim()
+                trimmed.startsWith(prefix) && trimmed.contains("DuoAccessibilityService")
+            }
+        }
+
+        /**
+         * Guarantees that `DuoAccessibilityService` component is ENABLED in PackageManager.
+         * Protects against the rare case where the OS killed DUO mid-self-heal during the 400ms toggle window.
+         */
+        fun ensureComponentEnabled(context: Context) {
+            val appCtx = context.applicationContext
+            val cmp = android.content.ComponentName(appCtx, DuoAccessibilityService::class.java)
+            runCatching {
+                val pm = appCtx.packageManager
+                val state = pm.getComponentEnabledSetting(cmp)
+                if (state == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                    state == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                ) {
+                    pm.setComponentEnabledSetting(
+                        cmp,
+                        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        android.content.pm.PackageManager.DONT_KILL_APP
+                    )
+                    Log.i(TAG, "Restored DuoAccessibilityService component to ENABLED state")
+                }
+            }
+        }
+
+        /**
+         * Registers a live ContentObserver on `ENABLED_ACCESSIBILITY_SERVICES` so every screen and
+         * Host connection reacts immediately when the user toggles Accessibility in Android Settings.
+         */
+        fun startSettingsObserver(context: Context) {
+            val appCtx = context.applicationContext
+            ensureComponentEnabled(appCtx)
+            refreshSettingsEnabledState(appCtx)
+            if (settingsObserverRegistered) return
+            synchronized(this) {
+                if (settingsObserverRegistered) return
+                settingsObserverRegistered = true
+                runCatching {
+                    val obs = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
+                        override fun onChange(selfChange: Boolean) {
+                            refreshSettingsEnabledState(appCtx)
+                        }
+                    }
+                    appCtx.contentResolver.registerContentObserver(
+                        Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+                        false,
+                        obs
+                    )
+                    appCtx.contentResolver.registerContentObserver(
+                        Settings.Secure.getUriFor(Settings.Secure.ACCESSIBILITY_ENABLED),
+                        false,
+                        obs
+                    )
+                }
+            }
+        }
+
+        fun refreshSettingsEnabledState(context: Context): Boolean {
+            val ok = isEnabledInOsSettings(context)
+            _settingsEnabled.value = ok
+            return ok
+        }
+
         /**
          * Returns true if DUO Accessibility Service is ALREADY toggled ON in Android System Settings
-         * (even if Android 9's AccessibilityManagerService is stuck in `CR FGSA DEAD` after an app upgrade).
+         * (even if Android 9's AccessibilityManagerService is stuck in `CR FGSA DEAD` after an app upgrade,
+         * or Huawei HarmonyOS / MIUI delayed binding).
          */
         fun isEnabledInOsSettings(context: Context): Boolean {
+            if (instance != null || _enabled.value) return true
             val enabledServices = runCatching {
                 Settings.Secure.getString(
                     context.contentResolver,
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
                 ).orEmpty()
             }.getOrDefault("")
-            val inSettings = enabledServices.split(':').any { entry ->
-                val trimmed = entry.trim()
-                trimmed.startsWith("${context.packageName}/") &&
-                    trimmed.contains("DuoAccessibilityService")
+            if (isComponentListedInEnabledServices(enabledServices, context.packageName)) {
+                return true
             }
-            if (inSettings) return true
             val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE)
                 as? android.view.accessibility.AccessibilityManager
             return runCatching {
@@ -167,12 +246,13 @@ class DuoAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * Attempts to unstick Android's `AccessibilityManagerService` (`CR FGSA DEAD` after APK update)
-         * by toggling our own service component DISABLED -> ENABLED (rate-limited to once per 60s).
+         * Attempts to unstick Android's `AccessibilityManagerService` (`CR FGSA DEAD` after APK update
+         * or HarmonyOS/MIUI unbind) by toggling our own service component DISABLED -> ENABLED (rate-limited to once per 60s).
          */
         fun attemptSelfHealRebind(context: Context): Boolean {
+            ensureComponentEnabled(context)
             if (instance != null) return false
-            if (!isEnabledInOsSettings(context)) return false
+            if (!refreshSettingsEnabledState(context)) return false
             val now = System.currentTimeMillis()
             if (now - lastSelfHealMs < 60_000L) return false
             lastSelfHealMs = now
@@ -284,8 +364,25 @@ class DuoAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        lastSelfHealMs = 0L
         _enabled.value = true
+        _settingsEnabled.value = true
+        runCatching {
+            getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("a11y_granted_once", true)
+                .apply()
+        }
         Log.i(TAG, "DuoAccessibilityService connected and ready")
+    }
+
+    override fun onRebind(intent: Intent?) {
+        super.onRebind(intent)
+        instance = this
+        lastSelfHealMs = 0L
+        _enabled.value = true
+        _settingsEnabled.value = true
+        Log.i(TAG, "DuoAccessibilityService rebound and ready")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -504,7 +601,7 @@ class DuoAccessibilityService : AccessibilityService() {
         if (instance === this) instance = null
         _enabled.value = false
         Log.i(TAG, "DuoAccessibilityService unbound cleanly")
-        return super.onUnbind(intent)
+        return false
     }
 
     override fun onDestroy() {

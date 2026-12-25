@@ -107,6 +107,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -824,10 +827,20 @@ private fun DuoAndroidApp(
     val learningDpadSlot by client.learningDpadSlot.collectAsState()
     val a11yCheckCtx = LocalContext.current.applicationContext
     val accessibilityServiceBound by DuoAccessibilityService.isServiceEnabled.collectAsState()
-    val accessibilityEnabled = accessibilityServiceBound ||
-        remember(accessibilityServiceBound, state.connected) {
-            DuoAccessibilityService.isEnabledInOsSettings(a11yCheckCtx)
+    val accessibilityInSettings by DuoAccessibilityService.isEnabledInSettings.collectAsState()
+    val lifecycleOwnerForA11y = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwnerForA11y) {
+        DuoAccessibilityService.startSettingsObserver(a11yCheckCtx)
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                DuoAccessibilityService.refreshSettingsEnabledState(a11yCheckCtx)
+                DuoAccessibilityService.attemptSelfHealRebind(a11yCheckCtx)
+            }
         }
+        lifecycleOwnerForA11y.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwnerForA11y.lifecycle.removeObserver(obs) }
+    }
+    val accessibilityEnabled = accessibilityServiceBound || accessibilityInSettings
     val customDownloadLabel by client.prefsStore.customDownloadLabel.collectAsState()
     val customDownloadTreeUri by client.prefsStore.customDownloadTreeUri.collectAsState()
     val langPref by client.prefsStore.langPref.collectAsState()
