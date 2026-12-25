@@ -1392,7 +1392,11 @@ fun BoxScope.DuoSpeakerAndIdentifyOverlays(
         val dm = LocalContext.current.resources.displayMetrics
         Canvas(modifier = Modifier.fillMaxSize()) {
             // Map normalized coordinates into the exact aspect-fitted video rect when rendering Windows Extend cursor!
-            val (px, py) = if (kvmCursor.extendOverlay &&
+            val fitW: Float
+            val fitH: Float
+            val px: Float
+            val py: Float
+            if (kvmCursor.extendOverlay &&
                 state.streamActive &&
                 state.streamDirection == "win_to_android" &&
                 state.streamWidth > 0 &&
@@ -1400,8 +1404,6 @@ fun BoxScope.DuoSpeakerAndIdentifyOverlays(
             ) {
                 val srcAspect = state.streamWidth.toFloat() / state.streamHeight.toFloat().coerceAtLeast(1f)
                 val dstAspect = size.width / size.height.coerceAtLeast(1f)
-                val fitW: Float
-                val fitH: Float
                 if (srcAspect > dstAspect) {
                     fitW = size.width
                     fitH = size.width / srcAspect
@@ -1411,18 +1413,21 @@ fun BoxScope.DuoSpeakerAndIdentifyOverlays(
                 }
                 val offX = (size.width - fitW) / 2f
                 val offY = (size.height - fitH) / 2f
-                (offX + kvmCursor.nx * fitW) to (offY + kvmCursor.ny * fitH)
+                px = offX + kvmCursor.nx * fitW
+                py = offY + kvmCursor.ny * fitH
             } else {
-                (kvmCursor.nx * size.width) to (kvmCursor.ny * size.height)
+                fitW = size.width
+                fitH = size.height
+                px = kvmCursor.nx * size.width
+                py = kvmCursor.ny * size.height
             }
-            val diagIn = kotlin.math.hypot(
-                (size.width / dm.xdpi.coerceAtLeast(72f)).toDouble(),
-                (size.height / dm.ydpi.coerceAtLeast(72f)).toDouble()
-            ).toFloat().coerceIn(3.5f, 16f)
-            val physRatio = (diagIn / 8.5f).coerceIn(0.65f, 1.45f)
-            val s = (24.dp.toPx() * physRatio * kvmCursor.scale.coerceIn(0.55f, 1.85f))
-                .coerceIn(18.dp.toPx(), 52.dp.toPx())
             if (kvmCursor.shape == "arrow") {
+                // Match native Windows arrow cursor proportion (~1.75% of desktop short axis, 9.5dp..15dp)
+                // instead of scaling up by diagIn/8.5 which made Extend cursors 2.5x-3x oversized!
+                val refDim = minOf(fitW, fitH)
+                val s = (refDim * 0.0175f * kvmCursor.scale.coerceIn(0.6f, 1.4f))
+                    .coerceIn(9.5.dp.toPx(), 15.dp.toPx())
+                val outlineW = (s * 0.062f).coerceIn(1.0.dp.toPx(), 1.6.dp.toPx())
                 val p = Path().apply {
                     moveTo(px, py)
                     lineTo(px, py + s)
@@ -1434,8 +1439,15 @@ fun BoxScope.DuoSpeakerAndIdentifyOverlays(
                     close()
                 }
                 drawPath(p, color = Color.White)
-                drawPath(p, color = Color(0xE8000000), style = Stroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round))
+                drawPath(p, color = Color(0xEB000000), style = Stroke(width = outlineW, join = StrokeJoin.Round))
             } else {
+                val diagIn = kotlin.math.hypot(
+                    (size.width / dm.xdpi.coerceAtLeast(72f)).toDouble(),
+                    (size.height / dm.ydpi.coerceAtLeast(72f)).toDouble()
+                ).toFloat().coerceIn(3.5f, 16f)
+                val physRatio = (diagIn / 8.5f).coerceIn(0.65f, 1.45f)
+                val s = (24.dp.toPx() * physRatio * kvmCursor.scale.coerceIn(0.55f, 1.85f))
+                    .coerceIn(18.dp.toPx(), 52.dp.toPx())
                 if (kvmCursor.pressed) {
                     drawCircle(
                         color = Color(0x47D95D24),

@@ -52,6 +52,14 @@ class KvmPointerView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
     }
 
+    private val arrowOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(235, 0, 0, 0)
+        style = Paint.Style.STROKE
+        strokeWidth = 1.4f * density
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+
     private val arrowFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.FILL
@@ -200,18 +208,21 @@ class KvmPointerView(context: Context) : View(context) {
             drawCross(innerOutlinePaint)
             canvas.drawCircle(0f, 0f, 2.2f * density, centerAccentPaint)
         } else {
+            val refDim = minOf(wPx, hPx)
+            val a = (refDim * 0.0175f * curScale.coerceIn(0.6f, 1.4f))
+                .coerceIn(9.5f * density, 15f * density)
+            arrowOutlinePaint.strokeWidth = (a * 0.062f).coerceIn(1.0f * density, 1.6f * density)
             arrowPath.reset()
             arrowPath.moveTo(0f, 0f)
-            arrowPath.lineTo(0f, s)
-            arrowPath.lineTo(s * 0.28f, s * 0.74f)
-            arrowPath.lineTo(s * 0.48f, s * 1.08f)
-            arrowPath.lineTo(s * 0.62f, s * 1.01f)
-            arrowPath.lineTo(s * 0.43f, s * 0.68f)
-            arrowPath.lineTo(s * 0.74f, s * 0.68f)
+            arrowPath.lineTo(0f, a)
+            arrowPath.lineTo(a * 0.28f, a * 0.74f)
+            arrowPath.lineTo(a * 0.48f, a * 1.08f)
+            arrowPath.lineTo(a * 0.62f, a * 1.01f)
+            arrowPath.lineTo(a * 0.43f, a * 0.68f)
+            arrowPath.lineTo(a * 0.74f, a * 0.68f)
             arrowPath.close()
             canvas.drawPath(arrowPath, arrowFillPaint)
-            canvas.drawPath(arrowPath, outerOutlinePaint)
-            canvas.drawPath(arrowPath, innerOutlinePaint)
+            canvas.drawPath(arrowPath, arrowOutlinePaint)
         }
         canvas.restore()
     }
