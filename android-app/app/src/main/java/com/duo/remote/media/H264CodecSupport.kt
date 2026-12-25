@@ -192,6 +192,17 @@ object H264CodecSupport {
         val (w720, h720) = fitAspectAligned(reqWidth, reqHeight, 1280, 16)
         val (w540, h540) = fitAspectAligned(reqWidth, reqHeight, 960, 16)
 
+        fun requiredAvcLevel(w: Int, h: Int, f: Int): Int {
+            val mbs = ((w + 15) / 16) * ((h + 15) / 16)
+            val mbps = mbs.toLong() * f.coerceAtLeast(15).toLong()
+            return when {
+                mbs > 36864 || mbps > 2_073_600L -> MediaCodecInfo.CodecProfileLevel.AVCLevel52
+                mbs > 8192 || mbps > 522_240L -> MediaCodecInfo.CodecProfileLevel.AVCLevel51
+                mbps > 245_760L -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
+                else -> MediaCodecInfo.CodecProfileLevel.AVCLevel41
+            }
+        }
+
         fun buildFormat(
             w: Int,
             h: Int,
@@ -205,7 +216,9 @@ object H264CodecSupport {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, br)
                 setInteger(MediaFormat.KEY_FRAME_RATE, f)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                // 1-second IDR cadence guarantees instant recovery from any wireless glitch with zero smearing
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                 if (withLatencyKey) {
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     setInteger(MediaFormat.KEY_LATENCY, 0)
@@ -214,11 +227,12 @@ object H264CodecSupport {
                     setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // Strictly disable B-frames so WebCodecs optimizeForLatency NEVER renders out-of-order jitter!
                     setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                 }
                 if (withBaselineProfile) {
                     setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-                    setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel41)
+                    setInteger(MediaFormat.KEY_LEVEL, requiredAvcLevel(w, h, f))
                 }
             }
 
@@ -236,9 +250,9 @@ object H264CodecSupport {
         val attempts = ArrayList<Attempt>()
         if (!forceSoftware) {
             attempts.add(Attempt(wPrimary, hPrimary, targetFps, bitrate, false, true, true, true))
-            attempts.add(Attempt(wPrimary, hPrimary, targetFps, bitrate, false, true, false, true))
+            attempts.add(Attempt(wPrimary, hPrimary, targetFps.coerceAtMost(60), bitrate, false, false, true, true))
             attempts.add(Attempt(wPrimary, hPrimary, targetFps.coerceAtMost(60), bitrate, false, false, false, true))
-            attempts.add(Attempt(w1080, h1080, targetFps.coerceAtMost(60), bitrate.coerceAtMost(12_000_000), false, false, false, true))
+            attempts.add(Attempt(w1080, h1080, targetFps.coerceAtMost(60), bitrate.coerceAtMost(12_000_000), false, false, true, true))
             attempts.add(Attempt(w720, h720, targetFps.coerceAtMost(30), bitrate.coerceAtMost(6_000_000), false, false, false, false))
         }
         // Guaranteed universal Software AVC fallback (handles ANY brand, ANY portrait/landscape orientation!)

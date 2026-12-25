@@ -121,6 +121,8 @@ class H264HardwareEncoder(
 
         drainThread = Thread({
             val info = MediaCodec.BufferInfo()
+            var basePtsUs = -1L
+            var lastPtsUs = 0L
             while (running) {
                 val active = codec ?: break
                 try {
@@ -160,12 +162,18 @@ class H264HardwareEncoder(
                                 }
                             }
 
+                            // Use MediaCodec's real monotonic PTS (prevents presentation-order jitter on every chipset!)
+                            val rawPts = if (info.presentationTimeUs > 0L) info.presentationTimeUs else (System.nanoTime() / 1000L)
+                            if (basePtsUs < 0L) basePtsUs = rawPts
+                            val normPts = (rawPts - basePtsUs).coerceAtLeast(lastPtsUs + 1L)
+                            lastPtsUs = normPts
+
                             val packet = DuoProtocol.packVideoFrame(
                                 payload = finalPayload,
                                 width = currentWidth,
                                 height = currentHeight,
                                 seq = seq.getAndIncrement(),
-                                timestampUs = System.nanoTime() / 1000L,
+                                timestampUs = normPts,
                                 flags = flags
                             )
                             emittedFrames.incrementAndGet()

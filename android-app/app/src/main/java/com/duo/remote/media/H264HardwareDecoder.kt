@@ -33,6 +33,7 @@ class H264HardwareDecoder(
     private var decodedDisplayWidth = 0
     private var decodedDisplayHeight = 0
     private var waitingForKeyframe = true
+    private var lastFedSeq = -1
     private var cachedSps: ByteArray? = null
     private var cachedPps: ByteArray? = null
     private var cachedConfig: ByteArray? = null
@@ -149,7 +150,15 @@ class H264HardwareDecoder(
                     requestKeyframeThrottled()
                     return
                 }
-                if (isKey) waitingForKeyframe = false
+                if (isKey) {
+                    waitingForKeyframe = false
+                    lastFedSeq = -1
+                }
+            } else if (!isKey && !isConfig && lastFedSeq >= 0 && packet.seq != lastFedSeq + 1) {
+                // Sequence gap detected! Never feed orphaned P-frames (prevents green/blocky smearing corruption!)
+                waitingForKeyframe = true
+                requestKeyframeThrottled(force = true)
+                return
             }
 
             val mc = codec ?: return
@@ -170,6 +179,7 @@ class H264HardwareDecoder(
                         inputBuf.put(data)
                         val codecFlags = if (isConfig && !isKey) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
                         mc.queueInputBuffer(inputIndex, 0, data.size, packet.timestampUs, codecFlags)
+                        if (isKey || !isConfig) lastFedSeq = packet.seq
                         if (firstInputAfterInitMs == 0L) firstInputAfterInitMs = System.currentTimeMillis()
                         packetsFedSinceInit++
                     } else {
@@ -186,7 +196,9 @@ class H264HardwareDecoder(
                         requestKeyframeThrottled(force = true)
                     }
                 } else if (!isKey && !isConfig) {
-                    // Drop stale delta frame under backlog rather than building lag!
+                    // Never silently drop a P-frame and keep decoding broken GOPs -> wait cleanly for next IDR!
+                    waitingForKeyframe = true
+                    requestKeyframeThrottled(force = true)
                     return
                 }
             } catch (e: Exception) {

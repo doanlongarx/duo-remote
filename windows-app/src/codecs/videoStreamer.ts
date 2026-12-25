@@ -586,13 +586,19 @@ export class AndroidVideoReceiver {
   private rafScheduled = false;
 
   private cachedConfig: Uint8Array | null = null;
+  private configuredConfigBytes: Uint8Array | null = null;
   private cachedKeyPayload: Uint8Array | null = null;
   private cachedKeyWidth = 0;
   private cachedKeyHeight = 0;
   private cachedKeyTs = 0;
   private activeCodec: string | null = null;
+  // Separate configured input dimensions (from packet header) from decoded display dimensions (from VideoFrame)
+  // so hardware-cropped streams (e.g. Qualcomm/Kirin/Exynos 32px/64px stride padding) NEVER loop reconfiguring!
+  private configuredWidth = 0;
+  private configuredHeight = 0;
   private activeWidth = 0;
   private activeHeight = 0;
+  private lastDecodedSeq: number | null = null;
   private waitingForKeyframe = true;
   private lastKeyframeReqTs = 0;
 
@@ -650,10 +656,10 @@ export class AndroidVideoReceiver {
     if (this.usingSoftware && this.decoder?.state === 'configured') return;
     this.preferSoftware = true;
     const codec = this.activeCodec || 'avc1.42e02a';
-    const w = this.activeWidth || this.cachedKeyWidth || 1280;
-    const h = this.activeHeight || this.cachedKeyHeight || 720;
+    const w = this.configuredWidth || this.cachedKeyWidth || this.activeWidth || 1280;
+    const h = this.configuredHeight || this.cachedKeyHeight || this.activeHeight || 720;
     void window.duo?.addLog?.('warn', 'video', `Windows VideoDecoder switching to SW fallback (${reason}) for ${codec} ${w}x${h}`);
-    this.configureDecoder(codec, w, h, true);
+    this.configureDecoder(codec, w, h, true, this.cachedConfig);
     if (this.cachedKeyPayload && this.decoder?.state === 'configured') {
       try {
         let keyData = this.cachedKeyPayload;
@@ -677,6 +683,15 @@ export class AndroidVideoReceiver {
     this.requestKeyframeThrottled(true);
   }
 
+  private bytesEqual(a: Uint8Array | null, b: Uint8Array | null): boolean {
+    if (a === b) return true;
+    if (!a || !b || a.byteLength !== b.byteLength) return false;
+    for (let i = 0; i < a.byteLength; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
   public handleBinaryMessage(buffer: ArrayBuffer, acceptHostFrames = false): void {
     const packet = unpackVideoFrame(buffer);
     if (!packet) return;
@@ -690,21 +705,24 @@ export class AndroidVideoReceiver {
 
     if (isConfig) {
       const spsPps = extractSpsPps(packet.payload);
-      if (spsPps) {
-        this.cachedConfig = new Uint8Array(spsPps);
-      } else if (!isKey) {
-        this.cachedConfig = new Uint8Array(packet.payload);
+      const nextCfg = spsPps ? new Uint8Array(spsPps) : (!isKey ? new Uint8Array(packet.payload) : null);
+      if (nextCfg) {
+        this.cachedConfig = nextCfg;
       }
       const detectedCodec = extractCodecFromSps(packet.payload);
+      const configChanged = Boolean(nextCfg && !this.bytesEqual(nextCfg, this.configuredConfigBytes));
+      const inputDimsChanged =
+        (packet.width > 0 && packet.width !== this.configuredWidth) ||
+        (packet.height > 0 && packet.height !== this.configuredHeight);
       const needsReconfig =
         detectedCodec &&
         (!this.decoder ||
           this.decoder.state !== 'configured' ||
           detectedCodec !== this.activeCodec ||
-          (packet.width > 0 && packet.width !== this.activeWidth) ||
-          (packet.height > 0 && packet.height !== this.activeHeight));
+          inputDimsChanged ||
+          configChanged);
       if (needsReconfig) {
-        this.configureDecoder(detectedCodec, packet.width, packet.height, this.preferSoftware);
+        this.configureDecoder(detectedCodec, packet.width, packet.height, this.preferSoftware, this.cachedConfig);
       }
       if (!isKey) return;
     }
@@ -737,7 +755,7 @@ export class AndroidVideoReceiver {
         return;
       }
       const fallbackCodec = extractCodecFromSps(packet.payload) || this.activeCodec || 'avc1.42e02a';
-      this.configureDecoder(fallbackCodec, packet.width, packet.height, this.preferSoftware);
+      this.configureDecoder(fallbackCodec, packet.width, packet.height, this.preferSoftware, this.cachedConfig);
     }
 
     if (this.waitingForKeyframe) {
@@ -746,6 +764,12 @@ export class AndroidVideoReceiver {
         return;
       }
       this.waitingForKeyframe = false;
+      this.lastDecodedSeq = null;
+    } else if (!isKey && this.lastDecodedSeq !== null && packet.seq !== ((this.lastDecodedSeq + 1) >>> 0)) {
+      // Sequence gap detected! NEVER feed an orphaned P-frame into VideoDecoder (prevents green/blocky smearing noise!).
+      this.waitingForKeyframe = true;
+      this.requestKeyframeThrottled(true);
+      return;
     }
 
     let dataToDecode = packet.payload;
@@ -755,8 +779,11 @@ export class AndroidVideoReceiver {
 
     try {
       if (this.decoder && this.decoder.state === 'configured') {
-        if (this.decoder.decodeQueueSize > 3 && !isKey) {
-          return; // drop stale delta frame if decoder backed up
+        if (this.decoder.decodeQueueSize > 4 && !isKey) {
+          // Never silently drop a single P-frame and corrupt the rest of the GOP -> resync cleanly on next IDR!
+          this.waitingForKeyframe = true;
+          this.requestKeyframeThrottled(true);
+          return;
         }
         const chunk = new EncodedVideoChunk({
           type: isKey ? 'key' : 'delta',
@@ -764,6 +791,7 @@ export class AndroidVideoReceiver {
           data: dataToDecode,
         });
         this.decoder.decode(chunk);
+        this.lastDecodedSeq = packet.seq;
         if (this.firstChunkTsSinceConfig === 0) this.firstChunkTsSinceConfig = now;
         this.chunksFedSinceConfig++;
       }
@@ -780,7 +808,13 @@ export class AndroidVideoReceiver {
     }
   }
 
-  private configureDecoder(codec: string, width: number, height: number, forceSoftware = false): void {
+  private configureDecoder(
+    codec: string,
+    width: number,
+    height: number,
+    forceSoftware = false,
+    configBytes?: Uint8Array | null
+  ): void {
     try {
       if (this.decoder && this.decoder.state !== 'closed') {
         this.decoder.close();
@@ -790,12 +824,16 @@ export class AndroidVideoReceiver {
     }
 
     this.activeCodec = codec;
-    this.activeWidth = width;
-    this.activeHeight = height;
+    this.configuredWidth = width;
+    this.configuredHeight = height;
+    this.configuredConfigBytes = configBytes ? new Uint8Array(configBytes) : null;
+    if (this.activeWidth === 0) this.activeWidth = width;
+    if (this.activeHeight === 0) this.activeHeight = height;
     this.usingSoftware = forceSoftware;
     this.chunksFedSinceConfig = 0;
     this.firstChunkTsSinceConfig = 0;
     this.framesRenderedSinceConfig = 0;
+    this.lastDecodedSeq = null;
     this.waitingForKeyframe = true;
 
     const dec = new VideoDecoder({
@@ -824,10 +862,10 @@ export class AndroidVideoReceiver {
     });
 
     try {
+      // CRITICAL: Omit codedWidth/codedHeight so Chromium reads exact SPS coded dimensions & cropRect directly!
+      // Passing packet header dimensions caused stride misalignment & noise on Qualcomm/Kirin/Exynos padded streams.
       dec.configure({
         codec,
-        codedWidth: width || undefined,
-        codedHeight: height || undefined,
         hardwareAcceleration: forceSoftware ? 'prefer-software' : 'prefer-hardware',
         optimizeForLatency: true,
       });
@@ -845,7 +883,7 @@ export class AndroidVideoReceiver {
       }
       if (!forceSoftware) {
         this.preferSoftware = true;
-        this.configureDecoder('avc1.42e02a', width, height, true);
+        this.configureDecoder('avc1.42e02a', width, height, true, configBytes);
       } else {
         void window.duo?.addLog?.(
           'error',
@@ -887,13 +925,17 @@ export class AndroidVideoReceiver {
   public reset(): void {
     this.waitingForKeyframe = true;
     this.cachedConfig = null;
+    this.configuredConfigBytes = null;
     this.cachedKeyPayload = null;
     this.cachedKeyWidth = 0;
     this.cachedKeyHeight = 0;
     this.cachedKeyTs = 0;
     this.activeCodec = null;
+    this.configuredWidth = 0;
+    this.configuredHeight = 0;
     this.activeWidth = 0;
     this.activeHeight = 0;
+    this.lastDecodedSeq = null;
     this.preferSoftware = false;
     this.usingSoftware = false;
     this.chunksFedSinceConfig = 0;

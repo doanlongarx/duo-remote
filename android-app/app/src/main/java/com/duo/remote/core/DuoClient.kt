@@ -1720,28 +1720,29 @@ class DuoClient(private val context: Context) {
                 put("rotation", rotation)
             }
         )
-        // If actively mirroring Android -> Windows, seamlessly re-encode with the rotated aspect ratio!
+        // If actively mirroring Android -> Windows, ONLY restart when orientation actually flipped or aspect changed > 5%
+        // (prevents EMUI/MIUI keyboard/inset onConfigurationChanged bursts from restarting & stretching the stream!).
         val st = _state.value
         val svc = DuoCaptureService.instance
         if (st.streamActive && st.streamDirection == "android_to_win" && svc != null && svc.hasProjection()) {
-            val aspect = sw.toFloat() / sh.coerceAtLeast(1).toFloat()
-            val maxLong = maxOf(st.streamWidth, st.streamHeight).coerceIn(720, 1920)
-            val (tw, th) = if (sw >= sh) {
-                val w = sw.coerceAtMost(maxLong)
-                w to (w / aspect).toInt()
-            } else {
-                val h = sh.coerceAtMost(maxLong)
-                (h * aspect).toInt() to h
-            }
-            startShareAndroidToWindows(
-                PendingAndroidStreamReq(
-                    width = tw,
-                    height = th,
-                    fps = st.streamFps.coerceIn(30, 120),
-                    bitrateMbps = st.streamBitrateMbps.coerceIn(4f, 30f),
-                    includeAudio = true
+            val prevLandscape = st.streamWidth >= st.streamHeight
+            val nextLandscape = sw >= sh
+            val prevAspect = st.streamWidth.toFloat() / st.streamHeight.coerceAtLeast(1).toFloat()
+            val nextAspect = sw.toFloat() / sh.coerceAtLeast(1).toFloat()
+            val aspectChanged = kotlin.math.abs(prevAspect - nextAspect) / prevAspect.coerceAtLeast(0.1f) > 0.05f
+            if (prevLandscape != nextLandscape || aspectChanged) {
+                val maxLong = maxOf(st.streamWidth, st.streamHeight).coerceIn(720, 1920)
+                val (tw, th) = com.duo.remote.media.H264CodecSupport.fitAspectAligned(sw, sh, maxLong, alignment = 16)
+                startShareAndroidToWindows(
+                    PendingAndroidStreamReq(
+                        width = tw,
+                        height = th,
+                        fps = st.streamFps.coerceIn(30, 120),
+                        bitrateMbps = st.streamBitrateMbps.coerceIn(4f, 30f),
+                        includeAudio = true
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -2141,9 +2142,23 @@ class DuoClient(private val context: Context) {
         controlWs?.send(json.toString())
     }
 
+    @Volatile
+    private var dropVideoUntilNextKey: Boolean = false
+
     fun sendVideoPacket(bytes: ByteArray) {
         val ws = videoWs ?: return
-        if (ws.queueSize() > 512 * 1024L && bytes.size > 5 && ((bytes[4].toInt() and 0x03) == 0)) return
+        val isCritical = bytes.size > 5 && ((bytes[4].toInt() and 0x03) != 0)
+        if (isCritical) {
+            dropVideoUntilNextKey = false
+        } else if (dropVideoUntilNextKey) {
+            // Skip remaining delta frames of a broken GOP until the freshly requested IDR arrives!
+            return
+        }
+        if (!isCritical && ws.queueSize() > 1024 * 1024L) {
+            dropVideoUntilNextKey = true
+            DuoCaptureService.instance?.requestKeyframe()
+            return
+        }
         ws.send(bytes.toByteString())
     }
 
@@ -4399,9 +4414,11 @@ class DuoClient(private val context: Context) {
                     }
                     val (devW, devH) = getDeviceResolution()
                     val mode = json.optString("mode", "").lowercase()
-                    val (reqW, reqH) = if (mode in setOf("auto", "high", "medium", "low") && !json.has("width")) {
-                        val safeW = devW.coerceAtLeast(320)
-                        val safeH = devH.coerceAtLeast(240)
+                    val safeW = devW.coerceAtLeast(320)
+                    val safeH = devH.coerceAtLeast(240)
+                    val (reqW, reqH) = if (mode in setOf("auto", "high", "medium", "low")) {
+                        // Always use exact aspect-ratio 16px-aligned scaling from live device resolution for presets
+                        // (prevents oversized raw width/height from overflowing OEM encoder levels or stretching!)
                         val maxLong = when (mode) {
                             "high" -> maxOf(safeW, safeH).coerceAtMost(2560)
                             "medium" -> maxOf(safeW, safeH).coerceAtMost(1280)

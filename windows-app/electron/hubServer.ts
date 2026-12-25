@@ -3372,6 +3372,9 @@ export class DuoHubServer {
     }
   }
 
+  private peerVideoDropUntilKey = new Set<string>();
+  private winVideoDropUntilKey = new WeakSet<WebSocket>();
+
   private forwardPeerVideoToLocal(peerId: string, data: unknown): void {
     const dedicated = this.localVideoSockets.get(peerId);
     const target = dedicated || this.localVideoSockets.get('default');
@@ -3384,8 +3387,16 @@ export class DuoHubServer {
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
     const flags = buf.length > 5 ? buf[4] : 0;
     const isCritical = (flags & 0x03) !== 0;
-    if (!isCritical && target.bufferedAmount > 180_000) {
+    if (isCritical) {
+      this.peerVideoDropUntilKey.delete(peerId);
+    } else if (this.peerVideoDropUntilKey.has(peerId)) {
+      return;
+    }
+    if (!isCritical && target.bufferedAmount > 1_048_576) {
       this.droppedVideoFrames++;
+      this.peerVideoDropUntilKey.add(peerId);
+      const p = this.peers.get(peerId);
+      if (p) this.sendToSpecificPeer(p, { type: 'request_keyframe' });
       return;
     }
     target.send(buf, { binary: true, compress: false });
@@ -3450,8 +3461,15 @@ export class DuoHubServer {
         }
 
         for (const target of targets) {
-          if (!isCritical && target.bufferedAmount > 180_000) {
+          if (isCritical) {
+            this.winVideoDropUntilKey.delete(target);
+          } else if (this.winVideoDropUntilKey.has(target)) {
+            continue;
+          }
+          if (!isCritical && target.bufferedAmount > 1_048_576) {
             this.droppedVideoFrames++;
+            this.winVideoDropUntilKey.add(target);
+            this.sendToLocal({ type: 'request_keyframe' });
             continue;
           }
           target.send(buf, { binary: true, compress: false });
