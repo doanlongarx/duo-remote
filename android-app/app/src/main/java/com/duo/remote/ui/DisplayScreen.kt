@@ -298,6 +298,7 @@ fun DisplayScreen(
     val latestStreamActive by rememberUpdatedState(state.streamActive)
     val latestStreamDirection by rememberUpdatedState(state.streamDirection)
     val latestRemoteOs by rememberUpdatedState(state.remoteOs)
+    val latestIsUsbTransport by rememberUpdatedState(state.transport == "USB 0ms")
 
     fun cycleInputMode() {
         val idx = INPUT_MODES.indexOfFirst { it.first == inputMode }
@@ -856,7 +857,8 @@ fun DisplayScreen(
                                     when (ev.actionMasked) {
                                         MotionEvent.ACTION_HOVER_MOVE -> {
                                             val nowMs = android.os.SystemClock.uptimeMillis()
-                                            if (nowMs - lastHoverSendMs >= 10L) {
+                                            val moveMinMs = if (latestIsUsbTransport) 4L else 10L
+                                            if (nowMs - lastHoverSendMs >= moveMinMs) {
                                                 lastHoverSendMs = nowMs
                                                 client.sendMouseMoveAbsolute(nx, ny)
                                             }
@@ -1052,7 +1054,8 @@ fun DisplayScreen(
                                             }
                                             MotionEvent.ACTION_MOVE -> {
                                                 val nowMs = android.os.SystemClock.uptimeMillis()
-                                                if (nowMs - lastTouchMoveSendMs >= 10L) {
+                                                val moveMinMs = if (latestIsUsbTransport) 4L else 10L
+                                                if (nowMs - lastTouchMoveSendMs >= moveMinMs) {
                                                     lastTouchMoveSendMs = nowMs
                                                     client.sendMouseMoveAbsolute(nx, ny)
                                                 }
@@ -1086,9 +1089,10 @@ fun DisplayScreen(
                                                 }
                                             }
                                             MotionEvent.ACTION_MOVE -> {
-                                                // Coalesce 240-300Hz touchscreen sampling -> 100Hz (10ms) to eliminate Wi-Fi/WS control flood!
+                                                // Over wired USB/Type-C run at 250Hz (4ms); over Wi-Fi coalesce 240-300Hz -> 100Hz (10ms)
                                                 val nowMs = android.os.SystemClock.uptimeMillis()
-                                                if (nowMs - lastTouchMoveSendMs >= 10L) {
+                                                val moveMinMs = if (latestIsUsbTransport) 4L else 10L
+                                                if (nowMs - lastTouchMoveSendMs >= moveMinMs) {
                                                     lastTouchMoveSendMs = nowMs
                                                     if (androidMultiActive && ev.pointerCount >= 2) {
                                                         val x0 = (ev.getX(0) / w).coerceIn(0f, 1f)
@@ -1214,6 +1218,7 @@ fun DisplayScreen(
                                                 movedDist += hypot(dx.toDouble(), dy.toDouble()).toFloat()
                                                 val totalDist = hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble()).toFloat()
 
+                                                val moveMinMs = if (latestIsUsbTransport) 4L else 10L
                                                 if (isDirectTouch) {
                                                     if (!directLeftDragging && totalDist >= 14f) {
                                                         cancelLongPressTimer(v)
@@ -1225,7 +1230,7 @@ fun DisplayScreen(
                                                         client.sendMouseMoveAbsolute(nx, ny)
                                                     } else if (directLeftDragging) {
                                                         val nowMs = android.os.SystemClock.uptimeMillis()
-                                                        if (nowMs - lastTouchMoveSendMs >= 10L) {
+                                                        if (nowMs - lastTouchMoveSendMs >= moveMinMs) {
                                                             lastTouchMoveSendMs = nowMs
                                                             client.sendMouseMoveAbsolute(nx, ny)
                                                         }
@@ -1243,7 +1248,7 @@ fun DisplayScreen(
                                                         pendingRelDx += dx * 1.65f
                                                         pendingRelDy += dy * 1.65f
                                                         val nowMs = android.os.SystemClock.uptimeMillis()
-                                                        if (nowMs - lastTouchMoveSendMs >= 10L) {
+                                                        if (nowMs - lastTouchMoveSendMs >= moveMinMs) {
                                                             lastTouchMoveSendMs = nowMs
                                                             client.sendMouseMoveRelative(pendingRelDx, pendingRelDy)
                                                             pendingRelDx = 0f

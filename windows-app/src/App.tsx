@@ -894,9 +894,14 @@ export const App: React.FC = () => {
         void window.duo.setActivePeer(targets[0]);
       }
 
-      // Smart multi-screen bitrate scaling: prevent 3-5 simultaneous Android screens from saturating Wi-Fi!
-      const perScreenBitrateMbps =
-        targets.length <= 1
+      const usbTargetCount = targets.filter((id) => peersRef.current.find((p) => p.peerId === id)?.transport === 'usb').length;
+      const allUsb = usbTargetCount === targets.length;
+      // Smart multi-screen bitrate scaling: USB/Type-C gets full high-bitrate wire speed; Wi-Fi avoids airtime saturation!
+      const perScreenBitrateMbps = allUsb
+        ? targets.length <= 1
+          ? Math.max(cfg.bitrateMbps, cfg.mode === 'auto' ? 16 : cfg.bitrateMbps)
+          : Math.min(Math.max(cfg.bitrateMbps, 10), 12)
+        : targets.length <= 1
           ? Math.min(cfg.bitrateMbps, cfg.mode === 'auto' ? 8 : cfg.bitrateMbps)
           : targets.length === 2
             ? Math.min(cfg.bitrateMbps, 5)

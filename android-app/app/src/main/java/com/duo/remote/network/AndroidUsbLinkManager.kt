@@ -30,9 +30,12 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 data class UsbPeerHello(
     val deviceName: String,
@@ -560,6 +563,14 @@ class AndroidUsbLinkManager(
         private var mediaProxyServer: ServerSocket? = null
         private val decoder = UsbFrameCodec.StreamFrameDecoder()
 
+        // 2-lane priority USB writer: small control/touch/hello/ping frames ALWAYS jump ahead of bulk video frames!
+        private val highPriorityTx = ConcurrentLinkedQueue<ByteArray>()
+        private val normalTx = ConcurrentLinkedQueue<ByteArray>()
+        private val txLock = ReentrantLock()
+        private val txAvailable = txLock.newCondition()
+        private var readerThread: Thread? = null
+        private var writerThread: Thread? = null
+
         @Volatile
         private var lastRxMs = System.currentTimeMillis()
 
@@ -574,11 +585,44 @@ class AndroidUsbLinkManager(
             startLocalProxy(DuoProtocol.USB_PEER_HUB_PORT, DuoProtocol.ANDROID_HUB_PORT) { hubProxyServer = it }
             startLocalProxy(DuoProtocol.USB_PEER_MEDIA_PORT, DuoProtocol.ANDROID_MEDIA_PORT) { mediaProxyServer = it }
 
-            // Start USB reader thread
-            executor.execute { readerLoop() }
+            // Start MAX_PRIORITY USB writer & reader threads so wired USB-C transfers run with near-zero scheduling jitter
+            writerThread = Thread({ writerLoop() }, "duo-usb-tx-$localRole").apply {
+                isDaemon = true
+                priority = Thread.MAX_PRIORITY
+                start()
+            }
+            readerThread = Thread({ readerLoop() }, "duo-usb-rx-$localRole").apply {
+                isDaemon = true
+                priority = Thread.MAX_PRIORITY
+                start()
+            }
 
             // Send immediate HELLO + periodic keepalive PING
             executor.execute { keepaliveLoop() }
+        }
+
+        private fun writerLoop() {
+            try {
+                while (running.get()) {
+                    var frame = highPriorityTx.poll() ?: normalTx.poll()
+                    if (frame == null) {
+                        txLock.withLock {
+                            while (running.get() && highPriorityTx.isEmpty() && normalTx.isEmpty()) {
+                                txAvailable.await()
+                            }
+                        }
+                        continue
+                    }
+                    if (!transport.write(frame)) {
+                        shutdownAndNotify()
+                        break
+                    }
+                }
+            } catch (_: InterruptedException) {
+                // normal teardown
+            } catch (_: Exception) {
+                if (running.get()) shutdownAndNotify()
+            }
         }
 
         private fun startLocalProxy(localPort: Int, remoteTargetPort: Int, assign: (ServerSocket) -> Unit) {
@@ -590,6 +634,7 @@ class AndroidUsbLinkManager(
                     assign(ss)
                     while (running.get()) {
                         val sock = ss.accept()
+                        runCatching { sock.tcpNoDelay = true }
                         val sid = nextStreamId.getAndAdd(2)
                         streams[sid] = sock
                         if (!sendFrame(UsbFrameCodec.CMD_OPEN, sid, UsbFrameCodec.encodeOpenPayload(remoteTargetPort))) {
@@ -607,11 +652,14 @@ class AndroidUsbLinkManager(
         private fun sendFrame(cmd: Byte, streamId: Int, payload: ByteArray = ByteArray(0), offset: Int = 0, len: Int = payload.size - offset): Boolean {
             if (!running.get()) return false
             val frame = UsbFrameCodec.encodeFrame(cmd, streamId, payload, offset, len)
-            val ok = transport.write(frame)
-            if (!ok) {
-                shutdownAndNotify()
+            val isHighPriority = cmd != UsbFrameCodec.CMD_DATA || len <= 1024
+            if (isHighPriority) {
+                highPriorityTx.offer(frame)
+            } else {
+                normalTx.offer(frame)
             }
-            return ok
+            txLock.withLock { txAvailable.signal() }
+            return true
         }
 
         private fun sendHello() {
@@ -731,7 +779,9 @@ class AndroidUsbLinkManager(
                 UsbFrameCodec.CMD_DATA -> {
                     val sock = streams[frame.streamId] ?: return
                     runCatching {
-                        sock.getOutputStream().write(frame.payload)
+                        val os = sock.getOutputStream()
+                        os.write(frame.payload)
+                        os.flush()
                     }.onFailure {
                         closeStreamLocal(frame.streamId, sendRemoteClose = true)
                     }
@@ -780,6 +830,11 @@ class AndroidUsbLinkManager(
 
         fun close() {
             running.set(false)
+            txLock.withLock { txAvailable.signalAll() }
+            writerThread?.interrupt()
+            readerThread?.interrupt()
+            highPriorityTx.clear()
+            normalTx.clear()
             runCatching { hubProxyServer?.close() }
             runCatching { mediaProxyServer?.close() }
             hubProxyServer = null

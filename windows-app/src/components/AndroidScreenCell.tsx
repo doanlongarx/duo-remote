@@ -310,7 +310,9 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
     }
     if (!pointerDownRef.current) return;
     const now = performance.now();
-    if (now - lastMoveTsRef.current < 10) return;
+    // Over wired USB/Type-C (0ms), stream touch/pointer at 250Hz (4ms); over Wi-Fi use clean 100Hz (10ms)
+    const moveIntervalMs = peer.transport === 'usb' ? 4 : 10;
+    if (now - lastMoveTsRef.current < moveIntervalMs) return;
     lastMoveTsRef.current = now;
     const { x, y } = getNormalizedCanvasCoords(canvasRef.current, ev.clientX, ev.clientY);
     updateRipple(ev, true);

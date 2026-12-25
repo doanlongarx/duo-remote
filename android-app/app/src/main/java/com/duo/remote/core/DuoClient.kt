@@ -3033,12 +3033,13 @@ class DuoClient(private val context: Context) {
             while (isActive) {
                 delay(1200L)
                 val st = _state.value
-                if (st.connected || st.connecting || st.isActingAsHost) {
-                    if (st.connected && st.transport == "USB 0ms") {
-                        cableSeenPreviously = true
-                        _usbCableActive.value = true
-                        _suppressOfflineHotspotPrompt.value = true
-                    }
+                if (st.connecting || st.isActingAsHost) {
+                    continue
+                }
+                if (st.connected && st.transport == "USB 0ms") {
+                    cableSeenPreviously = true
+                    _usbCableActive.value = true
+                    _suppressOfflineHotspotPrompt.value = true
                     continue
                 }
                 val info = runCatching {
@@ -3071,15 +3072,33 @@ class DuoClient(private val context: Context) {
                     }
 
                     discovery.upsertUsbHost(pcName, DuoProtocol.HUB_PORT, pcW, pcH, pcId, pcVer)
-                    val shouldAutoConnect = !usbAutoConnectSuppressed && (!cableSeenPreviously || !_hasExternalNetwork.value || usbSessionHostLocked)
+                    // Hot-upgrade existing LAN Wi-Fi connection to wired USB 0ms immediately when cable is plugged in!
+                    val isWifiHotUpgrade = st.connected && st.transport != "USB 0ms" &&
+                        (st.remoteOs == "windows" || st.hostName.equals(pcName, ignoreCase = true))
+                    val shouldAutoConnect = isWifiHotUpgrade ||
+                        (!st.connected && !usbAutoConnectSuppressed && (!cableSeenPreviously || !_hasExternalNetwork.value || usbSessionHostLocked))
                     cableSeenPreviously = true
                     if (shouldAutoConnect) {
-                        DuoLogger.info("network", "Detected live USB/Type-C PC Hub ($pcName) -> auto-connecting over USB 0ms")
+                        val prevActiveDir = if (isWifiHotUpgrade && st.streamActive) st.streamDirection else ""
+                        DuoLogger.info(
+                            "network",
+                            if (isWifiHotUpgrade) {
+                                "USB/Type-C cable detected while on ${st.transport} -> hot-upgrading to USB 0ms ($pcName)!"
+                            } else {
+                                "Detected live USB/Type-C PC Hub ($pcName) -> auto-connecting over USB 0ms"
+                            }
+                        )
                         _usbConnectPrompt.value = null
                         pendingUsbDecisionSerial = lastKnownUsbSerial.ifBlank { "usb-auto" }
                         pendingUsbDecisionAccepted = true
                         pendingUsbDecisionRole = "client"
                         connect("127.0.0.1", DuoProtocol.HUB_PORT)
+                        if (prevActiveDir == "win_to_android") {
+                            delay(650L)
+                            if (_state.value.connected && _state.value.transport == "USB 0ms") {
+                                startControlWindows(mode = "auto", fps = 60, bitrateMbps = 16)
+                            }
+                        }
                     }
                 } else {
                     if (usbLinkManager.isLinkActive) {

@@ -887,13 +887,16 @@ export class AndroidVideoReceiver {
       output: (frame) => {
         this.frameCount++;
         this.framesRenderedSinceConfig++;
-        if (this.pendingFrame) {
-          this.pendingFrame.close();
-        }
-        this.pendingFrame = frame;
-        if (!this.rafScheduled) {
-          this.rafScheduled = true;
-          requestAnimationFrame(() => this.renderPending());
+        // Zero-VSync immediate scanout on desynchronized 2D canvas: eliminates 8-16.7ms rAF wait (crucial for USB 0ms!)
+        if (this.canvas && this.ctx) {
+          this.drawFrameImmediate(frame);
+        } else {
+          if (this.pendingFrame) this.pendingFrame.close();
+          this.pendingFrame = frame;
+          if (!this.rafScheduled) {
+            this.rafScheduled = true;
+            requestAnimationFrame(() => this.renderPending());
+          }
         }
       },
       error: (err) => {
@@ -941,32 +944,38 @@ export class AndroidVideoReceiver {
     }
   }
 
+  private drawFrameImmediate(frame: VideoFrame): void {
+    try {
+      if (this.canvas && this.ctx) {
+        const w = frame.displayWidth || frame.codedWidth;
+        const h = frame.displayHeight || frame.codedHeight;
+        if (this.canvas.width !== w || this.canvas.height !== h) {
+          this.canvas.width = w;
+          this.canvas.height = h;
+          this.activeWidth = w;
+          this.activeHeight = h;
+          // Snap canvas aspect ratio immediately on frame 1 (especially after remote rotation!)
+          this.onStats?.({
+            width: w,
+            height: h,
+            fps: Math.max(1, this.frameCount),
+            bitrateMbps: Number(((this.byteCount * 8) / 1_000_000).toFixed(1)),
+            encoderLabel: this.usingSoftware ? 'SW H.264 Decode' : 'HW H.264 Decode',
+          });
+        }
+        this.ctx.drawImage(frame, 0, 0, w, h);
+      }
+    } finally {
+      frame.close();
+    }
+  }
+
   private renderPending(): void {
     this.rafScheduled = false;
     const frame = this.pendingFrame;
     this.pendingFrame = null;
     if (!frame) return;
-
-    if (this.canvas && this.ctx) {
-      const w = frame.displayWidth || frame.codedWidth;
-      const h = frame.displayHeight || frame.codedHeight;
-      if (this.canvas.width !== w || this.canvas.height !== h) {
-        this.canvas.width = w;
-        this.canvas.height = h;
-        this.activeWidth = w;
-        this.activeHeight = h;
-        // Snap canvas aspect ratio immediately on frame 1 (especially after remote rotation!)
-        this.onStats?.({
-          width: w,
-          height: h,
-          fps: Math.max(1, this.frameCount),
-          bitrateMbps: Number(((this.byteCount * 8) / 1_000_000).toFixed(1)),
-          encoderLabel: 'HW H.264 Decode',
-        });
-      }
-      this.ctx.drawImage(frame, 0, 0, w, h);
-    }
-    frame.close();
+    this.drawFrameImmediate(frame);
   }
 
   public reset(): void {
