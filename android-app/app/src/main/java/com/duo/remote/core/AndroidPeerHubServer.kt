@@ -1143,12 +1143,16 @@ class AndroidPeerHubServer(
                     client.remoteIp == "localhost"
                 val rawHostIp = json.optString("hostIp", "").trim()
                 val hostOs = json.optString("hostOs", client.platform).ifBlank { "android" }
-                val hostIp = if (isUsb && hostOs == "windows") {
+                val hostIp = if (isUsb) {
                     "127.0.0.1"
                 } else {
                     rawHostIp.ifBlank { client.remoteIp }
                 }
-                val defaultPort = if (hostOs == "android") DuoProtocol.ANDROID_HUB_PORT else DuoProtocol.HUB_PORT
+                val defaultPort = when {
+                    isUsb && hostOs == "android" -> DuoProtocol.USB_PEER_HUB_PORT
+                    hostOs == "android" -> DuoProtocol.ANDROID_HUB_PORT
+                    else -> DuoProtocol.HUB_PORT
+                }
                 val hostPort = json.optInt("hostPort", defaultPort)
                 val hostName = json.optString("hostName", client.peerName).ifBlank { "Host" }
                 if (hostIp.isNotBlank()) {

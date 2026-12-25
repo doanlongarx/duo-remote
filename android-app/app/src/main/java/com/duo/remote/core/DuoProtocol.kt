@@ -9,6 +9,8 @@ import javax.net.SocketFactory
 object DuoProtocol {
     const val HUB_PORT = 19840          // Windows PC Hub port (+ adb reverse USB 0ms)
     const val ANDROID_HUB_PORT = 19843  // Android-to-Android Hub port (keeps :19840 free for USB adb reverse!)
+    const val USB_PEER_HUB_PORT = 19853 // Direct Android <-> Android USB-C AOA loopback proxy -> remote :19843
+    const val USB_PEER_MEDIA_PORT = 19851 // Direct Android <-> Android USB-C AOA loopback proxy -> remote :19841
     const val ANDROID_MEDIA_PORT = 19841
     const val DISCOVERY_PORT = 19842
     const val PTP_PORT = 19844          // IEEE-1588 PTPv2-style UDP microsecond clock sync

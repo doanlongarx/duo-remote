@@ -17,8 +17,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 class LanDiscovery(
@@ -180,6 +184,52 @@ class LanDiscovery(
         var removed = false
         synchronized(knownMap) {
             if (knownMap.remove("127.0.0.1") != null) removed = true
+        }
+        if (removed) emitHosts()
+    }
+
+    /**
+     * Publishes an active direct Android <-> Android USB-C AOA peer (`127.0.0.1:19853`) into the
+     * discovered list so two Android devices plugged together by USB-C cable see each other immediately!
+     */
+    fun upsertUsbAndroidPeer(
+        name: String,
+        port: Int = DuoProtocol.USB_PEER_HUB_PORT,
+        screenWidth: Int = 1080,
+        screenHeight: Int = 1920,
+        peerId: String = "",
+        version: String = ""
+    ) {
+        val usbKey = "127.0.0.1:$port"
+        val nowTs = System.currentTimeMillis()
+        synchronized(knownMap) {
+            val prev = knownMap[usbKey]
+            val cleanName = name.trim().ifBlank { prev?.name ?: "Android" }
+            val label = if (cleanName.contains("USB", ignoreCase = true)) cleanName else "$cleanName · USB-C 0ms"
+            knownMap[usbKey] = DiscoveredHost(
+                name = label,
+                ip = "127.0.0.1",
+                port = port,
+                screenWidth = screenWidth.coerceAtLeast(320),
+                screenHeight = screenHeight.coerceAtLeast(240),
+                lastSeenMs = nowTs,
+                mac = prev?.mac ?: "",
+                online = true,
+                os = "android",
+                peerId = peerId.ifBlank { prev?.peerId ?: "" },
+                version = version.ifBlank { prev?.version ?: "" },
+                duoInstalled = true,
+                firstSeenMs = prev?.firstSeenMs?.takeIf { it > 0L } ?: 2L
+            )
+        }
+        emitHosts()
+    }
+
+    fun removeUsbAndroidPeerIfOffline() {
+        val usbKey = "127.0.0.1:${DuoProtocol.USB_PEER_HUB_PORT}"
+        var removed = false
+        synchronized(knownMap) {
+            if (knownMap.remove(usbKey) != null) removed = true
         }
         if (removed) emitHosts()
     }
@@ -372,8 +422,95 @@ class LanDiscovery(
 
                 DatagramSocket().use { ds ->
                     ds.broadcast = true
-                    val bcast = InetAddress.getByName("255.255.255.255")
-                    ds.send(DatagramPacket(payload, payload.size, bcast, DuoProtocol.DISCOVERY_PORT))
+                    val bcasts = LinkedHashSet<InetAddress>()
+                    bcasts.add(InetAddress.getByName("255.255.255.255"))
+                    // Also send directed subnet broadcasts on EVERY active interface (including usb0/rndis0/ncm0/wlan0/p2p0!)
+                    val usbLocalIps = mutableListOf<String>()
+                    runCatching {
+                        val ifaces = NetworkInterface.getNetworkInterfaces()
+                        while (ifaces != null && ifaces.hasMoreElements()) {
+                            val nif = ifaces.nextElement()
+                            if (!nif.isUp || nif.isLoopback) continue
+                            val nLower = nif.name.orEmpty().lowercase()
+                            val isUsbIface = nLower.startsWith("usb") || nLower.startsWith("rndis") || nLower.startsWith("ncm")
+                            for (ia in nif.interfaceAddresses) {
+                                val addr = ia.address
+                                if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                                    ia.broadcast?.let { bcasts.add(it) }
+                                    if (isUsbIface || addr.hostAddress?.startsWith("192.168.42.") == true) {
+                                        addr.hostAddress?.let { usbLocalIps.add(it) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (bcast in bcasts) {
+                        runCatching {
+                            ds.send(DatagramPacket(payload, payload.size, bcast, DuoProtocol.DISCOVERY_PORT))
+                        }
+                    }
+                    // If USB Tethering / RNDIS / NCM interface is active between two Android devices,
+                    // also HTTP-probe common USB peer gateway IPs on :19843 in case Android drops UDP broadcast!
+                    if (usbLocalIps.isNotEmpty()) {
+                        probeUsbEthernetPeers(usbLocalIps)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun probeUsbEthernetPeers(localUsbIps: List<String>) {
+        val myPid = peerIdProvider()
+        val candidates = LinkedHashSet<String>()
+        for (lip in localUsbIps) {
+            val parts = lip.split('.')
+            if (parts.size != 4) continue
+            val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
+            val last = parts[3].toIntOrNull() ?: continue
+            listOf(1, 2, 129, 130, 254).forEach { hostOctet ->
+                if (hostOctet != last) candidates.add("$prefix.$hostOctet")
+            }
+        }
+        for (targetIp in candidates) {
+            if (dismissedIps.contains(targetIp)) continue
+            runCatching {
+                val conn = (URL("http://$targetIp:${DuoProtocol.ANDROID_HUB_PORT}/api/info").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 350
+                    readTimeout = 450
+                    requestMethod = "GET"
+                }
+                try {
+                    if (conn.responseCode in 200..299) {
+                        val text = conn.inputStream.bufferedReader().use { it.readText() }
+                        val json = JSONObject(text)
+                        val remotePid = json.optString("peerId", "")
+                        if (remotePid.isNotBlank() && remotePid != myPid) {
+                            val nowTs = System.currentTimeMillis()
+                            val rawName = json.optString("deviceName", "Android").trim().ifBlank { "Android" }
+                            val label = if (rawName.contains("USB", ignoreCase = true)) rawName else "$rawName · USB"
+                            synchronized(knownMap) {
+                                val prev = knownMap[targetIp]
+                                knownMap[targetIp] = DiscoveredHost(
+                                    name = label,
+                                    ip = targetIp,
+                                    port = json.optInt("port", DuoProtocol.ANDROID_HUB_PORT),
+                                    screenWidth = json.optInt("screenWidth", 1080),
+                                    screenHeight = json.optInt("screenHeight", 1920),
+                                    lastSeenMs = nowTs,
+                                    mac = prev?.mac ?: "",
+                                    online = true,
+                                    os = "android",
+                                    peerId = remotePid,
+                                    version = json.optString("version", ""),
+                                    duoInstalled = true,
+                                    firstSeenMs = prev?.firstSeenMs?.takeIf { it > 0L } ?: 3L
+                                )
+                            }
+                            emitHosts()
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
                 }
             }
         }

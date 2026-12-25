@@ -312,6 +312,7 @@ class MainActivity : ComponentActivity() {
             wakeActivityWindow()
         }
         handleMusicTabIntent(intent)
+        client.handleUsbIntent(intent)
 
         setContent {
             val duoPrefs = remember { getSharedPreferences("duo_prefs", MODE_PRIVATE) }
@@ -546,6 +547,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleMusicTabIntent(intent)
+        if (::client.isInitialized) {
+            client.handleUsbIntent(intent)
+        }
         if (intent.getBooleanExtra("wake_screen", false)) {
             wakeActivityWindow()
         }
@@ -981,7 +985,8 @@ private fun DuoAndroidApp(
                             when {
                                 state.transport.contains("USB", ignoreCase = true) ||
                                     state.hostIp == "127.0.0.1" ||
-                                    state.hostIp == "localhost" -> usbCount++
+                                    state.hostIp == "localhost" ||
+                                    state.hostIp.startsWith("192.168.42.") -> usbCount++
                                 state.transport.contains("Hotspot", ignoreCase = true) ||
                                     state.transport.contains("Wi-Fi Direct", ignoreCase = true) ||
                                     isHotspotIp(state.hostIp) ||
@@ -993,7 +998,7 @@ private fun DuoAndroidApp(
                         hostClients.forEach { hc ->
                             val hip = hc.ip.trim()
                             when {
-                                hip == "127.0.0.1" || hip == "localhost" -> usbCount++
+                                hip == "127.0.0.1" || hip == "localhost" || hip.startsWith("192.168.42.") -> usbCount++
                                 isHotspotIp(hip) || hotspotState.active || !hasExternalNetwork -> hotspotCount++
                                 else -> wifiCount++
                             }

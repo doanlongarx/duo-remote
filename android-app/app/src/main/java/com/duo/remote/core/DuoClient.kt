@@ -1093,12 +1093,76 @@ class DuoClient(private val context: Context) {
         }
     )
 
+    private val usbLinkManager = com.duo.remote.network.AndroidUsbLinkManager(
+        context = context,
+        scope = scope,
+        peerIdProvider = { stablePeerId },
+        resolutionProvider = { getDeviceResolution() },
+        onPeerConnected = { peer ->
+            _usbCableActive.value = true
+            _suppressOfflineHotspotPrompt.value = true
+            _usbConnectPrompt.value = null
+            peerHubServer.start()
+            discovery.upsertUsbAndroidPeer(
+                name = peer.deviceName,
+                port = peer.localHubProxyPort,
+                screenWidth = peer.screenWidth,
+                screenHeight = peer.screenHeight,
+                peerId = peer.peerId,
+                version = peer.version
+            )
+            // Deterministic zero-race role pairing over direct Android <-> Android USB-C cable:
+            // USB Host side acts as DUO Host #1, USB Accessory side auto-connects as Secondary Client (1-tap swappable anytime!).
+            val st = _state.value
+            if (peer.localUsbRole == "usb_accessory") {
+                if (!st.connected && !st.connecting && _hostClients.value.isEmpty() && !usbAutoConnectSuppressed) {
+                    DuoLogger.info("network", "Direct USB-C (Accessory side) -> auto-connecting to ${peer.deviceName} via 127.0.0.1:${peer.localHubProxyPort}")
+                    scope.launch {
+                        delay(260L)
+                        if (!_state.value.connected && !_state.value.connecting && _hostClients.value.isEmpty()) {
+                            connect("127.0.0.1", peer.localHubProxyPort)
+                        }
+                    }
+                }
+            } else {
+                if (!st.connected && !st.connecting) {
+                    usbSessionHostLocked = true
+                    _usbHostLocked.value = true
+                    _state.value = st.copy(isActingAsHost = true, projectDirection = "android_to_win")
+                    DuoLogger.info("network", "Direct USB-C (Host side) -> ready as DUO Host for ${peer.deviceName}")
+                }
+            }
+        },
+        onPeerDisconnected = {
+            discovery.removeUsbAndroidPeerIfOffline()
+            val st = _state.value
+            if (st.connected && (st.hostIp == "127.0.0.1" || st.hostIp == "localhost") && st.hostPort == DuoProtocol.USB_PEER_HUB_PORT) {
+                disconnect(userInitiated = false)
+            }
+            if (!_state.value.connected && _hostClients.value.isEmpty()) {
+                _usbCableActive.value = false
+                _suppressOfflineHotspotPrompt.value = false
+            }
+        }
+    )
+
+    fun handleUsbIntent(intent: android.content.Intent?) {
+        usbLinkManager.handleUsbIntent(intent)
+    }
+
+    fun rescanDirectUsbLink() {
+        usbLinkManager.scanNow()
+    }
+
+    fun isDirectUsbAndroidLinkActive(): Boolean = usbLinkManager.isLinkActive
+
     init {
         DuoLogger.info("system", "DUO Android v${AppUpdater.CURRENT_VERSION} initialized", "peerId=$stablePeerId")
         _state.value = _state.value.copy(localSystemVolumePct = readLocalSystemVolumePct())
         discovery.start()
         androidMusicServer.start()
         peerHubServer.start()
+        usbLinkManager.start()
         _displayLayout.value = multiDisplayManager.buildDisplayLayout()
         refreshAndroidMusic()
         startMusicTicker()
@@ -1463,10 +1527,34 @@ class DuoClient(private val context: Context) {
         decoder.attachSurface(surface)
     }
 
+    private fun isUsbEthernetPeerIp(ip: String): Boolean {
+        val clean = ip.trim()
+        if (clean.startsWith("192.168.42.")) return true
+        val parts = clean.split('.')
+        if (parts.size != 4) return false
+        val targetPrefix = "${parts[0]}.${parts[1]}.${parts[2]}."
+        return runCatching {
+            val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val n = nif.name.orEmpty().lowercase()
+                if (n.startsWith("usb") || n.startsWith("rndis") || n.startsWith("ncm")) {
+                    for (ia in nif.interfaceAddresses) {
+                        val ha = (ia.address as? java.net.Inet4Address)?.hostAddress ?: continue
+                        if (ha.startsWith(targetPrefix)) return@runCatching true
+                    }
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
     fun connect(ip: String, port: Int = DuoProtocol.HUB_PORT) {
         val cleanIp = ip.trim()
         if (cleanIp.isEmpty()) return
-        if (cleanIp == "127.0.0.1" || cleanIp == "localhost") {
+        val isUsbTarget = cleanIp == "127.0.0.1" || cleanIp == "localhost" || isUsbEthernetPeerIp(cleanIp)
+        if (isUsbTarget) {
             usbAutoConnectSuppressed = false
             _usbCableActive.value = true
             _suppressOfflineHotspotPrompt.value = true
@@ -1477,7 +1565,7 @@ class DuoClient(private val context: Context) {
             return
         }
         val transportLabel = when {
-            cleanIp == "127.0.0.1" || cleanIp == "localhost" -> "USB 0ms"
+            isUsbTarget -> "USB 0ms"
             cleanIp.startsWith("192.168.49.") -> "Wi-Fi Direct"
             cleanIp.startsWith("192.168.137.") || cleanIp.startsWith("192.168.43.") -> "Hotspot"
             !_hasExternalNetwork.value || hotspotManager.state.value.active -> "Hotspot"
@@ -2831,7 +2919,10 @@ class DuoClient(private val context: Context) {
                         connect("127.0.0.1", DuoProtocol.HUB_PORT)
                     }
                 } else {
-                    if (cableSeenPreviously || _usbCableActive.value) {
+                    if (usbLinkManager.isLinkActive) {
+                        _usbCableActive.value = true
+                        _suppressOfflineHotspotPrompt.value = true
+                    } else if (cableSeenPreviously || _usbCableActive.value) {
                         cableSeenPreviously = false
                         usbAutoConnectSuppressed = false
                         _usbCableActive.value = false
@@ -2939,12 +3030,14 @@ class DuoClient(private val context: Context) {
 
         val st = _state.value
         val isUsbConn = st.transport == "USB 0ms" || cleanIp == "127.0.0.1" || cleanIp == "localhost"
+        val isDirectAndroidUsb = isUsbConn && (st.remoteOs == "android" || targetPort == DuoProtocol.USB_PEER_HUB_PORT)
         if (st.connected && (st.hostIp == cleanIp || isUsbConn)) {
             sendControl(
                 JSONObject()
                     .put("type", "role_swap_to_client")
-                    .put("hostIp", if (isUsbConn) "" else lanIp)
-                    .put("hostPort", DuoProtocol.ANDROID_HUB_PORT)
+                    .put("hostIp", if (isDirectAndroidUsb) "127.0.0.1" else if (isUsbConn) "" else lanIp)
+                    .put("hostPort", if (isDirectAndroidUsb) DuoProtocol.USB_PEER_HUB_PORT else DuoProtocol.ANDROID_HUB_PORT)
+                    .put("isUsb", isUsbConn)
                     .put("hostName", Build.MODEL ?: "Android")
                     .put("deviceModel", Build.MODEL ?: "Android")
                     .put("hostOs", "android")
@@ -5794,6 +5887,7 @@ class DuoClient(private val context: Context) {
         externalNetCallback = null
         disconnect()
         multiDisplayManager.releaseAll()
+        usbLinkManager.stop()
         peerHubServer.stop()
         discovery.stop()
         androidMusicServer.stop()
