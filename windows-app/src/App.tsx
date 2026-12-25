@@ -50,7 +50,12 @@ import { NetworkSpeedModal } from './components/NetworkSpeedModal';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { ProjectDrawer } from './components/ProjectDrawer';
 import { SendInstallerModal } from './components/SendInstallerModal';
-import { SettingsModal, SettingsTabId, ThemeMode } from './components/SettingsModal';
+import {
+  DEFAULT_UI_KVM_MOUSE_SETTINGS,
+  SettingsModal,
+  SettingsTabId,
+  ThemeMode,
+} from './components/SettingsModal';
 import { TitleBar } from './components/TitleBar';
 import { UsbConnectModal } from './components/UsbConnectModal';
 import {
@@ -68,6 +73,7 @@ import {
   AuthStateSnapshot,
   BondingPairPrompt,
   BondingPairQrSnapshot,
+  KvmMouseSettings,
   DiscoveredAndroidDevice,
   DisplayNode,
   DisplaySource,
@@ -348,12 +354,31 @@ export const App: React.FC = () => {
     hostName: string;
   } | null>(null);
   const secondaryLoadingTimerRef = useRef<number | null>(null);
-  const [kvmMouseSpeed, setKvmMouseSpeed] = useState<number>(() => {
+  const [kvmMouseSettings, setKvmMouseSettings] = useState<KvmMouseSettings>(() => {
     try {
-      const saved = parseFloat(localStorage.getItem('duo_kvm_mouse_speed') || '1.0');
-      return Number.isFinite(saved) ? Math.max(0.3, Math.min(3.0, Math.round(saved * 10) / 10)) : 1.0;
+      const raw = localStorage.getItem('duo_kvm_mouse_settings');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<KvmMouseSettings>;
+        return {
+          pointerSpeed: Number.isFinite(Number(parsed.pointerSpeed))
+            ? Math.max(0.3, Math.min(3.0, Math.round(Number(parsed.pointerSpeed) * 10) / 10))
+            : 1.0,
+          scrollSpeed: Number.isFinite(Number(parsed.scrollSpeed))
+            ? Math.max(0.3, Math.min(3.0, Math.round(Number(parsed.scrollSpeed) * 10) / 10))
+            : 1.0,
+          bindings: Array.isArray(parsed.bindings) && parsed.bindings.length > 0
+            ? parsed.bindings
+            : DEFAULT_UI_KVM_MOUSE_SETTINGS.bindings.map((b) => ({ ...b })),
+        };
+      }
+      const legacySpeed = parseFloat(localStorage.getItem('duo_kvm_mouse_speed') || '1.0');
+      return {
+        ...DEFAULT_UI_KVM_MOUSE_SETTINGS,
+        pointerSpeed: Number.isFinite(legacySpeed) ? Math.max(0.3, Math.min(3.0, Math.round(legacySpeed * 10) / 10)) : 1.0,
+        bindings: DEFAULT_UI_KVM_MOUSE_SETTINGS.bindings.map((b) => ({ ...b })),
+      };
     } catch {
-      return 1.0;
+      return { ...DEFAULT_UI_KVM_MOUSE_SETTINGS, bindings: DEFAULT_UI_KVM_MOUSE_SETTINGS.bindings.map((b) => ({ ...b })) };
     }
   });
 
@@ -376,16 +401,30 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    void window.duo?.setKvmMouseSpeed?.(kvmMouseSpeed);
+    void window.duo?.getKvmMouseSettings?.().then((saved) => {
+      if (saved && typeof saved.pointerSpeed === 'number') {
+        setKvmMouseSettings(saved);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    void window.duo?.saveKvmMouseSettings?.(kvmMouseSettings);
     try {
-      localStorage.setItem('duo_kvm_mouse_speed', kvmMouseSpeed.toFixed(1));
+      localStorage.setItem('duo_kvm_mouse_settings', JSON.stringify(kvmMouseSettings));
+      localStorage.setItem('duo_kvm_mouse_speed', kvmMouseSettings.pointerSpeed.toFixed(1));
     } catch {
       // ignore
     }
     if (remotePcClientRef.current?.getSession()?.connected) {
-      remotePcClientRef.current.send({ type: 'kvm_mouse_speed', speed: kvmMouseSpeed });
+      remotePcClientRef.current.send({
+        type: 'kvm_mouse_settings',
+        pointerSpeed: kvmMouseSettings.pointerSpeed,
+        scrollSpeed: kvmMouseSettings.scrollSpeed,
+        bindings: kvmMouseSettings.bindings,
+      });
     }
-  }, [kvmMouseSpeed]);
+  }, [kvmMouseSettings]);
 
   useEffect(() => {
     if (!installerSendProgress) return;
@@ -1004,7 +1043,38 @@ export const App: React.FC = () => {
     remoteClientSenderRef.current = null;
     remotePcClientRef.current?.disconnect();
     videoReceiverRef.current?.reset();
+    setSecondaryModeLoading(null);
     setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+    void window.duo?.reclaimHostRole?.();
+  }, []);
+
+  const handleReclaimHostFromRemote = useCallback(() => {
+    const sess = remotePcClientRef.current?.getSession();
+    const h = hostRef.current;
+    const isUsb = Boolean(sess?.isUsb || sess?.hostIp === '127.0.0.1' || sess?.hostIp === 'localhost');
+    if (sess?.connected) {
+      remotePcClientRef.current?.send({
+        type: 'role_swap_to_client',
+        hostIp: isUsb ? '127.0.0.1' : (h?.primaryIp || ''),
+        hostPort: h?.port || 19840,
+        hostName: h?.deviceName || 'Windows PC',
+        hostOs: 'windows',
+        isUsb,
+      });
+    }
+    void window.duo?.reclaimHostRole?.();
+    const prevHostName = sess?.hostName || 'Host';
+    window.setTimeout(() => {
+      remoteClientSenderRef.current?.stop();
+      remoteClientSenderRef.current = null;
+      remotePcClientRef.current?.disconnect();
+      videoReceiverRef.current?.reset();
+      setSecondaryModeLoading(null);
+      setTelemetry((prev) => ({ ...prev, active: false, direction: null, fps: 0, bitrateMbps: 0 }));
+      const msg = `Đã đảo vai trò: Máy này (${h?.deviceName || 'Windows'}) đã trở lại làm Host · ${prevHostName} đang kết nối làm máy phụ.`;
+      setInstallerToast(msg);
+      window.setTimeout(() => setInstallerToast((c) => (c === msg ? '' : c)), 4500);
+    }, 160);
   }, []);
 
   const handleCloseGuide = useCallback(() => {
@@ -1125,7 +1195,7 @@ export const App: React.FC = () => {
       onStateChange: (sess) => {
         if (!alive) return;
         setRemotePcSession(sess);
-        if (sess.connected) {
+        if (sess?.connected) {
           // Connected as secondary client to another Host -> immediately hide both Host & HotspotSync modals!
           setUsbAttachEvent(null);
           setUsbModeChooserPeer(null);
@@ -1184,6 +1254,10 @@ export const App: React.FC = () => {
             if (secondaryLoadingTimerRef.current) window.clearTimeout(secondaryLoadingTimerRef.current);
             setSecondaryModeLoading(null);
           }
+          return;
+        }
+        if (type === 'promote_to_host') {
+          handleReclaimHostFromRemote();
           return;
         }
         if (type === 'usb_role_claimed' || type === 'hello') {
@@ -1939,6 +2013,7 @@ export const App: React.FC = () => {
               if (hostIp && remotePcClientRef.current) {
                 // Stop acting as Host screen-sender so we cleanly reverse roles into Secondary Display Client!
                 screenSenderRef.current?.stop();
+                stopAllExtendedSenders();
                 audioBridgeRef.current?.stopCapture();
                 setUsbAttachEvent(null);
                 setUsbModeChooserPeer(null);
@@ -1954,10 +2029,13 @@ export const App: React.FC = () => {
                   selfDeviceId: hostRef.current?.deviceId || 'win-pc',
                   selfDeviceName: hostRef.current?.deviceName || 'Windows PC',
                   selfIp: hostRef.current?.primaryIp || '127.0.0.1',
-                  autoStartStream: true,
-                  initialProjectMode: 'duplicate',
+                  autoStartStream: false,
+                  initialProjectMode: 'source_only',
+                  maxRetries: 4,
                 });
-                setSection('display');
+                const toastMsg = `Đã đảo vai trò Host: ${hostName} đang làm Host · Máy này kết nối làm thiết bị phụ.`;
+                setInstallerToast(toastMsg);
+                window.setTimeout(() => setInstallerToast((c) => (c === toastMsg ? '' : c)), 4500);
               }
               break;
             }
@@ -3887,10 +3965,13 @@ export const App: React.FC = () => {
           setSpatialConfig(next);
           void window.duo?.saveSpatialAudioConfig?.(next);
         }}
-        kvmMouseSpeed={kvmMouseSpeed}
-        onChangeKvmMouseSpeed={(sp) => {
-          const clamped = Math.max(0.3, Math.min(3.0, Math.round(sp * 10) / 10));
-          setKvmMouseSpeed(clamped);
+        kvmMouseSettings={kvmMouseSettings}
+        onChangeKvmMouseSettings={(next) => {
+          setKvmMouseSettings({
+            pointerSpeed: Math.max(0.3, Math.min(3.0, Math.round(next.pointerSpeed * 10) / 10)),
+            scrollSpeed: Math.max(0.3, Math.min(3.0, Math.round(next.scrollSpeed * 10) / 10)),
+            bindings: next.bindings,
+          });
         }}
         onOpenGuide={() => {
           setGuideInitialStep(0);
@@ -4362,6 +4443,7 @@ export const App: React.FC = () => {
                 }}
                 onConnectRemotePc={handleConnectRemotePc}
                 onDisconnectRemotePc={handleDisconnectRemotePc}
+                onReclaimHostFromRemote={handleReclaimHostFromRemote}
                 onOpenRemotePcDisplay={() => setSection('display')}
                 onRemoveDevice={async (idOrIp) => {
                   await window.duo?.removeDevice?.(idOrIp);

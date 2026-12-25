@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   DownloadCloud,
@@ -10,21 +10,68 @@ import {
   Monitor,
   Moon,
   MousePointer,
+  Plus,
   Power,
   RefreshCw,
+  RotateCcw,
   Settings,
   Shield,
   Sun,
+  Trash2,
   Volume2,
   Wifi,
   X,
 } from 'lucide-react';
 import { AppLangCode, AppLangPref, DuoStrings, LANG_OPTIONS } from '../i18n';
-import { DuoLogEntry, HostInfo, OnlineUpdateInfo, VddStatusSnapshot } from '../types';
+import {
+  DuoLogEntry,
+  HostInfo,
+  KvmButtonAction,
+  KvmButtonBinding,
+  KvmMouseSettings,
+  OnlineUpdateInfo,
+  VddStatusSnapshot,
+} from '../types';
 import { LogsView } from './LogsView';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
-export type SettingsTabId = 'permissions' | 'update' | 'logs' | 'language' | 'appearance';
+export type SettingsTabId = 'permissions' | 'kvm_mouse' | 'update' | 'logs' | 'language' | 'appearance';
+
+const KVM_ACTION_OPTIONS: Array<{ value: KvmButtonAction; label: string }> = [
+  { value: 'default', label: 'Mặc định theo hệ thống' },
+  { value: 'back', label: 'Quay lại (Back)' },
+  { value: 'home', label: 'Màn hình chính (Home)' },
+  { value: 'recents', label: 'Đa nhiệm (Recents / Alt+Tab)' },
+  { value: 'return_host', label: 'Đưa chuột về Host ngay' },
+  { value: 'next_screen', label: 'Chuyển sang màn hình kế tiếp' },
+  { value: 'volume_up', label: 'Tăng âm lượng' },
+  { value: 'volume_down', label: 'Giảm âm lượng' },
+  { value: 'volume_mute', label: 'Tắt / Bật tiếng' },
+  { value: 'media_play_pause', label: 'Phát / Tạm dừng nhạc' },
+  { value: 'media_next', label: 'Chuyển bài tiếp theo' },
+  { value: 'media_prev', label: 'Lùi bài trước' },
+  { value: 'screenshot', label: 'Chụp màn hình' },
+  { value: 'notifications', label: 'Mở thanh thông báo' },
+  { value: 'quick_settings', label: 'Mở Cài đặt nhanh' },
+  { value: 'copy', label: 'Sao chép (Ctrl + C)' },
+  { value: 'paste', label: 'Dán (Ctrl + V)' },
+  { value: 'cut', label: 'Cắt (Ctrl + X)' },
+  { value: 'undo', label: 'Hoàn tác (Ctrl + Z)' },
+  { value: 'enter', label: 'Enter / OK' },
+  { value: 'none', label: 'Tắt (Không thực hiện)' },
+];
+
+export const DEFAULT_UI_KVM_MOUSE_SETTINGS: KvmMouseSettings = {
+  pointerSpeed: 1.0,
+  scrollSpeed: 1.0,
+  bindings: [
+    { buttonId: 'mouse:middle', label: 'Nút giữa (Nhấn con lăn)', action: 'home', builtin: true },
+    { buttonId: 'mouse:xbutton1', label: 'Nút phụ 1 (Back / Hông trái)', action: 'back', builtin: true },
+    { buttonId: 'mouse:xbutton2', label: 'Nút phụ 2 (Forward / Hông phải)', action: 'recents', builtin: true },
+    { buttonId: 'mouse:tilt_left', label: 'Gạt con lăn trái (Tilt Left)', action: 'default', builtin: true },
+    { buttonId: 'mouse:tilt_right', label: 'Gạt con lăn phải (Tilt Right)', action: 'default', builtin: true },
+  ],
+};
 
 interface SettingsModalProps {
   open: boolean;
@@ -58,8 +105,8 @@ interface SettingsModalProps {
   onToggleStartup?: (enabled: boolean) => void;
   spatialCardTransparencyPct?: number;
   onChangeSpatialCardTransparency?: (pct: number) => void;
-  kvmMouseSpeed?: number;
-  onChangeKvmMouseSpeed?: (speed: number) => void;
+  kvmMouseSettings?: KvmMouseSettings;
+  onChangeKvmMouseSettings?: (next: KvmMouseSettings) => void;
   onOpenGuide?: () => void;
 }
 
@@ -105,10 +152,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleStartup,
   spatialCardTransparencyPct = 50,
   onChangeSpatialCardTransparency,
-  kvmMouseSpeed = 1.0,
-  onChangeKvmMouseSpeed,
+  kvmMouseSettings = DEFAULT_UI_KVM_MOUSE_SETTINGS,
+  onChangeKvmMouseSettings,
   onOpenGuide,
 }) => {
+  const [learningButton, setLearningButton] = useState(false);
+  const [learnStatusText, setLearnStatusText] = useState('');
+
+  useEffect(() => {
+    if (!open || activeTab !== 'kvm_mouse') {
+      if (learningButton) {
+        setLearningButton(false);
+        void window.duo?.stopLearnKvmButton?.();
+      }
+      return;
+    }
+    const unsub = window.duo?.onKvmButtonLearned?.((res) => {
+      setLearningButton(false);
+      if (!res || !res.buttonId) {
+        setLearnStatusText('Đã hủy nhận diện nút.');
+        window.setTimeout(() => setLearnStatusText(''), 2500);
+        return;
+      }
+      const exists = kvmMouseSettings.bindings.some((b) => b.buttonId === res.buttonId);
+      const nextBindings: KvmButtonBinding[] = exists
+        ? kvmMouseSettings.bindings
+        : [
+            ...kvmMouseSettings.bindings,
+            { buttonId: res.buttonId, label: res.label || res.buttonId, action: 'back', builtin: false },
+          ];
+      onChangeKvmMouseSettings?.({ ...kvmMouseSettings, bindings: nextBindings });
+      setLearnStatusText(
+        exists
+          ? `Đã nhận diện nút "${res.label}" — hãy chọn chức năng trong danh sách bên dưới.`
+          : `Đã thêm nút mới "${res.label}" — hãy chọn chức năng muốn gán!`
+      );
+      window.setTimeout(() => setLearnStatusText(''), 4500);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [open, activeTab, learningButton, kvmMouseSettings, onChangeKvmMouseSettings]);
+
   if (!open) return null;
 
   const vddReady = Boolean(vddStatus?.driverInstalled || (vddStatus?.osDisplayCount || 1) >= 2);
@@ -222,7 +307,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div>
               <div style={{ fontSize: 16, fontWeight: 700, color: '#0B0B0B' }}>Cài đặt DUO</div>
               <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                Quyền · Giao diện tối · Khởi động cùng OS · Cập nhật · Nhật ký · Ngôn ngữ
+                Quyền · Cài đặt chuột KVM · Giao diện tối · Khởi động · Cập nhật · Nhật ký · Ngôn ngữ
               </div>
             </div>
           </div>
@@ -287,6 +372,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {(
             [
               { id: 'permissions' as const, icon: <Shield size={13} />, label: 'Quyền của ứng dụng' },
+              { id: 'kvm_mouse' as const, icon: <MousePointer size={13} />, label: 'Cài đặt chuột KVM' },
               {
                 id: 'update' as const,
                 icon: <DownloadCloud size={13} />,
@@ -754,83 +840,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* KVM Mouse Speed on Secondary Devices */}
-              <div
-                style={{
-                  background: 'var(--bg-surface)',
-                  border: '1px solid var(--border-hairline)',
-                  borderRadius: 20,
-                  padding: 18,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 12,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <div
-                      style={{
-                        width: 38,
-                        height: 38,
-                        borderRadius: '50%',
-                        background: 'var(--accent)',
-                        color: '#FFFFFF',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <MousePointer size={17} />
-                    </div>
-                    <div>
-                      <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
-                        Tốc độ chuột KVM trên thiết bị phụ
-                      </div>
-                      <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
-                        Điều chỉnh độ nhạy di chuyển con trỏ chuột khi dùng chế độ Chuột chung (KVM) sang thiết bị phụ.
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                    <span
-                      style={{
-                        fontFamily: 'var(--font-mono)',
-                        fontSize: 13,
-                        fontWeight: 800,
-                        color: '#D95D24',
-                        minWidth: 42,
-                        textAlign: 'right',
-                      }}
-                    >
-                      {kvmMouseSpeed.toFixed(1)}×
-                    </span>
-                    <button
-                      type="button"
-                      className="btn-pill btn-light"
-                      style={{ height: 28, padding: '0 10px', fontSize: 11 }}
-                      onClick={() => onChangeKvmMouseSpeed?.(1.0)}
-                    >
-                      Mặc định 1.0×
-                    </button>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>0.3× (Chậm)</span>
-                  <input
-                    type="range"
-                    className="duo-slider"
-                    min={0.3}
-                    max={3.0}
-                    step={0.1}
-                    value={Math.max(0.3, Math.min(3.0, Number(kvmMouseSpeed.toFixed(1))))}
-                    onChange={(e) => onChangeKvmMouseSpeed?.(Number(e.target.value))}
-                    style={{ flex: 1 }}
-                  />
-                  <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>3.0× (Nhanh)</span>
-                </div>
-              </div>
-
               {/* Startup with Windows Toggle */}
               <div
                 style={{
@@ -877,6 +886,288 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   {startupEnabled ? 'Đang bật' : 'Đang tắt'}
                 </button>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'kvm_mouse' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* Unified Header + Reset */}
+              <div
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 20,
+                  padding: 18,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 16,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: '50%',
+                        background: '#D95D24',
+                        color: '#FFFFFF',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <MousePointer size={18} />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 14.5, fontWeight: 800, color: 'var(--ink-primary)' }}>
+                        Cài đặt chuột KVM
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                        Tốc độ con trỏ & con lăn mặc định 1.0× chuẩn Windows · Gán chức năng cho chuột nhiều nút & thiết bị ngoại vi.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-pill btn-light"
+                    style={{ height: 32, padding: '0 12px', fontSize: 11.5, gap: 6 }}
+                    onClick={() => onChangeKvmMouseSettings?.({ ...DEFAULT_UI_KVM_MOUSE_SETTINGS, bindings: DEFAULT_UI_KVM_MOUSE_SETTINGS.bindings.map((b) => ({ ...b })) })}
+                  >
+                    <RotateCcw size={13} />
+                    <span>Mặc định chuẩn Windows</span>
+                  </button>
+                </div>
+
+                {/* 1. Pointer Speed */}
+                <div
+                  style={{
+                    padding: 14,
+                    borderRadius: 14,
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-hairline)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                        1. Tốc độ con trỏ chuột KVM
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                        Mặc định 1.0× khớp tốc độ chuột gốc trên Windows.
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 800, color: '#D95D24', minWidth: 42, textAlign: 'right' }}>
+                        {kvmMouseSettings.pointerSpeed.toFixed(1)}×
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-pill btn-light"
+                        style={{ height: 26, padding: '0 10px', fontSize: 10.5 }}
+                        onClick={() => onChangeKvmMouseSettings?.({ ...kvmMouseSettings, pointerSpeed: 1.0 })}
+                      >
+                        1.0×
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>0.3×</span>
+                    <input
+                      type="range"
+                      className="duo-slider"
+                      min={0.3}
+                      max={3.0}
+                      step={0.1}
+                      value={Math.max(0.3, Math.min(3.0, Number(kvmMouseSettings.pointerSpeed.toFixed(1))))}
+                      onChange={(e) => onChangeKvmMouseSettings?.({ ...kvmMouseSettings, pointerSpeed: Number(e.target.value) })}
+                      style={{ flex: 1 }}
+                    />
+                    <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>3.0×</span>
+                  </div>
+                </div>
+
+                {/* 2. Scroll Wheel Speed */}
+                <div
+                  style={{
+                    padding: 14,
+                    borderRadius: 14,
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-hairline)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                        2. Tốc độ con lăn chuột KVM
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                        Mặc định 1.0× giống tốc độ cuộn con lăn chuẩn trên Windows (~3 dòng mỗi nấc).
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 800, color: '#D95D24', minWidth: 42, textAlign: 'right' }}>
+                        {kvmMouseSettings.scrollSpeed.toFixed(1)}×
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-pill btn-light"
+                        style={{ height: 26, padding: '0 10px', fontSize: 10.5 }}
+                        onClick={() => onChangeKvmMouseSettings?.({ ...kvmMouseSettings, scrollSpeed: 1.0 })}
+                      >
+                        1.0×
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>0.3×</span>
+                    <input
+                      type="range"
+                      className="duo-slider"
+                      min={0.3}
+                      max={3.0}
+                      step={0.1}
+                      value={Math.max(0.3, Math.min(3.0, Number(kvmMouseSettings.scrollSpeed.toFixed(1))))}
+                      onChange={(e) => onChangeKvmMouseSettings?.({ ...kvmMouseSettings, scrollSpeed: Number(e.target.value) })}
+                      style={{ flex: 1 }}
+                    />
+                    <span style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>3.0×</span>
+                  </div>
+                </div>
+
+                {/* 3. Multi-Button Mouse & Peripheral Bindings */}
+                <div
+                  style={{
+                    padding: 14,
+                    borderRadius: 14,
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-hairline)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                        3. Gán phím chức năng cho chuột nhiều nút & thiết bị ngoại vi
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                        Hỗ trợ nút hông (Side Back/Forward), nút giữa, gạt con lăn trái/phải và mọi nút phụ trên chuột gaming / bàn phím macro.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`btn-pill ${learningButton ? 'btn-dark' : 'btn-accent'}`}
+                      style={{ height: 34, padding: '0 14px', fontSize: 12, fontWeight: 700, gap: 6 }}
+                      onClick={() => {
+                        if (learningButton) {
+                          setLearningButton(false);
+                          void window.duo?.stopLearnKvmButton?.();
+                        } else {
+                          setLearningButton(true);
+                          setLearnStatusText('Hãy nhấn nút bất kỳ trên chuột nhiều nút hoặc thiết bị ngoại vi (nhấn Esc để hủy)...');
+                          void window.duo?.startLearnKvmButton?.();
+                        }
+                      }}
+                    >
+                      <Plus size={14} />
+                      <span>{learningButton ? 'Đang chờ nhấn nút... (Hủy)' : 'Thêm / Học nút ngoại vi'}</span>
+                    </button>
+                  </div>
+
+                  {learnStatusText && (
+                    <div
+                      style={{
+                        padding: '8px 12px',
+                        borderRadius: 10,
+                        background: learningButton ? 'rgba(217, 93, 36, 0.14)' : 'var(--bg-surface)',
+                        border: '1px solid #D95D24',
+                        color: 'var(--ink-primary)',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                      }}
+                    >
+                      {learnStatusText}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {kvmMouseSettings.bindings.map((b) => (
+                      <div
+                        key={b.buttonId}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          padding: '9px 12px',
+                          borderRadius: 12,
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border-hairline)',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 180, flex: 1 }}>
+                          <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ink-primary)' }}>{b.label}</span>
+                          <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', color: 'var(--ink-muted)' }}>{b.buttonId}</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <select
+                            value={b.action}
+                            onChange={(e) => {
+                              const nextAction = e.target.value as KvmButtonAction;
+                              const updated = kvmMouseSettings.bindings.map((item) =>
+                                item.buttonId === b.buttonId ? { ...item, action: nextAction } : item
+                              );
+                              onChangeKvmMouseSettings?.({ ...kvmMouseSettings, bindings: updated });
+                            }}
+                            style={{
+                              height: 32,
+                              padding: '0 10px',
+                              borderRadius: 10,
+                              border: '1px solid var(--border-hairline)',
+                              background: 'var(--bg-canvas)',
+                              color: 'var(--ink-primary)',
+                              fontSize: 12,
+                              fontWeight: 600,
+                              minWidth: 210,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {KVM_ACTION_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          {!b.builtin && (
+                            <button
+                              type="button"
+                              className="btn-pill btn-light"
+                              style={{ width: 32, height: 32, padding: 0, justifyContent: 'center' }}
+                              title="Xóa nút đã gán"
+                              onClick={() => {
+                                const updated = kvmMouseSettings.bindings.filter((item) => item.buttonId !== b.buttonId);
+                                onChangeKvmMouseSettings?.({ ...kvmMouseSettings, bindings: updated });
+                              }}
+                            >
+                              <Trash2 size={13} color="#D95D24" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
           )}

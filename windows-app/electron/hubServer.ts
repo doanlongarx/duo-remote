@@ -23,7 +23,11 @@ import {
 import { AuthChannel, WindowsAuthStore } from './authStore';
 import { duoLogger, LogCategory, LogLevel } from './duoLogger';
 import { DisplayNode, ExtendedDisplayManager, ProjectMode } from './extendedDisplay';
-import { KvmController, KvmFocusState } from './kvmController';
+import {
+  KvmController,
+  KvmFocusState,
+  KvmMouseSettings,
+} from './kvmController';
 import {
   buildInstallerOffer,
   InstallerPushOffer,
@@ -88,6 +92,7 @@ export interface PeerInfo {
   rotation: number; // 0, 1, 2, 3
   remoteIp: string;
   usbSerial?: string;
+  deviceModel?: string;
   androidHttpPort: number;
   meshProxyPort: number;
   transport: 'usb' | 'lan' | 'p2p' | 'cloud';
@@ -475,6 +480,22 @@ export class DuoHubServer {
 
   public getKvmMouseSpeed(peerId?: string): number {
     return this.kvm.getMouseSpeed(peerId);
+  }
+
+  public getKvmMouseSettings(): KvmMouseSettings {
+    return this.kvm.getMouseSettings();
+  }
+
+  public setKvmMouseSettings(settings: Partial<KvmMouseSettings>): KvmMouseSettings {
+    return this.kvm.setMouseSettings(settings);
+  }
+
+  public startLearnKvmButton(cb: (res: { buttonId: string; label: string } | null) => void): void {
+    this.kvm.startLearnButton(cb);
+  }
+
+  public stopLearnKvmButton(): void {
+    this.kvm.stopLearnButton();
   }
 
   public async identifyAllDisplays(durationMs = 3000): Promise<DisplayNode[]> {
@@ -2723,6 +2744,9 @@ export class DuoHubServer {
         if (typeof msg.version === 'string' && msg.version.trim()) {
           peer.info.version = msg.version.trim();
         }
+        if (typeof msg.deviceModel === 'string' && msg.deviceModel.trim()) {
+          peer.info.deviceModel = msg.deviceModel.trim();
+        }
         if (msg.os === 'windows' || msg.os === 'android') {
           peer.info.os = msg.os;
         }
@@ -2734,7 +2758,9 @@ export class DuoHubServer {
         if (peer.info.transport === 'usb' && peer.info.os === 'android') {
           const incomingSerial = typeof msg.usbSerial === 'string' && msg.usbSerial.trim() ? msg.usbSerial.trim() : '';
           const mapped =
-            getUsbPortMapping(incomingSerial || peer.info.deviceName) ||
+            (incomingSerial ? getUsbPortMapping(incomingSerial) : null) ||
+            (peer.info.deviceModel ? getUsbPortMapping(peer.info.deviceModel) : null) ||
+            getUsbPortMapping(peer.info.deviceName) ||
             getAllUsbPortMappings().find((m) =>
               !Array.from(this.peers.values()).some(
                 (other) => other.info.peerId !== peer.info.peerId && other.info.meshProxyPort === m.localHubPort
@@ -3352,6 +3378,21 @@ export class DuoHubServer {
         return;
       }
 
+      case 'kvm_mouse_settings': {
+        const ps = Number(msg.pointerSpeed);
+        if (Number.isFinite(ps)) {
+          this.kvm.setMouseSpeed(ps, peer.info.peerId);
+        }
+        const ss = Number(msg.scrollSpeed);
+        if (Number.isFinite(ss)) {
+          this.kvm.setScrollSpeed(ss, peer.info.peerId);
+        }
+        if (Array.isArray(msg.bindings)) {
+          this.kvm.setMouseSettings({ bindings: msg.bindings as KvmMouseSettings['bindings'] });
+        }
+        return;
+      }
+
       case 'role_swap_to_client': {
         duoLogger.info('network', `Role swap requested by ${peer.info.deviceName} (${peer.info.os}) — becoming secondary client`);
         this.usbSessionHostRole = 'peer';
@@ -3362,6 +3403,7 @@ export class DuoHubServer {
           hostIp: typeof msg.hostIp === 'string' ? msg.hostIp : undefined,
           hostPort: typeof msg.hostPort === 'number' ? msg.hostPort : undefined,
           usbSerial: typeof msg.usbSerial === 'string' ? msg.usbSerial : undefined,
+          deviceModel: typeof msg.deviceModel === 'string' ? msg.deviceModel : undefined,
         });
         return;
       }
@@ -3591,7 +3633,7 @@ export class DuoHubServer {
 
   private async triggerBecomeSecondaryForPeer(
     peer: PeerConnection,
-    opts?: { hostIp?: string; hostPort?: number; usbSerial?: string }
+    opts?: { hostIp?: string; hostPort?: number; usbSerial?: string; deviceModel?: string }
   ): Promise<{ ok: boolean; hostIp?: string; hostPort?: number; error?: string }> {
     const rawCandidateIp = (opts?.hostIp || '').replace(/^::ffff:/i, '').trim();
     const peerIp = (peer.info.remoteIp || '').replace(/^::ffff:/i, '').trim();
@@ -3604,8 +3646,15 @@ export class DuoHubServer {
     let hostPort = Number(opts?.hostPort || (peer.info.os === 'android' ? 19843 : 19840)) || (peer.info.os === 'android' ? 19843 : 19840);
 
     if ((!hostIp || isUsbPeer) && peer.info.os === 'android') {
-      const usbTarget = opts?.usbSerial || peer.info.usbSerial || peer.info.deviceName;
-      const mapped = getUsbPortMapping(usbTarget);
+      const mapped =
+        (opts?.usbSerial ? getUsbPortMapping(opts.usbSerial) : null) ||
+        (peer.info.usbSerial ? getUsbPortMapping(peer.info.usbSerial) : null) ||
+        (opts?.deviceModel ? getUsbPortMapping(opts.deviceModel) : null) ||
+        (peer.info.deviceModel ? getUsbPortMapping(peer.info.deviceModel) : null) ||
+        getUsbPortMapping(peer.info.deviceName) ||
+        getAllUsbPortMappings().find((m) => m.localHubPort === peer.info.meshProxyPort) ||
+        getAllUsbPortMappings()[0] ||
+        null;
       if (mapped && mapped.localHubPort > 0) {
         const fwd = await forwardPortToHost(mapped.serial, mapped.localHubPort, 19843);
         if (fwd.ok) {
@@ -3614,7 +3663,7 @@ export class DuoHubServer {
         }
       }
       if (!hostIp) {
-        const fwd = await forwardPortToHost(opts?.usbSerial || peer.info.usbSerial, 19844, 19843);
+        const fwd = await forwardPortToHost(opts?.usbSerial || peer.info.usbSerial, 19845, 19843);
         if (!fwd.ok) {
           const err = fwd.error || 'No reachable IP or USB forward for Android Host';
           duoLogger.warn('network', `Role swap failed for ${peer.info.deviceName}: ${err}`);
@@ -3630,26 +3679,79 @@ export class DuoHubServer {
     }
 
     const hostInfo = this.getHostInfo();
+    this.usbSessionHostRole = 'peer';
+    this.usbSessionHostName = peer.info.deviceName;
+    const targetPeerId = peer.info.peerId;
+    const targetPeerName = peer.info.deviceName;
+    const targetPeerOs = peer.info.os;
+
+    // Tell the peer to promote itself into HOST (starts AndroidPeerHubServer :19843 & detaches old client socket)
     this.sendToSpecificPeer(peer, {
       type: 'role_swap_ack',
       ok: true,
+      promoteToHost: true,
       clientName: hostInfo.deviceName,
       clientOs: 'windows',
       clientIp: hostInfo.primaryIp,
+      isUsb: isUsbPeer,
     });
+    this.broadcastToPeers({ type: 'usb_role_claimed', role: 'host_by_peer', hostName: targetPeerName }, false);
+
+    // Give the peer ~350ms to bind its Hub listener (:19843) & drop old client WS, then cleanly detach it here
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    this.detachPeerForRoleSwap(targetPeerId);
+
     this.sendToLocal({
       type: 'become_secondary_for_host',
       hostIp,
       hostPort,
-      hostName: peer.info.deviceName,
-      hostOs: peer.info.os,
-      peerId: peer.info.peerId,
+      hostName: targetPeerName,
+      hostOs: targetPeerOs,
+      peerId: targetPeerId,
+      isUsb: isUsbPeer,
     });
     duoLogger.info(
       'network',
-      `Role reversal active: ${peer.info.deviceName} (${peer.info.os}) is HOST -> this Windows PC (${hostInfo.deviceName}) connecting as Client to ${hostIp}:${hostPort}`
+      `Role reversal active: ${targetPeerName} (${targetPeerOs}) is HOST -> this Windows PC (${hostInfo.deviceName}) connecting as Client to ${hostIp}:${hostPort}`
     );
     return { ok: true, hostIp, hostPort };
+  }
+
+  public detachPeerForRoleSwap(peerId: string): boolean {
+    const peer = this.peers.get(peerId);
+    if (!peer) return false;
+    try {
+      this.sendToSpecificPeer(peer, { type: 'kvm_cursor', visible: false });
+    } catch {
+      // ignore
+    }
+    const ctrlWs = peer.controlWs;
+    const vidWs = peer.videoWs;
+    const audWs = peer.audioWs;
+    this.peers.delete(peerId);
+    if (this.activePeerId === peerId) {
+      const next = this.peers.keys().next();
+      this.activePeerId = next.done ? null : next.value;
+    }
+    this.displayManager?.removePeer(peerId);
+    this.onPeerDisconnectedCb?.(peerId);
+    this.emitPeersState();
+    void this.broadcastDisplayLayout();
+    try { ctrlWs?.close(1000, 'role_swap'); } catch { /* ignore */ }
+    try { vidWs?.close(1000, 'role_swap'); } catch { /* ignore */ }
+    try { audWs?.close(1000, 'role_swap'); } catch { /* ignore */ }
+    return true;
+  }
+
+  public reclaimHostRole(): { ok: boolean } {
+    const info = this.getHostInfo();
+    this.usbSessionHostRole = 'self';
+    this.usbSessionHostName = info.deviceName;
+    this.broadcastToPeers({ type: 'usb_role_claimed', role: 'host_by_windows', hostName: info.deviceName }, false);
+    this.sendToLocal({ type: 'usb_role_claimed', role: 'host_by_windows', hostName: info.deviceName });
+    this.emitPeersState();
+    duoLogger.info('network', `Host role reclaimed by this Windows PC (${info.deviceName})`);
+    return { ok: true };
   }
 
   public async requestRoleSwapToClient(

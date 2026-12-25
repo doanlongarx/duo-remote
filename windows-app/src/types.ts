@@ -14,6 +14,42 @@ export type AuthChannel = 'email' | 'phone' | 'telegram' | 'zalo';
 export type StreamDirection = 'android_to_win' | 'win_to_android';
 export type ProjectMode = 'source_only' | 'duplicate' | 'extend' | 'second_only' | 'kvm';
 
+export type KvmButtonAction =
+  | 'default'
+  | 'none'
+  | 'back'
+  | 'home'
+  | 'recents'
+  | 'return_host'
+  | 'next_screen'
+  | 'volume_up'
+  | 'volume_down'
+  | 'volume_mute'
+  | 'media_play_pause'
+  | 'media_next'
+  | 'media_prev'
+  | 'screenshot'
+  | 'notifications'
+  | 'quick_settings'
+  | 'copy'
+  | 'paste'
+  | 'cut'
+  | 'undo'
+  | 'enter';
+
+export interface KvmButtonBinding {
+  buttonId: string;
+  label: string;
+  action: KvmButtonAction;
+  builtin?: boolean;
+}
+
+export interface KvmMouseSettings {
+  pointerSpeed: number;
+  scrollSpeed: number;
+  bindings: KvmButtonBinding[];
+}
+
 export interface KvmFocusState {
   enabled: boolean;
   focusedDeviceId: string;
@@ -588,6 +624,12 @@ export interface DuoBridgeApi {
   focusKvmPeer?: (peerId: string | null) => Promise<KvmFocusState | null>;
   setKvmMouseSpeed?: (speed: number, peerId?: string) => Promise<{ ok: boolean; speed: number }>;
   getKvmMouseSpeed?: (peerId?: string) => Promise<number>;
+  getKvmMouseSettings?: () => Promise<KvmMouseSettings | null>;
+  saveKvmMouseSettings?: (settings: Partial<KvmMouseSettings>) => Promise<KvmMouseSettings | null>;
+  startLearnKvmButton?: () => Promise<{ ok: boolean }>;
+  stopLearnKvmButton?: () => Promise<{ ok: boolean }>;
+  onKvmButtonLearned?: (cb: (res: { buttonId: string; label: string } | null) => void) => () => void;
+  reclaimHostRole?: () => Promise<{ ok: boolean }>;
   injectLocalInput?: (msg: Record<string, unknown>) => Promise<boolean>;
   getVddStatus: () => Promise<VddStatusSnapshot | null>;
   installVddDriver: (count?: number) => Promise<{ ok: boolean; error?: string; status?: VddStatusSnapshot }>;

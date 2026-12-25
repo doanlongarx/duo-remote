@@ -203,6 +203,22 @@ class AndroidPeerHubServer(
         controlClients.forEach { it.sendText(text) }
     }
 
+    fun disconnectAllClientsForRoleSwap() {
+        mirrorViewingPeerIds.clear()
+        DuoAccessibilityService.onEditableFocusChanged = null
+        DuoAccessibilityService.instance?.setSuppressLocalIme(false)
+        val ctrls = controlClients.toList()
+        val vids = videoClients.toList()
+        val auds = audioClients.toList()
+        controlClients.clear()
+        videoClients.clear()
+        audioClients.clear()
+        ctrls.forEach { it.close() }
+        vids.forEach { it.close() }
+        auds.forEach { it.close() }
+        onClientsChanged(emptyList())
+    }
+
     @Volatile
     private var lastMirrorConfigPacket: ByteArray? = null
 
@@ -1122,13 +1138,21 @@ class AndroidPeerHubServer(
                 DuoLogger.info("network", "Role swap acknowledged by ${json.optString("clientName", client.peerName)} (${json.optString("clientOs", "windows")})")
             }
             "role_swap_to_client" -> {
-                val hostIp = json.optString("hostIp", client.remoteIp).ifBlank { client.remoteIp }
+                val isUsb = json.optBoolean("isUsb", false) ||
+                    client.remoteIp == "127.0.0.1" ||
+                    client.remoteIp == "localhost"
+                val rawHostIp = json.optString("hostIp", "").trim()
                 val hostOs = json.optString("hostOs", client.platform).ifBlank { "android" }
+                val hostIp = if (isUsb && hostOs == "windows") {
+                    "127.0.0.1"
+                } else {
+                    rawHostIp.ifBlank { client.remoteIp }
+                }
                 val defaultPort = if (hostOs == "android") DuoProtocol.ANDROID_HUB_PORT else DuoProtocol.HUB_PORT
                 val hostPort = json.optInt("hostPort", defaultPort)
                 val hostName = json.optString("hostName", client.peerName).ifBlank { "Host" }
                 if (hostIp.isNotBlank()) {
-                    DuoLogger.info("network", "WS role_swap_to_client from $hostName ($hostOs @ $hostIp:$hostPort) -> connecting as Secondary Client")
+                    DuoLogger.info("network", "WS role_swap_to_client from $hostName ($hostOs @ $hostIp:$hostPort, usb=$isUsb) -> connecting as Secondary Client")
                     onBecomeClientForHost(hostIp, hostPort, hostName, hostOs)
                 }
             }

@@ -7,6 +7,7 @@ export interface RemotePcSession {
   port: number;
   hostName: string;
   hostOs?: 'windows' | 'android';
+  isUsb?: boolean;
   screenWidth: number;
   screenHeight: number;
   displaySlot: number;
@@ -40,6 +41,7 @@ export class RemoteHostClient {
   private videoWs: WebSocket | null = null;
   private audioWs: WebSocket | null = null;
   private pingTimer: number | null = null;
+  private retryTimer: number | null = null;
   private session: RemotePcSession | null = null;
   private callbacks: RemoteHostClientCallbacks;
 
@@ -61,9 +63,12 @@ export class RemoteHostClient {
     selfIp: string;
     autoStartStream?: boolean;
     initialProjectMode?: ProjectMode;
-  }): void {
+    maxRetries?: number;
+  }, attempt = 0): void {
     this.disconnect();
     const port = opts.port || 19840;
+    const isUsb = opts.hostIp === '127.0.0.1' || opts.hostIp === 'localhost';
+    const maxRetries = Math.max(0, Math.min(5, opts.maxRetries ?? 0));
     const peerId = `win-${(opts.selfDeviceId || 'pc').replace(/[^a-zA-Z0-9_-]/g, '')}`;
     const baseWs = `ws://${opts.hostIp}:${port}`;
     const query = `role=peer&peerId=${encodeURIComponent(peerId)}&os=windows`;
@@ -75,16 +80,18 @@ export class RemoteHostClient {
       port,
       hostName: opts.hostName || `Host (${opts.hostIp})`,
       hostOs: opts.hostOs || 'windows',
+      isUsb,
       screenWidth: 1920,
       screenHeight: 1080,
       displaySlot: 2,
-      projectMode: opts.initialProjectMode || 'duplicate',
+      projectMode: opts.initialProjectMode || 'source_only',
       rttMs: 0,
       streamActive: false,
       remoteTracks: [],
     };
     this.emit();
 
+    let opened = false;
     const cws = new WebSocket(`${baseWs}/ws/control?${query}`);
     const vws = new WebSocket(`${baseWs}/ws/video?${query}`);
     const aws = new WebSocket(`${baseWs}/ws/audio?${query}`);
@@ -97,6 +104,7 @@ export class RemoteHostClient {
 
     cws.onopen = () => {
       if (!this.session || this.controlWs !== cws) return;
+      opened = true;
       this.session = { ...this.session, connected: true, connecting: false, lastError: undefined };
       const sw = Math.round((window.screen.width || 1920) * (window.devicePixelRatio || 1));
       const sh = Math.round((window.screen.height || 1080) * (window.devicePixelRatio || 1));
@@ -110,14 +118,14 @@ export class RemoteHostClient {
         port: 19840,
         localIp: opts.selfIp,
         accessibilityEnabled: true,
-        version: '6.5.0',
+        version: '6.11.20',
       });
 
       if (opts.initialProjectMode && opts.initialProjectMode !== 'source_only') {
         setTimeout(() => {
           this.requestProjectMode(opts.initialProjectMode!, 'right');
         }, 180);
-      } else if (opts.autoStartStream !== false) {
+      } else if (opts.autoStartStream === true) {
         setTimeout(() => {
           this.requestStreamStart('auto', sw, sh, 60, 14);
         }, 180);
@@ -142,7 +150,7 @@ export class RemoteHostClient {
     };
 
     cws.onerror = () => {
-      if (this.session && this.controlWs === cws) {
+      if (this.session && this.controlWs === cws && (!opened && attempt >= maxRetries)) {
         this.session = { ...this.session, connecting: false, lastError: `Cannot reach ${opts.hostIp}:${port}` };
         this.emit();
       }
@@ -151,6 +159,13 @@ export class RemoteHostClient {
     cws.onclose = () => {
       if (this.controlWs === cws) {
         this.cleanupSockets();
+        if (!opened && attempt < maxRetries) {
+          this.retryTimer = window.setTimeout(() => {
+            this.retryTimer = null;
+            this.connect(opts, attempt + 1);
+          }, 500);
+          return;
+        }
         this.session = null;
         this.emit();
       }
@@ -312,6 +327,11 @@ export class RemoteHostClient {
       case 'stream_start':
       case 'request_keyframe':
       case 'kvm_cursor':
+      case 'mode_loading':
+      case 'usb_role_claimed':
+      case 'promote_to_host':
+      case 'role_swap_ack':
+      case 'role_swap_to_client':
         this.callbacks.onControlMessage?.(msg);
         return;
 
@@ -391,6 +411,10 @@ export class RemoteHostClient {
   }
 
   private cleanupSockets(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;

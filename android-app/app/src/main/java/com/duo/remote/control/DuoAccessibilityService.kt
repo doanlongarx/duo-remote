@@ -936,16 +936,23 @@ class DuoAccessibilityService : AccessibilityService() {
                 performMapPinchZoom(cx, cy, zoomIn = dy > 0f, w = w, h = h)
                 return@post
             }
-            val deltaX = if (abs(dx) > 0.01f) (w * 0.20f) * if (dx >= 0) 1f else -1f else 0f
-            val deltaY = if (abs(dy) > 0.01f) (h * 0.22f) * if (dy >= 0) 1f else -1f else 0f
+            // Scale scroll distance smoothly by wheel notch magnitude * scrollSpeed
+            // (1.0 notch at 1.0x default ≈ 13% of viewport ≈ Windows standard 3-line wheel feel)
+            val magX = abs(dx).coerceIn(0.25f, 3.5f)
+            val magY = abs(dy).coerceIn(0.25f, 3.5f)
+            val fracX = (0.12f * magX).coerceIn(0.04f, 0.42f)
+            val fracY = (0.13f * magY).coerceIn(0.04f, 0.44f)
+            val deltaX = if (abs(dx) > 0.01f) (w * fracX) * if (dx >= 0) 1f else -1f else 0f
+            val deltaY = if (abs(dy) > 0.01f) (h * fracY) * if (dy >= 0) 1f else -1f else 0f
             if (deltaX == 0f && deltaY == 0f) return@post
             val endX = (cx + deltaX).coerceIn(20f, w - 20f)
             val endY = (cy + deltaY).coerceIn(20f, h - 20f)
+            val durMs = (80L + (maxOf(fracX, fracY) * 160f).toLong()).coerceIn(75L, 155L)
             val path = Path().apply {
                 moveTo(cx, cy)
                 lineTo(endX, endY)
             }
-            dispatchOneShotPath(path, 140L)
+            dispatchOneShotPath(path, durMs)
         }
     }
 

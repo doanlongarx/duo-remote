@@ -324,7 +324,9 @@ class MainActivity : ComponentActivity() {
             var spatialCardTransparencyPct by remember {
                 mutableStateOf(duoPrefs.getInt("spatial_card_transparency_pct", 50).coerceIn(0, 100))
             }
-            val kvmMouseSpeed by client.kvmMouseSpeed.collectAsState()
+            val kvmMouseSettings by client.kvmMouseSettings.collectAsState()
+            val learningKvmButton by client.learningKvmButton.collectAsState()
+            val kvmLearnStatusText by client.kvmLearnStatusText.collectAsState()
             DuoTheme(themeMode = themeModePref) {
                 var permissionsGranted by remember {
                     mutableStateOf(inspectMandatoryPermissions(this@MainActivity).allMandatoryGranted)
@@ -357,8 +359,14 @@ class MainActivity : ComponentActivity() {
                                 curSpatial.copy(speakerCardTransparencyPct = clean)
                             )
                         },
-                        kvmMouseSpeed = kvmMouseSpeed,
-                        onChangeKvmMouseSpeed = { sp -> client.setKvmMouseSpeed(sp) },
+                        kvmMouseSettings = kvmMouseSettings,
+                        onChangeKvmMouseSettings = { cfg -> client.updateKvmMouseSettings(cfg) },
+                        onResetKvmMouseSettings = { client.resetKvmMouseSettings() },
+                        learningKvmButton = learningKvmButton,
+                        kvmLearnStatusText = kvmLearnStatusText,
+                        onToggleLearnKvmButton = {
+                            if (learningKvmButton) client.stopLearnKvmButton() else client.startLearnKvmButton()
+                        },
                         onOpenAccessibility = {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         },
@@ -642,10 +650,60 @@ class MainActivity : ComponentActivity() {
         DuoAccessibilityService.instance?.showFeedbackToast("Độ sáng cửa sổ: ${(next * 100).toInt()}%")
     }
 
+    override fun dispatchGenericMotionEvent(event: android.view.MotionEvent?): Boolean {
+        if (event != null && ::client.isInitialized && client.learningKvmButton.value) {
+            if (event.actionMasked == android.view.MotionEvent.ACTION_BUTTON_PRESS) {
+                val btn = event.actionButton
+                val mapped = when (btn) {
+                    android.view.MotionEvent.BUTTON_TERTIARY -> "mouse:middle" to "Nút giữa (Nhấn con lăn)"
+                    android.view.MotionEvent.BUTTON_BACK -> "mouse:xbutton1" to "Nút phụ 1 (Back / Hông trái)"
+                    android.view.MotionEvent.BUTTON_FORWARD -> "mouse:xbutton2" to "Nút phụ 2 (Forward / Hông phải)"
+                    android.view.MotionEvent.BUTTON_STYLUS_PRIMARY -> "mouse:xbutton3" to "Nút chuột phụ #3 (Stylus 1)"
+                    android.view.MotionEvent.BUTTON_STYLUS_SECONDARY -> "mouse:xbutton4" to "Nút chuột phụ #4 (Stylus 2)"
+                    else -> null
+                }
+                if (mapped != null && client.consumeLearningKvmButton(mapped.first, mapped.second)) {
+                    return true
+                }
+            }
+            if (event.actionMasked == android.view.MotionEvent.ACTION_SCROLL) {
+                val h = event.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL)
+                if (kotlin.math.abs(h) > 0.1f) {
+                    val mapped = if (h < 0f) {
+                        "mouse:tilt_left" to "Gạt con lăn trái (Tilt Left)"
+                    } else {
+                        "mouse:tilt_right" to "Gạt con lăn phải (Tilt Right)"
+                    }
+                    if (client.consumeLearningKvmButton(mapped.first, mapped.second)) {
+                        return true
+                    }
+                }
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
     override fun dispatchKeyEvent(event: AndroidKeyEvent): Boolean {
         if (event.action == AndroidKeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            if (::client.isInitialized && client.consumeLearningDpadKey(event.keyCode)) {
-                return true
+            if (::client.isInitialized) {
+                if (client.learningKvmButton.value) {
+                    val kc = event.keyCode
+                    if (kc == AndroidKeyEvent.KEYCODE_ESCAPE) {
+                        client.stopLearnKvmButton()
+                        return true
+                    }
+                    val mapped = when (kc) {
+                        AndroidKeyEvent.KEYCODE_BACK -> "mouse:xbutton1" to "Nút phụ 1 (Back / Hông trái)"
+                        AndroidKeyEvent.KEYCODE_FORWARD -> "mouse:xbutton2" to "Nút phụ 2 (Forward / Hông phải)"
+                        else -> "key:$kc" to "Phím ngoại vi (${AndroidKeyEvent.keyCodeToString(kc).removePrefix("KEYCODE_")})"
+                    }
+                    if (client.consumeLearningKvmButton(mapped.first, mapped.second)) {
+                        return true
+                    }
+                }
+                if (client.consumeLearningDpadKey(event.keyCode)) {
+                    return true
+                }
             }
         }
         return super.dispatchKeyEvent(event)
@@ -1371,6 +1429,9 @@ private fun DuoAndroidApp(
                         },
                         onClaimHostOver = { ip, port ->
                             client.claimHostRoleOverPeer(ip, port)
+                        },
+                        onYieldHostToClient = { peerId ->
+                            client.yieldHostRoleToClient(peerId)
                         },
                         onHostClientMode = { peerId, mode ->
                             client.setHostClientMode(peerId, mode)

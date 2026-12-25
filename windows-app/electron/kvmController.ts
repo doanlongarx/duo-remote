@@ -6,6 +6,80 @@ import path from 'path';
 import { duoLogger } from './duoLogger';
 import { DisplayNode } from './extendedDisplay';
 
+export type KvmButtonAction =
+  | 'default'
+  | 'none'
+  | 'back'
+  | 'home'
+  | 'recents'
+  | 'return_host'
+  | 'next_screen'
+  | 'volume_up'
+  | 'volume_down'
+  | 'volume_mute'
+  | 'media_play_pause'
+  | 'media_next'
+  | 'media_prev'
+  | 'screenshot'
+  | 'notifications'
+  | 'quick_settings'
+  | 'copy'
+  | 'paste'
+  | 'cut'
+  | 'undo'
+  | 'enter';
+
+export interface KvmButtonBinding {
+  buttonId: string;
+  label: string;
+  action: KvmButtonAction;
+  builtin?: boolean;
+}
+
+export interface KvmMouseSettings {
+  pointerSpeed: number;
+  scrollSpeed: number;
+  bindings: KvmButtonBinding[];
+}
+
+export const DEFAULT_KVM_BUTTON_BINDINGS: KvmButtonBinding[] = [
+  { buttonId: 'mouse:middle', label: 'Nút giữa (Nhấn con lăn)', action: 'home', builtin: true },
+  { buttonId: 'mouse:xbutton1', label: 'Nút phụ 1 (Back / Hông trái)', action: 'back', builtin: true },
+  { buttonId: 'mouse:xbutton2', label: 'Nút phụ 2 (Forward / Hông phải)', action: 'recents', builtin: true },
+  { buttonId: 'mouse:tilt_left', label: 'Gạt con lăn trái (Tilt Left)', action: 'default', builtin: true },
+  { buttonId: 'mouse:tilt_right', label: 'Gạt con lăn phải (Tilt Right)', action: 'default', builtin: true },
+];
+
+export function describeKvmButtonId(buttonId: string): string {
+  const id = String(buttonId || '').trim().toLowerCase();
+  if (id === 'mouse:middle') return 'Nút giữa (Nhấn con lăn)';
+  if (id === 'mouse:xbutton1') return 'Nút phụ 1 (Back / Hông trái)';
+  if (id === 'mouse:xbutton2') return 'Nút phụ 2 (Forward / Hông phải)';
+  if (id === 'mouse:tilt_left') return 'Gạt con lăn trái (Tilt Left)';
+  if (id === 'mouse:tilt_right') return 'Gạt con lăn phải (Tilt Right)';
+  if (id.startsWith('mouse:xbutton')) {
+    const n = id.replace('mouse:xbutton', '');
+    return `Nút chuột phụ #${n}`;
+  }
+  if (id.startsWith('key:')) {
+    const vk = Number(id.slice(4));
+    if (vk >= 0x70 && vk <= 0x87) return `Phím ngoại vi F${vk - 0x70 + 1}`;
+    if (vk === 0xa6) return 'Phím ngoại vi Browser Back';
+    if (vk === 0xa7) return 'Phím ngoại vi Browser Forward';
+    if (vk === 0xaa) return 'Phím ngoại vi Search';
+    if (vk === 0xac) return 'Phím ngoại vi Browser Home';
+    if (vk === 0xb4) return 'Phím ngoại vi Mail';
+    if (vk === 0xb5) return 'Phím ngoại vi Media Select';
+    if (vk === 0xb6) return 'Phím ngoại vi App 1';
+    if (vk === 0xb7) return 'Phím ngoại vi App 2';
+    if (vk >= 0x41 && vk <= 0x5a) return `Phím ngoại vi ${String.fromCharCode(vk)}`;
+    if (vk >= 0x30 && vk <= 0x39) return `Phím ngoại vi ${String.fromCharCode(vk)}`;
+    if (vk >= 0x60 && vk <= 0x69) return `Numpad ${vk - 0x60}`;
+    return `Phím ngoại vi (VK 0x${vk.toString(16).toUpperCase()})`;
+  }
+  return buttonId;
+}
+
 export interface KvmFocusState {
   enabled: boolean;
   focusedDeviceId: string;
@@ -51,6 +125,8 @@ public static class DuoKvmHook {
   private const int WM_MBUTTONDOWN = 0x0207;
   private const int WM_MBUTTONUP = 0x0208;
   private const int WM_MOUSEWHEEL = 0x020A;
+  private const int WM_XBUTTONDOWN = 0x020B;
+  private const int WM_XBUTTONUP = 0x020C;
   private const int WM_MOUSEHWHEEL = 0x020E;
   private const int WM_KEYDOWN = 0x0100;
   private const int WM_KEYUP = 0x0101;
@@ -117,6 +193,7 @@ public static class DuoKvmHook {
 
   private static readonly object stateLock = new object();
   private static volatile bool remoteMode = false;
+  private static volatile bool learnMode = false;
   private static int parkX = 640;
   private static int parkY = 360;
   private static int lastHostX = -999999;
@@ -138,6 +215,23 @@ public static class DuoKvmHook {
         return CallNextHookEx(mouseHook, nCode, wParam, lParam);
       }
       int msg = wParam.ToInt32();
+
+      if (learnMode) {
+        if (msg == WM_MBUTTONDOWN) { Emit("LEARN mouse:middle"); return (IntPtr)1; }
+        if (msg == WM_MBUTTONUP)   { return (IntPtr)1; }
+        if (msg == WM_XBUTTONDOWN) {
+          int xb = (int)((info.mouseData >> 16) & 0xFFFF);
+          Emit("LEARN mouse:xbutton" + xb);
+          return (IntPtr)1;
+        }
+        if (msg == WM_XBUTTONUP)   { return (IntPtr)1; }
+        if (msg == WM_MOUSEHWHEEL) {
+          int delta = (short)((info.mouseData >> 16) & 0xFFFF);
+          Emit("LEARN " + (delta < 0 ? "mouse:tilt_left" : "mouse:tilt_right"));
+          return (IntPtr)1;
+        }
+        return CallNextHookEx(mouseHook, nCode, wParam, lParam);
+      }
 
       if (!remoteMode) {
         if (msg == WM_MOUSEMOVE) {
@@ -232,6 +326,16 @@ public static class DuoKvmHook {
       if (msg == WM_RBUTTONUP)   { Emit("B right up");   return (IntPtr)1; }
       if (msg == WM_MBUTTONDOWN) { Emit("B middle down"); return (IntPtr)1; }
       if (msg == WM_MBUTTONUP)   { Emit("B middle up");   return (IntPtr)1; }
+      if (msg == WM_XBUTTONDOWN) {
+        int xb = (int)((info.mouseData >> 16) & 0xFFFF);
+        Emit("B xbutton" + xb + " down");
+        return (IntPtr)1;
+      }
+      if (msg == WM_XBUTTONUP) {
+        int xb = (int)((info.mouseData >> 16) & 0xFFFF);
+        Emit("B xbutton" + xb + " up");
+        return (IntPtr)1;
+      }
       if (msg == WM_MOUSEWHEEL) {
         int delta = (short)((info.mouseData >> 16) & 0xFFFF);
         Emit("W 0 " + (delta / 120.0).ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
@@ -248,7 +352,7 @@ public static class DuoKvmHook {
   }
 
   private static IntPtr KeyCallback(int nCode, IntPtr wParam, IntPtr lParam) {
-    if (nCode >= 0 && remoteMode) {
+    if (nCode >= 0 && (remoteMode || learnMode)) {
       var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
       if ((info.flags & 0x10) != 0) {
         return CallNextHookEx(keyHook, nCode, wParam, lParam);
@@ -257,6 +361,22 @@ public static class DuoKvmHook {
       bool isDown = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
       bool isUp = (msg == WM_KEYUP || msg == WM_SYSKEYUP);
       uint vk = info.vkCode;
+
+      if (learnMode) {
+        bool isPureMod = vk == 0x10 || vk == 0x11 || vk == 0x12 || (vk >= 0xA0 && vk <= 0xA5) || vk == 0x5B || vk == 0x5C;
+        if (isPureMod) return CallNextHookEx(keyHook, nCode, wParam, lParam);
+        if (isDown) {
+          if (vk == 0x1B) {
+            learnMode = false;
+            Emit("LEARN_CANCEL");
+          } else {
+            learnMode = false;
+            Emit("LEARN key:" + vk);
+          }
+        }
+        return (IntPtr)1;
+      }
+
       bool ctrl = (GetAsyncKeyState(0x11) & 0x8000) != 0;
       bool alt = (GetAsyncKeyState(0x12) & 0x8000) != 0;
       bool shift = (GetAsyncKeyState(0x10) & 0x8000) != 0;
@@ -359,6 +479,10 @@ public static class DuoKvmHook {
           } else if (trimmed == "REMOTE") {
             remoteMode = true;
             SetCursorPos(parkX, parkY);
+          } else if (trimmed == "LEARN_ON") {
+            learnMode = true;
+          } else if (trimmed == "LEARN_OFF") {
+            learnMode = false;
           }
         }
       } catch {}
@@ -433,6 +557,11 @@ export class KvmController extends EventEmitter {
   private handlers: KvmForwardHandlers;
   private globalMouseSpeed = 1.0;
   private peerMouseSpeeds = new Map<string, number>();
+  private globalScrollSpeed = 1.0;
+  private peerScrollSpeeds = new Map<string, number>();
+  private buttonBindings: KvmButtonBinding[] = DEFAULT_KVM_BUTTON_BINDINGS.map((b) => ({ ...b }));
+  private learnCallback: ((res: { buttonId: string; label: string } | null) => void) | null = null;
+  private lastTiltActionMs = 0;
 
   public setMouseSpeed(speed: number, peerId?: string): number {
     const clean = Math.max(0.3, Math.min(3.0, Math.round(Number(speed || 1) * 10) / 10));
@@ -450,6 +579,82 @@ export class KvmController extends EventEmitter {
       return this.peerMouseSpeeds.get(peerId)!;
     }
     return this.globalMouseSpeed;
+  }
+
+  public setScrollSpeed(speed: number, peerId?: string): number {
+    const clean = Math.max(0.3, Math.min(3.0, Math.round(Number(speed || 1) * 10) / 10));
+    if (peerId && peerId.trim()) {
+      this.peerScrollSpeeds.set(peerId.trim(), clean);
+    } else {
+      this.globalScrollSpeed = clean;
+    }
+    duoLogger.info('control', `KVM scroll speed set -> ${clean.toFixed(1)}x${peerId ? ` (${peerId})` : ' (global)'}`);
+    return clean;
+  }
+
+  public getScrollSpeed(peerId?: string): number {
+    if (peerId && this.peerScrollSpeeds.has(peerId)) {
+      return this.peerScrollSpeeds.get(peerId)!;
+    }
+    return this.globalScrollSpeed;
+  }
+
+  public getMouseSettings(): KvmMouseSettings {
+    return {
+      pointerSpeed: this.globalMouseSpeed,
+      scrollSpeed: this.globalScrollSpeed,
+      bindings: this.buttonBindings.map((b) => ({ ...b })),
+    };
+  }
+
+  public setMouseSettings(next: Partial<KvmMouseSettings>): KvmMouseSettings {
+    if (typeof next.pointerSpeed === 'number' && Number.isFinite(next.pointerSpeed)) {
+      this.globalMouseSpeed = Math.max(0.3, Math.min(3.0, Math.round(next.pointerSpeed * 10) / 10));
+    }
+    if (typeof next.scrollSpeed === 'number' && Number.isFinite(next.scrollSpeed)) {
+      this.globalScrollSpeed = Math.max(0.3, Math.min(3.0, Math.round(next.scrollSpeed * 10) / 10));
+    }
+    if (Array.isArray(next.bindings)) {
+      const merged = new Map<string, KvmButtonBinding>();
+      for (const def of DEFAULT_KVM_BUTTON_BINDINGS) {
+        merged.set(def.buttonId, { ...def });
+      }
+      for (const raw of next.bindings) {
+        if (!raw || typeof raw.buttonId !== 'string' || !raw.buttonId.trim()) continue;
+        const bid = raw.buttonId.trim().toLowerCase();
+        const existing = merged.get(bid);
+        merged.set(bid, {
+          buttonId: bid,
+          label: (typeof raw.label === 'string' && raw.label.trim()) ? raw.label.trim() : (existing?.label || describeKvmButtonId(bid)),
+          action: (raw.action || 'default') as KvmButtonAction,
+          builtin: existing?.builtin || Boolean(raw.builtin),
+        });
+      }
+      this.buttonBindings = Array.from(merged.values());
+    }
+    duoLogger.info(
+      'control',
+      `KVM mouse settings updated: pointer=${this.globalMouseSpeed.toFixed(1)}x scroll=${this.globalScrollSpeed.toFixed(1)}x bindings=${this.buttonBindings.length}`
+    );
+    return this.getMouseSettings();
+  }
+
+  public startLearnButton(cb: (res: { buttonId: string; label: string } | null) => void): void {
+    this.learnCallback = cb;
+    this.ensureHook();
+    if (this.ready) {
+      this.writeHook('LEARN_ON');
+    }
+  }
+
+  public stopLearnButton(): void {
+    this.learnCallback = null;
+    if (this.ready) {
+      this.writeHook('LEARN_OFF');
+    }
+    if (this.kvmRects().length === 0) {
+      this.stopHook();
+    }
   }
 
   private focusedDeviceId = 'windows-host';
@@ -525,7 +730,9 @@ export class KvmController extends EventEmitter {
       if (this.focusedDeviceId !== 'windows-host') {
         this.returnToHostCenter();
       }
-      this.stopHook();
+      if (!this.learnCallback) {
+        this.stopHook();
+      }
       this.emitStatus();
       return;
     }
@@ -697,7 +904,30 @@ export class KvmController extends EventEmitter {
       if (this.focusedDeviceId !== 'windows-host') {
         this.writeHook('REMOTE');
       }
+      if (this.learnCallback) {
+        this.writeHook('LEARN_ON');
+      }
       duoLogger.info('control', `KVM universal mouse/keyboard hook ready (${this.kvmRects().length} remote screens)`);
+      return;
+    }
+
+    if (line === 'LEARN_CANCEL') {
+      const cb = this.learnCallback;
+      this.learnCallback = null;
+      if (this.kvmRects().length === 0) this.stopHook();
+      cb?.(null);
+      return;
+    }
+
+    if (line.startsWith('LEARN ')) {
+      const buttonId = line.slice(6).trim().toLowerCase();
+      const cb = this.learnCallback;
+      this.learnCallback = null;
+      this.writeHook('LEARN_OFF');
+      if (this.kvmRects().length === 0) this.stopHook();
+      if (buttonId) {
+        cb?.({ buttonId, label: describeKvmButtonId(buttonId) });
+      }
       return;
     }
 
@@ -738,7 +968,7 @@ export class KvmController extends EventEmitter {
 
     if (line.startsWith('B ')) {
       const parts = line.split(' ');
-      const btn = parts[1] as 'left' | 'right' | 'middle';
+      const btn = parts[1];
       const action = parts[2] as 'down' | 'up';
       this.handleRemoteButton(btn, action);
       return;
@@ -948,12 +1178,109 @@ export class KvmController extends EventEmitter {
     this.pushCursorToFocused(false);
   }
 
-  private handleRemoteButton(btn: 'left' | 'right' | 'middle', action: 'down' | 'up'): void {
+  private findBindingAction(buttonId: string): KvmButtonAction | null {
+    const clean = buttonId.trim().toLowerCase();
+    const hit = this.buttonBindings.find((b) => b.buttonId.toLowerCase() === clean);
+    return hit ? hit.action : null;
+  }
+
+  private focusNextKvmScreen(): void {
+    const kvmList = this.kvmRects();
+    if (kvmList.length === 0) return;
+    const idx = kvmList.findIndex((k) => k.deviceId === this.focusedDeviceId);
+    if (idx < 0 || idx >= kvmList.length - 1) {
+      this.returnToHostCenter();
+    } else {
+      this.focusPeer(kvmList[idx + 1].deviceId);
+    }
+  }
+
+  private executeKvmButtonAction(node: KvmRect, action: KvmButtonAction): boolean {
+    if (action === 'none') return true;
+    if (action === 'default') return false;
+    if (action === 'return_host') {
+      this.returnToHostCenter();
+      return true;
+    }
+    if (action === 'next_screen') {
+      this.focusNextKvmScreen();
+      return true;
+    }
+    const os = this.handlers.getPeerOs(node.deviceId);
+    if (os === 'android') {
+      switch (action) {
+        case 'back': this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'back' }); return true;
+        case 'home': this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'home' }); return true;
+        case 'recents': this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'recents' }); return true;
+        case 'notifications': this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'notifications' }); return true;
+        case 'quick_settings': this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'quick_settings' }); return true;
+        case 'screenshot': this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'PrintScreen', key: 'TakeScreenshot' }); return true;
+        case 'volume_up': this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'VolumeUp', key: 'VolumeUp' }); return true;
+        case 'volume_down': this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'VolumeDown', key: 'VolumeDown' }); return true;
+        case 'volume_mute': this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'VolumeMute', key: 'VolumeMute' }); return true;
+        case 'media_play_pause': this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'MediaPlayPause', key: 'MediaPlayPause' }); return true;
+        case 'media_next': this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'MediaTrackNext', key: 'MediaNext' }); return true;
+        case 'media_prev': this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'MediaTrackPrevious', key: 'MediaPrevious' }); return true;
+        case 'copy': this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Copy' }); return true;
+        case 'paste': this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Paste' }); return true;
+        case 'cut': this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Cut' }); return true;
+        case 'undo': this.handlers.sendToPeer(node.deviceId, { type: 'key', key: 'Undo' }); return true;
+        case 'enter': this.handlers.sendToPeer(node.deviceId, { type: 'key', action: 'press', code: 'Enter', key: 'DPadCenter' }); return true;
+      }
+    } else if (os === 'windows') {
+      const sendWinKey = (code: string, key: string, mods?: { ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean }) => {
+        this.handlers.sendToPeer(node.deviceId, { type: 'kvm_input', kind: 'key', action: 'press', code, key, ...mods });
+      };
+      switch (action) {
+        case 'back': sendWinKey('ArrowLeft', 'ArrowLeft', { alt: true }); return true;
+        case 'home': sendWinKey('KeyD', 'd', { meta: true }); return true;
+        case 'recents': sendWinKey('Tab', 'Tab', { alt: true }); return true;
+        case 'notifications': sendWinKey('KeyN', 'n', { meta: true }); return true;
+        case 'quick_settings': sendWinKey('KeyA', 'a', { meta: true }); return true;
+        case 'screenshot': sendWinKey('PrintScreen', 'PrintScreen'); return true;
+        case 'volume_up': sendWinKey('VolumeUp', 'AudioVolumeUp'); return true;
+        case 'volume_down': sendWinKey('VolumeDown', 'AudioVolumeDown'); return true;
+        case 'volume_mute': sendWinKey('VolumeMute', 'AudioVolumeMute'); return true;
+        case 'media_play_pause': sendWinKey('MediaPlayPause', 'MediaPlayPause'); return true;
+        case 'media_next': sendWinKey('MediaTrackNext', 'MediaTrackNext'); return true;
+        case 'media_prev': sendWinKey('MediaTrackPrevious', 'MediaTrackPrevious'); return true;
+        case 'copy': sendWinKey('KeyC', 'c', { ctrl: true }); return true;
+        case 'paste': sendWinKey('KeyV', 'v', { ctrl: true }); return true;
+        case 'cut': sendWinKey('KeyX', 'x', { ctrl: true }); return true;
+        case 'undo': sendWinKey('KeyZ', 'z', { ctrl: true }); return true;
+        case 'enter': sendWinKey('Enter', 'Enter'); return true;
+      }
+    }
+    return false;
+  }
+
+  private handleRemoteButton(btn: string, action: 'down' | 'up'): void {
     if (this.focusedDeviceId === 'windows-host') return;
     const node = this.kvmRects().find((r) => r.deviceId === this.focusedDeviceId);
     if (!node) return;
     const { nx, ny } = this.normalizedFor(node);
     const os = this.handlers.getPeerOs(node.deviceId);
+
+    // Extra / configurable buttons (middle, xbutton1, xbutton2, xbutton3...)
+    if (btn !== 'left' && btn !== 'right') {
+      const bound = this.findBindingAction(`mouse:${btn}`);
+      if (bound && bound !== 'default') {
+        if (action === 'down') {
+          this.executeKvmButtonAction(node, bound);
+        }
+        return;
+      }
+      if (os === 'windows' && btn === 'middle') {
+        this.handlers.sendToPeer(node.deviceId, { type: 'kvm_input', kind: 'mouse_button', button: 'middle', action, x: nx, y: ny });
+        return;
+      }
+      if (action === 'down') {
+        if (btn === 'middle') this.executeKvmButtonAction(node, 'home');
+        else if (btn === 'xbutton1') this.executeKvmButtonAction(node, 'back');
+        else if (btn === 'xbutton2') this.executeKvmButtonAction(node, 'recents');
+      }
+      return;
+    }
 
     if (os === 'windows') {
       if (btn === 'left') this.leftButtonDown = action === 'down';
@@ -985,8 +1312,6 @@ export class KvmController extends EventEmitter {
           pressed: false,
           clickPulse: 'right',
         });
-      } else if (btn === 'middle' && action === 'down') {
-        this.handlers.sendToPeer(node.deviceId, { type: 'android_action', action: 'home' });
       }
     }
   }
@@ -998,15 +1323,48 @@ export class KvmController extends EventEmitter {
     const { nx, ny } = this.normalizedFor(node);
     const os = this.handlers.getPeerOs(node.deviceId);
 
+    // Check custom Tilt Left / Tilt Right horizontal wheel bindings first
+    if (Math.abs(dx) > 0.01 && Math.abs(dy) < 0.01) {
+      const tiltId = dx < 0 ? 'mouse:tilt_left' : 'mouse:tilt_right';
+      const bound = this.findBindingAction(tiltId);
+      if (bound && bound !== 'default') {
+        const nowTilt = Date.now();
+        if (nowTilt - this.lastTiltActionMs >= 200) {
+          this.lastTiltActionMs = nowTilt;
+          this.executeKvmButtonAction(node, bound);
+        }
+        return;
+      }
+    }
+
+    const peerScrollMult = this.peerScrollSpeeds.get(node.deviceId) ?? 1.0;
+    const effectiveScroll = Math.max(0.25, Math.min(4.0, this.globalScrollSpeed * peerScrollMult));
+    const scaledDx = Number((dx * effectiveScroll).toFixed(3));
+    const scaledDy = Number((dy * effectiveScroll).toFixed(3));
+
     if (os === 'windows') {
-      this.handlers.sendToPeer(node.deviceId, { type: 'kvm_input', kind: 'mouse_scroll', dx, dy, x: nx, y: ny });
+      this.handlers.sendToPeer(node.deviceId, {
+        type: 'kvm_input',
+        kind: 'mouse_scroll',
+        dx: scaledDx,
+        dy: scaledDy,
+        x: nx,
+        y: ny,
+      });
       return;
     }
     if (os === 'android') {
       const now = Date.now();
-      if (now - this.lastWheelMs < 85) return; // Coalesce smooth touch-fling scrolls on Android
+      if (now - this.lastWheelMs < 48) return;
       this.lastWheelMs = now;
-      this.handlers.sendToPeer(node.deviceId, { type: 'mouse_scroll', dx, dy, x: nx, y: ny });
+      this.handlers.sendToPeer(node.deviceId, {
+        type: 'mouse_scroll',
+        dx: scaledDx,
+        dy: scaledDy,
+        scrollSpeed: effectiveScroll,
+        x: nx,
+        y: ny,
+      });
     }
   }
 
@@ -1030,6 +1388,22 @@ export class KvmController extends EventEmitter {
     const alt = (mods & 2) !== 0;
     const shift = (mods & 4) !== 0;
     const meta = (mods & 8) !== 0;
+
+    // Check custom peripheral / macro key bindings first!
+    if (!ctrl && !alt && !meta) {
+      const customKeyAction = this.findBindingAction(`key:${vk}`);
+      if (customKeyAction && customKeyAction !== 'default') {
+        if (action === 'down') {
+          if (!this.pressedOnceVks.has(vk)) {
+            this.pressedOnceVks.add(vk);
+            this.executeKvmButtonAction(node, customKeyAction);
+          }
+        } else {
+          this.pressedOnceVks.delete(vk);
+        }
+        return;
+      }
+    }
 
     if (os === 'windows') {
       const mapped = VK_TO_KEY[vk];

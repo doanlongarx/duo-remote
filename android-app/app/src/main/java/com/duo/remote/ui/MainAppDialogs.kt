@@ -79,7 +79,9 @@ import com.duo.remote.core.IdentifyOverlayState
 import com.duo.remote.core.InstallerPushOffer
 import com.duo.remote.core.InstallerPushProgress
 import com.duo.remote.core.InstallerSendState
+import com.duo.remote.core.KvmButtonBindingData
 import com.duo.remote.core.KvmCursorOverlayState
+import com.duo.remote.core.KvmMouseSettingsState
 import com.duo.remote.core.ModeLoadingOverlayState
 import com.duo.remote.core.UsbConnectPromptState
 import com.duo.remote.media.SpatialAudioEngine
@@ -97,8 +99,12 @@ data class DuoHostUiActions(
     val onToggleAutoStartBoot: (Boolean) -> Unit,
     val spatialCardTransparencyPct: Int,
     val onChangeSpatialCardTransparency: (Int) -> Unit,
-    val kvmMouseSpeed: Float = 1.0f,
-    val onChangeKvmMouseSpeed: (Float) -> Unit = {},
+    val kvmMouseSettings: KvmMouseSettingsState = KvmMouseSettingsState(),
+    val onChangeKvmMouseSettings: (KvmMouseSettingsState) -> Unit = {},
+    val onResetKvmMouseSettings: () -> Unit = {},
+    val learningKvmButton: Boolean = false,
+    val kvmLearnStatusText: String = "",
+    val onToggleLearnKvmButton: () -> Unit = {},
     val onOpenAccessibility: () -> Unit,
     val onRequestRuntimePermissions: () -> Unit,
     val onPickFiles: (((List<Uri>) -> Unit)?) -> Unit,
@@ -386,6 +392,7 @@ fun DuoSettingsModal(
             ) {
                 listOf(
                     0 to "Quyền",
+                    5 to "Cài đặt chuột KVM",
                     1 to "Cập nhật",
                     2 to "Nhật ký",
                     3 to "Ngôn ngữ",
@@ -630,6 +637,9 @@ fun DuoSettingsModal(
                     4 -> {
                         DuoAppearanceSettingsTab(hostActions = hostActions)
                     }
+                    5 -> {
+                        DuoKvmMouseSettingsTab(hostActions = hostActions)
+                    }
                     else -> Unit
                 }
             }
@@ -799,69 +809,6 @@ private fun DuoAppearanceSettingsTab(hostActions: DuoHostUiActions) {
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(DuoColors.Surface)
-                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Tốc độ chuột KVM",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DuoColors.InkPrimary
-                    )
-                    Text(
-                        text = "Độ nhạy di chuyển chuột khi Host dùng chế độ KVM điều khiển máy này.",
-                        fontSize = 11.sp,
-                        color = DuoColors.InkSecondary
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = String.format(java.util.Locale.US, "%.1f×", hostActions.kvmMouseSpeed),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = DuoColors.Accent
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(DuoColors.Canvas)
-                            .border(1.dp, DuoColors.Hairline, CircleShape)
-                            .duoInteractive(CircleShape) { hostActions.onChangeKvmMouseSpeed(1.0f) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("1.0×", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
-                    }
-                }
-            }
-            Slider(
-                value = hostActions.kvmMouseSpeed.coerceIn(0.3f, 3.0f),
-                onValueChange = { hostActions.onChangeKvmMouseSpeed(it) },
-                valueRange = 0.3f..3.0f,
-                steps = 26,
-                colors = SliderDefaults.colors(
-                    thumbColor = DuoColors.Accent,
-                    activeTrackColor = DuoColors.Accent,
-                    inactiveTrackColor = DuoColors.Hairline
-                )
-            )
-        }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -899,6 +846,330 @@ private fun DuoAppearanceSettingsTab(hostActions: DuoHostUiActions) {
                     fontWeight = FontWeight.Bold,
                     color = if (hostActions.autoStartBoot) DuoColors.OnAccent else DuoColors.InkSecondary
                 )
+            }
+        }
+    }
+}
+
+private val KVM_ANDROID_ACTION_OPTIONS = listOf(
+    "default" to "Mặc định theo hệ thống",
+    "back" to "Quay lại (Back)",
+    "home" to "Màn hình chính (Home)",
+    "recents" to "Đa nhiệm (Recents)",
+    "return_host" to "Đưa chuột về Host ngay",
+    "next_screen" to "Chuyển sang màn hình kế tiếp",
+    "volume_up" to "Tăng âm lượng",
+    "volume_down" to "Giảm âm lượng",
+    "volume_mute" to "Tắt / Bật tiếng",
+    "media_play_pause" to "Phát / Tạm dừng nhạc",
+    "media_next" to "Chuyển bài tiếp theo",
+    "media_prev" to "Lùi bài trước",
+    "screenshot" to "Chụp màn hình",
+    "notifications" to "Mở thanh thông báo",
+    "quick_settings" to "Mở Cài đặt nhanh",
+    "copy" to "Sao chép (Ctrl + C)",
+    "paste" to "Dán (Ctrl + V)",
+    "cut" to "Cắt (Ctrl + X)",
+    "undo" to "Hoàn tác (Ctrl + Z)",
+    "enter" to "Enter / OK",
+    "none" to "Tắt (Không thực hiện)"
+)
+
+@Composable
+private fun DuoKvmMouseSettingsTab(hostActions: DuoHostUiActions) {
+    val cfg = hostActions.kvmMouseSettings
+    var pickingActionFor by remember { mutableStateOf<KvmButtonBindingData?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Unified Header + Reset to Windows Defaults
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(DuoColors.Surface)
+                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "CÀI ĐẶT CHUỘT KVM",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.8.sp,
+                        color = DuoColors.Accent
+                    )
+                    Text(
+                        text = "Mặc định 1.0× chuẩn Windows · Hỗ trợ chuột nhiều nút & thiết bị ngoại vi.",
+                        fontSize = 11.sp,
+                        color = DuoColors.InkSecondary
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) { hostActions.onResetKvmMouseSettings() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text("Mặc định", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                }
+            }
+
+            // 1. Pointer Speed
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(DuoColors.Canvas)
+                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                    .padding(11.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("1. Tốc độ con trỏ chuột KVM", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                        Text("Mặc định 1.0× giống tốc độ điều khiển trên Windows.", fontSize = 10.5.sp, color = DuoColors.InkSecondary)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.1f×", cfg.pointerSpeed),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = DuoColors.Accent
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) {
+                                    hostActions.onChangeKvmMouseSettings(cfg.copy(pointerSpeed = 1.0f))
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text("1.0×", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                        }
+                    }
+                }
+                Slider(
+                    value = cfg.pointerSpeed.coerceIn(0.3f, 3.0f),
+                    onValueChange = { hostActions.onChangeKvmMouseSettings(cfg.copy(pointerSpeed = it)) },
+                    valueRange = 0.3f..3.0f,
+                    steps = 26,
+                    colors = SliderDefaults.colors(
+                        thumbColor = DuoColors.Accent,
+                        activeTrackColor = DuoColors.Accent,
+                        inactiveTrackColor = DuoColors.Hairline
+                    )
+                )
+            }
+
+            // 2. Scroll Wheel Speed
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(DuoColors.Canvas)
+                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                    .padding(11.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("2. Tốc độ con lăn chuột KVM", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                        Text("Mặc định 1.0× giống tốc độ cuộn con lăn chuẩn trên Windows.", fontSize = 10.5.sp, color = DuoColors.InkSecondary)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.1f×", cfg.scrollSpeed),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = DuoColors.Accent
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .duoInteractive(CircleShape) {
+                                    hostActions.onChangeKvmMouseSettings(cfg.copy(scrollSpeed = 1.0f))
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text("1.0×", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                        }
+                    }
+                }
+                Slider(
+                    value = cfg.scrollSpeed.coerceIn(0.3f, 3.0f),
+                    onValueChange = { hostActions.onChangeKvmMouseSettings(cfg.copy(scrollSpeed = it)) },
+                    valueRange = 0.3f..3.0f,
+                    steps = 26,
+                    colors = SliderDefaults.colors(
+                        thumbColor = DuoColors.Accent,
+                        activeTrackColor = DuoColors.Accent,
+                        inactiveTrackColor = DuoColors.Hairline
+                    )
+                )
+            }
+
+            // 3. Multi-button Mouse & Peripheral Bindings
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(DuoColors.Canvas)
+                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                    .padding(11.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "3. Gán phím chức năng (chuột nhiều nút & thiết bị ngoại vi)",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.InkPrimary
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(if (hostActions.learningKvmButton) Color(0xFF1F1F24) else DuoColors.Accent)
+                        .border(1.dp, DuoColors.Accent, CircleShape)
+                        .duoInteractive(CircleShape) { hostActions.onToggleLearnKvmButton() }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (hostActions.learningKvmButton) "Đang chờ nhấn nút chuột / ngoại vi... (Chạm để hủy)" else "+ Thêm / Học nút chuột & thiết bị ngoại vi",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (hostActions.learningKvmButton) DuoColors.Accent else DuoColors.OnAccent
+                    )
+                }
+                if (hostActions.kvmLearnStatusText.isNotBlank()) {
+                    Text(
+                        text = hostActions.kvmLearnStatusText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DuoColors.Accent
+                    )
+                }
+                cfg.bindings.forEach { b ->
+                    val actionLabel = KVM_ANDROID_ACTION_OPTIONS.firstOrNull { it.first == b.action }?.second ?: b.action
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(DuoColors.Surface)
+                            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(10.dp))
+                            .duoInteractive(RoundedCornerShape(10.dp)) { pickingActionFor = b }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(b.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary)
+                            Text(actionLabel, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.Accent)
+                        }
+                        if (!b.builtin) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Canvas)
+                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) {
+                                        hostActions.onChangeKvmMouseSettings(
+                                            cfg.copy(bindings = cfg.bindings.filterNot { it.buttonId == b.buttonId })
+                                        )
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("Xóa", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val targetBinding = pickingActionFor
+    if (targetBinding != null) {
+        Dialog(onDismissRequest = { pickingActionFor = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(DuoColors.Canvas)
+                    .border(1.dp, DuoColors.Accent, RoundedCornerShape(20.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Chọn chức năng: ${targetBinding.label}",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.InkPrimary
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    KVM_ANDROID_ACTION_OPTIONS.forEach { (actVal, actLabel) ->
+                        val sel = targetBinding.action == actVal
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (sel) DuoColors.ActivePillBg else DuoColors.Surface)
+                                .border(1.dp, if (sel) DuoColors.Accent else DuoColors.Hairline, RoundedCornerShape(10.dp))
+                                .duoInteractive(RoundedCornerShape(10.dp)) {
+                                    val updated = cfg.bindings.map {
+                                        if (it.buttonId == targetBinding.buttonId) it.copy(action = actVal) else it
+                                    }
+                                    hostActions.onChangeKvmMouseSettings(cfg.copy(bindings = updated))
+                                    pickingActionFor = null
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = actLabel,
+                                fontSize = 12.sp,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (sel) DuoColors.OnActivePill else DuoColors.InkPrimary
+                            )
+                            if (sel) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                }
             }
         }
     }

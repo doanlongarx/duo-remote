@@ -72,6 +72,7 @@ interface HubViewProps {
   onInviteDevice: (ip: string, peerId?: string) => Promise<void>;
   onConnectRemotePc: (ip: string, port?: number, name?: string, asMonitor2?: boolean) => void;
   onDisconnectRemotePc: () => void;
+  onReclaimHostFromRemote?: () => void;
   onOpenRemotePcDisplay: () => void;
   onRemoveDevice: (idOrIp: string) => Promise<void>;
 }
@@ -101,6 +102,7 @@ export const HubView: React.FC<HubViewProps> = ({
   onInviteDevice,
   onConnectRemotePc,
   onDisconnectRemotePc,
+  onReclaimHostFromRemote,
   onOpenRemotePcDisplay,
   onRemoveDevice,
 }) => {
@@ -455,7 +457,8 @@ export const HubView: React.FC<HubViewProps> = ({
                       <div className="duo-device-card-sub" style={{ color: '#B4B0A8' }}>
                         <span className={`status-dot ${remotePcSession.connected ? 'online' : ''}`} />
                         <span>
-                          PC ↔ PC · {remotePcSession.connected ? t.deviceStatusConnected : t.connectingBtn}
+                          {remotePcSession.hostOs === 'android' ? 'Android Host ↔ PC' : 'PC Host ↔ PC'} ·{' '}
+                          {remotePcSession.connected ? t.deviceStatusConnected : t.connectingBtn}
                           {remotePcSession.rttMs > 0 ? ` · ${remotePcSession.rttMs}ms` : ''}
                         </span>
                       </div>
@@ -492,6 +495,25 @@ export const HubView: React.FC<HubViewProps> = ({
                     <span>{t.projectBtn}</span>
                   </button>
                 </div>
+                {onReclaimHostFromRemote && (
+                  <button
+                    className="btn-pill"
+                    style={{
+                      width: '100%',
+                      background: 'rgba(217, 93, 36, 0.16)',
+                      color: '#FF9B71',
+                      border: '1px solid #D95D24',
+                      justifyContent: 'center',
+                      fontWeight: 700,
+                      fontSize: 12,
+                      padding: '8px 12px',
+                    }}
+                    onClick={onReclaimHostFromRemote}
+                  >
+                    <ArrowLeftRight size={13} color="#D95D24" style={{ flexShrink: 0 }} />
+                    <span>Tôi là Host (Đảo vai trò)</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -613,7 +635,13 @@ export const HubView: React.FC<HubViewProps> = ({
                       title={`Đảo vai trò: ${p.deviceName} làm HOST · Máy này làm màn hình phụ`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void window.duo?.becomeClientOfPeer?.(p.peerId);
+                        void window.duo?.becomeClientOfPeer?.(p.peerId).then((res) => {
+                          if (res && !res.ok) {
+                            const errMsg = `Không thể đảo vai trò với ${p.deviceName}: ${res.error || 'Chưa sẵn sàng'}`;
+                            setWakeInfoBanner(errMsg);
+                            setTimeout(() => setWakeInfoBanner((c) => (c === errMsg ? '' : c)), 5000);
+                          }
+                        });
                       }}
                     >
                       <ArrowLeftRight size={14} color="#D95D24" />

@@ -101,6 +101,29 @@ data class KvmCursorOverlayState(
     val extendOverlay: Boolean = false
 )
 
+data class KvmButtonBindingData(
+    val buttonId: String,
+    val label: String,
+    val action: String,
+    val builtin: Boolean = false
+)
+
+data class KvmMouseSettingsState(
+    val pointerSpeed: Float = 1.0f,
+    val scrollSpeed: Float = 1.0f,
+    val bindings: List<KvmButtonBindingData> = DEFAULT_KVM_BUTTON_BINDINGS
+) {
+    companion object {
+        val DEFAULT_KVM_BUTTON_BINDINGS = listOf(
+            KvmButtonBindingData("mouse:middle", "Nút giữa (Nhấn con lăn)", "home", true),
+            KvmButtonBindingData("mouse:xbutton1", "Nút phụ 1 (Back / Hông trái)", "back", true),
+            KvmButtonBindingData("mouse:xbutton2", "Nút phụ 2 (Forward / Hông phải)", "recents", true),
+            KvmButtonBindingData("mouse:tilt_left", "Gạt con lăn trái (Tilt Left)", "default", true),
+            KvmButtonBindingData("mouse:tilt_right", "Gạt con lăn phải (Tilt Right)", "default", true)
+        )
+    }
+}
+
 data class ModeLoadingOverlayState(
     val displaySlot: Int,
     val deviceName: String,
@@ -486,12 +509,20 @@ class DuoClient(private val context: Context) {
         },
         onBecomeClientForHost = { hostIp, hostPort, _, _ ->
             stopAllStreams(notifyHost = false)
+            usbAutoConnectSuppressed = false
+            usbSessionHostLocked = false
+            _usbHostLocked.value = false
+            peerHubServer.disconnectAllClientsForRoleSwap()
+            _hostClients.value = emptyList()
             _state.value = _state.value.copy(
                 isActingAsHost = false,
                 activeHostControlPeerId = null
             )
             _activeHostKvmPeerId.value = null
-            connect(hostIp, hostPort)
+            scope.launch {
+                delay(150L)
+                connect(hostIp, hostPort)
+            }
         },
         onSecondOnlyConfirmNeeded = { clientName ->
             _pendingSecondOnlyConfirm.value = clientName
@@ -604,17 +635,135 @@ class DuoClient(private val context: Context) {
     )
     val kvmMouseSpeed: StateFlow<Float> = _kvmMouseSpeed.asStateFlow()
 
+    private fun loadSavedKvmMouseSettings(): KvmMouseSettingsState {
+        val sp = context.getSharedPreferences("duo_prefs", Context.MODE_PRIVATE)
+        val ptr = sp.getFloat("kvm_mouse_speed", 1.0f).coerceIn(0.3f, 3.0f)
+        val scr = sp.getFloat("kvm_scroll_speed", 1.0f).coerceIn(0.3f, 3.0f)
+        val rawJson = sp.getString("kvm_button_bindings_json", null)
+        val bindings = if (!rawJson.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(rawJson)
+                val map = LinkedHashMap<String, KvmButtonBindingData>()
+                KvmMouseSettingsState.DEFAULT_KVM_BUTTON_BINDINGS.forEach { map[it.buttonId] = it }
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val bid = o.optString("buttonId").trim().lowercase()
+                    if (bid.isBlank()) continue
+                    val existing = map[bid]
+                    map[bid] = KvmButtonBindingData(
+                        buttonId = bid,
+                        label = o.optString("label").ifBlank { existing?.label ?: bid },
+                        action = o.optString("action").ifBlank { existing?.action ?: "default" },
+                        builtin = existing?.builtin ?: o.optBoolean("builtin", false)
+                    )
+                }
+                map.values.toList()
+            }.getOrDefault(KvmMouseSettingsState.DEFAULT_KVM_BUTTON_BINDINGS)
+        } else {
+            KvmMouseSettingsState.DEFAULT_KVM_BUTTON_BINDINGS
+        }
+        return KvmMouseSettingsState(pointerSpeed = ptr, scrollSpeed = scr, bindings = bindings)
+    }
+
+    private val _kvmMouseSettings = MutableStateFlow(loadSavedKvmMouseSettings())
+    val kvmMouseSettings: StateFlow<KvmMouseSettingsState> = _kvmMouseSettings.asStateFlow()
+
+    private val _learningKvmButton = MutableStateFlow(false)
+    val learningKvmButton: StateFlow<Boolean> = _learningKvmButton.asStateFlow()
+
+    private val _kvmLearnStatusText = MutableStateFlow("")
+    val kvmLearnStatusText: StateFlow<String> = _kvmLearnStatusText.asStateFlow()
+
     fun setKvmMouseSpeed(speed: Float) {
-        val clean = (kotlin.math.round(speed.coerceIn(0.3f, 3.0f) * 10f) / 10f)
-        _kvmMouseSpeed.value = clean
+        updateKvmMouseSettings(_kvmMouseSettings.value.copy(pointerSpeed = speed))
+    }
+
+    fun updateKvmMouseSettings(next: KvmMouseSettingsState) {
+        val cleanPtr = (kotlin.math.round(next.pointerSpeed.coerceIn(0.3f, 3.0f) * 10f) / 10f)
+        val cleanScr = (kotlin.math.round(next.scrollSpeed.coerceIn(0.3f, 3.0f) * 10f) / 10f)
+        val cleanState = next.copy(pointerSpeed = cleanPtr, scrollSpeed = cleanScr)
+        _kvmMouseSpeed.value = cleanPtr
+        _kvmMouseSettings.value = cleanState
+        val arr = JSONArray().apply {
+            cleanState.bindings.forEach { b ->
+                put(
+                    JSONObject()
+                        .put("buttonId", b.buttonId)
+                        .put("label", b.label)
+                        .put("action", b.action)
+                        .put("builtin", b.builtin)
+                )
+            }
+        }
         context.getSharedPreferences("duo_prefs", Context.MODE_PRIVATE)
             .edit()
-            .putFloat("kvm_mouse_speed", clean)
+            .putFloat("kvm_mouse_speed", cleanPtr)
+            .putFloat("kvm_scroll_speed", cleanScr)
+            .putString("kvm_button_bindings_json", arr.toString())
             .apply()
-        if (_state.value.connected) {
-            sendControl(JSONObject().put("type", "kvm_mouse_speed").put("speed", clean.toDouble()))
+        syncKvmMouseSettingsToHost()
+        DuoLogger.info(
+            "control",
+            "KVM mouse settings -> ptr=${String.format("%.1f", cleanPtr)}x scroll=${String.format("%.1f", cleanScr)}x bindings=${cleanState.bindings.size}"
+        )
+    }
+
+    fun resetKvmMouseSettings() {
+        updateKvmMouseSettings(KvmMouseSettingsState())
+    }
+
+    fun startLearnKvmButton() {
+        _learningKvmButton.value = true
+        _kvmLearnStatusText.value = "Hãy nhấn nút bất kỳ trên chuột nhiều nút hoặc thiết bị ngoại vi..."
+    }
+
+    fun stopLearnKvmButton() {
+        _learningKvmButton.value = false
+        _kvmLearnStatusText.value = ""
+    }
+
+    fun consumeLearningKvmButton(buttonId: String, label: String): Boolean {
+        if (!_learningKvmButton.value) return false
+        val cleanId = buttonId.trim().lowercase()
+        if (cleanId.isBlank()) return false
+        _learningKvmButton.value = false
+        val cur = _kvmMouseSettings.value
+        val exists = cur.bindings.any { it.buttonId == cleanId }
+        val updatedBindings = if (exists) {
+            cur.bindings
+        } else {
+            cur.bindings + KvmButtonBindingData(cleanId, label.ifBlank { cleanId }, "back", false)
         }
-        DuoLogger.info("control", "KVM mouse speed set -> ${String.format("%.1f", clean)}x")
+        updateKvmMouseSettings(cur.copy(bindings = updatedBindings))
+        _kvmLearnStatusText.value = if (exists) {
+            "Đã nhận diện \"$label\" — chọn chức năng bên dưới."
+        } else {
+            "Đã thêm nút mới \"$label\" — hãy chọn chức năng muốn gán!"
+        }
+        return true
+    }
+
+    private fun syncKvmMouseSettingsToHost() {
+        if (!_state.value.connected) return
+        val cur = _kvmMouseSettings.value
+        val arr = JSONArray().apply {
+            cur.bindings.forEach { b ->
+                put(
+                    JSONObject()
+                        .put("buttonId", b.buttonId)
+                        .put("label", b.label)
+                        .put("action", b.action)
+                        .put("builtin", b.builtin)
+                )
+            }
+        }
+        sendControl(
+            JSONObject()
+                .put("type", "kvm_mouse_settings")
+                .put("pointerSpeed", cur.pointerSpeed.toDouble())
+                .put("scrollSpeed", cur.scrollSpeed.toDouble())
+                .put("bindings", arr)
+        )
     }
 
     private fun formatModeLoadingLabel(mode: String): String = when (mode.lowercase()) {
@@ -1468,6 +1617,7 @@ class DuoClient(private val context: Context) {
                             put("type", "hello")
                             put("peerId", stablePeerId)
                             put("deviceName", Build.MODEL ?: "Android")
+                            put("deviceModel", Build.MODEL ?: "Android")
                             put("os", "android")
                             put("version", AppUpdater.CURRENT_VERSION)
                             put("screenWidth", sw)
@@ -1994,6 +2144,58 @@ class DuoClient(private val context: Context) {
     fun confirmSecondOnlyBlankAndroid(blank: Boolean) {
         _state.value = _state.value.copy(screenBlanked = blank)
         onScreenBlankChanged?.invoke(blank)
+    }
+
+    /**
+     * Cleanly closes the outgoing Secondary Client socket to a previous Host while
+     * preserving `isActingAsHost = true` and suppressing USB auto-reconnect as a Client!
+     */
+    fun disconnectSecondaryKeepHost() {
+        sessionGeneration++
+        pingJob?.cancel()
+        scheduledSyncPlayJob?.cancel()
+        kvmCursorHideJob?.cancel()
+        _kvmCursor.value = null
+        clearModeLoadingOverlay()
+        DuoAccessibilityService.instance?.updateKvmCursor(false, 0.5f, 0.5f)
+        usbAutoConnectSuppressed = true
+        usbSessionHostLocked = true
+        _usbHostLocked.value = true
+        ptpClock.stopClient()
+        netMesh.stopProxy()
+        val oldControl = controlWs
+        val oldVideo = videoWs
+        val oldAudio = audioWs
+        controlWs = null
+        videoWs = null
+        audioWs = null
+        runCatching { oldControl?.close(1000, "role_swap_to_host") }
+        runCatching { oldVideo?.close(1000, "role_swap_to_host") }
+        runCatching { oldAudio?.close(1000, "role_swap_to_host") }
+        _state.value = _state.value.copy(
+            connected = false,
+            connecting = false,
+            streamActive = false,
+            projectMode = "source_only",
+            screenBlanked = false,
+            isActingAsHost = true,
+            projectDirection = "android_to_win",
+            rttMs = 0
+        )
+        onScreenBlankChanged?.invoke(false)
+    }
+
+    fun yieldHostRoleToClient(peerId: String) {
+        val target = _hostClients.value.firstOrNull { it.peerId == peerId } ?: return
+        DuoLogger.info("network", "Android Host yielding HOST role to ${target.deviceName} (${target.platform} @ ${target.ip})")
+        peerHubServer.sendControlToPeer(
+            peerId,
+            JSONObject()
+                .put("type", "promote_to_host")
+                .put("hostName", Build.MODEL ?: "Android")
+                .put("hostOs", "android")
+                .put("peerId", stablePeerId)
+        )
     }
 
     fun disconnect(userInitiated: Boolean = true) {
@@ -2727,6 +2929,7 @@ class DuoClient(private val context: Context) {
         if (cleanIp.isBlank()) return
         val lanIp = DuoInstallerPush.getLocalIpv4()
         usbSessionHostLocked = true
+        usbAutoConnectSuppressed = true
         _usbHostLocked.value = true
         _suppressOfflineHotspotPrompt.value = true
         _usbConnectPrompt.value = null
@@ -2743,9 +2946,17 @@ class DuoClient(private val context: Context) {
                     .put("hostIp", if (isUsbConn) "" else lanIp)
                     .put("hostPort", DuoProtocol.ANDROID_HUB_PORT)
                     .put("hostName", Build.MODEL ?: "Android")
+                    .put("deviceModel", Build.MODEL ?: "Android")
                     .put("hostOs", "android")
                     .apply { if (lastKnownUsbSerial.isNotBlank()) put("usbSerial", lastKnownUsbSerial) }
             )
+            // Fallback detach if previous Host drops socket before ACK arrives
+            scope.launch {
+                delay(900L)
+                if (_state.value.isActingAsHost && _state.value.connected) {
+                    disconnectSecondaryKeepHost()
+                }
+            }
         } else {
             scope.launch(Dispatchers.IO) {
                 runCatching {
@@ -2753,6 +2964,7 @@ class DuoClient(private val context: Context) {
                         .put("hostIp", lanIp)
                         .put("hostPort", DuoProtocol.ANDROID_HUB_PORT)
                         .put("hostName", Build.MODEL ?: "Android")
+                        .put("deviceModel", Build.MODEL ?: "Android")
                         .put("hostOs", "android")
                         .put("peerId", stablePeerId)
                         .toString()
@@ -2767,6 +2979,9 @@ class DuoClient(private val context: Context) {
                         .build()
                     fileHttp.newCall(req).execute().use { resp ->
                         DuoLogger.info("network", "HTTP role swap response from $cleanIp: HTTP ${resp.code}")
+                        if (resp.isSuccessful && _state.value.connected) {
+                            disconnectSecondaryKeepHost()
+                        }
                     }
                 }.onFailure { err ->
                     DuoLogger.warn("network", "HTTP role swap to $cleanIp failed: ${err.message}")
@@ -2924,12 +3139,14 @@ class DuoClient(private val context: Context) {
     fun sendHostKvmScroll(dx: Float, dy: Float) {
         val peerId = _activeHostKvmPeerId.value ?: _hostClients.value.firstOrNull { it.mode == "kvm" }?.peerId ?: return
         val (cx, cy) = _hostKvmCursor.value
+        val scrollMult = _kvmMouseSettings.value.scrollSpeed.coerceIn(0.3f, 3.0f)
         peerHubServer.sendKvmInputToPeer(
             peerId,
             JSONObject()
                 .put("kind", "mouse_scroll")
-                .put("dx", dx.toDouble())
-                .put("dy", dy.toDouble())
+                .put("dx", (dx * scrollMult).toDouble())
+                .put("dy", (dy * scrollMult).toDouble())
+                .put("scrollSpeed", scrollMult.toDouble())
                 .put("x", cx.toDouble())
                 .put("y", cy.toDouble())
         )
@@ -4145,10 +4362,7 @@ class DuoClient(private val context: Context) {
                     displaySlot = json.optInt("displaySlot", 2)
                 )
                 sendControl(JSONObject().put("type", "get_display_layout"))
-                val savedKvmSp = _kvmMouseSpeed.value
-                if (kotlin.math.abs(savedKvmSp - 1.0f) > 0.01f) {
-                    sendControl(JSONObject().put("type", "kvm_mouse_speed").put("speed", savedKvmSp.toDouble()))
-                }
+                syncKvmMouseSettingsToHost()
             }
             "display_layout_state" -> {
                 val arr = json.optJSONArray("displays") ?: json.optJSONArray("nodes")
@@ -4183,10 +4397,20 @@ class DuoClient(private val context: Context) {
                 val rot = json.optString("rotation", "next")
                 onRotateScreenRequested?.invoke(rot)
             }
-            "role_swap_ack" -> {
-                val cName = json.optString("clientName", "Client")
-                DuoLogger.info("network", "Role swap accepted by $cName — connecting back as secondary client!")
-                _state.value = _state.value.copy(isActingAsHost = true)
+            "role_swap_ack", "promote_to_host" -> {
+                val cName = json.optString("clientName", json.optString("hostName", "Client"))
+                DuoLogger.info("network", "Role swap accepted/promoted by $cName — starting Android Hub :${DuoProtocol.ANDROID_HUB_PORT} & detaching old client socket!")
+                usbSessionHostLocked = true
+                usbAutoConnectSuppressed = true
+                _usbHostLocked.value = true
+                _suppressOfflineHotspotPrompt.value = true
+                _usbConnectPrompt.value = null
+                peerHubServer.start()
+                _state.value = _state.value.copy(isActingAsHost = true, projectDirection = "android_to_win")
+                scope.launch {
+                    delay(120L)
+                    disconnectSecondaryKeepHost()
+                }
             }
             "set_language" -> {
                 val incoming = json.optString("lang", "auto")

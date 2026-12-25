@@ -102,6 +102,7 @@ fun ConnectScreen(
     onWakeHost: (DiscoveredHost) -> Unit = {},
     onRemoveHost: (String) -> Unit = {},
     onClaimHostOver: (targetIp: String, targetPort: Int) -> Unit = { _, _ -> },
+    onYieldHostToClient: (peerId: String) -> Unit = {},
     onHostClientMode: (peerId: String, mode: String) -> Unit = { _, _ -> },
     onControlHostClient: (peerId: String) -> Unit = {},
     onOpenHostKvmStage: () -> Unit = {},
@@ -596,14 +597,29 @@ fun ConnectScreen(
                                             Text("#${hc.displayIndex} · ${if (hc.platform == "windows") "Windows" else "Android"} · ${hc.ip}", fontSize = 10.5.sp, color = Color(0xFFA7A39D))
                                         }
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(Color.White)
-                                            .duoInteractive(CircleShape) { onControlHostClient(hc.peerId) }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text("Điều khiển", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A0A0A))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(DuoColors.Accent.copy(alpha = 0.22f))
+                                                .border(1.dp, DuoColors.Accent, CircleShape)
+                                                .duoInteractive(CircleShape) { onYieldHostToClient(hc.peerId) }
+                                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                        ) {
+                                            Text("Đảo Host", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color.White)
+                                                .duoInteractive(CircleShape) { onControlHostClient(hc.peerId) }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Text("Điều khiển", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A0A0A))
+                                        }
                                     }
                                 }
                                 Row(

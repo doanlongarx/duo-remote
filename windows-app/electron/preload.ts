@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('duo', {
     peerId: string
   ): Promise<{ ok: boolean; hostIp?: string; hostPort?: number; error?: string }> =>
     ipcRenderer.invoke('duo:becomeClientOfPeer', peerId),
+  reclaimHostRole: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('duo:reclaimHostRole'),
   assignExtendedDisplay: (opts: {
     peerId: string;
     peerName: string;
@@ -82,6 +83,16 @@ contextBridge.exposeInMainWorld('duo', {
   setKvmMouseSpeed: (speed: number, peerId?: string): Promise<{ ok: boolean; speed: number }> =>
     ipcRenderer.invoke('duo:setKvmMouseSpeed', speed, peerId),
   getKvmMouseSpeed: (peerId?: string): Promise<number> => ipcRenderer.invoke('duo:getKvmMouseSpeed', peerId),
+  getKvmMouseSettings: (): Promise<unknown> => ipcRenderer.invoke('duo:getKvmMouseSettings'),
+  saveKvmMouseSettings: (settings: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke('duo:saveKvmMouseSettings', settings),
+  startLearnKvmButton: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('duo:startLearnKvmButton'),
+  stopLearnKvmButton: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('duo:stopLearnKvmButton'),
+  onKvmButtonLearned: (cb: (res: { buttonId: string; label: string } | null) => void): (() => void) => {
+    const listener = (_ev: unknown, res: { buttonId: string; label: string } | null) => cb(res);
+    ipcRenderer.on('duo:kvmButtonLearned', listener);
+    return () => ipcRenderer.removeListener('duo:kvmButtonLearned', listener);
+  },
   injectLocalInput: (msg: Record<string, unknown>): Promise<boolean> =>
     ipcRenderer.invoke('duo:injectLocalInput', msg),
   setProjectMode: (opts: {

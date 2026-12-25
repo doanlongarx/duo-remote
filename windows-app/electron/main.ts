@@ -310,6 +310,10 @@ function registerIpcHandlers(): void {
     if (!hubServer) return { ok: false, error: 'Hub server unavailable' };
     return hubServer.requestRoleSwapToClient(peerId);
   });
+  ipcMain.handle('duo:reclaimHostRole', () => {
+    if (!hubServer) return { ok: false };
+    return hubServer.reclaimHostRole();
+  });
   ipcMain.handle('duo:setPeerAudioSync', (_ev, peerId: string, enabled: boolean) =>
     hubServer?.setPeerAudioSync(peerId, enabled) || []
   );
@@ -474,6 +478,39 @@ function registerIpcHandlers(): void {
     speed: hubServer?.setKvmMouseSpeed(speed, peerId) ?? 1.0,
   }));
   ipcMain.handle('duo:getKvmMouseSpeed', (_ev, peerId?: string) => hubServer?.getKvmMouseSpeed(peerId) ?? 1.0);
+  const kvmSettingsFile = () => path.join(app.getPath('userData'), 'kvm-mouse-settings.json');
+  try {
+    const raw = fs.existsSync(kvmSettingsFile()) ? fs.readFileSync(kvmSettingsFile(), 'utf8') : '';
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      hubServer?.setKvmMouseSettings(parsed);
+    }
+  } catch {
+    // ignore corrupted settings file
+  }
+  ipcMain.handle('duo:getKvmMouseSettings', () => hubServer?.getKvmMouseSettings() || null);
+  ipcMain.handle('duo:saveKvmMouseSettings', (_ev, settings: Record<string, unknown>) => {
+    const updated = hubServer?.setKvmMouseSettings(settings as never) || null;
+    if (updated) {
+      try {
+        fs.writeFileSync(kvmSettingsFile(), JSON.stringify(updated, null, 2), 'utf8');
+      } catch {
+        // ignore disk error
+      }
+    }
+    return updated;
+  });
+  ipcMain.handle('duo:startLearnKvmButton', () => {
+    if (!hubServer) return { ok: false };
+    hubServer.startLearnKvmButton((res) => {
+      mainWindow?.webContents.send('duo:kvmButtonLearned', res);
+    });
+    return { ok: true };
+  });
+  ipcMain.handle('duo:stopLearnKvmButton', () => {
+    hubServer?.stopLearnKvmButton();
+    return { ok: true };
+  });
   ipcMain.handle('duo:runNetworkSpeedTest', () => runWindowsNetworkSpeedTest());
   ipcMain.handle('duo:getBatteryStatus', () => getWindowsBatteryStatus());
   ipcMain.handle('duo:injectLocalInput', (_ev, msg: Record<string, unknown>) => {
