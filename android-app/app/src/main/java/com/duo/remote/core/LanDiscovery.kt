@@ -139,6 +139,51 @@ class LanDiscovery(
         }
     }
 
+    /**
+     * Publishes an active USB/Type-C Windows Host (`127.0.0.1:19840` via `adb reverse`) into
+     * the discovered device list so offline USB connections appear live even with ZERO Wi-Fi/LAN!
+     */
+    fun upsertUsbHost(
+        name: String,
+        port: Int = DuoProtocol.HUB_PORT,
+        screenWidth: Int = 1920,
+        screenHeight: Int = 1080,
+        deviceId: String = "",
+        version: String = ""
+    ) {
+        val usbKey = "127.0.0.1"
+        val nowTs = System.currentTimeMillis()
+        synchronized(knownMap) {
+            val prev = knownMap[usbKey]
+            val cleanName = name.trim().ifBlank { prev?.name ?: "Windows PC" }
+            val label = if (cleanName.contains("USB", ignoreCase = true)) cleanName else "$cleanName · USB 0ms"
+            knownMap[usbKey] = DiscoveredHost(
+                name = label,
+                ip = usbKey,
+                port = port,
+                screenWidth = screenWidth.coerceAtLeast(320),
+                screenHeight = screenHeight.coerceAtLeast(240),
+                lastSeenMs = nowTs,
+                mac = prev?.mac ?: "",
+                online = true,
+                os = "windows",
+                peerId = deviceId.ifBlank { prev?.peerId ?: "" },
+                version = version.ifBlank { prev?.version ?: "" },
+                duoInstalled = true,
+                firstSeenMs = prev?.firstSeenMs?.takeIf { it > 0L } ?: 1L
+            )
+        }
+        emitHosts()
+    }
+
+    fun removeUsbHostIfOffline() {
+        var removed = false
+        synchronized(knownMap) {
+            if (knownMap.remove("127.0.0.1") != null) removed = true
+        }
+        if (removed) emitHosts()
+    }
+
     private fun isGenericName(name: String, ip: String): Boolean {
         val n = name.trim()
         return n.isBlank() || n == ip || n == "Android" || n == "Windows PC" ||

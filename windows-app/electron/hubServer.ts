@@ -87,6 +87,7 @@ export interface PeerInfo {
   refreshRate?: number;
   rotation: number; // 0, 1, 2, 3
   remoteIp: string;
+  usbSerial?: string;
   androidHttpPort: number;
   meshProxyPort: number;
   transport: 'usb' | 'lan' | 'p2p' | 'cloud';
@@ -364,6 +365,7 @@ export class DuoHubServer {
   private lastVolumeLogMs = 0;
   private usbSessionHostRole: 'none' | 'self' | 'peer' = 'none';
   private usbSessionHostName: string = '';
+  private pendingUsbModeChooser = false;
   private discoveredDevices = new Map<string, DiscoveredDevice>();
   private dismissedDeviceKeys = new Set<string>();
   private knownDevicesPath = path.join(os.homedir(), '.duo-known-devices.json');
@@ -530,14 +532,15 @@ export class DuoHubServer {
     peerId?: string;
     allowAdbBrowserFallback?: boolean;
   }): Promise<{ ok: boolean; delivered: boolean; channel: string; offer: InstallerPushOffer; error?: string }> {
-    const ifaces = getLocalNetworkInterfaces();
-    const hostIp = ifaces[0]?.ip || '127.0.0.1';
-    const offer = buildInstallerOffer({ fromIp: hostIp, fromPort: HUB_PORT, targetOs: opts.targetOs });
-
     // 1. Live WebSocket control channel if already connected to this Windows Hub
     const peer =
       (opts.peerId && this.peers.get(opts.peerId)) ||
       Array.from(this.peers.values()).find((p) => p.info.remoteIp === opts.targetIp);
+    const isUsbTarget = peer?.info.transport === 'usb' || opts.targetIp === '127.0.0.1';
+    const ifaces = getLocalNetworkInterfaces();
+    const hostIp = isUsbTarget ? '127.0.0.1' : (ifaces[0]?.ip || '127.0.0.1');
+    const offer = buildInstallerOffer({ fromIp: hostIp, fromPort: HUB_PORT, targetOs: opts.targetOs });
+
     if (peer) {
       this.sendToSpecificPeer(peer, { type: 'installer_push_offer', offer });
     }
@@ -767,8 +770,16 @@ export class DuoHubServer {
     });
     this.usbMonitor = new UsbHotplugMonitor({
       httpPort: HUB_PORT,
-      hasUsbPeerConnected: () =>
-        Array.from(this.peers.values()).some((p) => p.info.transport === 'usb' && p.info.connected),
+      hasUsbPeerConnected: (serial: string) => {
+        const usbPeers = Array.from(this.peers.values()).filter((p) => p.info.transport === 'usb' && p.info.connected);
+        if (usbPeers.length === 0) return false;
+        if (serial && usbPeers.some((p) => p.info.usbSerial === serial)) return true;
+        // Match by mapped port if serial wasn't reported explicitly yet
+        const mapped = getUsbPortMapping(serial);
+        if (mapped && usbPeers.some((p) => p.info.meshProxyPort === mapped.localHubPort)) return true;
+        return usbPeers.length >= Math.max(1, getAllUsbPortMappings().length);
+      },
+      isHostLocked: () => this.usbSessionHostRole === 'self',
       onEvent: (ev: UsbAttachEvent) => {
         // Once a Host has already been chosen for this USB/Type-C session, any newly plugged
         // device automatically defaults to a Secondary Display Client with ZERO re-prompting!
@@ -2432,11 +2443,20 @@ export class DuoHubServer {
 
           if (type === 'usb_role_claimed') {
             const role = String(msg.role || 'host_by_windows');
+            const targetSerial = typeof msg.serial === 'string' && msg.serial.trim() ? msg.serial.trim() : undefined;
             this.usbSessionHostRole = 'self';
             this.usbSessionHostName = os.hostname();
-            duoLogger.info('network', `USB/Type-C HOST locked to THIS Windows PC (${this.usbSessionHostName}) — subsequent USB devices auto-join as Secondary Displays`);
+            this.pendingUsbModeChooser = true;
+            duoLogger.info('network', `USB/Type-C HOST locked to THIS Windows PC (${this.usbSessionHostName}) — auto-connecting attached USB devices`);
             this.broadcastToPeers({ ...msg, role, hostName: this.usbSessionHostName }, false);
             this.sendToLocal({ type: 'usb_role_claimed', role, hostName: this.usbSessionHostName });
+            // Immediately nudge attached USB devices via ADB to auto-connect over 127.0.0.1:19840 (100% offline!)
+            void this.usbMonitor.nudgeUsbAutoConnectAll(this.usbSessionHostName, targetSerial);
+            const liveUsbPeer = Array.from(this.peers.values()).find((p) => p.info.transport === 'usb' && p.info.connected);
+            if (liveUsbPeer) {
+              this.pendingUsbModeChooser = false;
+              this.sendToLocal({ type: 'usb_mode_chooser_prompt', peer: liveUsbPeer.info });
+            }
             return;
           }
 
@@ -2461,7 +2481,7 @@ export class DuoHubServer {
                 type === 'text')
             ) {
               void injectAndroidInputViaAdb(
-                peer.info.remoteIp,
+                peer.info.usbSerial || peer.info.remoteIp,
                 msg,
                 peer.info.screenWidth,
                 peer.info.screenHeight
@@ -2601,15 +2621,24 @@ export class DuoHubServer {
           peer.info.refreshRate = Math.round(msg.refreshRate);
         }
         if (peer.info.transport === 'usb' && peer.info.os === 'android') {
+          const incomingSerial = typeof msg.usbSerial === 'string' && msg.usbSerial.trim() ? msg.usbSerial.trim() : '';
           const mapped =
-            getUsbPortMapping(msg.usbSerial ? String(msg.usbSerial) : peer.info.deviceName) ||
+            getUsbPortMapping(incomingSerial || peer.info.deviceName) ||
             getAllUsbPortMappings().find((m) =>
               !Array.from(this.peers.values()).some(
                 (other) => other.info.peerId !== peer.info.peerId && other.info.meshProxyPort === m.localHubPort
               )
-            );
+            ) ||
+            getAllUsbPortMappings()[0];
+          if (incomingSerial || mapped?.serial) {
+            peer.info.usbSerial = incomingSerial || mapped?.serial;
+          }
           peer.info.androidHttpPort = mapped?.localMediaPort || Number(msg.androidHttpPort || ANDROID_MEDIA_PORT);
           peer.info.meshProxyPort = mapped?.localHubPort || Number(msg.meshProxyPort || ANDROID_MESH_PROXY_PORT);
+          if (this.pendingUsbModeChooser) {
+            this.pendingUsbModeChooser = false;
+            this.sendToLocal({ type: 'usb_mode_chooser_prompt', peer: peer.info });
+          }
         } else {
           peer.info.androidHttpPort = Number(msg.androidHttpPort || ANDROID_MEDIA_PORT);
           peer.info.meshProxyPort = Number(msg.meshProxyPort || ANDROID_MESH_PROXY_PORT);
@@ -2642,7 +2671,7 @@ export class DuoHubServer {
         }
         // Automatically enable DUO Accessibility Service via ADB if Android connected locally/USB and currently OFF!
         if (peer.info.os === 'android' && !peer.info.accessibilityEnabled && peer.info.transport !== 'cloud') {
-          void ensureAndroidAccessibilityViaAdb(peer.info.remoteIp);
+          void ensureAndroidAccessibilityViaAdb(peer.info.usbSerial || peer.info.remoteIp);
         }
         this.netMesh.upsertPeerNode({
           peerId: peer.info.peerId,
@@ -3178,9 +3207,10 @@ export class DuoHubServer {
           void this.triggerBecomeSecondaryForPeer(peer, {
             hostIp: typeof msg.hostIp === 'string' ? msg.hostIp : undefined,
             hostPort: typeof msg.hostPort === 'number' ? msg.hostPort : undefined,
-            usbSerial: serial || undefined,
+            usbSerial: serial || peer.info.usbSerial || undefined,
           });
-        } else if (accepted && this.usbSessionHostRole === 'none') {
+        } else if (accepted && (this.usbSessionHostRole === 'none' || this.pendingUsbModeChooser)) {
+          this.pendingUsbModeChooser = false;
           this.sendToLocal({ type: 'usb_mode_chooser_prompt', peer: peer.info });
         }
         return;
@@ -3424,22 +3454,34 @@ export class DuoHubServer {
   ): Promise<{ ok: boolean; hostIp?: string; hostPort?: number; error?: string }> {
     const rawCandidateIp = (opts?.hostIp || '').replace(/^::ffff:/i, '').trim();
     const peerIp = (peer.info.remoteIp || '').replace(/^::ffff:/i, '').trim();
-    let hostIp = !this.isLoopbackHost(rawCandidateIp)
+    const isUsbPeer = peer.info.transport === 'usb' || this.isLoopbackHost(peerIp);
+    let hostIp = !isUsbPeer && !this.isLoopbackHost(rawCandidateIp)
       ? rawCandidateIp
-      : !this.isLoopbackHost(peerIp)
+      : !isUsbPeer && !this.isLoopbackHost(peerIp)
         ? peerIp
         : '';
     let hostPort = Number(opts?.hostPort || (peer.info.os === 'android' ? 19843 : 19840)) || (peer.info.os === 'android' ? 19843 : 19840);
 
-    if (!hostIp && peer.info.os === 'android') {
-      const fwd = await forwardPortToHost(opts?.usbSerial, 19844, 19843);
-      if (!fwd.ok) {
-        const err = fwd.error || 'No reachable IP or USB forward for Android Host';
-        duoLogger.warn('network', `Role swap failed for ${peer.info.deviceName}: ${err}`);
-        return { ok: false, error: err };
+    if ((!hostIp || isUsbPeer) && peer.info.os === 'android') {
+      const usbTarget = opts?.usbSerial || peer.info.usbSerial || peer.info.deviceName;
+      const mapped = getUsbPortMapping(usbTarget);
+      if (mapped && mapped.localHubPort > 0) {
+        const fwd = await forwardPortToHost(mapped.serial, mapped.localHubPort, 19843);
+        if (fwd.ok) {
+          hostIp = '127.0.0.1';
+          hostPort = fwd.localPort;
+        }
       }
-      hostIp = '127.0.0.1';
-      hostPort = fwd.localPort;
+      if (!hostIp) {
+        const fwd = await forwardPortToHost(opts?.usbSerial || peer.info.usbSerial, 19844, 19843);
+        if (!fwd.ok) {
+          const err = fwd.error || 'No reachable IP or USB forward for Android Host';
+          duoLogger.warn('network', `Role swap failed for ${peer.info.deviceName}: ${err}`);
+          return { ok: false, error: err };
+        }
+        hostIp = '127.0.0.1';
+        hostPort = fwd.localPort;
+      }
     }
 
     if (!hostIp) {

@@ -285,8 +285,13 @@ class MainActivity : ComponentActivity() {
         val intentRelay = intent?.getStringExtra("relay")
         val intentDeviceId = intent?.getStringExtra("deviceId")
         val intentHost = intent?.getStringExtra("host")
+        val intentUsbAutoConnect = intent?.getStringExtra("usb_auto_connect") == "1"
         val intentUsbPrompt = intent?.getStringExtra("usb_prompt") == "1"
-        if (intentUsbPrompt) {
+        if (intentUsbAutoConnect) {
+            val hIp = intentHost ?: "127.0.0.1"
+            val uSerial = intent?.getStringExtra("usb_serial") ?: ""
+            client.autoConnectUsbHost(hIp, uSerial)
+        } else if (intentUsbPrompt) {
             val hName = intent?.getStringExtra("host_name") ?: "Windows PC"
             val hIp = intentHost ?: "127.0.0.1"
             val uSerial = intent?.getStringExtra("usb_serial") ?: ""
@@ -530,8 +535,13 @@ class MainActivity : ComponentActivity() {
         val intentRelay = intent.getStringExtra("relay")
         val intentDeviceId = intent.getStringExtra("deviceId")
         val intentHost = intent.getStringExtra("host")
+        val intentUsbAutoConnect = intent.getStringExtra("usb_auto_connect") == "1"
         val intentUsbPrompt = intent.getStringExtra("usb_prompt") == "1"
-        if (intentUsbPrompt) {
+        if (intentUsbAutoConnect) {
+            val hIp = intentHost ?: "127.0.0.1"
+            val uSerial = intent.getStringExtra("usb_serial") ?: ""
+            client.autoConnectUsbHost(hIp, uSerial)
+        } else if (intentUsbPrompt) {
             val hName = intent.getStringExtra("host_name") ?: "Windows PC"
             val hIp = intentHost ?: "127.0.0.1"
             val uSerial = intent.getStringExtra("usb_serial") ?: ""
@@ -688,8 +698,10 @@ private fun DuoAndroidApp(
     val hasExternalNetwork by client.hasExternalNetwork.collectAsState()
     var hotspotPromptDismissed by rememberSaveable { mutableStateOf(false) }
     var hotspotPromptOpen by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(hasExternalNetwork, hotspotState.active) {
-        if (!hasExternalNetwork && !hotspotState.active && !hotspotPromptDismissed) {
+    LaunchedEffect(hasExternalNetwork, hotspotState.active, state.connected, state.isActingAsHost) {
+        if (state.connected || state.isActingAsHost) {
+            hotspotPromptOpen = false
+        } else if (!hasExternalNetwork && !hotspotState.active && !hotspotPromptDismissed) {
             hotspotPromptOpen = true
         } else if (hasExternalNetwork) {
             hotspotPromptDismissed = false

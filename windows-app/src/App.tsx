@@ -1173,7 +1173,8 @@ export const App: React.FC = () => {
       if (!alive) return;
       if (netSnap && typeof netSnap.hasExternalNetwork === 'boolean') {
         setHasExternalNetwork(netSnap.hasExternalNetwork);
-        if (!netSnap.hasExternalNetwork && !hInfo?.softAp?.active && !hotspotPromptDismissedRef.current) {
+        const hasUsbPeer = Array.isArray(hInfo?.peers) && hInfo.peers.some((p: PeerInfo) => p.transport === 'usb');
+        if (!netSnap.hasExternalNetwork && !hInfo?.softAp?.active && !hasUsbPeer && !hotspotPromptDismissedRef.current) {
           setHotspotSyncPromptOpen(true);
         }
       }
@@ -1768,6 +1769,7 @@ export const App: React.FC = () => {
               const usbPeer = msg.peer as PeerInfo | undefined;
               if (usbPeer) {
                 setUsbAttachEvent(null);
+                setHotspotSyncPromptOpen(false);
                 setUsbModeChooserPeer(usbPeer);
               }
               break;
@@ -1807,11 +1809,12 @@ export const App: React.FC = () => {
             case 'network_status': {
               const ext = Boolean(msg.hasExternalNetwork);
               setHasExternalNetwork(ext);
-              if (!ext && !hotspotPromptDismissedRef.current) {
+              const hasUsbPeer = peersRef.current.some((p) => p.transport === 'usb');
+              if (!ext && !hasUsbPeer && !hotspotPromptDismissedRef.current) {
                 setHotspotSyncPromptOpen(true);
-              } else if (ext) {
-                // Reset dismissal when external network returns so next offline event prompts cleanly
-                hotspotPromptDismissedRef.current = false;
+              } else if (ext || hasUsbPeer) {
+                if (ext) hotspotPromptDismissedRef.current = false;
+                if (hasUsbPeer) setHotspotSyncPromptOpen(false);
               }
               break;
             }

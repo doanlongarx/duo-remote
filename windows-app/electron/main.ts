@@ -1585,6 +1585,14 @@ app.whenReady().then(async () => {
   }
 
   registerIpcHandlers();
+  // Keep Windows Startup entry pointing to THIS latest DUO.exe if user enabled auto-start
+  try {
+    if (app.isPackaged && app.getLoginItemSettings().openAtLogin) {
+      app.setLoginItemSettings({ openAtLogin: true, args: ['--startup'] });
+    }
+  } catch {
+    // ignore
+  }
   await createWindow();
 
   // Persistent Windows System Tray so KVM, File Transfers & Music keep running seamlessly in background!

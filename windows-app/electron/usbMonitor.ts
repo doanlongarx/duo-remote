@@ -22,32 +22,37 @@ export interface UsbAttachEvent {
 
 /**
  * Monitors physical USB / Type-C Android attachments & USB-C link interfaces.
- * - If DUO is already installed: opens USB bridge + sends interactive connect consent prompt to the secondary screen.
- * - If DUO is NOT installed: pushes APK/installer over USB & prompts on secondary device to accept/install.
+ * - Sets up bidirectional ADB tunnels (`reverse :19840` + `forward :19841/:19843`) for 100% offline USB operation.
+ * - Auto-heals tunnels if ADB restarts or cable briefly reconnects while peer is not yet connected.
+ * - Supports instant 1-click "Tôi là Host" auto-connect nudge without requiring Wi-Fi or Internet.
  */
 export class UsbHotplugMonitor {
   private timer: NodeJS.Timeout | null = null;
   private knownUsbSerials = new Set<string>();
+  private lastHealMs = new Map<string, number>();
   private scanning = false;
   private httpPort: number;
   private onEvent: (ev: UsbAttachEvent) => void;
   private hasUsbPeerConnected: (serial: string) => boolean;
+  private isHostLocked: () => boolean;
 
   constructor(opts: {
     httpPort?: number;
     hasUsbPeerConnected: (serial: string) => boolean;
+    isHostLocked?: () => boolean;
     onEvent: (ev: UsbAttachEvent) => void;
   }) {
     this.httpPort = opts.httpPort || 19840;
     this.hasUsbPeerConnected = opts.hasUsbPeerConnected;
+    this.isHostLocked = opts.isHostLocked || (() => false);
     this.onEvent = opts.onEvent;
   }
 
   public start(): void {
     if (this.timer) return;
-    // Baseline check after 2.5s so existing cables trigger smoothly too, then poll every 2.8s
-    setTimeout(() => void this.poll(), 2500);
-    this.timer = setInterval(() => void this.poll(), 2800);
+    // Fast initial scan (1.2s) so already-plugged USB/Type-C devices connect immediately on app launch
+    setTimeout(() => void this.poll(), 1200);
+    this.timer = setInterval(() => void this.poll(), 2500);
   }
 
   public stop(): void {
@@ -73,6 +78,40 @@ export class UsbHotplugMonitor {
     return out;
   }
 
+  /**
+   * Called immediately when Windows user clicks "Tôi là Host":
+   * re-ensures `adb reverse` + `adb forward` and instructs every attached USB Android device
+   * to auto-connect directly to `127.0.0.1:19840` (zero Wi-Fi/Internet needed!).
+   */
+  public async nudgeUsbAutoConnectAll(hostName?: string, targetSerial?: string): Promise<number> {
+    const label = hostName || os.hostname();
+    const devices = await listAdbDevices();
+    const usbOnly = devices.filter(
+      (d) => d.state === 'device' && !d.serial.includes(':') && (!targetSerial || d.serial === targetSerial)
+    );
+    let count = 0;
+    for (const dev of usbOnly) {
+      this.knownUsbSerials.add(dev.serial);
+      await enableUsbBridge(dev.serial, this.httpPort, 19841);
+      if (!this.hasUsbPeerConnected(dev.serial)) {
+        const installed = await isDuoInstalledViaAdb(dev.serial);
+        if (installed) {
+          await wakeAndroidViaAdb(dev.serial, '127.0.0.1', {
+            usb_auto_connect: '1',
+            host_name: label,
+            usb_serial: dev.serial,
+          });
+          count++;
+        }
+      }
+      this.lastHealMs.set(dev.serial, Date.now());
+    }
+    if (count > 0) {
+      duoLogger.info('network', `Sent USB/Type-C auto-connect command to ${count} device(s) over 127.0.0.1:${this.httpPort}`);
+    }
+    return count;
+  }
+
   private async poll(): Promise<void> {
     if (this.scanning) return;
     this.scanning = true;
@@ -85,14 +124,38 @@ export class UsbHotplugMonitor {
       for (const prev of Array.from(this.knownUsbSerials)) {
         if (!activeSet.has(prev)) {
           this.knownUsbSerials.delete(prev);
+          this.lastHealMs.delete(prev);
           releaseUsbPortMapping(prev);
         }
       }
 
+      const now = Date.now();
       for (const dev of usbOnly) {
-        if (this.knownUsbSerials.has(dev.serial)) continue;
-        this.knownUsbSerials.add(dev.serial);
-        await this.handleNewUsbAndroid(dev.serial, dev.model);
+        if (!this.knownUsbSerials.has(dev.serial)) {
+          this.knownUsbSerials.add(dev.serial);
+          this.lastHealMs.set(dev.serial, now);
+          await this.handleNewUsbAndroid(dev.serial, dev.model);
+          continue;
+        }
+        // Self-healing USB bridge: if cable is physically plugged in but Android peer has NOT connected yet,
+        // periodically re-ensure `adb reverse` / `adb forward` (handles ADB server restarts & cable renegotiation).
+        if (!this.hasUsbPeerConnected(dev.serial)) {
+          const last = this.lastHealMs.get(dev.serial) || 0;
+          if (now - last >= 6000) {
+            this.lastHealMs.set(dev.serial, now);
+            await enableUsbBridge(dev.serial, this.httpPort, 19841);
+            if (this.isHostLocked()) {
+              const installed = await isDuoInstalledViaAdb(dev.serial);
+              if (installed) {
+                await wakeAndroidViaAdb(dev.serial, '127.0.0.1', {
+                  usb_auto_connect: '1',
+                  host_name: os.hostname(),
+                  usb_serial: dev.serial,
+                });
+              }
+            }
+          }
+        }
       }
     } catch {
       // ignore polling hiccups
@@ -108,12 +171,13 @@ export class UsbHotplugMonitor {
 
     if (installed) {
       const alreadyConnected = this.hasUsbPeerConnected(serial);
+      const hostLocked = this.isHostLocked();
       if (!alreadyConnected) {
-        await wakeAndroidViaAdb(serial, '127.0.0.1', {
-          usb_prompt: '1',
-          host_name: hostName,
-          usb_serial: serial,
-        });
+        // Always auto-connect seamlessly when Host is locked (or nudge connect directly over 127.0.0.1)
+        const extras: Record<string, string> = hostLocked
+          ? { usb_auto_connect: '1', host_name: hostName, usb_serial: serial }
+          : { usb_prompt: '1', host_name: hostName, usb_serial: serial };
+        await wakeAndroidViaAdb(serial, '127.0.0.1', extras);
       }
       const ev: UsbAttachEvent = {
         serial,
@@ -123,9 +187,11 @@ export class UsbHotplugMonitor {
         status: alreadyConnected ? 'connected' : 'prompting_connect',
         message: alreadyConnected
           ? `${model} đã kết nối qua USB/Type-C — chọn chế độ trình chiếu hoặc điều khiển ngay.`
-          : `Đã phát hiện ${model} qua USB/Type-C — đang hỏi xác nhận kết nối trên thiết bị phụ...`,
+          : hostLocked
+            ? `Đã phát hiện ${model} qua USB/Type-C — đang tự động kết nối làm màn hình phụ...`
+            : `Đã phát hiện ${model} qua USB/Type-C — nhấn "Tôi là Host" hoặc xác nhận trên thiết bị phụ.`,
       };
-      duoLogger.info('network', ev.message, { serial, model, duoInstalled: true });
+      duoLogger.info('network', ev.message, { serial, model, duoInstalled: true, hostLocked });
       this.onEvent(ev);
       return ev;
     }

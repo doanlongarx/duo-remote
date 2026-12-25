@@ -592,6 +592,11 @@ class DuoClient(private val context: Context) {
     private var pendingUsbDecisionRole: String = "client"
     @Volatile
     private var usbSessionHostLocked: Boolean = false
+    @Volatile
+    private var lastKnownUsbSerial: String = ""
+    @Volatile
+    private var usbAutoConnectSuppressed: Boolean = false
+    private var usbAutoMonitorJob: Job? = null
 
     private var identifyDismissJob: Job? = null
     private var kvmCursorHideJob: Job? = null
@@ -853,6 +858,7 @@ class DuoClient(private val context: Context) {
         startMusicTicker()
         refreshNetTelemetry()
         startExternalNetworkMonitor()
+        startUsbCableAutoMonitor()
         scope.launch {
             DuoAccessibilityService.isServiceEnabled.collect { enabled ->
                 if (_state.value.connected) {
@@ -1214,6 +1220,9 @@ class DuoClient(private val context: Context) {
     fun connect(ip: String, port: Int = DuoProtocol.HUB_PORT) {
         val cleanIp = ip.trim()
         if (cleanIp.isEmpty()) return
+        if (cleanIp == "127.0.0.1" || cleanIp == "localhost") {
+            usbAutoConnectSuppressed = false
+        }
         discovery.clearDismissedIp(cleanIp)
         if (cleanIp.startsWith("http://") || cleanIp.startsWith("https://") || cleanIp.startsWith("ws://") || cleanIp.startsWith("wss://")) {
             connectDirectUrl(cleanIp)
@@ -1313,7 +1322,7 @@ class DuoClient(private val context: Context) {
         remoteDeviceId: String,
         allowNetMesh: Boolean
     ) {
-        disconnect()
+        disconnect(userInitiated = false)
         val gen = ++sessionGeneration
         if (allowNetMesh) netMesh.startProxy() else netMesh.stopProxy()
         if (allowNetMesh && hostLabel != "127.0.0.1" && hostLabel != "localhost" && !hostLabel.contains("://")) {
@@ -1368,6 +1377,10 @@ class DuoClient(private val context: Context) {
                             put("netInterfaces", JSONArray(netTel.interfaces))
                             put("estimatedMbps", netTel.estimatedMbps)
                             put("accessibilityEnabled", DuoAccessibilityService.isServiceEnabled.value)
+                            if (hostLabel == "127.0.0.1" || hostLabel == "localhost") {
+                                put("transport", "usb")
+                                if (lastKnownUsbSerial.isNotBlank()) put("usbSerial", lastKnownUsbSerial)
+                            }
                         }
                     )
                     syncAndroidMusicToHost()
@@ -1881,7 +1894,7 @@ class DuoClient(private val context: Context) {
         onScreenBlankChanged?.invoke(blank)
     }
 
-    fun disconnect() {
+    fun disconnect(userInitiated: Boolean = true) {
         sessionGeneration++
         pingJob?.cancel()
         scheduledSyncPlayJob?.cancel()
@@ -1892,6 +1905,12 @@ class DuoClient(private val context: Context) {
         decoder.reset()
         audioEngine.stopPlayback()
         sampleSyncEngine.stopAll()
+        // Suppress automatic USB re-connect only when the user explicitly disconnects an active USB session
+        // (resets automatically when the USB cable is replugged or user taps Connect).
+        val wasUsb = _state.value.connected && _state.value.transport == "USB 0ms"
+        if (userInitiated && wasUsb) {
+            usbAutoConnectSuppressed = true
+        }
         ptpClock.stopClient()
         netMesh.stopProxy()
         val oldControl = controlWs
@@ -2398,7 +2417,95 @@ class DuoClient(private val context: Context) {
         sendControl(JSONObject().put("type", "android_action").put("action", action))
     }
 
+    fun autoConnectUsbHost(hostIp: String = "127.0.0.1", usbSerial: String = "") {
+        val targetIp = hostIp.ifBlank { "127.0.0.1" }
+        if (usbSerial.isNotBlank()) lastKnownUsbSerial = usbSerial
+        usbSessionHostLocked = true
+        usbAutoConnectSuppressed = false
+        _usbConnectPrompt.value = null
+        val st = _state.value
+        if (st.connected && (st.hostIp == targetIp || st.transport == "USB 0ms")) {
+            sendControl(
+                JSONObject()
+                    .put("type", "usb_connect_decision")
+                    .put("accepted", true)
+                    .put("role", "client")
+                    .put("hostIp", DuoInstallerPush.getLocalIpv4())
+                    .put("hostPort", DuoProtocol.ANDROID_HUB_PORT)
+                    .put("usbSerial", usbSerial.ifBlank { lastKnownUsbSerial })
+            )
+            return
+        }
+        if (!st.isActingAsHost) {
+            pendingUsbDecisionSerial = usbSerial.ifBlank { lastKnownUsbSerial.ifBlank { "usb-auto" } }
+            pendingUsbDecisionAccepted = true
+            pendingUsbDecisionRole = "client"
+            DuoLogger.info("network", "USB/Type-C auto-connecting to Host $targetIp:${DuoProtocol.HUB_PORT}")
+            connect(targetIp, DuoProtocol.HUB_PORT)
+        }
+    }
+
+    /**
+     * Zero-Network Plug-and-Play USB/Type-C Auto-Monitor:
+     * Probes `http://127.0.0.1:19840/api/info` (created by Windows `adb reverse`) every 2.4s.
+     * Works 100% OFFLINE with ZERO Wi-Fi, ZERO Cellular, ZERO LAN, and even when MIUI/EMUI blocks `am start`!
+     */
+    private fun startUsbCableAutoMonitor() {
+        if (usbAutoMonitorJob?.isActive == true) return
+        val usbProbeHttp = okHttp.newBuilder()
+            .connectTimeout(450, TimeUnit.MILLISECONDS)
+            .readTimeout(650, TimeUnit.MILLISECONDS)
+            .build()
+        usbAutoMonitorJob = scope.launch(Dispatchers.IO) {
+            var cableSeenPreviously = false
+            while (isActive) {
+                delay(2400L)
+                val st = _state.value
+                if (st.connected || st.connecting || st.isActingAsHost) {
+                    if (st.connected && st.transport == "USB 0ms") cableSeenPreviously = true
+                    continue
+                }
+                val info = runCatching {
+                    val req = Request.Builder()
+                        .url("http://127.0.0.1:${DuoProtocol.HUB_PORT}/api/info")
+                        .get()
+                        .build()
+                    usbProbeHttp.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) null
+                        else resp.body?.string()?.let { JSONObject(it) }
+                    }
+                }.getOrNull()
+
+                if (info != null && info.optString("os") == "windows") {
+                    val pcName = info.optString("deviceName", "Windows PC")
+                    val pcW = info.optInt("screenWidth", 1920)
+                    val pcH = info.optInt("screenHeight", 1080)
+                    val pcId = info.optString("deviceId", "")
+                    val pcVer = info.optString("version", "")
+                    discovery.upsertUsbHost(pcName, DuoProtocol.HUB_PORT, pcW, pcH, pcId, pcVer)
+                    val shouldAutoConnect = !usbAutoConnectSuppressed && (!cableSeenPreviously || !_hasExternalNetwork.value || usbSessionHostLocked)
+                    cableSeenPreviously = true
+                    if (shouldAutoConnect) {
+                        DuoLogger.info("network", "Detected live USB/Type-C PC Hub ($pcName) -> auto-connecting over USB 0ms")
+                        _usbConnectPrompt.value = null
+                        pendingUsbDecisionSerial = lastKnownUsbSerial.ifBlank { "usb-auto" }
+                        pendingUsbDecisionAccepted = true
+                        pendingUsbDecisionRole = "client"
+                        connect("127.0.0.1", DuoProtocol.HUB_PORT)
+                    }
+                } else {
+                    if (cableSeenPreviously) {
+                        cableSeenPreviously = false
+                        usbAutoConnectSuppressed = false
+                        discovery.removeUsbHostIfOffline()
+                    }
+                }
+            }
+        }
+    }
+
     fun triggerUsbConnectPrompt(hostName: String, hostIp: String, usbSerial: String = "") {
+        if (usbSerial.isNotBlank()) lastKnownUsbSerial = usbSerial
         // Once a Host has already been selected for this USB/Type-C session, any newly plugged
         // device automatically defaults to a Secondary Display Client without showing the dialog again!
         if (usbSessionHostLocked || _state.value.isActingAsHost || _hostClients.value.isNotEmpty()) {
@@ -2480,14 +2587,16 @@ class DuoClient(private val context: Context) {
         DuoLogger.info("network", "Requesting role swap: THIS Android ($lanIp:${DuoProtocol.ANDROID_HUB_PORT}) -> HOST, $cleanIp:$targetPort -> Client")
 
         val st = _state.value
-        if (st.connected && st.hostIp == cleanIp) {
+        val isUsbConn = st.transport == "USB 0ms" || cleanIp == "127.0.0.1" || cleanIp == "localhost"
+        if (st.connected && (st.hostIp == cleanIp || isUsbConn)) {
             sendControl(
                 JSONObject()
                     .put("type", "role_swap_to_client")
-                    .put("hostIp", lanIp)
+                    .put("hostIp", if (isUsbConn) "" else lanIp)
                     .put("hostPort", DuoProtocol.ANDROID_HUB_PORT)
                     .put("hostName", Build.MODEL ?: "Android")
                     .put("hostOs", "android")
+                    .apply { if (lastKnownUsbSerial.isNotBlank()) put("usbSerial", lastKnownUsbSerial) }
             )
         } else {
             scope.launch(Dispatchers.IO) {
