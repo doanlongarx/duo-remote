@@ -1,7 +1,14 @@
 package com.duo.remote.ui
 
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
+import android.view.Surface
+import android.view.TextureView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -43,6 +50,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +59,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
@@ -1343,49 +1353,7 @@ fun BoxScope.DuoSpeakerAndIdentifyOverlays(
     }
 
     if (modeLoadingOverlay != null && identifyOverlay == null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xE8000000)),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth(0.86f)
-                    .widthIn(max = 460.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(Color(0xFF0B0B0E))
-                    .border(2.5.dp, DuoColors.Accent, RoundedCornerShape(28.dp))
-                    .padding(horizontal = 32.dp, vertical = 30.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(62.dp),
-                    color = DuoColors.Accent,
-                    strokeWidth = 5.dp
-                )
-                Text(
-                    text = "#${modeLoadingOverlay.displaySlot} · ${modeLoadingOverlay.deviceName}",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = modeLoadingOverlay.modeLabel,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = DuoColors.Accent
-                )
-                Text(
-                    text = "Đang kết nối từ Host ${modeLoadingOverlay.hostName}...",
-                    fontSize = 12.5.sp,
-                    color = Color(0xFFCBC6BE)
-                )
-            }
-        }
+        DuoSecondaryIntroOverlay(overlay = modeLoadingOverlay)
     }
 
     if (kvmCursor != null && kvmCursor.visible) {
@@ -2031,6 +1999,132 @@ fun DuoSecondaryModals(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Fullscreen 3.0s DUO Cinematic Intro Overlay on secondary Android devices when connecting
+ * into Control / Project / Extend / KVM mode. Uses TextureView so the entire video + caption
+ * smoothly fades out (alpha 1 -> 0 over 560ms) directly into the live main screen underneath.
+ */
+@Composable
+private fun DuoSecondaryIntroOverlay(overlay: ModeLoadingOverlayState) {
+    val ctx = LocalContext.current
+    val overlayAlpha by animateFloatAsState(
+        targetValue = if (overlay.fadingOut) 0f else 1f,
+        animationSpec = tween(durationMillis = 560),
+        label = "duoIntroFadeOut"
+    )
+    val mpHolder = remember(overlay.startedAtMs) { arrayOfNulls<MediaPlayer>(1) }
+
+    DisposableEffect(overlay.startedAtMs) {
+        onDispose {
+            runCatching {
+                mpHolder[0]?.stop()
+                mpHolder[0]?.release()
+            }
+            mpHolder[0] = null
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .alpha(overlayAlpha)
+            .background(Color(0xFF050507)),
+        contentAlignment = Alignment.Center
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { viewCtx ->
+                TextureView(viewCtx).apply {
+                    val tvRef = this
+                    isOpaque = false
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        private var surfaceObj: Surface? = null
+
+                        private fun applyContainMatrix(tv: TextureView, vw: Int, vh: Int, vidW: Int, vidH: Int) {
+                            if (vw <= 0 || vh <= 0 || vidW <= 0 || vidH <= 0) return
+                            val viewRatio = vw.toFloat() / vh.toFloat()
+                            val videoRatio = vidW.toFloat() / vidH.toFloat()
+                            var sx = 1f
+                            var sy = 1f
+                            if (videoRatio > viewRatio) {
+                                sy = viewRatio / videoRatio
+                            } else {
+                                sx = videoRatio / viewRatio
+                            }
+                            val m = Matrix()
+                            m.setScale(sx, sy, vw / 2f, vh / 2f)
+                            tv.setTransform(m)
+                        }
+
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                            runCatching {
+                                val s = Surface(st)
+                                surfaceObj = s
+                                val mp = MediaPlayer().apply {
+                                    setDataSource(
+                                        ctx,
+                                        Uri.parse("android.resource://${ctx.packageName}/${com.duo.remote.R.raw.duo_intro}")
+                                    )
+                                    setSurface(s)
+                                    isLooping = false
+                                    setOnVideoSizeChangedListener { _, vidW, vidH ->
+                                        applyContainMatrix(tvRef, tvRef.width, tvRef.height, vidW, vidH)
+                                    }
+                                    setOnPreparedListener { player ->
+                                        applyContainMatrix(tvRef, tvRef.width, tvRef.height, player.videoWidth, player.videoHeight)
+                                        player.start()
+                                    }
+                                    prepareAsync()
+                                }
+                                mpHolder[0] = mp
+                            }
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                            val mp = mpHolder[0]
+                            if (mp != null) {
+                                runCatching { applyContainMatrix(tvRef, w, h, mp.videoWidth, mp.videoHeight) }
+                            }
+                        }
+
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            runCatching {
+                                mpHolder[0]?.stop()
+                                mpHolder[0]?.release()
+                            }
+                            mpHolder[0] = null
+                            runCatching { surfaceObj?.release() }
+                            surfaceObj = null
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                    }
+                }
+            }
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 26.dp, start = 16.dp, end = 16.dp)
+                .clip(CircleShape)
+                .background(Color(0xB80B0B0E))
+                .border(1.dp, DuoColors.Accent.copy(alpha = 0.45f), CircleShape)
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = "#${overlay.displaySlot} · ${overlay.deviceName} · ${overlay.modeLabel}",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFE6E2DA),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

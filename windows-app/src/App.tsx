@@ -352,8 +352,56 @@ export const App: React.FC = () => {
     mode: string;
     modeLabel: string;
     hostName: string;
+    startedAtMs: number;
+    fadingOut?: boolean;
   } | null>(null);
   const secondaryLoadingTimerRef = useRef<number | null>(null);
+  const secondaryFadeTimerRef = useRef<number | null>(null);
+
+  const triggerSecondaryIntroOverlay = useCallback(
+    (payload: { displaySlot: number; deviceName: string; mode: string; modeLabel: string; hostName: string }) => {
+      const now = Date.now();
+      setSecondaryModeLoading((prev) => {
+        if (prev && !prev.fadingOut && now - prev.startedAtMs < 1600) {
+          return { ...prev, ...payload };
+        }
+        if (secondaryLoadingTimerRef.current) window.clearTimeout(secondaryLoadingTimerRef.current);
+        if (secondaryFadeTimerRef.current) window.clearTimeout(secondaryFadeTimerRef.current);
+        secondaryLoadingTimerRef.current = window.setTimeout(() => {
+          setSecondaryModeLoading((cur) => (cur && cur.startedAtMs === now ? { ...cur, fadingOut: true } : cur));
+          secondaryFadeTimerRef.current = window.setTimeout(() => {
+            setSecondaryModeLoading((cur) => (cur && cur.startedAtMs === now ? null : cur));
+          }, 580);
+        }, 2700);
+        return { ...payload, startedAtMs: now, fadingOut: false };
+      });
+    },
+    []
+  );
+
+  const dismissSecondaryIntroOverlay = useCallback((immediate = false) => {
+    if (immediate) {
+      if (secondaryLoadingTimerRef.current) window.clearTimeout(secondaryLoadingTimerRef.current);
+      if (secondaryFadeTimerRef.current) window.clearTimeout(secondaryFadeTimerRef.current);
+      setSecondaryModeLoading(null);
+      return;
+    }
+    setSecondaryModeLoading((cur) => {
+      if (!cur || cur.fadingOut) return cur;
+      const elapsed = Math.max(0, Date.now() - cur.startedAtMs);
+      const waitBeforeFade = Math.max(0, 2650 - elapsed);
+      const originTs = cur.startedAtMs;
+      if (secondaryLoadingTimerRef.current) window.clearTimeout(secondaryLoadingTimerRef.current);
+      if (secondaryFadeTimerRef.current) window.clearTimeout(secondaryFadeTimerRef.current);
+      secondaryLoadingTimerRef.current = window.setTimeout(() => {
+        setSecondaryModeLoading((latest) => (latest && latest.startedAtMs === originTs ? { ...latest, fadingOut: true } : latest));
+        secondaryFadeTimerRef.current = window.setTimeout(() => {
+          setSecondaryModeLoading((latest) => (latest && latest.startedAtMs === originTs ? null : latest));
+        }, 580);
+      }, waitBeforeFade);
+      return cur;
+    });
+  }, []);
   const [kvmMouseSettings, setKvmMouseSettings] = useState<KvmMouseSettings>(() => {
     try {
       const raw = localStorage.getItem('duo_kvm_mouse_settings');
@@ -1204,7 +1252,7 @@ export const App: React.FC = () => {
         }
       },
       onVideoBinary: (buf) => {
-        setSecondaryModeLoading(null);
+        dismissSecondaryIntroOverlay(false);
         receiver.handleBinaryMessage(buf, true);
       },
       onAudioBinary: (buf) => {
@@ -1241,18 +1289,15 @@ export const App: React.FC = () => {
         const type = String(msg.type || '');
         if (type === 'mode_loading') {
           if (msg.active) {
-            if (secondaryLoadingTimerRef.current) window.clearTimeout(secondaryLoadingTimerRef.current);
-            setSecondaryModeLoading({
+            triggerSecondaryIntroOverlay({
               displaySlot: Number(msg.displaySlot || 2),
               deviceName: String(msg.deviceName || hostRef.current?.deviceName || 'Windows PC'),
               mode: String(msg.mode || ''),
               modeLabel: String(msg.modeLabel || formatProjectModeLabel(String(msg.mode || ''))),
               hostName: String(msg.hostName || remotePcClientRef.current?.getSession()?.hostName || 'Host'),
             });
-            secondaryLoadingTimerRef.current = window.setTimeout(() => setSecondaryModeLoading(null), 12000);
           } else {
-            if (secondaryLoadingTimerRef.current) window.clearTimeout(secondaryLoadingTimerRef.current);
-            setSecondaryModeLoading(null);
+            dismissSecondaryIntroOverlay(false);
           }
           return;
         }
@@ -4963,47 +5008,59 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Secondary Device Mode-Connecting Loading Overlay (when Windows acts as non-Host Client) */}
+      {/* Secondary Device 3s Cinematic DUO Intro Overlay -> smooth fade-out into main screen */}
       {secondaryModeLoading && (
         <div
           style={{
             position: 'fixed',
             inset: 0,
             zIndex: 99997,
-            background: 'rgba(8, 8, 11, 0.88)',
-            backdropFilter: 'blur(6px)',
+            background: '#050507',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: 24,
+            opacity: secondaryModeLoading.fadingOut ? 0 : 1,
+            transition: 'opacity 560ms cubic-bezier(0.22, 1, 0.36, 1)',
+            pointerEvents: secondaryModeLoading.fadingOut ? 'none' : 'auto',
           }}
         >
+          <video
+            key={secondaryModeLoading.startedAtMs}
+            src="./duo-intro.mp4"
+            autoPlay
+            playsInline
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'contain',
+              background: '#050507',
+            }}
+          />
           <div
             style={{
-              minWidth: 320,
-              maxWidth: 480,
-              borderRadius: 26,
-              background: '#0B0B0E',
-              border: '2.5px solid #D95D24',
-              padding: '32px 36px',
+              position: 'absolute',
+              bottom: 26,
+              left: 0,
+              right: 0,
               display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 14,
-              textAlign: 'center',
-              boxShadow: '0 24px 64px rgba(0,0,0,0.55)',
+              justifyContent: 'center',
+              pointerEvents: 'none',
             }}
           >
-            <Loader2 size={58} color="#D95D24" strokeWidth={2.4} className="duo-spin" />
-            <div style={{ fontSize: 22, fontWeight: 800, color: '#FFFFFF' }}>
-              #{secondaryModeLoading.displaySlot} · {secondaryModeLoading.deviceName}
-            </div>
-            <div style={{ fontSize: 15, fontWeight: 700, color: '#D95D24' }}>
-              {secondaryModeLoading.modeLabel}
-            </div>
-            <div style={{ fontSize: 12.5, color: '#B8B4AC' }}>
-              Đang kết nối từ Host {secondaryModeLoading.hostName}...
-            </div>
+            <span
+              style={{
+                padding: '6px 14px',
+                borderRadius: 999,
+                background: 'rgba(11, 11, 14, 0.72)',
+                border: '1px solid rgba(217, 93, 36, 0.45)',
+                color: '#E6E2DA',
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+            >
+              #{secondaryModeLoading.displaySlot} · {secondaryModeLoading.deviceName} ·{' '}
+              <strong style={{ color: '#D95D24' }}>{secondaryModeLoading.modeLabel}</strong>
+            </span>
           </div>
         </div>
       )}

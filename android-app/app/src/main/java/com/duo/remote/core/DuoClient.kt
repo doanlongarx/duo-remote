@@ -130,7 +130,8 @@ data class ModeLoadingOverlayState(
     val mode: String,
     val modeLabel: String,
     val hostName: String,
-    val startedAtMs: Long = System.currentTimeMillis()
+    val startedAtMs: Long = System.currentTimeMillis(),
+    val fadingOut: Boolean = false
 )
 
 data class RemoteImeSignal(
@@ -783,6 +784,19 @@ class DuoClient(private val context: Context) {
         hostName: String = _state.value.hostName
     ) {
         val label = modeLabel.ifBlank { formatModeLoadingLabel(mode) }
+        val now = System.currentTimeMillis()
+        val existing = _modeLoadingOverlay.value
+        // Avoid restarting the 3s Intro video if a duplicate mode_loading / project_mode_state arrives within 1.6s!
+        if (existing != null && !existing.fadingOut && now - existing.startedAtMs < 1600L) {
+            _modeLoadingOverlay.value = existing.copy(
+                displaySlot = displaySlot,
+                deviceName = deviceName.ifBlank { existing.deviceName },
+                mode = mode.ifBlank { existing.mode },
+                modeLabel = label,
+                hostName = hostName.ifBlank { existing.hostName }
+            )
+            return
+        }
         modeLoadingDismissJob?.cancel()
         _modeLoadingOverlay.value = ModeLoadingOverlayState(
             displaySlot = displaySlot,
@@ -790,17 +804,46 @@ class DuoClient(private val context: Context) {
             mode = mode,
             modeLabel = label,
             hostName = hostName.ifBlank { "Host" },
-            startedAtMs = System.currentTimeMillis()
+            startedAtMs = now,
+            fadingOut = false
         )
+        // Play the clean 3.0s DUO Intro, then smoothly fade out (550ms) directly into the main screen!
         modeLoadingDismissJob = scope.launch {
-            delay(12_000L)
-            _modeLoadingOverlay.value = null
+            delay(2700L)
+            val cur = _modeLoadingOverlay.value
+            if (cur != null && cur.startedAtMs == now) {
+                _modeLoadingOverlay.value = cur.copy(fadingOut = true)
+                delay(580L)
+                if (_modeLoadingOverlay.value?.startedAtMs == now) {
+                    _modeLoadingOverlay.value = null
+                }
+            }
         }
     }
 
-    fun clearModeLoadingOverlay() {
+    fun clearModeLoadingOverlay(immediate: Boolean = false) {
+        val cur = _modeLoadingOverlay.value ?: return
+        if (immediate) {
+            modeLoadingDismissJob?.cancel()
+            _modeLoadingOverlay.value = null
+            return
+        }
+        if (cur.fadingOut) return
+        val elapsed = (System.currentTimeMillis() - cur.startedAtMs).coerceAtLeast(0L)
+        val waitBeforeFadeMs = (2650L - elapsed).coerceAtLeast(0L)
+        val originTs = cur.startedAtMs
         modeLoadingDismissJob?.cancel()
-        _modeLoadingOverlay.value = null
+        modeLoadingDismissJob = scope.launch {
+            if (waitBeforeFadeMs > 0L) delay(waitBeforeFadeMs)
+            val latest = _modeLoadingOverlay.value
+            if (latest != null && latest.startedAtMs == originTs) {
+                _modeLoadingOverlay.value = latest.copy(fadingOut = true)
+                delay(580L)
+                if (_modeLoadingOverlay.value?.startedAtMs == originTs) {
+                    _modeLoadingOverlay.value = null
+                }
+            }
+        }
     }
 
     private val _learningDpadSlot = MutableStateFlow<String?>(null)
@@ -2244,7 +2287,7 @@ class DuoClient(private val context: Context) {
         scheduledSyncPlayJob?.cancel()
         kvmCursorHideJob?.cancel()
         _kvmCursor.value = null
-        clearModeLoadingOverlay()
+        clearModeLoadingOverlay(immediate = true)
         DuoAccessibilityService.instance?.updateKvmCursor(false, 0.5f, 0.5f)
         usbAutoConnectSuppressed = true
         usbSessionHostLocked = true
@@ -2292,7 +2335,7 @@ class DuoClient(private val context: Context) {
         scheduledSyncPlayJob?.cancel()
         kvmCursorHideJob?.cancel()
         _kvmCursor.value = null
-        clearModeLoadingOverlay()
+        clearModeLoadingOverlay(immediate = true)
         DuoAccessibilityService.instance?.updateKvmCursor(false, 0.5f, 0.5f)
         DuoCaptureService.instance?.stopStreaming()
         decoder.reset()
