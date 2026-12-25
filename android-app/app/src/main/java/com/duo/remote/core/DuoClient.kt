@@ -586,6 +586,12 @@ class DuoClient(private val context: Context) {
 
     private val _usbConnectPrompt = MutableStateFlow<UsbConnectPromptState?>(null)
     val usbConnectPrompt: StateFlow<UsbConnectPromptState?> = _usbConnectPrompt.asStateFlow()
+    private val _usbCableActive = MutableStateFlow(false)
+    val usbCableActive: StateFlow<Boolean> = _usbCableActive.asStateFlow()
+    private val _usbHostLocked = MutableStateFlow(false)
+    val usbHostLocked: StateFlow<Boolean> = _usbHostLocked.asStateFlow()
+    private val _suppressOfflineHotspotPrompt = MutableStateFlow(false)
+    val suppressOfflineHotspotPrompt: StateFlow<Boolean> = _suppressOfflineHotspotPrompt.asStateFlow()
     @Volatile
     private var pendingUsbDecisionSerial: String? = null
     private var pendingUsbDecisionAccepted: Boolean = false
@@ -597,6 +603,15 @@ class DuoClient(private val context: Context) {
     @Volatile
     private var usbAutoConnectSuppressed: Boolean = false
     private var usbAutoMonitorJob: Job? = null
+
+    private fun lockUsbSessionAsNonHost(reason: String) {
+        usbSessionHostLocked = true
+        _usbHostLocked.value = true
+        _usbCableActive.value = true
+        _suppressOfflineHotspotPrompt.value = true
+        _usbConnectPrompt.value = null
+        DuoLogger.info("network", "USB/Type-C Host locked -> auto-suppressed Host & HotspotSync prompts ($reason)")
+    }
 
     private var identifyDismissJob: Job? = null
     private var kvmCursorHideJob: Job? = null
@@ -1222,6 +1237,8 @@ class DuoClient(private val context: Context) {
         if (cleanIp.isEmpty()) return
         if (cleanIp == "127.0.0.1" || cleanIp == "localhost") {
             usbAutoConnectSuppressed = false
+            _usbCableActive.value = true
+            _suppressOfflineHotspotPrompt.value = true
         }
         discovery.clearDismissedIp(cleanIp)
         if (cleanIp.startsWith("http://") || cleanIp.startsWith("https://") || cleanIp.startsWith("ws://") || cleanIp.startsWith("wss://")) {
@@ -2420,9 +2437,8 @@ class DuoClient(private val context: Context) {
     fun autoConnectUsbHost(hostIp: String = "127.0.0.1", usbSerial: String = "") {
         val targetIp = hostIp.ifBlank { "127.0.0.1" }
         if (usbSerial.isNotBlank()) lastKnownUsbSerial = usbSerial
-        usbSessionHostLocked = true
         usbAutoConnectSuppressed = false
-        _usbConnectPrompt.value = null
+        lockUsbSessionAsNonHost("usb_auto_connect")
         val st = _state.value
         if (st.connected && (st.hostIp == targetIp || st.transport == "USB 0ms")) {
             sendControl(
@@ -2447,22 +2463,27 @@ class DuoClient(private val context: Context) {
 
     /**
      * Zero-Network Plug-and-Play USB/Type-C Auto-Monitor:
-     * Probes `http://127.0.0.1:19840/api/info` (created by Windows `adb reverse`) every 2.4s.
+     * Probes `http://127.0.0.1:19840/api/info` (created by Windows `adb reverse`) every 1.2s.
      * Works 100% OFFLINE with ZERO Wi-Fi, ZERO Cellular, ZERO LAN, and even when MIUI/EMUI blocks `am start`!
+     * Immediately hides already-open "HotspotSync" & "Bạn có phải là Host không?" dialogs upon USB plug-in.
      */
     private fun startUsbCableAutoMonitor() {
         if (usbAutoMonitorJob?.isActive == true) return
         val usbProbeHttp = okHttp.newBuilder()
-            .connectTimeout(450, TimeUnit.MILLISECONDS)
-            .readTimeout(650, TimeUnit.MILLISECONDS)
+            .connectTimeout(400, TimeUnit.MILLISECONDS)
+            .readTimeout(600, TimeUnit.MILLISECONDS)
             .build()
         usbAutoMonitorJob = scope.launch(Dispatchers.IO) {
             var cableSeenPreviously = false
             while (isActive) {
-                delay(2400L)
+                delay(1200L)
                 val st = _state.value
                 if (st.connected || st.connecting || st.isActingAsHost) {
-                    if (st.connected && st.transport == "USB 0ms") cableSeenPreviously = true
+                    if (st.connected && st.transport == "USB 0ms") {
+                        cableSeenPreviously = true
+                        _usbCableActive.value = true
+                        _suppressOfflineHotspotPrompt.value = true
+                    }
                     continue
                 }
                 val info = runCatching {
@@ -2482,6 +2503,18 @@ class DuoClient(private val context: Context) {
                     val pcH = info.optInt("screenHeight", 1080)
                     val pcId = info.optString("deviceId", "")
                     val pcVer = info.optString("version", "")
+                    val remoteHostRole = info.optString("usbSessionHostRole", "none")
+                    val remoteHostLocked = info.optBoolean("usbHostLocked", false) ||
+                        (remoteHostRole.isNotBlank() && remoteHostRole != "none")
+                    val remotePeerCount = info.optJSONArray("peers")?.length() ?: 0
+
+                    // USB/Type-C cable is LIVE -> immediately auto-hide HotspotSync prompt even before WS connects!
+                    _usbCableActive.value = true
+                    _suppressOfflineHotspotPrompt.value = true
+                    if (remoteHostLocked || remotePeerCount > 0) {
+                        lockUsbSessionAsNonHost("api_info_host_locked")
+                    }
+
                     discovery.upsertUsbHost(pcName, DuoProtocol.HUB_PORT, pcW, pcH, pcId, pcVer)
                     val shouldAutoConnect = !usbAutoConnectSuppressed && (!cableSeenPreviously || !_hasExternalNetwork.value || usbSessionHostLocked)
                     cableSeenPreviously = true
@@ -2494,9 +2527,13 @@ class DuoClient(private val context: Context) {
                         connect("127.0.0.1", DuoProtocol.HUB_PORT)
                     }
                 } else {
-                    if (cableSeenPreviously) {
+                    if (cableSeenPreviously || _usbCableActive.value) {
                         cableSeenPreviously = false
                         usbAutoConnectSuppressed = false
+                        _usbCableActive.value = false
+                        usbSessionHostLocked = false
+                        _usbHostLocked.value = false
+                        _suppressOfflineHotspotPrompt.value = false
                         discovery.removeUsbHostIfOffline()
                     }
                 }
@@ -2506,9 +2543,12 @@ class DuoClient(private val context: Context) {
 
     fun triggerUsbConnectPrompt(hostName: String, hostIp: String, usbSerial: String = "") {
         if (usbSerial.isNotBlank()) lastKnownUsbSerial = usbSerial
-        // Once a Host has already been selected for this USB/Type-C session, any newly plugged
-        // device automatically defaults to a Secondary Display Client without showing the dialog again!
-        if (usbSessionHostLocked || _state.value.isActingAsHost || _hostClients.value.isNotEmpty()) {
+        // USB/Type-C cable just attached -> immediately auto-hide any already-open HotspotSync modal!
+        _usbCableActive.value = true
+        _suppressOfflineHotspotPrompt.value = true
+        // Once a Host has already been selected for this USB/Type-C session (or we are already connected),
+        // any newly plugged device automatically joins as a Secondary Display Client without showing the Host prompt!
+        if (usbSessionHostLocked || _usbHostLocked.value || _state.value.isActingAsHost || _hostClients.value.isNotEmpty() || _state.value.connected) {
             _usbConnectPrompt.value = null
             if (!_state.value.isActingAsHost && !_state.value.connected && hostIp.isNotBlank()) {
                 pendingUsbDecisionSerial = usbSerial
@@ -2529,6 +2569,7 @@ class DuoClient(private val context: Context) {
     fun respondUsbConnectPrompt(accepted: Boolean, claimHost: Boolean = false) {
         val prompt = _usbConnectPrompt.value ?: return
         _usbConnectPrompt.value = null
+        _suppressOfflineHotspotPrompt.value = true
         if (!accepted) {
             if (_state.value.connected) {
                 sendControl(
@@ -2544,6 +2585,7 @@ class DuoClient(private val context: Context) {
         val role = if (claimHost) "host" else "client"
         if (claimHost) {
             usbSessionHostLocked = true
+            _usbHostLocked.value = true
             peerHubServer.start()
             peerHubServer.broadcastControl(
                 JSONObject()
@@ -2582,6 +2624,10 @@ class DuoClient(private val context: Context) {
         val cleanIp = targetIp.trim()
         if (cleanIp.isBlank()) return
         val lanIp = DuoInstallerPush.getLocalIpv4()
+        usbSessionHostLocked = true
+        _usbHostLocked.value = true
+        _suppressOfflineHotspotPrompt.value = true
+        _usbConnectPrompt.value = null
         peerHubServer.start()
         _state.value = _state.value.copy(isActingAsHost = true, projectDirection = "android_to_win")
         DuoLogger.info("network", "Requesting role swap: THIS Android ($lanIp:${DuoProtocol.ANDROID_HUB_PORT}) -> HOST, $cleanIp:$targetPort -> Client")
@@ -3935,6 +3981,18 @@ class DuoClient(private val context: Context) {
             }
             "hello" -> {
                 val rOs = json.optString("os", "windows")
+                val remoteHostLocked = json.optBoolean("usbHostLocked", false) ||
+                    json.optString("usbHostRole", "none") in setOf("self", "peer", "android_host")
+                val isUsbConn = _state.value.transport == "USB 0ms" ||
+                    _state.value.hostIp == "127.0.0.1" ||
+                    json.optBoolean("usbTransport", false)
+                _suppressOfflineHotspotPrompt.value = true
+                if (isUsbConn) {
+                    _usbCableActive.value = true
+                }
+                if (remoteHostLocked) {
+                    lockUsbSessionAsNonHost("ws_hello_host_locked")
+                }
                 _state.value = _state.value.copy(
                     hostName = json.optString("deviceName", if (rOs == "android") "Android" else "Windows PC"),
                     remoteOs = rOs,
@@ -4029,6 +4087,7 @@ class DuoClient(private val context: Context) {
                 val receiveHost = d == "win_to_android" && m !in listOf("source_only", "kvm")
                 DuoLogger.info("project", "Host project state: $m ($d) slot=#$slot")
                 if (m != "source_only") {
+                    lockUsbSessionAsNonHost("project_mode_state:$m")
                     triggerFirstPairingKeymapGuideIfNeeded()
                 }
                 if (receiveHost) {
@@ -4133,10 +4192,9 @@ class DuoClient(private val context: Context) {
                 }
             }
             "usb_role_claimed" -> {
-                // Other side clicked "Tôi là Host" -> dismiss our USB prompt AND lock session so
-                // future USB/Type-C plug-ins automatically default to Secondary Displays without prompting!
-                usbSessionHostLocked = true
-                _usbConnectPrompt.value = null
+                // Another device claimed Host -> immediately dismiss BOTH "Bạn có phải là Host không?" AND
+                // "Không có mạng - Bật HotspotSync?" and lock session so neither dialog reappears!
+                lockUsbSessionAsNonHost("ws_usb_role_claimed")
             }
             "set_android_screen_blank" -> {
                 val blank = json.optBoolean("blank", false)

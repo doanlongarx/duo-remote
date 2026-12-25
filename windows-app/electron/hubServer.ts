@@ -779,15 +779,32 @@ export class DuoHubServer {
         if (mapped && usbPeers.some((p) => p.info.meshProxyPort === mapped.localHubPort)) return true;
         return usbPeers.length >= Math.max(1, getAllUsbPortMappings().length);
       },
-      isHostLocked: () => this.usbSessionHostRole === 'self',
+      isHostLocked: () => this.usbSessionHostRole !== 'none' || this.peers.size > 0,
+      onTopologyChanged: () => {
+        if (this.peers.size === 0 && getAllUsbPortMappings().length === 0 && this.usbSessionHostRole !== 'none') {
+          this.usbSessionHostRole = 'none';
+          this.usbSessionHostName = '';
+        }
+        this.emitNetworkConnectivitySnapshot(true);
+      },
       onEvent: (ev: UsbAttachEvent) => {
-        // Once a Host has already been chosen for this USB/Type-C session, any newly plugged
-        // device automatically defaults to a Secondary Display Client with ZERO re-prompting!
-        if (this.usbSessionHostRole !== 'none') {
+        this.emitNetworkConnectivitySnapshot(true);
+        // Once ANY Host has already been chosen (or Windows already serves active peers), any newly plugged
+        // USB/Type-C device automatically joins silently as a Secondary Display with ZERO re-prompting!
+        if (this.usbSessionHostRole !== 'none' || this.peers.size > 0) {
+          if (this.usbSessionHostRole === 'none') {
+            this.usbSessionHostRole = 'self';
+            this.usbSessionHostName = os.hostname();
+          }
           if (ev.serial) this.usbMonitor.markHandled(ev.serial);
           duoLogger.info(
             'network',
             `USB/Type-C ${ev.model || ev.serial} auto-assigned as Secondary Display (Host locked: ${this.usbSessionHostName || this.usbSessionHostRole})`
+          );
+          const claimedRole = this.usbSessionHostRole === 'peer' ? 'host_by_peer' : 'host_by_windows';
+          this.broadcastToPeers(
+            { type: 'usb_role_claimed', role: claimedRole, hostName: this.usbSessionHostName || os.hostname() },
+            false
           );
           if (ev.status === 'prompting_connect') {
             this.sendToLocal({
@@ -879,11 +896,14 @@ export class DuoHubServer {
 
   private netStatusTimer: NodeJS.Timeout | null = null;
   private lastHasExternalNetwork: boolean | null = null;
+  private lastUsbAttachedCount: number = -1;
 
   public getNetworkConnectivitySnapshot(): {
     hasExternalNetwork: boolean;
     softApActive: boolean;
     activeInterfaces: string[];
+    usbAttachedCount: number;
+    usbSessionHostRole: 'none' | 'self' | 'peer';
   } {
     const softApActive = Boolean(this.softAp?.getSnapshot().active);
     const activeInterfaces: string[] = [];
@@ -903,24 +923,46 @@ export class DuoHubServer {
         activeInterfaces.push(`${name} (${ip})`);
       }
     }
+    const usbPeerCount = Array.from(this.peers.values()).filter((p) => p.info.transport === 'usb').length;
+    const usbAttachedCount = Math.max(getAllUsbPortMappings().length, usbPeerCount);
     return {
       hasExternalNetwork: activeInterfaces.length > 0,
       softApActive,
       activeInterfaces,
+      usbAttachedCount,
+      usbSessionHostRole: this.usbSessionHostRole,
     };
+  }
+
+  private emitNetworkConnectivitySnapshot(force = false): void {
+    const snap = this.getNetworkConnectivitySnapshot();
+    if (
+      force ||
+      this.lastHasExternalNetwork !== snap.hasExternalNetwork ||
+      this.lastUsbAttachedCount !== snap.usbAttachedCount
+    ) {
+      this.lastHasExternalNetwork = snap.hasExternalNetwork;
+      this.lastUsbAttachedCount = snap.usbAttachedCount;
+      this.sendToLocal({ type: 'network_status', ...snap });
+    }
+  }
+
+  private lockWindowsAsHost(reason: string): void {
+    if (this.usbSessionHostRole !== 'none') return;
+    this.usbSessionHostRole = 'self';
+    this.usbSessionHostName = os.hostname();
+    duoLogger.info('network', `USB/Type-C HOST auto-locked to THIS Windows PC (${this.usbSessionHostName}) [${reason}]`);
+    this.broadcastToPeers(
+      { type: 'usb_role_claimed', role: 'host_by_windows', hostName: this.usbSessionHostName },
+      false
+    );
+    this.sendToLocal({ type: 'usb_role_claimed', role: 'host_by_windows', hostName: this.usbSessionHostName });
   }
 
   private startNetworkConnectivityMonitor(): void {
     if (this.netStatusTimer) return;
-    const emitIfChanged = (force = false) => {
-      const snap = this.getNetworkConnectivitySnapshot();
-      if (force || this.lastHasExternalNetwork !== snap.hasExternalNetwork) {
-        this.lastHasExternalNetwork = snap.hasExternalNetwork;
-        this.sendToLocal({ type: 'network_status', ...snap });
-      }
-    };
-    setTimeout(() => emitIfChanged(true), 1200);
-    this.netStatusTimer = setInterval(() => emitIfChanged(false), 3500);
+    setTimeout(() => this.emitNetworkConnectivitySnapshot(true), 1200);
+    this.netStatusTimer = setInterval(() => this.emitNetworkConnectivitySnapshot(false), 3500);
   }
 
   public stop(): void {
@@ -984,6 +1026,7 @@ export class DuoHubServer {
     if (conn) {
       conn.info.displayMode = mode;
       conn.info.projectMode = mode === 'extend' ? 'extend' : 'duplicate';
+      this.lockWindowsAsHost(`display_mode:${mode}`);
       this.emitPeersState();
       void this.broadcastDisplayLayout();
     }
@@ -998,6 +1041,9 @@ export class DuoHubServer {
     if (conn) {
       conn.info.projectMode = projectMode;
       conn.info.displayMode = projectMode === 'extend' ? 'extend' : 'mirror';
+      if (projectMode !== 'source_only') {
+        this.lockWindowsAsHost(`project_mode:${projectMode}`);
+      }
       this.displayManager?.syncSlotMode(peerId, projectMode);
       if (projectMode !== 'extend') {
         const ded = this.localVideoSockets.get(peerId);
@@ -1470,6 +1516,13 @@ export class DuoHubServer {
       mesh: this.netMesh.getSnapshot(),
       droppedVideoFrames: this.droppedVideoFrames,
       musicTrackCount: this.musicLibrary.getTracks().length,
+      usbSessionHostRole: this.usbSessionHostRole,
+      usbSessionHostName: this.usbSessionHostName,
+      usbHostLocked: this.usbSessionHostRole !== 'none',
+      usbAttachedCount: Math.max(
+        getAllUsbPortMappings().length,
+        peers.filter((p) => p.transport === 'usb').length
+      ),
     };
   }
 
@@ -2044,6 +2097,11 @@ export class DuoHubServer {
     });
 
     const bounds = getScreenBounds();
+    const hostLockedForPeer = this.usbSessionHostRole !== 'none' || this.peers.size > 1;
+    if (this.peers.size > 1 && this.usbSessionHostRole === 'none') {
+      this.usbSessionHostRole = 'self';
+      this.usbSessionHostName = os.hostname();
+    }
     this.sendToSpecificPeer(conn, {
       type: 'hello',
       deviceName: os.hostname(),
@@ -2057,7 +2115,21 @@ export class DuoHubServer {
       meshProxyPort: 19845,
       serverNow: Date.now(),
       version: APP_VERSION,
+      usbHostLocked: hostLockedForPeer,
+      usbHostRole: this.usbSessionHostRole !== 'none' ? this.usbSessionHostRole : (hostLockedForPeer ? 'self' : 'none'),
+      usbHostName: this.usbSessionHostName || os.hostname(),
+      usbTransport: transport === 'usb',
     });
+    if (hostLockedForPeer) {
+      this.sendToSpecificPeer(conn, {
+        type: 'usb_role_claimed',
+        role: this.usbSessionHostRole === 'peer' ? 'host_by_peer' : 'host_by_windows',
+        hostName: this.usbSessionHostName || os.hostname(),
+      });
+    }
+    if (transport === 'usb') {
+      this.emitNetworkConnectivitySnapshot(true);
+    }
     duoLogger.info('network', `Peer connected: ${info.deviceName} (${info.os})`, {
       peerId,
       remoteIp,
@@ -2127,12 +2199,13 @@ export class DuoHubServer {
     if (this.activeAudioSourcePeerId === peerId) {
       this.activeAudioSourcePeerId = null;
     }
-    if (this.peers.size === 0) {
+    if (this.peers.size === 0 && getAllUsbPortMappings().length === 0) {
       this.usbSessionHostRole = 'none';
       this.usbSessionHostName = '';
     }
     this.onPeerDisconnectedCb?.(peerId);
     this.sendToLocal({ type: 'peer_stream_cleanup', peerId });
+    this.emitNetworkConnectivitySnapshot(true);
 
     if (this.activePeerId === peerId) {
       this.activePeerId = this.getPeers()[0]?.peerId || null;
@@ -2439,6 +2512,17 @@ export class DuoHubServer {
               true
             );
             return;
+          }
+
+          if (
+            type === 'stream_start' ||
+            type === 'audio_bridge_start' ||
+            type === 'music_sync_pcm_start' ||
+            type === 'project_mode_state'
+          ) {
+            if (type !== 'project_mode_state' || String(msg.mode || 'source_only') !== 'source_only') {
+              this.lockWindowsAsHost(`local_cmd:${type}`);
+            }
           }
 
           if (type === 'usb_role_claimed') {
@@ -3209,7 +3293,7 @@ export class DuoHubServer {
             hostPort: typeof msg.hostPort === 'number' ? msg.hostPort : undefined,
             usbSerial: serial || peer.info.usbSerial || undefined,
           });
-        } else if (accepted && (this.usbSessionHostRole === 'none' || this.pendingUsbModeChooser)) {
+        } else if (accepted && this.usbSessionHostRole !== 'peer' && (this.usbSessionHostRole === 'none' || this.pendingUsbModeChooser)) {
           this.pendingUsbModeChooser = false;
           this.sendToLocal({ type: 'usb_mode_chooser_prompt', peer: peer.info });
         }
@@ -3235,6 +3319,10 @@ export class DuoHubServer {
 
       case 'role_swap_to_client': {
         duoLogger.info('network', `Role swap requested by ${peer.info.deviceName} (${peer.info.os}) — becoming secondary client`);
+        this.usbSessionHostRole = 'peer';
+        this.usbSessionHostName = peer.info.deviceName;
+        this.broadcastToPeers({ type: 'usb_role_claimed', role: 'host_by_peer', hostName: peer.info.deviceName }, false);
+        this.sendToLocal({ type: 'usb_role_claimed', role: 'host_by_peer', hostName: peer.info.deviceName });
         void this.triggerBecomeSecondaryForPeer(peer, {
           hostIp: typeof msg.hostIp === 'string' ? msg.hostIp : undefined,
           hostPort: typeof msg.hostPort === 'number' ? msg.hostPort : undefined,
@@ -3546,12 +3634,13 @@ export class DuoHubServer {
     if (this.activeAudioSourcePeerId === peerId) {
       this.activeAudioSourcePeerId = null;
     }
-    if (this.peers.size === 0) {
+    if (this.peers.size === 0 && getAllUsbPortMappings().length === 0) {
       this.usbSessionHostRole = 'none';
       this.usbSessionHostName = '';
     }
     this.onPeerDisconnectedCb?.(peerId);
     this.emitPeersState();
+    this.emitNetworkConnectivitySnapshot(true);
     void this.broadcastDisplayLayout();
     duoLogger.info('network', `User disconnected peer ${peer.info.deviceName} (${peerId}) -> reverted to Connect Now`);
     return true;

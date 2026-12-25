@@ -1022,6 +1022,13 @@ export const App: React.FC = () => {
       onStateChange: (sess) => {
         if (!alive) return;
         setRemotePcSession(sess);
+        if (sess.connected) {
+          // Connected as secondary client to another Host -> immediately hide both Host & HotspotSync modals!
+          setUsbAttachEvent(null);
+          setUsbModeChooserPeer(null);
+          setHotspotSyncPromptOpen(false);
+          hotspotPromptDismissedRef.current = true;
+        }
       },
       onVideoBinary: (buf) => {
         receiver.handleBinaryMessage(buf, true);
@@ -1058,6 +1065,13 @@ export const App: React.FC = () => {
       },
       onControlMessage: (msg) => {
         const type = String(msg.type || '');
+        if (type === 'usb_role_claimed' || type === 'hello') {
+          setUsbAttachEvent(null);
+          setUsbModeChooserPeer(null);
+          setHotspotSyncPromptOpen(false);
+          hotspotPromptDismissedRef.current = true;
+          return;
+        }
         if (type === 'touch') {
           const act = String(msg.action || 'up');
           const nx = Number(msg.x ?? 0.5);
@@ -1173,8 +1187,14 @@ export const App: React.FC = () => {
       if (!alive) return;
       if (netSnap && typeof netSnap.hasExternalNetwork === 'boolean') {
         setHasExternalNetwork(netSnap.hasExternalNetwork);
-        const hasUsbPeer = Array.isArray(hInfo?.peers) && hInfo.peers.some((p: PeerInfo) => p.transport === 'usb');
-        if (!netSnap.hasExternalNetwork && !hInfo?.softAp?.active && !hasUsbPeer && !hotspotPromptDismissedRef.current) {
+        const hasUsbPeer =
+          (Array.isArray(hInfo?.peers) && hInfo.peers.some((p: PeerInfo) => p.transport === 'usb')) ||
+          Number((netSnap as { usbAttachedCount?: number }).usbAttachedCount || hInfo?.usbAttachedCount || 0) > 0 ||
+          Boolean(hInfo?.usbHostLocked);
+        if (hasUsbPeer) {
+          setHotspotSyncPromptOpen(false);
+          hotspotPromptDismissedRef.current = true;
+        } else if (!netSnap.hasExternalNetwork && !hInfo?.softAp?.active && !hotspotPromptDismissedRef.current) {
           setHotspotSyncPromptOpen(true);
         }
       }
@@ -1235,6 +1255,10 @@ export const App: React.FC = () => {
               const list = Array.isArray(msg.peers) ? (msg.peers as PeerInfo[]) : p ? [p] : [];
               setPeer(p);
               setPeers(list);
+              if (list.length > 0) {
+                setHotspotSyncPromptOpen(false);
+                hotspotPromptDismissedRef.current = true;
+              }
               if (p?.projectMode) {
                 setProjectMode(p.projectMode);
               }
@@ -1745,15 +1769,23 @@ export const App: React.FC = () => {
               break;
             }
             case 'usb_role_claimed': {
-              // The other device clicked "Tôi là Host" (or we did) -> immediately dismiss our USB prompt!
+              // A device claimed Host -> immediately dismiss BOTH "Tôi là Host" and "Không có mạng - Bật HotspotSync?"!
               setUsbAttachEvent(null);
+              setHotspotSyncPromptOpen(false);
+              hotspotPromptDismissedRef.current = true;
+              if (String(msg.role || '') === 'host_by_peer') {
+                setUsbModeChooserPeer(null);
+              }
               break;
             }
             case 'usb_device_event': {
               const ev = msg.event as UsbAttachEvent | undefined;
+              // USB/Type-C cable plugged in -> immediately hide HotspotSync prompt so devices communicate over USB!
+              setHotspotSyncPromptOpen(false);
+              hotspotPromptDismissedRef.current = true;
               if (ev) {
-                if (msg.autoSecondary) {
-                  // Host already chosen for this session -> never re-prompt "Tôi là Host" on subsequent USB devices!
+                if (msg.autoSecondary || remotePcClientRef.current?.getSession()?.connected) {
+                  // Host already chosen (or Windows is already a non-Host secondary client) -> never prompt "Tôi là Host"!
                   setUsbAttachEvent(null);
                   break;
                 }
@@ -1770,6 +1802,7 @@ export const App: React.FC = () => {
               if (usbPeer) {
                 setUsbAttachEvent(null);
                 setHotspotSyncPromptOpen(false);
+                hotspotPromptDismissedRef.current = true;
                 setUsbModeChooserPeer(usbPeer);
               }
               break;
@@ -1785,6 +1818,8 @@ export const App: React.FC = () => {
                 audioBridgeRef.current?.stopCapture();
                 setUsbAttachEvent(null);
                 setUsbModeChooserPeer(null);
+                setHotspotSyncPromptOpen(false);
+                hotspotPromptDismissedRef.current = true;
                 videoReceiverRef.current?.reset();
                 void audioBridgeRef.current?.ensurePlaybackReady();
                 remotePcClientRef.current.connect({
@@ -1809,12 +1844,19 @@ export const App: React.FC = () => {
             case 'network_status': {
               const ext = Boolean(msg.hasExternalNetwork);
               setHasExternalNetwork(ext);
-              const hasUsbPeer = peersRef.current.some((p) => p.transport === 'usb');
-              if (!ext && !hasUsbPeer && !hotspotPromptDismissedRef.current) {
+              const hasUsbOrActiveSession =
+                Number(msg.usbAttachedCount || 0) > 0 ||
+                peersRef.current.length > 0 ||
+                Boolean(remotePcClientRef.current?.getSession()?.connected) ||
+                (typeof msg.usbSessionHostRole === 'string' && msg.usbSessionHostRole !== 'none');
+              if (hasUsbOrActiveSession) {
+                setHotspotSyncPromptOpen(false);
+                hotspotPromptDismissedRef.current = true;
+              } else if (!ext && !hotspotPromptDismissedRef.current) {
                 setHotspotSyncPromptOpen(true);
-              } else if (ext || hasUsbPeer) {
-                if (ext) hotspotPromptDismissedRef.current = false;
-                if (hasUsbPeer) setHotspotSyncPromptOpen(false);
+              } else if (ext) {
+                hotspotPromptDismissedRef.current = false;
+                setHotspotSyncPromptOpen(false);
               }
               break;
             }

@@ -1331,6 +1331,9 @@ class AndroidPeerHubServer(
                 put("displaySlot", displaySlot)
                 put("serverNow", System.currentTimeMillis())
                 put("version", AppUpdater.CURRENT_VERSION)
+                put("usbHostLocked", true)
+                put("usbHostRole", "android_host")
+                put("usbHostName", Build.MODEL ?: "Android")
             }.toString()
         )
     }

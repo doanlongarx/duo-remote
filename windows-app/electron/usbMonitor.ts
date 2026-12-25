@@ -33,6 +33,7 @@ export class UsbHotplugMonitor {
   private scanning = false;
   private httpPort: number;
   private onEvent: (ev: UsbAttachEvent) => void;
+  private onTopologyChanged?: () => void;
   private hasUsbPeerConnected: (serial: string) => boolean;
   private isHostLocked: () => boolean;
 
@@ -40,11 +41,13 @@ export class UsbHotplugMonitor {
     httpPort?: number;
     hasUsbPeerConnected: (serial: string) => boolean;
     isHostLocked?: () => boolean;
+    onTopologyChanged?: () => void;
     onEvent: (ev: UsbAttachEvent) => void;
   }) {
     this.httpPort = opts.httpPort || 19840;
     this.hasUsbPeerConnected = opts.hasUsbPeerConnected;
     this.isHostLocked = opts.isHostLocked || (() => false);
+    this.onTopologyChanged = opts.onTopologyChanged;
     this.onEvent = opts.onEvent;
   }
 
@@ -98,6 +101,7 @@ export class UsbHotplugMonitor {
         if (installed) {
           await wakeAndroidViaAdb(dev.serial, '127.0.0.1', {
             usb_auto_connect: '1',
+            host_locked: '1',
             host_name: label,
             usb_serial: dev.serial,
           });
@@ -121,12 +125,17 @@ export class UsbHotplugMonitor {
       const activeSet = new Set(usbOnly.map((d) => d.serial));
 
       // Remove unplugged devices so replugging prompts freshly and frees their USB port allocation
+      let topologyChanged = false;
       for (const prev of Array.from(this.knownUsbSerials)) {
         if (!activeSet.has(prev)) {
           this.knownUsbSerials.delete(prev);
           this.lastHealMs.delete(prev);
           releaseUsbPortMapping(prev);
+          topologyChanged = true;
         }
+      }
+      if (topologyChanged) {
+        this.onTopologyChanged?.();
       }
 
       const now = Date.now();
@@ -149,6 +158,7 @@ export class UsbHotplugMonitor {
               if (installed) {
                 await wakeAndroidViaAdb(dev.serial, '127.0.0.1', {
                   usb_auto_connect: '1',
+                  host_locked: '1',
                   host_name: os.hostname(),
                   usb_serial: dev.serial,
                 });
@@ -167,15 +177,16 @@ export class UsbHotplugMonitor {
   private async handleNewUsbAndroid(serial: string, model: string): Promise<UsbAttachEvent | null> {
     const hostName = os.hostname();
     await enableUsbBridge(serial, this.httpPort, 19841);
+    this.onTopologyChanged?.();
     const installed = await isDuoInstalledViaAdb(serial);
 
     if (installed) {
       const alreadyConnected = this.hasUsbPeerConnected(serial);
       const hostLocked = this.isHostLocked();
       if (!alreadyConnected) {
-        // Always auto-connect seamlessly when Host is locked (or nudge connect directly over 127.0.0.1)
+        // Always auto-connect seamlessly when Host is already locked (never re-prompt "Bạn có phải là Host không?")
         const extras: Record<string, string> = hostLocked
-          ? { usb_auto_connect: '1', host_name: hostName, usb_serial: serial }
+          ? { usb_auto_connect: '1', host_locked: '1', host_name: hostName, usb_serial: serial }
           : { usb_prompt: '1', host_name: hostName, usb_serial: serial };
         await wakeAndroidViaAdb(serial, '127.0.0.1', extras);
       }

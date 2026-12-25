@@ -223,6 +223,10 @@ export interface HostInfo {
   mesh?: MeshSnapshot;
   droppedVideoFrames: number;
   musicTrackCount: number;
+  usbSessionHostRole?: 'none' | 'self' | 'peer';
+  usbSessionHostName?: string;
+  usbHostLocked?: boolean;
+  usbAttachedCount?: number;
 }
 
 export interface OnlineUpdateInfo {
@@ -842,6 +846,8 @@ export interface DuoBridgeApi {
     hasExternalNetwork: boolean;
     softApActive: boolean;
     activeInterfaces: string[];
+    usbAttachedCount?: number;
+    usbSessionHostRole?: 'none' | 'self' | 'peer';
   }>;
   openBluetoothAudioSettings?: () => Promise<{ ok: boolean; error?: string }>;
   triggerUsbScan?: () => Promise<UsbAttachEvent[]>;

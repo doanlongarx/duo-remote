@@ -285,7 +285,8 @@ class MainActivity : ComponentActivity() {
         val intentRelay = intent?.getStringExtra("relay")
         val intentDeviceId = intent?.getStringExtra("deviceId")
         val intentHost = intent?.getStringExtra("host")
-        val intentUsbAutoConnect = intent?.getStringExtra("usb_auto_connect") == "1"
+        val intentUsbAutoConnect = intent?.getStringExtra("usb_auto_connect") == "1" ||
+            intent?.getStringExtra("host_locked") == "1"
         val intentUsbPrompt = intent?.getStringExtra("usb_prompt") == "1"
         if (intentUsbAutoConnect) {
             val hIp = intentHost ?: "127.0.0.1"
@@ -535,7 +536,8 @@ class MainActivity : ComponentActivity() {
         val intentRelay = intent.getStringExtra("relay")
         val intentDeviceId = intent.getStringExtra("deviceId")
         val intentHost = intent.getStringExtra("host")
-        val intentUsbAutoConnect = intent.getStringExtra("usb_auto_connect") == "1"
+        val intentUsbAutoConnect = intent.getStringExtra("usb_auto_connect") == "1" ||
+            intent.getStringExtra("host_locked") == "1"
         val intentUsbPrompt = intent.getStringExtra("usb_prompt") == "1"
         if (intentUsbAutoConnect) {
             val hIp = intentHost ?: "127.0.0.1"
@@ -696,11 +698,22 @@ private fun DuoAndroidApp(
     val wifiDirectState by client.wifiDirect.state.collectAsState()
     val hotspotState by client.hotspotState.collectAsState()
     val hasExternalNetwork by client.hasExternalNetwork.collectAsState()
+    val usbCableActive by client.usbCableActive.collectAsState()
+    val usbHostLocked by client.usbHostLocked.collectAsState()
+    val suppressHotspotPrompt by client.suppressOfflineHotspotPrompt.collectAsState()
     var hotspotPromptDismissed by rememberSaveable { mutableStateOf(false) }
     var hotspotPromptOpen by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(hasExternalNetwork, hotspotState.active, state.connected, state.isActingAsHost) {
-        if (state.connected || state.isActingAsHost) {
+    LaunchedEffect(
+        hasExternalNetwork,
+        hotspotState.active,
+        state.connected,
+        state.isActingAsHost,
+        usbCableActive,
+        suppressHotspotPrompt
+    ) {
+        if (state.connected || state.isActingAsHost || usbCableActive || suppressHotspotPrompt) {
             hotspotPromptOpen = false
+            hotspotPromptDismissed = true
         } else if (!hasExternalNetwork && !hotspotState.active && !hotspotPromptDismissed) {
             hotspotPromptOpen = true
         } else if (hasExternalNetwork) {
@@ -1529,7 +1542,7 @@ private fun DuoAndroidApp(
             pendingHostSecondOnly = pendingHostSecondOnly,
             pendingAndroidWakePrompt = pendingAndroidWakePrompt,
             onDismissPendingAndroidWakePrompt = { pendingAndroidWakePrompt = null },
-            usbConnectPrompt = usbConnectPrompt,
+            usbConnectPrompt = if (usbHostLocked || state.isActingAsHost) null else usbConnectPrompt,
             showSendInstallerDialog = showSendInstallerDialog,
             onDismissSendInstallerDialog = { showSendInstallerDialog = false },
             onRequestRuntimePermissions = onRequestRuntimePermissions,
