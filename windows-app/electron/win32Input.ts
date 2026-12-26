@@ -961,9 +961,12 @@ export interface SystemVolumeState {
 const CORE_AUDIO_PS_SCRIPT = `
 Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue
 Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue
+Add-Type -AssemblyName WindowsBase -ErrorAction SilentlyContinue
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential)]
+public struct DUO_POINT { public int X, Y; }
 [StructLayout(LayoutKind.Sequential)]
 public struct DUO_RECT { public int Left, Top, Right, Bottom; }
 [StructLayout(LayoutKind.Sequential)]
@@ -981,11 +984,34 @@ public struct DUO_GUITHREADINFO {
 public static class DuoGuiCaret {
   [DllImport("user32.dll")]
   private static extern bool GetGUIThreadInfo(uint idThread, ref DUO_GUITHREADINFO lpgui);
+  [DllImport("user32.dll")]
+  private static extern bool GetCursorPos(out DUO_POINT pt);
+  [DllImport("user32.dll")]
+  private static extern bool ClientToScreen(IntPtr hWnd, ref DUO_POINT pt);
+  [DllImport("user32.dll")]
+  private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  public static void EnablePerMonitorDpi() {
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+  }
+  public static DUO_POINT CursorPos() {
+    DUO_POINT pt;
+    GetCursorPos(out pt);
+    return pt;
+  }
   public static bool HasActiveCaret() {
     var info = new DUO_GUITHREADINFO();
     info.cbSize = Marshal.SizeOf(typeof(DUO_GUITHREADINFO));
     if (!GetGUIThreadInfo(0, ref info)) return false;
     return info.hwndCaret != IntPtr.Zero && (info.rcCaret.Bottom > info.rcCaret.Top);
+  }
+  public static bool HasCaretNear(int px, int py, int maxDist) {
+    var info = new DUO_GUITHREADINFO();
+    info.cbSize = Marshal.SizeOf(typeof(DUO_GUITHREADINFO));
+    if (!GetGUIThreadInfo(0, ref info)) return false;
+    if (info.hwndCaret == IntPtr.Zero || info.rcCaret.Bottom <= info.rcCaret.Top) return false;
+    DUO_POINT c = new DUO_POINT { X = info.rcCaret.Left, Y = (info.rcCaret.Top + info.rcCaret.Bottom) / 2 };
+    if (!ClientToScreen(info.hwndCaret, ref c)) return false;
+    return Math.Abs(c.X - px) <= maxDist && Math.Abs(c.Y - py) <= maxDist;
   }
 }
 [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -1048,57 +1074,175 @@ public static class DuoCoreAudio {
   }
 }
 "@
-function Test-DuoTextInputFocused {
+[DuoGuiCaret]::EnablePerMonitorDpi()
+
+$script:DuoNonInputTypes = @(
+  'ControlType.Button', 'ControlType.Hyperlink', 'ControlType.Image',
+  'ControlType.CheckBox', 'ControlType.RadioButton', 'ControlType.MenuItem',
+  'ControlType.Menu', 'ControlType.MenuBar', 'ControlType.TabItem', 'ControlType.Tab',
+  'ControlType.Slider', 'ControlType.ScrollBar', 'ControlType.Thumb',
+  'ControlType.ToolBar', 'ControlType.TitleBar', 'ControlType.SplitButton',
+  'ControlType.TreeItem', 'ControlType.Header', 'ControlType.HeaderItem',
+  'ControlType.StatusBar', 'ControlType.Separator', 'ControlType.ProgressBar',
+  'ControlType.ToolTip', 'ControlType.Spinner'
+)
+$script:DuoShellClasses = '^(Shell_TrayWnd|Progman|WorkerW|MSTaskListWClass|TrayNotifyWnd|TaskListThumbnailWnd|ReBarWindow32|Start|SysListView32)$'
+
+function Test-DuoPointInRect([System.Windows.Rect]$rect, [int]$px, [int]$py, [int]$pad) {
+  if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { return $false }
+  return ($px -ge ($rect.Left - $pad) -and $px -le ($rect.Right + $pad) -and $py -ge ($rect.Top - $pad) -and $py -le ($rect.Bottom + $pad))
+}
+
+function Test-DuoElementIsHardNonInput($el) {
+  if ($null -eq $el) { return $true }
   try {
-    if ([DuoGuiCaret]::HasActiveCaret()) { return $true }
-  } catch {}
-  try {
-    $el = [System.Windows.Automation.AutomationElement]::FocusedElement
-    if ($null -eq $el) { return $false }
-    $ct = $el.Current.ControlType
+    $ctName = $el.Current.ControlType.ProgrammaticName
+    if ($script:DuoNonInputTypes -contains $ctName) { return $true }
+    if ($ctName -eq 'ControlType.ListItem' -or $ctName -eq 'ControlType.DataItem') { return $true }
     $cls = [string]$el.Current.ClassName
-    $loc = ([string]$el.Current.LocalizedControlType).ToLowerInvariant()
+    if ($cls -match $script:DuoShellClasses) { return $true }
+  } catch {}
+  return $false
+}
+
+function Test-DuoElementIsEditable($el, [int]$px, [int]$py, [int]$depth) {
+  if ($null -eq $el -or $depth -gt 2) { return $false }
+  try {
+    if (-not $el.Current.IsEnabled) { return $false }
+    if ($el.Current.IsOffscreen) { return $false }
+    $ct = $el.Current.ControlType
+    $ctName = $ct.ProgrammaticName
+    if ($script:DuoNonInputTypes -contains $ctName) { return $false }
+    if ($ctName -eq 'ControlType.ListItem' -or $ctName -eq 'ControlType.DataItem') { return $false }
+    $cls = [string]$el.Current.ClassName
+    if ($cls -match $script:DuoShellClasses) { return $false }
+
     $vp = $null
     $hasVal = $el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)
     $isRo = $false
     if ($hasVal -and $null -ne $vp) {
       try { $isRo = [bool]$vp.Current.IsReadOnly } catch { $isRo = $false }
     }
+
+    # 1. Standard Edit / Search / Password / Input / Textarea controls
     if ($ct -eq [System.Windows.Automation.ControlType]::Edit) {
       if ($hasVal -and $isRo) { return $false }
       return $true
     }
-    if ($ct -eq [System.Windows.Automation.ControlType]::ComboBox -and $hasVal -and (-not $isRo)) {
-      return $true
+
+    # 2. Editable ComboBox (reject read-only dropdown selects)
+    if ($ct -eq [System.Windows.Automation.ControlType]::ComboBox) {
+      if ($hasVal -and (-not $isRo)) { return $true }
+      return $false
     }
-    if ($loc -match 'edit|search|text box|textbox|nhập') {
-      if (-not ($hasVal -and $isRo)) { return $true }
+
+    # 3. Text child inside an editable input or contenteditable div (e.g., tapping existing typed text)
+    if ($ct -eq [System.Windows.Automation.ControlType]::Text) {
+      $tpText = $null
+      if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tpText) -and $null -ne $tpText) {
+        try {
+          $r = $tpText.DocumentRange
+          $roAttr = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
+          if ($roAttr -is [bool]) { return (-not $roAttr) }
+        } catch {}
+      }
+      try {
+        $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($el)
+        if ($null -ne $parent) {
+          return (Test-DuoElementIsEditable $parent $px $py ($depth + 1))
+        }
+      } catch {}
+      return $false
     }
-    $tp = $null
-    $hasText = $el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)
+
+    # 4. Rich text documents / contenteditable / Notepad / Word / VS Code / Terminal
     if ($ct -eq [System.Windows.Automation.ControlType]::Document -or
         $ct -eq [System.Windows.Automation.ControlType]::Group -or
         $ct -eq [System.Windows.Automation.ControlType]::Custom -or
         $ct -eq [System.Windows.Automation.ControlType]::Pane) {
-      if ($hasVal -and (-not $isRo)) { return $true }
-      if ($cls -match 'RichEdit|_WwG|Scintilla|Notepad|TextBox|Edit|Term|Console|Chrome_RenderWidgetHostHWND') {
-        if ($hasText) {
-          try {
-            $sel = $tp.GetSelection()
-            if ($null -ne $sel -and $sel.Length -gt 0) { return $true }
-          } catch {}
-        }
-        if ($cls -notmatch 'Chrome_RenderWidgetHostHWND') { return $true }
-      }
-      if ($hasText -and (-not ($hasVal -and $isRo))) {
+      if ($hasVal -and $isRo) { return $false }
+      $tp = $null
+      $hasText = $el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)
+      if ($hasText -and $null -ne $tp) {
+        # Exact Windows Tablet Mode check: TextPattern.IsReadOnlyAttribute at the tapped point!
+        # Read-only webpages in Chrome/Edge/PDF return True; Word/Notepad/contenteditable/Google Docs return False!
         try {
-          $sel = $tp.GetSelection()
-          if ($null -ne $sel -and $sel.Length -gt 0 -and $ct -eq [System.Windows.Automation.ControlType]::Document) {
-            return $true
+          $rng = $null
+          try { $rng = $tp.RangeFromPoint([System.Windows.Point]::new($px, $py)) } catch {}
+          if ($null -eq $rng) {
+            try {
+              $sel = $tp.GetSelection()
+              if ($null -ne $sel -and $sel.Length -gt 0) { $rng = $sel[0] }
+            } catch {}
+          }
+          if ($null -eq $rng) {
+            try { $rng = $tp.DocumentRange } catch {}
+          }
+          if ($null -ne $rng) {
+            $roAttr = $rng.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
+            if ($roAttr -is [bool]) {
+              return (-not $roAttr)
+            }
           }
         } catch {}
       }
+      if ($cls -match '^(RichEdit|RichEdit20|RICHEDIT50|_WwG|Scintilla|Edit|ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS)') {
+        return $true
+      }
+      if ($hasVal -and (-not $isRo) -and $ct -ne [System.Windows.Automation.ControlType]::Pane -and $ct -ne [System.Windows.Automation.ControlType]::Document) {
+        return $true
+      }
+      return $false
     }
+
+    return $false
+  } catch {
+    return $false
+  }
+}
+
+function Test-DuoTabletModeTextInput([int]$px, [int]$py) {
+  try {
+    if ($px -le -90000 -or $py -le -90000) {
+      $curPt = [DuoGuiCaret]::CursorPos()
+      $px = $curPt.X
+      $py = $curPt.Y
+    }
+    $ptEl = $null
+    try { $ptEl = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($px, $py)) } catch {}
+
+    # Tablet Mode Rule 1: Tapping a non-text interactive control (Button/Link/Taskbar/Desktop/Tab/Menu/Icon)
+    # MUST NEVER open the keyboard — even if a previous text field still holds focus!
+    if ($null -ne $ptEl -and (Test-DuoElementIsHardNonInput $ptEl)) {
+      return $false
+    }
+
+    $focEl = $null
+    try { $focEl = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
+
+    # Tablet Mode Rule 2: The element directly under the tapped point is genuinely editable
+    if ($null -ne $ptEl -and (Test-DuoElementIsEditable $ptEl $px $py 0)) {
+      return $true
+    }
+
+    # Tablet Mode Rule 3: Custom/Web/Electron wrapper where FromPoint returns a container Pane/Group,
+    # while FocusedElement moved to an editable control whose bounding box CONTAINS the tap point
+    if ($null -ne $focEl -and (Test-DuoElementIsEditable $focEl $px $py 0)) {
+      try {
+        $fRect = $focEl.Current.BoundingRectangle
+        if (Test-DuoPointInRect $fRect $px $py 12) {
+          return $true
+        }
+      } catch {}
+    }
+
+    # Tablet Mode Rule 4: Legacy Win32 / custom-drawn editor whose blinking caret is right at the tap point
+    if ([DuoGuiCaret]::HasCaretNear($px, $py, 80)) {
+      if ($null -eq $ptEl) { return $true }
+      $ptCls = [string]$ptEl.Current.ClassName
+      if ($ptCls -notmatch $script:DuoShellClasses) { return $true }
+    }
+
     return $false
   } catch {
     return $false
@@ -1119,8 +1263,15 @@ while ($true) {
     } elseif ($cmd.StartsWith("MUTE ")) {
       $m = ($cmd.Substring(5) -eq "1")
       [Console]::Out.WriteLine("VOL:" + [DuoCoreAudio]::SetMute($m))
-    } elseif ($cmd -eq "CHECK_IME") {
-      $active = Test-DuoTextInputFocused
+    } elseif ($cmd.StartsWith("CHECK_IME")) {
+      $parts = $cmd.Split(' ')
+      $qx = -99999
+      $qy = -99999
+      if ($parts.Length -ge 3) {
+        [void][int]::TryParse($parts[1], [ref]$qx)
+        [void][int]::TryParse($parts[2], [ref]$qy)
+      }
+      $active = Test-DuoTabletModeTextInput $qx $qy
       [Console]::Out.WriteLine("IME:" + $(if ($active) { "1" } else { "0" }))
     }
   } catch {
@@ -1225,13 +1376,17 @@ export function warmUpWin32Helper(): void {
   ensureVolHelper();
 }
 
-export function getWindowsTextInputFocused(): Promise<boolean> {
+export function getWindowsTextInputFocused(screenX?: number, screenY?: number): Promise<boolean> {
   if (!ensureVolHelper()) return Promise.resolve(false);
+  const cmd =
+    typeof screenX === 'number' && typeof screenY === 'number' && Number.isFinite(screenX) && Number.isFinite(screenY)
+      ? `CHECK_IME ${Math.round(screenX)} ${Math.round(screenY)}`
+      : 'CHECK_IME';
   return new Promise((resolve) => {
     // Coalesce pending CHECK_IME queries so rapid clicks never queue up
-    volQueue = volQueue.filter((q) => q.cmd !== 'CHECK_IME');
+    volQueue = volQueue.filter((q) => !q.cmd.startsWith('CHECK_IME'));
     volQueue.push({
-      cmd: 'CHECK_IME',
+      cmd,
       resolve: () => resolve(false),
       resolveIme: resolve,
     });

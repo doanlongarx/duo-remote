@@ -111,8 +111,10 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
         imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_FULLSCREEN or
             EditorInfo.IME_ACTION_SEND
-        isFocusable = true
-        isFocusableInTouchMode = true
+        // Keep unfocusable by default (Windows Tablet Mode behavior): Android MUST NOT
+        // auto-focus this hidden EditText or pop up the keyboard until a real text field is tapped!
+        isFocusable = false
+        isFocusableInTouchMode = false
 
         resetComposingBuffer()
 
@@ -237,6 +239,9 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
 
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && event?.action == KeyEvent.ACTION_UP) {
+            clearFocus()
+            isFocusable = false
+            isFocusableInTouchMode = false
             onKeyboardVisibilityHint?.invoke(false)
         }
         return super.onKeyPreIme(keyCode, event)
@@ -283,10 +288,17 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
 
     fun openSoftKeyboard() {
         resetComposingBuffer()
+        val alreadyVisible = ViewCompat.getRootWindowInsets(this)
+            ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        if (alreadyVisible && hasFocus()) {
+            onKeyboardVisibilityHint?.invoke(true)
+            return
+        }
         showImeNow()
         onKeyboardVisibilityHint?.invoke(true)
         post { showImeNow() }
         postDelayed({
+            if (!isFocusable) return@postDelayed
             val imeVisible = ViewCompat.getRootWindowInsets(this)
                 ?.isVisible(WindowInsetsCompat.Type.ime()) == true
             if (!imeVisible) {
@@ -305,6 +317,8 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(windowToken, 0)
         clearFocus()
+        isFocusable = false
+        isFocusableInTouchMode = false
         onKeyboardVisibilityHint?.invoke(false)
     }
 }

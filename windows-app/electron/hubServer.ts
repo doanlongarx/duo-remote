@@ -58,6 +58,7 @@ import {
   applyTextDelta,
   getDisplayOrientation,
   getScreenBounds,
+  getWin32CursorPos,
   getWindowsMasterVolume,
   getWindowsTextInputFocused,
   InputTargetRect,
@@ -336,16 +337,26 @@ export class DuoHubServer {
     }, 450);
   }
 
-  private schedulePeerImeFocusCheck(peer: PeerConnection, retrigger = true): void {
+  private schedulePeerImeFocusCheck(
+    peer: PeerConnection,
+    retrigger = true,
+    tapPos?: { x: number; y: number } | null
+  ): void {
     warmUpWin32Helper();
     const pid = peer.info.peerId;
     const prev = this.imeCheckTimers.get(pid);
     if (prev) prev.forEach((t) => clearTimeout(t));
 
+    // Capture exact physical cursor coordinate right after click for Windows Tablet Mode hit-testing
+    const pos = tapPos ?? getWin32CursorPos();
+    let t1Active: boolean | null = null;
+
     const runCheck = async (isFollowUp: boolean) => {
       try {
-        const active = await getWindowsTextInputFocused();
-        if (isFollowUp && !active) return;
+        const active = await getWindowsTextInputFocused(pos?.x, pos?.y);
+        // On follow-up (210ms), send ONLY if state actually changed (catches both late focus AND late blur!)
+        if (isFollowUp && t1Active !== null && active === t1Active) return;
+        if (!isFollowUp) t1Active = active;
         this.imeSeq += 1;
         this.sendToSpecificPeer(peer, {
           type: 'remote_ime_state',
@@ -358,10 +369,9 @@ export class DuoHubServer {
       }
     };
 
-    const t1 = setTimeout(() => { void runCheck(false); }, 75);
-    const t2 = setTimeout(() => { void runCheck(true); }, 220);
-    const t3 = setTimeout(() => { void runCheck(true); }, 480);
-    this.imeCheckTimers.set(pid, [t1, t2, t3]);
+    const t1 = setTimeout(() => { void runCheck(false); }, 65);
+    const t2 = setTimeout(() => { void runCheck(true); }, 215);
+    this.imeCheckTimers.set(pid, [t1, t2]);
   }
   private pwaIconCache: Buffer | null = null;
 
@@ -3552,7 +3562,18 @@ export class DuoHubServer {
           targetRect
         );
         if (btn === 'left' && (act === 'click' || act === 'dblclick' || act === 'up')) {
-          this.schedulePeerImeFocusCheck(peer, true);
+          this.schedulePeerImeFocusCheck(peer, true, getWin32CursorPos());
+        } else if (btn === 'right' && (act === 'click' || act === 'up')) {
+          // Right-clicking opens context menu -> hide soft keyboard cleanly like Windows Tablet Mode
+          const prev = this.imeCheckTimers.get(peer.info.peerId);
+          if (prev) prev.forEach((t) => clearTimeout(t));
+          this.imeSeq += 1;
+          this.sendToSpecificPeer(peer, {
+            type: 'remote_ime_state',
+            active: false,
+            retrigger: false,
+            seq: this.imeSeq,
+          });
         }
         return;
       }
@@ -3578,7 +3599,7 @@ export class DuoHubServer {
         else if (act === 'move') moveMouseNormalized(tx, ty, targetRect);
         else if (act === 'up' || act === 'cancel') {
           mouseButton('left', 'up', tx, ty, targetRect);
-          if (act === 'up') this.schedulePeerImeFocusCheck(peer, true);
+          if (act === 'up') this.schedulePeerImeFocusCheck(peer, true, getWin32CursorPos());
         }
         return;
       }
