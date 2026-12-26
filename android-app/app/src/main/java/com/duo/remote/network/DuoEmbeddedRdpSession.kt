@@ -314,6 +314,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 override fun OnRailMonitoredDesktop(windowIds: LongArray?, activeWindowId: Long) = Unit
             })
 
+            val isLoopbackTunnel = host == "127.0.0.1" || host == "localhost"
             val args = ArrayList<String>().apply {
                 add("DUO-RDP")
                 add("/gdi:sw")
@@ -321,8 +322,20 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 add("/v:$host")
                 add("/port:$port")
                 if (resolvedUser.isNotBlank()) add("/u:$resolvedUser")
-                // Passing /p: (even empty) lets passwordless Windows accounts log in directly when allowed
-                add("/p:$resolvedPass")
+                // OpenSSL 3 in FreeRDP 3.x requires seclevel:0 for Windows 11 self-signed RDP TLS certs
+                add("/tls:seclevel:0")
+                add("/cert:ignore")
+                if (resolvedPass.isNotEmpty()) {
+                    add("/p:$resolvedPass")
+                } else {
+                    // Passwordless Windows account (UserAuthentication=0): connect cleanly via TLS without NLA CredSSP
+                    add("/sec:tls")
+                    add("/p:")
+                }
+                if (isLoopbackTunnel) {
+                    // Loopback 4G WebSocket bridge is TCP-only; skip UDP multitransport probing
+                    add("-multitransport")
+                }
                 add("/size:${w}x${h}")
                 add("/bpp:32")
                 add("/network:auto")
@@ -342,14 +355,13 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 add("/audio-mode:0")
                 add("/sound")
                 add("/kbd:unicode:on")
-                add("/cert:ignore")
-                add("+auto-reconnect")
+                add("/auto-reconnect")
                 add("+async-channels")
                 add("+async-update")
                 add("/log-level:WARN")
             }
 
-            DuoLogger.info("rdp-embed", "Connecting embedded FreeRDP -> $host:$port (${w}x${h}, user=$resolvedUser, h264=${LibFreeRDP.hasH264Support()})")
+            DuoLogger.info("rdp-embed", "Connecting embedded FreeRDP -> $host:$port (${w}x${h}, user=$resolvedUser, passEmpty=${resolvedPass.isEmpty()}, tunnel=$isLoopbackTunnel, h264=${LibFreeRDP.hasH264Support()})")
             val parsed = LibFreeRDP.parseArguments(inst, args.toTypedArray())
             if (!parsed) {
                 DuoLogger.error("rdp-embed", "FreeRDP parseArguments failed")

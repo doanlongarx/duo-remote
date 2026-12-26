@@ -428,6 +428,9 @@ export class DuoInternetRemoteManager {
 
   private tunnelProc: ChildProcessWithoutNullStreams | null = null;
   private tunnelRestartTimer: NodeJS.Timeout | null = null;
+  private tunnelWatchdogTimer: NodeJS.Timeout | null = null;
+  private tunnelHealthFailCount = 0;
+  private lastNetworkSig = '';
   private republishTimer: NodeJS.Timeout | null = null;
   private brokers: BrokerLink[] = [];
   private downloading = false;
@@ -714,10 +717,13 @@ export class DuoInternetRemoteManager {
         const m = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
         if (m && m[0] !== this.tunnelUrl) {
           this.tunnelUrl = m[0];
+          this.tunnelHealthFailCount = 0;
+          this.lastNetworkSig = this.computeNetworkSignature();
           this.lastError = undefined;
           duoLogger.info('network', `Zero-config Internet tunnel READY (${this.tunnelUrl})`);
           this.publishBeaconToAll();
           this.emitStatus();
+          this.startTunnelWatchdog();
         }
       };
 
@@ -901,10 +907,109 @@ export class DuoInternetRemoteManager {
     }
   }
 
+  private computeNetworkSignature(): string {
+    try {
+      const ifaces = os.networkInterfaces();
+      const ips: string[] = [];
+      for (const list of Object.values(ifaces)) {
+        for (const info of list || []) {
+          if (info.family === 'IPv4' && !info.internal && !info.address.startsWith('169.254.')) {
+            ips.push(info.address);
+          }
+        }
+      }
+      return ips.sort().join(',');
+    } catch {
+      return '';
+    }
+  }
+
+  private probeTunnelAlive(url: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (!url || !url.startsWith('https://')) {
+        resolve(false);
+        return;
+      }
+      let done = false;
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        resolve(ok);
+      };
+      try {
+        const req = https.get(
+          `${url.replace(/\/+$/, '')}/api/host`,
+          {
+            headers: { 'X-Duo-Internet-Token': this.accessToken },
+            timeout: 5000,
+          },
+          (res) => {
+            res.resume();
+            finish(res.statusCode === 200);
+          }
+        );
+        req.on('error', () => finish(false));
+        req.on('timeout', () => {
+          req.destroy();
+          finish(false);
+        });
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  private startTunnelWatchdog(): void {
+    if (this.tunnelWatchdogTimer) clearInterval(this.tunnelWatchdogTimer);
+    this.tunnelWatchdogTimer = setInterval(() => {
+      if (this.disposed || !this.enabled || !this.tunnelUrl) return;
+      const curSig = this.computeNetworkSignature();
+      const netChanged = Boolean(curSig && this.lastNetworkSig && curSig !== this.lastNetworkSig);
+      if (netChanged) {
+        this.lastNetworkSig = curSig;
+        // Update direct LAN/VPN hosts immediately on network switch
+        this.rdpInfo = {
+          ...this.rdpInfo,
+          directHosts: curSig
+            .split(',')
+            .filter(Boolean)
+            .map((ip) => ({
+              host: ip,
+              port: this.rdpInfo.port || 3389,
+              kind: ip.startsWith('100.') || ip.startsWith('10.147.') || ip.startsWith('10.244.') ? 'vpn' : 'lan',
+            })),
+        };
+        this.publishBeaconToAll();
+        this.emitStatus();
+      }
+      void this.probeTunnelAlive(this.tunnelUrl).then((alive) => {
+        if (this.disposed || !this.enabled) return;
+        if (alive) {
+          this.tunnelHealthFailCount = 0;
+          return;
+        }
+        this.tunnelHealthFailCount += netChanged ? 2 : 1;
+        if (this.tunnelHealthFailCount >= 2) {
+          duoLogger.warn(
+            'network',
+            `Cloudflare Quick Tunnel unreachable/expired (${this.tunnelUrl}) — auto-respawning fresh tunnel!`
+          );
+          this.tunnelHealthFailCount = 0;
+          const b = this.findExistingCloudflared();
+          if (b) this.spawnTunnel(b);
+        }
+      });
+    }, 25_000);
+  }
+
   private killTunnelProc(): void {
     if (this.tunnelRestartTimer) {
       clearTimeout(this.tunnelRestartTimer);
       this.tunnelRestartTimer = null;
+    }
+    if (this.tunnelWatchdogTimer) {
+      clearInterval(this.tunnelWatchdogTimer);
+      this.tunnelWatchdogTimer = null;
     }
     if (this.tunnelProc) {
       try {
