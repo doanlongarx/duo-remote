@@ -436,6 +436,7 @@ export class DuoInternetRemoteManager {
   private irohRestartTimer: NodeJS.Timeout | null = null;
   private irohStdoutBuf = '';
   private tunnelRestartTimer: NodeJS.Timeout | null = null;
+  private tunnelExitStreak = 0;
   private tunnelWatchdogTimer: NodeJS.Timeout | null = null;
   private tunnelHealthFailCount = 0;
   private lastNetworkSig = '';
@@ -855,6 +856,7 @@ export class DuoInternetRemoteManager {
         const m = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
         if (m && m[0] !== this.tunnelUrl) {
           this.tunnelUrl = m[0];
+          this.tunnelExitStreak = 0;
           this.tunnelHealthFailCount = 0;
           this.lastNetworkSig = this.computeNetworkSignature();
           this.lastError = undefined;
@@ -881,9 +883,15 @@ export class DuoInternetRemoteManager {
         this.tunnelProc = null;
         this.tunnelUrl = '';
         if (!this.disposed && this.enabled) {
-          duoLogger.warn('network', `Internet tunnel exited (code=${code}) — auto-reconnecting in 4s`);
-          this.state = 'connecting';
-          this.statusMessage = 'Đang kết nối lại kênh Internet...';
+          this.tunnelExitStreak += 1;
+          const backoffMs = Math.min(120_000, 4000 * Math.pow(2, Math.min(5, this.tunnelExitStreak - 1)));
+          if (this.tunnelExitStreak <= 2 || this.tunnelExitStreak % 5 === 0) {
+            duoLogger.warn('network', `Internet tunnel exited (code=${code}) — auto-reconnecting in ${Math.round(backoffMs / 1000)}s`);
+          }
+          if (!this.irohAddr) {
+            this.state = 'connecting';
+            this.statusMessage = 'Đang kết nối lại kênh Internet...';
+          }
           this.emitStatus();
           if (this.tunnelRestartTimer) clearTimeout(this.tunnelRestartTimer);
           this.tunnelRestartTimer = setTimeout(() => {
@@ -891,7 +899,7 @@ export class DuoInternetRemoteManager {
               const b = this.findExistingCloudflared();
               if (b) this.spawnTunnel(b);
             }
-          }, 4000);
+          }, backoffMs);
         }
       });
     } catch (err) {

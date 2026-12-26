@@ -95,6 +95,22 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                     "Không thể kết nối Windows Remote Desktop. Kiểm tra tài khoản/mật khẩu Windows hoặc dịch vụ RDP."
                 }
                 DuoLogger.warn("rdp-embed", "FreeRDP OnConnectionFailure: $err")
+                // If blank-password first attempt failed due to Windows requiring a password, pop in-DUO password dialog automatically!
+                val isAuthErr = err.contains("LOGON", ignoreCase = true) ||
+                    err.contains("AUTH", ignoreCase = true) ||
+                    err.contains("CRED", ignoreCase = true) ||
+                    err.contains("PASSWORD", ignoreCase = true)
+                if (isAuthErr && pendingAuthPass.isEmpty() && authAttemptCount <= 1) {
+                    _state.value = _state.value.copy(
+                        connecting = false,
+                        connected = false,
+                        reconnecting = false,
+                        needsAuthPrompt = true,
+                        authPromptHint = "Windows yêu cầu mật khẩu đăng nhập tài khoản ${_state.value.username}. Nhập mật khẩu Windows rồi bấm Đăng nhập.",
+                        errorMessage = null
+                    )
+                    return
+                }
                 _state.value = _state.value.copy(
                     connecting = false,
                     connected = false,
@@ -322,19 +338,12 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 add("/v:$host")
                 add("/port:$port")
                 if (resolvedUser.isNotBlank()) add("/u:$resolvedUser")
-                // OpenSSL 3 in FreeRDP 3.x requires seclevel:0 for Windows 11 self-signed RDP TLS certs
+                // OpenSSL 3 in FreeRDP 3.x requires seclevel:0 for Windows 11 self-signed RDP TLS certs.
+                // Omit /sec: so FreeRDP 3.34.1 natively auto-negotiates NLA, TLS, and RDP!
                 add("/tls:seclevel:0")
                 add("/cert:ignore")
                 if (resolvedPass.isNotEmpty()) {
                     add("/p:$resolvedPass")
-                } else {
-                    // Passwordless Windows account (UserAuthentication=0): connect cleanly via TLS without NLA CredSSP
-                    add("/sec:tls")
-                    add("/p:")
-                }
-                if (isLoopbackTunnel) {
-                    // Loopback 4G WebSocket bridge is TCP-only; skip UDP multitransport probing
-                    add("-multitransport")
                 }
                 add("/size:${w}x${h}")
                 add("/bpp:32")
