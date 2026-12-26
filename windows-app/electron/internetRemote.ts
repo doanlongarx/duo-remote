@@ -17,6 +17,7 @@ export interface InternetRemoteStatus {
   password: string;
   keepAwake: boolean;
   tunnelUrl: string;
+  irohAddr?: string;
   brokersConnected: number;
   statusMessage: string;
   lastError?: string;
@@ -38,6 +39,7 @@ export interface RdpBeaconInfo {
 export interface InternetResolveResult {
   ok: boolean;
   url?: string;
+  irohAddr?: string;
   token?: string;
   deviceName?: string;
   os?: 'windows' | 'android';
@@ -341,10 +343,11 @@ export async function resolveInternetRemotePeer(
               if (dec.ok) {
                 const d = dec.data;
                 const url = String(d.url || '').trim();
+                const irohAddr = String(d.irohAddr || '').trim();
                 const token = String(d.token || '').trim();
                 const ts = Number(d.ts || 0);
-                // Ignore ancient stale retained beacons older than 24h while waiting for fresh /req reply
-                if (url.startsWith('https://') && token.length >= 16 && (!ts || Date.now() - ts < 24 * 3600_000)) {
+                // Accept beacon when either Iroh P2P QUIC addr OR Cloudflare HTTPS tunnel is present
+                if ((url.startsWith('https://') || irohAddr.length > 20) && token.length >= 16 && (!ts || Date.now() - ts < 24 * 3600_000)) {
                   const rawDirect = Array.isArray(d.directHosts) ? d.directHosts : [];
                   const directHosts: DirectHostEndpoint[] = rawDirect
                     .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
@@ -357,6 +360,7 @@ export async function resolveInternetRemotePeer(
                   finish({
                     ok: true,
                     url,
+                    irohAddr: irohAddr || undefined,
                     token,
                     deviceName: String(d.deviceName || 'Windows PC'),
                     os: d.os === 'android' ? 'android' : 'windows',
@@ -424,9 +428,13 @@ export class DuoInternetRemoteManager {
   private statusMessage = 'Đã tắt điều khiển từ xa qua Internet';
   private lastError: string | undefined;
   private tunnelUrl = '';
+  private irohAddr = '';
   private accessToken = crypto.randomBytes(24).toString('hex');
 
   private tunnelProc: ChildProcessWithoutNullStreams | null = null;
+  private irohProc: ChildProcessWithoutNullStreams | null = null;
+  private irohRestartTimer: NodeJS.Timeout | null = null;
+  private irohStdoutBuf = '';
   private tunnelRestartTimer: NodeJS.Timeout | null = null;
   private tunnelWatchdogTimer: NodeJS.Timeout | null = null;
   private tunnelHealthFailCount = 0;
@@ -473,9 +481,13 @@ export class DuoInternetRemoteManager {
     return this.rdpInfo;
   }
 
+  public getIrohAddr(): string {
+    return this.enabled ? this.irohAddr : '';
+  }
+
   public getStatus(): InternetRemoteStatus {
     const brokersConnected = this.brokers.filter((b) => b.connected).length;
-    const ready = this.enabled && Boolean(this.tunnelUrl) && brokersConnected > 0;
+    const ready = this.enabled && Boolean(this.irohAddr || this.tunnelUrl) && brokersConnected > 0;
     return {
       enabled: this.enabled,
       ready,
@@ -485,8 +497,13 @@ export class DuoInternetRemoteManager {
       password: this.password,
       keepAwake: this.keepAwake,
       tunnelUrl: this.tunnelUrl,
+      irohAddr: this.irohAddr || undefined,
       brokersConnected,
-      statusMessage: ready ? 'Sẵn sàng nhận kết nối' : this.statusMessage,
+      statusMessage: ready
+        ? this.irohAddr
+          ? 'Sẵn sàng nhận kết nối (Iroh P2P QUIC + 4G)'
+          : 'Sẵn sàng nhận kết nối'
+        : this.statusMessage,
       lastError: this.lastError,
     };
   }
@@ -529,7 +546,14 @@ export class DuoInternetRemoteManager {
 
   public setRdpBeaconInfo(info: RdpBeaconInfo): void {
     this.rdpInfo = info;
-    if (this.enabled && this.tunnelUrl) {
+    if (this.irohProc && info.port > 0) {
+      try {
+        this.irohProc.stdin.write(`SET_RDP_PORT ${info.port}\n`);
+      } catch {
+        // ignore
+      }
+    }
+    if (this.enabled && (this.irohAddr || this.tunnelUrl)) {
       this.publishBeaconToAll();
     }
   }
@@ -537,6 +561,13 @@ export class DuoInternetRemoteManager {
   public rotatePassword(newPassword?: string): InternetRemoteStatus {
     this.password = (newPassword || generateRemotePassword(10)).trim();
     this.accessToken = crypto.randomBytes(24).toString('hex');
+    if (this.irohProc) {
+      try {
+        this.irohProc.stdin.write(`SET_TOKEN ${this.accessToken}\n`);
+      } catch {
+        // ignore
+      }
+    }
     if (this.enabled) {
       // Kick any previously authenticated Internet clients since password changed!
       this.onAccessGateChanged?.(true, this.accessToken, true);
@@ -671,15 +702,122 @@ export class DuoInternetRemoteManager {
     }
   }
 
+  private findIrohBinary(): string | null {
+    const candidates = [
+      path.join(process.resourcesPath || '', 'iroh', 'duo-iroh.exe'),
+      path.join(__dirname, '..', '..', 'core-iroh', 'dist', 'windows', 'duo-iroh.exe'),
+      path.join(__dirname, '..', '..', '..', 'core-iroh', 'dist', 'windows', 'duo-iroh.exe'),
+      path.join(this.dataDir, 'bin', 'duo-iroh.exe'),
+    ];
+    for (const c of candidates) {
+      try {
+        if (c && fs.existsSync(c) && fs.statSync(c).size > 200_000) return c;
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
+
+  private spawnIrohHost(): void {
+    this.killIrohProc();
+    if (this.disposed || !this.enabled) return;
+    const bin = this.findIrohBinary();
+    if (!bin) {
+      duoLogger.info('network', 'duo-iroh.exe not bundled; using Cloudflare Quick Tunnel + Direct LAN/VPN');
+      return;
+    }
+    try {
+      const proc = spawn(
+        bin,
+        [
+          'serve',
+          '--token',
+          this.accessToken,
+          '--rdp-port',
+          String(this.rdpInfo.port || 3389),
+          '--hub-port',
+          String(this.hubPort),
+        ],
+        {
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        }
+      );
+      this.irohProc = proc;
+      this.irohStdoutBuf = '';
+
+      proc.stdout.on('data', (chunk: Buffer) => {
+        this.irohStdoutBuf += chunk.toString('utf8');
+        let idx = this.irohStdoutBuf.indexOf('\n');
+        while (idx >= 0) {
+          const line = this.irohStdoutBuf.slice(0, idx).trim();
+          this.irohStdoutBuf = this.irohStdoutBuf.slice(idx + 1);
+          if (line.startsWith('IROH_ADDR ')) {
+            const addrJson = line.slice('IROH_ADDR '.length).trim();
+            if (addrJson.startsWith('{') && addrJson !== this.irohAddr) {
+              this.irohAddr = addrJson;
+              duoLogger.info('network', `Iroh P2P QUIC host READY (${addrJson.slice(0, 72)}...)`);
+              this.publishBeaconToAll();
+              this.emitStatus();
+            }
+          } else if (line.startsWith('IROH_ERR ')) {
+            duoLogger.warn('network', `Iroh host error: ${line.slice('IROH_ERR '.length)}`);
+          }
+          idx = this.irohStdoutBuf.indexOf('\n');
+        }
+      });
+
+      proc.on('exit', (code) => {
+        if (this.irohProc !== proc) return;
+        this.irohProc = null;
+        this.irohAddr = '';
+        if (!this.disposed && this.enabled) {
+          duoLogger.warn('network', `duo-iroh exited (code=${code}) — restarting in 4s`);
+          if (this.irohRestartTimer) clearTimeout(this.irohRestartTimer);
+          this.irohRestartTimer = setTimeout(() => {
+            if (!this.disposed && this.enabled) this.spawnIrohHost();
+          }, 4000);
+        }
+      });
+    } catch (err) {
+      duoLogger.warn('network', `Failed to spawn duo-iroh: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private killIrohProc(): void {
+    if (this.irohRestartTimer) {
+      clearTimeout(this.irohRestartTimer);
+      this.irohRestartTimer = null;
+    }
+    if (this.irohProc) {
+      try {
+        this.irohProc.stdin.write('QUIT\n');
+      } catch {
+        // ignore
+      }
+      try {
+        this.irohProc.kill();
+      } catch {
+        // ignore
+      }
+      this.irohProc = null;
+    }
+    this.irohAddr = '';
+  }
+
   private async bringOnline(): Promise<void> {
     if (this.disposed || !this.enabled) return;
     this.state = 'connecting';
-    this.statusMessage = 'Đang khởi tạo đường hầm Internet...';
+    this.statusMessage = 'Đang khởi tạo kênh P2P QUIC (Iroh) & Internet...';
     this.lastError = undefined;
     this.emitStatus();
 
     this.connectBrokers();
+    // Primary zero-VPS P2P QUIC transport (UDP Hole Punching + UPnP/IGD + n0 Relay)
+    this.spawnIrohHost();
 
+    // Secondary HTTPS fallback tunnel (Cloudflare Quick Tunnel)
     const bin = await this.ensureCloudflaredBinary();
     if (!bin || this.disposed || !this.enabled) return;
     this.spawnTunnel(bin);
@@ -863,6 +1001,7 @@ export class DuoInternetRemoteManager {
     return encryptBeaconPayload(this.deviceId, this.password, {
       v: 1,
       url: this.tunnelUrl,
+      irohAddr: this.irohAddr || undefined,
       token: this.accessToken,
       deviceName: os.hostname(),
       os: 'windows',
@@ -877,7 +1016,7 @@ export class DuoInternetRemoteManager {
   }
 
   private publishBeaconToLink(link: BrokerLink): void {
-    if (!link.connected || !link.ws || link.ws.readyState !== WebSocket.OPEN || !this.tunnelUrl) return;
+    if (!link.connected || !link.ws || link.ws.readyState !== WebSocket.OPEN || (!this.irohAddr && !this.tunnelUrl)) return;
     const hash = computeRendezvousTopicHash(this.deviceId);
     const infoTopic = `duo/r/v1/${hash}/info`;
     try {
@@ -1023,6 +1162,7 @@ export class DuoInternetRemoteManager {
   }
 
   private stopTunnelAndBrokers(): void {
+    this.killIrohProc();
     this.killTunnelProc();
     if (this.republishTimer) {
       clearInterval(this.republishTimer);

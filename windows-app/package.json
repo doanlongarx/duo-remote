@@ -53,6 +53,13 @@
           "duo-watchdog.exe",
           "wintun.dll"
         ]
+      },
+      {
+        "from": "../core-iroh/dist/windows",
+        "to": "iroh",
+        "filter": [
+          "duo-iroh.exe"
+        ]
       }
     ],
     "win": {

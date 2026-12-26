@@ -246,11 +246,25 @@ class DuoClient(private val context: Context) {
     val embeddedRdpSession by lazy { com.duo.remote.network.DuoEmbeddedRdpSession(context) }
     val embeddedRdpState: StateFlow<com.duo.remote.network.EmbeddedRdpUiState>
         get() = embeddedRdpSession.state
+    @Volatile private var activeIrohRdpPort: Int = -1
+    @Volatile private var activeIrohHubPort: Int = -1
     @Volatile private var applyingRemoteAccountSettings = false
 
     fun disconnectEmbeddedRdp() {
         embeddedRdpSession.disconnect(keepActiveUi = false)
         rdpTunnelProxy.stop()
+        val p = activeIrohRdpPort
+        activeIrohRdpPort = -1
+        if (p > 0) com.duo.remote.network.DuoIrohBridge.stopProxy(p)
+    }
+
+    private suspend fun tryStartIrohProxy(irohAddr: String, token: String, target: String): Int {
+        if (irohAddr.isBlank() || token.isBlank() || !com.duo.remote.network.DuoIrohBridge.isAvailable()) {
+            return -1
+        }
+        return withContext(Dispatchers.IO) {
+            com.duo.remote.network.DuoIrohBridge.startProxy(irohAddr, token, target)
+        }
     }
 
     private suspend fun launchEmbeddedOrFallbackRdp(
@@ -444,7 +458,7 @@ class DuoClient(private val context: Context) {
     }
 
     fun connectAccountDeviceRdp(dev: com.duo.remote.network.SyncedAccountDevice) {
-        if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank() && dev.tunnelUrl.isBlank()) {
+        if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank() && dev.irohAddr.isBlank() && dev.tunnelUrl.isBlank()) {
             connectWindowsRdpByCode(dev.deviceId, dev.internetPassword, remember = true)
             return
         }
@@ -472,38 +486,39 @@ class DuoClient(private val context: Context) {
                     endpoint = "${directHit.host}:${directHit.port}"
                     mode = if (directHit.kind == "vpn") "direct_vpn" else "direct_lan"
                 } else {
+                    var activeIrohAddr = dev.irohAddr
                     var activeTunnelUrl = dev.tunnelUrl
                     var activeToken = dev.internetToken
-                    // Verify cached account tunnel URL is live; if stale/offline, re-resolve fresh via MQTT rendezvous!
-                    if (activeTunnelUrl.isNotBlank() && activeToken.isNotBlank()) {
-                        val tunnelAlive = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val probeReq = Request.Builder()
-                                    .url("${activeTunnelUrl.trimEnd('/')}/api/host")
-                                    .header("X-Duo-Internet-Token", activeToken)
-                                    .build()
-                                okHttp.newBuilder()
-                                    .connectTimeout(2500, TimeUnit.MILLISECONDS)
-                                    .readTimeout(2500, TimeUnit.MILLISECONDS)
-                                    .build()
-                                    .newCall(probeReq)
-                                    .execute()
-                                    .use { it.isSuccessful }
-                            }.getOrDefault(false)
-                        }
-                        if (!tunnelAlive && dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
-                            DuoLogger.info("network", "Cached account tunnel URL stale -> re-resolving fresh tunnel for ${dev.deviceName}")
-                            when (val fresh = com.duo.remote.network.InternetRemoteResolver.resolve(okHttp, dev.deviceId, dev.internetPassword)) {
-                                is com.duo.remote.network.InternetResolveResult.Success -> {
-                                    activeTunnelUrl = fresh.url
-                                    activeToken = fresh.token
-                                    if (fresh.rdpUser.isNotBlank()) finalRdpUser = fresh.rdpUser
+
+                    // 1. Prefer Iroh 1.7.0 P2P QUIC (UDP Hole Punching + UPnP/IGD + n0 Relay — zero zombie tunnel!)
+                    var irohPort = tryStartIrohProxy(activeIrohAddr, activeToken, "rdp")
+                    if (irohPort <= 0 && dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
+                        // Refresh live Iroh & Tunnel endpoints via MQTT rendezvous
+                        when (val fresh = com.duo.remote.network.InternetRemoteResolver.resolve(okHttp, dev.deviceId, dev.internetPassword)) {
+                            is com.duo.remote.network.InternetResolveResult.Success -> {
+                                activeIrohAddr = fresh.irohAddr
+                                activeTunnelUrl = fresh.url
+                                activeToken = fresh.token
+                                if (fresh.rdpUser.isNotBlank()) finalRdpUser = fresh.rdpUser
+                                if (activeIrohAddr.isNotBlank()) {
+                                    irohPort = tryStartIrohProxy(activeIrohAddr, activeToken, "rdp")
                                 }
-                                else -> {}
                             }
+                            else -> {}
                         }
                     }
-                    if (activeTunnelUrl.isNotBlank() && activeToken.isNotBlank()) {
+
+                    if (irohPort > 0) {
+                        if (activeIrohRdpPort > 0) com.duo.remote.network.DuoIrohBridge.stopProxy(activeIrohRdpPort)
+                        activeIrohRdpPort = irohPort
+                        DuoBackgroundService.syncState(
+                            context,
+                            true,
+                            "Iroh P2P QUIC Remote Desktop tới ${dev.deviceName}"
+                        )
+                        endpoint = "127.0.0.1:$irohPort"
+                        mode = "iroh_p2p"
+                    } else if (activeTunnelUrl.isNotBlank() && activeToken.isNotBlank()) {
                         DuoBackgroundService.syncState(
                             context,
                             true,
@@ -512,10 +527,6 @@ class DuoClient(private val context: Context) {
                         val localPort = rdpTunnelProxy.startLoopbackBridge(activeTunnelUrl, activeToken)
                         endpoint = "127.0.0.1:$localPort"
                         mode = "tunnel_tls"
-                    } else if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
-                        _internetResolving.value = false
-                        connectWindowsRdpByCode(dev.deviceId, dev.internetPassword, remember = true)
-                        return@launch
                     } else {
                         _internetError.value = "${dev.deviceName} chưa có địa chỉ RDP khả dụng."
                         return@launch
@@ -525,6 +536,7 @@ class DuoClient(private val context: Context) {
                 val modeLabel = when (mode) {
                     "direct_vpn" -> "Direct VPN (TCP+UDP)"
                     "direct_lan" -> "Direct LAN (TCP+UDP)"
+                    "iroh_p2p" -> "Iroh P2P QUIC (4G/Internet)"
                     else -> "Kênh mã hóa 4G/Internet"
                 }
                 launchEmbeddedOrFallbackRdp(
@@ -541,6 +553,28 @@ class DuoClient(private val context: Context) {
     }
 
     fun connectAccountDeviceDuo(dev: com.duo.remote.network.SyncedAccountDevice) {
+        if (dev.irohAddr.isNotBlank() && dev.internetToken.isNotBlank() && com.duo.remote.network.DuoIrohBridge.isAvailable()) {
+            scope.launch {
+                val irohPort = tryStartIrohProxy(dev.irohAddr, dev.internetToken, "hub")
+                if (irohPort > 0) {
+                    if (activeIrohHubPort > 0) com.duo.remote.network.DuoIrohBridge.stopProxy(activeIrohHubPort)
+                    activeIrohHubPort = irohPort
+                    connectDirectUrl(
+                        rawUrl = "http://127.0.0.1:$irohPort",
+                        internetToken = dev.internetToken,
+                        remoteDeviceId = dev.deviceId,
+                        remoteHostName = dev.deviceName
+                    )
+                    return@launch
+                }
+                if (dev.tunnelUrl.isNotBlank()) {
+                    connectDirectUrl(dev.tunnelUrl, dev.internetToken, dev.deviceId, dev.deviceName)
+                } else if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
+                    connectInternetRemote(dev.deviceId, dev.internetPassword, remember = true)
+                }
+            }
+            return
+        }
         if (dev.tunnelUrl.isNotBlank() && dev.internetToken.isNotBlank()) {
             connectDirectUrl(
                 rawUrl = dev.tunnelUrl,
@@ -687,20 +721,38 @@ class DuoClient(private val context: Context) {
                             mode = if (directHit.kind == "vpn") "direct_vpn" else "direct_lan"
                             DuoLogger.info("network", "Android RDP Direct ($mode) -> $endpoint")
                         } else {
-                            // Keep DuoBackgroundService alive while user works inside Windows App / Remote Desktop!
-                            DuoBackgroundService.syncState(
-                                context,
-                                true,
-                                "Cầu nối Windows Remote Desktop (RDP) tới ${res.deviceName}"
-                            )
-                            val localPort = rdpTunnelProxy.startLoopbackBridge(res.url, res.token)
-                            endpoint = "127.0.0.1:$localPort"
-                            mode = "tunnel_tls"
+                            // Prefer Iroh 1.7.0 P2P QUIC (UDP Hole Punching + UPnP/IGD + n0 Relay) first!
+                            val irohPort = tryStartIrohProxy(res.irohAddr, res.token, "rdp")
+                            if (irohPort > 0) {
+                                if (activeIrohRdpPort > 0) com.duo.remote.network.DuoIrohBridge.stopProxy(activeIrohRdpPort)
+                                activeIrohRdpPort = irohPort
+                                DuoBackgroundService.syncState(
+                                    context,
+                                    true,
+                                    "Iroh P2P QUIC Remote Desktop tới ${res.deviceName}"
+                                )
+                                endpoint = "127.0.0.1:$irohPort"
+                                mode = "iroh_p2p"
+                                DuoLogger.info("network", "Android RDP via Iroh P2P QUIC -> $endpoint")
+                            } else if (res.url.isNotBlank()) {
+                                DuoBackgroundService.syncState(
+                                    context,
+                                    true,
+                                    "Cầu nối Windows Remote Desktop (RDP) tới ${res.deviceName}"
+                                )
+                                val localPort = rdpTunnelProxy.startLoopbackBridge(res.url, res.token)
+                                endpoint = "127.0.0.1:$localPort"
+                                mode = "tunnel_tls"
+                            } else {
+                                _internetError.value = "Không thể mở kênh P2P QUIC hoặc Tunnel tới ${res.deviceName}."
+                                return@launch
+                            }
                         }
 
                         val modeLabel = when (mode) {
                             "direct_vpn" -> "Direct VPN (TCP+UDP)"
                             "direct_lan" -> "Direct LAN (TCP+UDP)"
+                            "iroh_p2p" -> "Iroh P2P QUIC (4G/Internet)"
                             else -> "Kênh mã hóa 4G/Internet"
                         }
                         launchEmbeddedOrFallbackRdp(
@@ -2319,13 +2371,26 @@ class DuoClient(private val context: Context) {
                                 ) + existing
                             )
                         }
-                        DuoLogger.info("network", "Internet 4G resolved $formatted (${res.deviceName}) -> connecting TLS tunnel")
-                        connectDirectUrl(
-                            rawUrl = res.url,
-                            internetToken = res.token,
-                            remoteDeviceId = formatted,
-                            remoteHostName = res.deviceName.ifBlank { formatted }
-                        )
+                        val irohPort = tryStartIrohProxy(res.irohAddr, res.token, "hub")
+                        if (irohPort > 0) {
+                            if (activeIrohHubPort > 0) com.duo.remote.network.DuoIrohBridge.stopProxy(activeIrohHubPort)
+                            activeIrohHubPort = irohPort
+                            DuoLogger.info("network", "Internet 4G resolved $formatted (${res.deviceName}) -> connecting Iroh P2P QUIC")
+                            connectDirectUrl(
+                                rawUrl = "http://127.0.0.1:$irohPort",
+                                internetToken = res.token,
+                                remoteDeviceId = formatted,
+                                remoteHostName = res.deviceName.ifBlank { formatted }
+                            )
+                        } else {
+                            DuoLogger.info("network", "Internet 4G resolved $formatted (${res.deviceName}) -> connecting TLS tunnel")
+                            connectDirectUrl(
+                                rawUrl = res.url,
+                                internetToken = res.token,
+                                remoteDeviceId = formatted,
+                                remoteHostName = res.deviceName.ifBlank { formatted }
+                            )
+                        }
                     }
                     is com.duo.remote.network.InternetResolveResult.Failure -> {
                         _internetError.value = res.message
@@ -6656,6 +6721,7 @@ class DuoClient(private val context: Context) {
         externalNetCallback = null
         disconnect()
         disconnectEmbeddedRdp()
+        com.duo.remote.network.DuoIrohBridge.stopAll()
         accountSyncManager.stop()
         multiDisplayManager.releaseAll()
         usbLinkManager.stop()

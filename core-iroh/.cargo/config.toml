@@ -1,0 +1,10 @@
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-self-contained=yes"]
+
+[target.x86_64-pc-windows-gnullvm]
+linker = "D:\\DevTools\\llvm-mingw\\bin\\x86_64-w64-mingw32-clang.exe"
+ar = "D:\\DevTools\\llvm-mingw\\bin\\llvm-ar.exe"
+
+[target.aarch64-linux-android]
+linker = "C:\\Users\\ADMIN\\AppData\\Local\\Android\\Sdk\\ndk\\27.2.12479018\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\aarch64-linux-android26-clang.cmd"
+ar = "C:\\Users\\ADMIN\\AppData\\Local\\Android\\Sdk\\ndk\\27.2.12479018\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\llvm-ar.exe"

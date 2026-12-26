@@ -26,6 +26,7 @@ export interface SyncedAccountDevice {
   screenWidth: number;
   screenHeight: number;
   tunnelUrl?: string;
+  irohAddr?: string;
   internetToken?: string;
   internetPassword?: string;
   rdpEnabled?: boolean;

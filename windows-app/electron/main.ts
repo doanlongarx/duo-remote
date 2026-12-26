@@ -1719,6 +1719,7 @@ app.whenReady().then(async () => {
         screenWidth: hostInfo?.screenWidth || 1920,
         screenHeight: hostInfo?.screenHeight || 1080,
         tunnelUrl: inetSt?.tunnelUrl || '',
+        irohAddr: internetRemote?.getIrohAddr() || '',
         internetToken: internetRemote?.getAccessToken() || '',
         internetPassword: authStore?.getInternetRemotePassword() || '',
         rdpEnabled: Boolean(rdpInfo?.enabled),

@@ -21,6 +21,8 @@ android-app/app/libs/duo_bonding*.aar
 android-app/app/libs/duo_bonding*-sources.jar
 android-app/app/src/main/freerdpJniLibs/
 core-bonding/dist/
+core-iroh/target/
+core-iroh/dist/
 *.iml
 .idea/
 

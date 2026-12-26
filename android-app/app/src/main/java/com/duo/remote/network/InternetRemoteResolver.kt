@@ -38,7 +38,8 @@ sealed class InternetResolveResult {
         val rdpEnabled: Boolean = false,
         val rdpPort: Int = 3389,
         val rdpUser: String = "",
-        val directHosts: List<DirectRdpHost> = emptyList()
+        val directHosts: List<DirectRdpHost> = emptyList(),
+        val irohAddr: String = ""
     ) : InternetResolveResult()
 
     data class Failure(
@@ -295,9 +296,10 @@ object InternetRemoteResolver {
                             val (data, reason) = decryptBeaconPayload(cleanId, password, text)
                             if (data != null) {
                                 val url = data.optString("url", "").trim()
+                                val irohAddr = data.optString("irohAddr", "").trim()
                                 val token = data.optString("token", "").trim()
                                 val ts = data.optLong("ts", 0L)
-                                if (url.startsWith("https://") && token.length >= 16 && (ts == 0L || System.currentTimeMillis() - ts < 24 * 3600_000L)) {
+                                if ((url.startsWith("https://") || irohAddr.length > 20) && token.length >= 16 && (ts == 0L || System.currentTimeMillis() - ts < 24 * 3600_000L)) {
                                     val directList = mutableListOf<DirectRdpHost>()
                                     val arr = data.optJSONArray("directHosts")
                                     if (arr != null) {
@@ -322,7 +324,8 @@ object InternetRemoteResolver {
                                             rdpEnabled = data.optBoolean("rdpEnabled", false),
                                             rdpPort = data.optInt("rdpPort", 3389),
                                             rdpUser = data.optString("rdpUser", ""),
-                                            directHosts = directList
+                                            directHosts = directList,
+                                            irohAddr = irohAddr
                                         )
                                     )
                                     return
