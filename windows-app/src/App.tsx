@@ -1151,6 +1151,30 @@ export const App: React.FC = () => {
     []
   );
 
+  const handleConnectInternetPeer = useCallback(
+    (opts: { url: string; token: string; deviceName: string; deviceId: string; os?: 'windows' | 'android' }) => {
+      const client = remotePcClientRef.current;
+      if (!client) return;
+      videoReceiverRef.current?.reset();
+      void audioBridgeRef.current?.ensurePlaybackReady();
+      client.connect({
+        hostIp: opts.url,
+        port: 443,
+        baseUrl: opts.url,
+        internetToken: opts.token,
+        hostName: opts.deviceName || opts.deviceId,
+        hostOs: opts.os || 'windows',
+        selfDeviceId: hostRef.current?.deviceId || 'win-pc',
+        selfDeviceName: hostRef.current?.deviceName || 'Windows PC',
+        selfIp: hostRef.current?.primaryIp || '127.0.0.1',
+        autoStartStream: true,
+        initialProjectMode: 'duplicate',
+      });
+      setSection('display');
+    },
+    []
+  );
+
   const handleDisconnectRemotePc = useCallback(() => {
     remoteClientSenderRef.current?.stop();
     remoteClientSenderRef.current = null;
@@ -4552,6 +4576,7 @@ export const App: React.FC = () => {
                   await window.duo.inviteDevice(ip, pid);
                 }}
                 onConnectRemotePc={handleConnectRemotePc}
+                onConnectInternetPeer={handleConnectInternetPeer}
                 onDisconnectRemotePc={handleDisconnectRemotePc}
                 onReclaimHostFromRemote={handleReclaimHostFromRemote}
                 onOpenRemotePcDisplay={() => setSection('display')}

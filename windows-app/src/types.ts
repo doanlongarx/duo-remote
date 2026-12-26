@@ -269,6 +269,32 @@ export interface HostInfo {
   usbAttachedCount?: number;
 }
 
+export interface InternetRemoteStatus {
+  enabled: boolean;
+  ready: boolean;
+  state: 'disabled' | 'downloading' | 'connecting' | 'ready' | 'error';
+  deviceId: string;
+  formattedDeviceId: string;
+  password: string;
+  keepAwake: boolean;
+  tunnelUrl: string;
+  brokersConnected: number;
+  statusMessage: string;
+  lastError?: string;
+}
+
+export interface InternetResolveResult {
+  ok: boolean;
+  url?: string;
+  token?: string;
+  deviceName?: string;
+  os?: 'windows' | 'android';
+  screenWidth?: number;
+  screenHeight?: number;
+  errorCode?: 'wrong_password' | 'offline' | 'invalid_input' | 'network';
+  error?: string;
+}
+
 export interface OnlineUpdateInfo {
   currentVersion: string;
   latestVersion: string;
@@ -862,6 +888,12 @@ export interface DuoBridgeApi {
   updateAuthProviders: (cfg: Record<string, unknown>) => Promise<Record<string, unknown>>;
   setRelayUrl: (url: string) => Promise<RelayStatus | null>;
   getRelayStatus: () => Promise<RelayStatus | null>;
+  getInternetRemoteStatus?: () => Promise<InternetRemoteStatus | null>;
+  setInternetRemoteEnabled?: (enabled: boolean) => Promise<InternetRemoteStatus | null>;
+  rotateInternetPassword?: (customPassword?: string) => Promise<InternetRemoteStatus | null>;
+  setKeepAwakeEnabled?: (enabled: boolean) => Promise<InternetRemoteStatus | null>;
+  resolveInternetRemotePeer?: (deviceId: string, password: string) => Promise<InternetResolveResult>;
+  onInternetRemoteStatus?: (cb: (status: InternetRemoteStatus) => void) => () => void;
 
   listAdbDevices: () => Promise<AdbDevice[]>;
   removeDevice: (idOrIp: string) => Promise<{ ok: boolean; removed: boolean }>;

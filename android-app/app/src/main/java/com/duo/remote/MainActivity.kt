@@ -1410,12 +1410,22 @@ private fun DuoAndroidApp(
                         authSession = authSession,
                         savedRelayUrl = savedRelayUrl,
                         savedRemoteId = savedRemoteId,
+                        savedInternetPeers = client.savedInternetPeers.collectAsState().value,
+                        internetResolving = client.internetResolving.collectAsState().value,
+                        internetError = client.internetError.collectAsState().value,
                         discoveredHosts = discovered,
                         displayNodes = displayLayout,
                         hostClients = hostClients,
                         localPeerId = client.stablePeerId,
                         accessibilityEnabled = accessibilityEnabled,
                         onConnect = { ip, port -> client.connect(ip, port) },
+                        onConnectInternetRemote = { devId, pass, rem ->
+                            client.connectInternetRemote(devId, pass, rem)
+                        },
+                        onRemoveSavedInternetPeer = { devId ->
+                            client.removeSavedInternetPeer(devId)
+                        },
+                        onClearInternetError = { client.clearInternetError() },
                         onConnectGlobalRelay = { url, devId -> client.connectViaRelay(url, devId) },
                         onStartWifiDirectGroup = { client.wifiDirect.startDirectGroup() },
                         onScanWifiDirect = { client.wifiDirect.discoverPeers() },

@@ -197,8 +197,18 @@ data class DuoUiState(
 class DuoClient(private val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    private var activeInternetToken: String = ""
+
     private val okHttp = OkHttpClient.Builder()
         .socketFactory(TcpNoDelaySocketFactory())
+        .addInterceptor { chain ->
+            val tok = activeInternetToken
+            val req = if (tok.isNotEmpty()) {
+                chain.request().newBuilder().header("X-Duo-Internet-Token", tok).build()
+            } else chain.request()
+            chain.proceed(req)
+        }
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -207,10 +217,84 @@ class DuoClient(private val context: Context) {
 
     private val fileHttp = OkHttpClient.Builder()
         .socketFactory(TcpNoDelaySocketFactory())
+        .addInterceptor { chain ->
+            val tok = activeInternetToken
+            val req = if (tok.isNotEmpty()) {
+                chain.request().newBuilder().header("X-Duo-Internet-Token", tok).build()
+            } else chain.request()
+            chain.proceed(req)
+        }
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
+
+    private val internetPrefs by lazy {
+        context.getSharedPreferences("duo_internet_remote_prefs", Context.MODE_PRIVATE)
+    }
+    private val _savedInternetPeers = MutableStateFlow<List<com.duo.remote.network.SavedInternetPeer>>(emptyList())
+    val savedInternetPeers: StateFlow<List<com.duo.remote.network.SavedInternetPeer>> = _savedInternetPeers.asStateFlow()
+    private val _internetResolving = MutableStateFlow(false)
+    val internetResolving: StateFlow<Boolean> = _internetResolving.asStateFlow()
+    private val _internetError = MutableStateFlow<String?>(null)
+    val internetError: StateFlow<String?> = _internetError.asStateFlow()
+
+    init {
+        loadSavedInternetPeers()
+    }
+
+    private fun loadSavedInternetPeers() {
+        runCatching {
+            val raw = internetPrefs.getString("saved_peers_json", null) ?: return
+            val arr = JSONArray(raw)
+            val list = mutableListOf<com.duo.remote.network.SavedInternetPeer>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("deviceId", "").trim()
+                val pw = o.optString("password", "").trim()
+                if (id.isNotEmpty() && pw.isNotEmpty()) {
+                    list.add(
+                        com.duo.remote.network.SavedInternetPeer(
+                            deviceId = id,
+                            password = pw,
+                            deviceName = o.optString("deviceName", id),
+                            savedAt = o.optLong("savedAt", 0L)
+                        )
+                    )
+                }
+            }
+            _savedInternetPeers.value = list.take(10)
+        }
+    }
+
+    private fun persistSavedInternetPeers(list: List<com.duo.remote.network.SavedInternetPeer>) {
+        _savedInternetPeers.value = list.take(10)
+        runCatching {
+            val arr = JSONArray()
+            for (item in _savedInternetPeers.value) {
+                arr.put(
+                    JSONObject()
+                        .put("deviceId", item.deviceId)
+                        .put("password", item.password)
+                        .put("deviceName", item.deviceName)
+                        .put("savedAt", item.savedAt)
+                )
+            }
+            internetPrefs.edit().putString("saved_peers_json", arr.toString()).apply()
+        }
+    }
+
+    fun removeSavedInternetPeer(deviceId: String) {
+        val clean = com.duo.remote.network.InternetRemoteResolver.normalizeDeviceIdDigits(deviceId)
+        val next = _savedInternetPeers.value.filter {
+            com.duo.remote.network.InternetRemoteResolver.normalizeDeviceIdDigits(it.deviceId) != clean
+        }
+        persistSavedInternetPeers(next)
+    }
+
+    fun clearInternetError() {
+        _internetError.value = null
+    }
 
     @SuppressLint("HardwareIds")
     val stablePeerId: String = run {
@@ -1737,9 +1821,15 @@ class DuoClient(private val context: Context) {
         )
     }
 
-    fun connectDirectUrl(rawUrl: String) {
+    fun connectDirectUrl(
+        rawUrl: String,
+        internetToken: String = "",
+        remoteDeviceId: String = "",
+        remoteHostName: String = ""
+    ) {
         val trimmed = rawUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) return
+        activeInternetToken = internetToken.trim()
         val httpBase = when {
             trimmed.startsWith("https://") || trimmed.startsWith("http://") -> trimmed
             trimmed.startsWith("wss://") -> "https://" + trimmed.removePrefix("wss://")
@@ -1752,17 +1842,74 @@ class DuoClient(private val context: Context) {
             "ws://" + httpBase.removePrefix("http://")
         }
         val pid = URLEncoder.encode(stablePeerId, "UTF-8")
+        val tokQs = if (activeInternetToken.isNotEmpty()) {
+            "&itoken=${URLEncoder.encode(activeInternetToken, "UTF-8")}"
+        } else ""
         openSessionSockets(
-            controlUrl = "$wsBase/ws/control?role=peer&peerId=$pid",
-            videoUrl = "$wsBase/ws/video?role=peer&peerId=$pid",
-            audioUrl = "$wsBase/ws/audio?role=peer&peerId=$pid",
+            controlUrl = "$wsBase/ws/control?role=peer&peerId=$pid$tokQs",
+            videoUrl = "$wsBase/ws/video?role=peer&peerId=$pid$tokQs",
+            audioUrl = "$wsBase/ws/audio?role=peer&peerId=$pid$tokQs",
             httpBase = httpBase,
-            hostLabel = httpBase,
+            hostLabel = remoteHostName.ifBlank { remoteDeviceId.ifBlank { httpBase } },
             port = 443,
             transportLabel = "Global WAN",
-            remoteDeviceId = "",
+            remoteDeviceId = remoteDeviceId,
             allowNetMesh = false // Strictly excluded on online WAN mode!
         )
+    }
+
+    /**
+     * Zero-Config Internet / 4G Remote Control:
+     * Resolves a remote DUO Host using ONLY its 9-digit Device ID + Password over encrypted MQTT rendezvous,
+     * then connects directly over TLS Cloudflare Quick Tunnel with rotating access token (0 VPS needed!).
+     */
+    fun connectInternetRemote(rawDeviceId: String, rawPassword: String, remember: Boolean = true) {
+        val cleanId = com.duo.remote.network.InternetRemoteResolver.normalizeDeviceIdDigits(rawDeviceId)
+        val pass = rawPassword.trim()
+        if (cleanId.length < 6 || pass.isEmpty()) {
+            _internetError.value = "Vui lòng nhập đầy đủ Mã máy (9 số) và Mật khẩu."
+            return
+        }
+        if (_internetResolving.value) return
+        _internetResolving.value = true
+        _internetError.value = null
+        scope.launch {
+            try {
+                when (val res = com.duo.remote.network.InternetRemoteResolver.resolve(okHttp, cleanId, pass)) {
+                    is com.duo.remote.network.InternetResolveResult.Success -> {
+                        val formatted = com.duo.remote.network.InternetRemoteResolver.formatDeviceIdSpaced(cleanId)
+                        if (remember) {
+                            val existing = _savedInternetPeers.value.filter {
+                                com.duo.remote.network.InternetRemoteResolver.normalizeDeviceIdDigits(it.deviceId) != cleanId
+                            }
+                            persistSavedInternetPeers(
+                                listOf(
+                                    com.duo.remote.network.SavedInternetPeer(
+                                        deviceId = formatted,
+                                        password = pass,
+                                        deviceName = res.deviceName.ifBlank { formatted },
+                                        savedAt = System.currentTimeMillis()
+                                    )
+                                ) + existing
+                            )
+                        }
+                        DuoLogger.info("network", "Internet 4G resolved $formatted (${res.deviceName}) -> connecting TLS tunnel")
+                        connectDirectUrl(
+                            rawUrl = res.url,
+                            internetToken = res.token,
+                            remoteDeviceId = formatted,
+                            remoteHostName = res.deviceName.ifBlank { formatted }
+                        )
+                    }
+                    is com.duo.remote.network.InternetResolveResult.Failure -> {
+                        _internetError.value = res.message
+                        DuoLogger.warn("network", "Internet 4G resolve failed (${res.errorCode}): ${res.message}")
+                    }
+                }
+            } finally {
+                _internetResolving.value = false
+            }
+        }
     }
 
     fun connectViaRelay(relayUrl: String, remoteDeviceId: String) {
@@ -2639,14 +2786,17 @@ class DuoClient(private val context: Context) {
         if (includeAudio) audioEngine.ensurePlaybackStarted()
         val (sw, sh) = getDeviceResolution()
         _state.value = _state.value.copy(streamActive = true, streamDirection = "win_to_android")
+        val isWan = _state.value.transport == "Global WAN"
+        val effectiveFps = if (isWan && mode == "auto") fps.coerceAtMost(45) else fps
+        val effectiveBitrate = if (isWan && mode == "auto") bitrateMbps.coerceAtMost(4) else bitrateMbps
         val startReqJson = JSONObject().apply {
             put("type", "stream_start")
             put("direction", "win_to_android")
             put("mode", mode)
             put("width", width)
             put("height", height)
-            put("fps", fps)
-            put("bitrateMbps", bitrateMbps)
+            put("fps", effectiveFps)
+            put("bitrateMbps", effectiveBitrate)
             put("includeAudio", includeAudio)
             put("viewerWidth", sw)
             put("viewerHeight", sh)

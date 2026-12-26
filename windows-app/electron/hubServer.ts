@@ -384,6 +384,8 @@ export class DuoHubServer {
   private relayVideo: WebSocket | null = null;
   private relayAudio: WebSocket | null = null;
   private relayRoomKey = '';
+  private internetGateEnabled = false;
+  private internetGateToken = '';
 
   public readonly musicLibrary: MusicLibrary;
   public downloadsDir: string;
@@ -423,6 +425,39 @@ export class DuoHubServer {
         this.sendToSpecificPeer(peer, { type: 'kvm_adb_fallback_active', active: true });
       }
     });
+  }
+
+  public setInternetAccessGate(enabled: boolean, token: string, kickActive = false): void {
+    this.internetGateEnabled = enabled;
+    this.internetGateToken = token;
+    if (kickActive) {
+      for (const [pid, conn] of Array.from(this.peers.entries())) {
+        if (conn.info.transport === 'cloud') {
+          try { conn.controlWs?.close(); } catch { /* ignore */ }
+          try { conn.videoWs?.close(); } catch { /* ignore */ }
+          try { conn.audioWs?.close(); } catch { /* ignore */ }
+          this.unregisterPeer(pid);
+        }
+      }
+    }
+  }
+
+  private isTunneledInternetRequest(req: http.IncomingMessage): boolean {
+    const host = String(req.headers.host || '').toLowerCase();
+    return Boolean(
+      req.headers['cf-connecting-ip'] ||
+        req.headers['cf-ray'] ||
+        host.endsWith('.trycloudflare.com')
+    );
+  }
+
+  private isAuthorizedInternetRequest(req: http.IncomingMessage, parsed: URL): boolean {
+    if (!this.isTunneledInternetRequest(req)) return true;
+    if (!this.internetGateEnabled || !this.internetGateToken) return false;
+    const supplied =
+      parsed.searchParams.get('itoken') ||
+      String(req.headers['x-duo-internet-token'] || '').trim();
+    return Boolean(supplied && supplied === this.internetGateToken);
   }
 
   public setDisplayManager(dm: ExtendedDisplayManager): void {
@@ -816,14 +851,23 @@ export class DuoHubServer {
         socket.setNoDelay(true);
       }
       const parsed = new URL(req.url || '/', `http://localhost:${HUB_PORT}`);
-      const role = parsed.searchParams.get('role') === 'local' ? 'local' : 'peer';
-      const remoteIp = normalizeRemoteIp(req.socket.remoteAddress);
+      const isInternetTunnel = this.isTunneledInternetRequest(req);
+      if (!this.isAuthorizedInternetRequest(req, parsed)) {
+        try {
+          socket.write('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+        } catch { /* ignore */ }
+        socket.destroy();
+        return;
+      }
+      const role = !isInternetTunnel && parsed.searchParams.get('role') === 'local' ? 'local' : 'peer';
+      const cfIp = String(req.headers['cf-connecting-ip'] || '').trim();
+      const remoteIp = isInternetTunnel ? (cfIp || 'internet-tunnel') : normalizeRemoteIp(req.socket.remoteAddress);
       const paramPeerId = parsed.searchParams.get('peerId') || parsed.searchParams.get('clientId') || '';
       const paramOs: 'android' | 'windows' = parsed.searchParams.get('os') === 'windows' ? 'windows' : 'android';
 
       if (parsed.pathname === '/ws/control') {
         this.wssControl.handleUpgrade(req, socket, head, (ws) =>
-          this.handleControlSocket(ws, role, remoteIp, paramPeerId, paramOs)
+          this.handleControlSocket(ws, role, remoteIp, paramPeerId, paramOs, isInternetTunnel)
         );
       } else if (parsed.pathname === '/ws/video') {
         this.wssVideo.handleUpgrade(req, socket, head, (ws) =>
@@ -2511,7 +2555,8 @@ export class DuoHubServer {
     role: 'local' | 'peer',
     remoteIp: string,
     paramPeerId: string,
-    paramOs: 'android' | 'windows' = 'android'
+    paramOs: 'android' | 'windows' = 'android',
+    isInternetTunnel = false
   ): void {
     if (role === 'local') {
       this.localControls.add(ws);
@@ -2839,8 +2884,13 @@ export class DuoHubServer {
       remoteIp.startsWith('192.168.137.') ||
       remoteIp.startsWith('192.168.43.') ||
       (Boolean(this.softAp?.getSnapshot().active) && !this.getNetworkConnectivitySnapshot().hasExternalNetwork);
-    const transport: 'usb' | 'lan' | 'p2p' =
-      remoteIp === '127.0.0.1' ? 'usb' : isHotspotSubnet ? 'p2p' : 'lan';
+    const transport: 'usb' | 'lan' | 'p2p' | 'cloud' = isInternetTunnel
+      ? 'cloud'
+      : remoteIp === '127.0.0.1'
+        ? 'usb'
+        : isHotspotSubnet
+          ? 'p2p'
+          : 'lan';
     const peer = this.registerPeer(peerId, remoteIp, transport, ws, paramOs);
 
     ws.on('message', (data) => {
@@ -4317,7 +4367,7 @@ export class DuoHubServer {
   private handleHttp(req: http.IncomingMessage, res: http.ServerResponse): void {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, X-File-Name, X-File-Size, X-Transfer-Id');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, X-File-Name, X-File-Size, X-Transfer-Id, X-Duo-Internet-Token');
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -4326,6 +4376,11 @@ export class DuoHubServer {
     }
 
     const parsed = new URL(req.url || '/', `http://localhost:${HUB_PORT}`);
+    if (!this.isAuthorizedInternetRequest(req, parsed)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Internet remote access denied or invalid token' }));
+      return;
+    }
     const pathname = parsed.pathname;
 
     // ---- DUO Web App (PWA for iOS Safari / iPadOS / Linux / LAN Browsers) ----

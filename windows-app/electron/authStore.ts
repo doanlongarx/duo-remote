@@ -43,6 +43,9 @@ export interface PersistedAuthState {
   session: VerifiedSession | null;
   providers: AuthProviderConfig;
   customDownloadsDir?: string;
+  internetRemoteEnabled?: boolean;
+  internetRemotePassword?: string;
+  keepAwakeEnabled?: boolean;
 }
 
 const DEFAULT_PROVIDERS: AuthProviderConfig = {
@@ -90,6 +93,15 @@ function genDeviceId(): string {
   return `${a}-${b}-${c}`;
 }
 
+function genInternetPassword(length = 10): string {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += alphabet[crypto.randomInt(0, alphabet.length)];
+  }
+  return out;
+}
+
 export class WindowsAuthStore {
   private filePath: string;
   private state: PersistedAuthState;
@@ -112,6 +124,12 @@ export class WindowsAuthStore {
           session: parsed.session || null,
           providers: { ...DEFAULT_PROVIDERS, ...(parsed.providers || {}) },
           customDownloadsDir: typeof parsed.customDownloadsDir === 'string' ? parsed.customDownloadsDir : '',
+          internetRemoteEnabled: typeof parsed.internetRemoteEnabled === 'boolean' ? parsed.internetRemoteEnabled : true,
+          internetRemotePassword:
+            typeof parsed.internetRemotePassword === 'string' && parsed.internetRemotePassword.trim().length >= 6
+              ? parsed.internetRemotePassword.trim()
+              : genInternetPassword(10),
+          keepAwakeEnabled: typeof parsed.keepAwakeEnabled === 'boolean' ? parsed.keepAwakeEnabled : false,
         };
       }
     } catch {
@@ -123,6 +141,9 @@ export class WindowsAuthStore {
       relayUrl: '',
       session: null,
       providers: { ...DEFAULT_PROVIDERS },
+      internetRemoteEnabled: true,
+      internetRemotePassword: genInternetPassword(10),
+      keepAwakeEnabled: false,
     };
     this.save(fresh);
     return fresh;
@@ -168,6 +189,41 @@ export class WindowsAuthStore {
     this.state.customDownloadsDir = (dir || '').trim();
     this.save();
     return this.state.customDownloadsDir;
+  }
+
+  public getInternetRemoteEnabled(): boolean {
+    return this.state.internetRemoteEnabled !== false;
+  }
+
+  public setInternetRemoteEnabled(enabled: boolean): boolean {
+    this.state.internetRemoteEnabled = Boolean(enabled);
+    this.save();
+    return this.state.internetRemoteEnabled;
+  }
+
+  public getInternetRemotePassword(): string {
+    if (!this.state.internetRemotePassword || this.state.internetRemotePassword.length < 6) {
+      this.state.internetRemotePassword = genInternetPassword(10);
+      this.save();
+    }
+    return this.state.internetRemotePassword;
+  }
+
+  public setInternetRemotePassword(password: string): string {
+    const clean = (password || '').trim() || genInternetPassword(10);
+    this.state.internetRemotePassword = clean;
+    this.save();
+    return clean;
+  }
+
+  public getKeepAwakeEnabled(): boolean {
+    return Boolean(this.state.keepAwakeEnabled);
+  }
+
+  public setKeepAwakeEnabled(enabled: boolean): boolean {
+    this.state.keepAwakeEnabled = Boolean(enabled);
+    this.save();
+    return this.state.keepAwakeEnabled;
   }
 
   public getProviders(): AuthProviderConfig {

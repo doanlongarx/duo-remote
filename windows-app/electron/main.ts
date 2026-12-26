@@ -29,6 +29,7 @@ import { BondingModeSwitcher } from './bonding/modeSwitcher';
 import { getWindowsBatteryStatus, runWindowsNetworkSpeedTest } from './networkSpeed';
 import { getHostMonoUs } from './ptpClockServer';
 import { DuoRelayClient } from './relayClient';
+import { DuoInternetRemoteManager, resolveInternetRemotePeer } from './internetRemote';
 import { checkOnlineUpdate, downloadUpdateAsset } from './updater';
 import {
   getWindowsMasterVolume,
@@ -56,13 +57,24 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let keepAwakeBlockerId: number | null = null;
+let keepAwakeDisplayMode = false;
 
-function startSystemKeepAwake() {
+function startSystemKeepAwake(preventDisplaySleep = false) {
   try {
-    if (keepAwakeBlockerId !== null && powerSaveBlocker.isStarted(keepAwakeBlockerId)) return;
-    // prevent-app-suspension prevents Windows auto-sleep while still allowing the user to turn off the monitor.
-    keepAwakeBlockerId = powerSaveBlocker.start('prevent-app-suspension');
-    duoLogger.info('system', `Keep-awake active (powerSaveBlocker prevent-app-suspension, id=${keepAwakeBlockerId})`);
+    if (
+      keepAwakeBlockerId !== null &&
+      powerSaveBlocker.isStarted(keepAwakeBlockerId) &&
+      keepAwakeDisplayMode === preventDisplaySleep
+    ) {
+      return;
+    }
+    if (keepAwakeBlockerId !== null && powerSaveBlocker.isStarted(keepAwakeBlockerId)) {
+      powerSaveBlocker.stop(keepAwakeBlockerId);
+    }
+    keepAwakeDisplayMode = preventDisplaySleep;
+    const mode = preventDisplaySleep ? 'prevent-display-sleep' : 'prevent-app-suspension';
+    keepAwakeBlockerId = powerSaveBlocker.start(mode);
+    duoLogger.info('system', `Keep-awake active (powerSaveBlocker ${mode}, id=${keepAwakeBlockerId})`);
   } catch (err) {
     duoLogger.warn('system', `Failed to start powerSaveBlocker: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -163,6 +175,7 @@ let hubServer: DuoHubServer | null = null;
 let bondingSwitcher: BondingModeSwitcher | null = null;
 let logExporter: DuoLogExporter | null = null;
 let relayClient: DuoRelayClient | null = null;
+let internetRemote: DuoInternetRemoteManager | null = null;
 let extendedDisplays: ExtendedDisplayManager | null = null;
 let selectedDisplaySourceId: string | null = null;
 const captureSourceQueue: string[] = [];
@@ -1000,6 +1013,31 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('duo:getRelayStatus', () => relayClient?.getStatus() || null);
 
+  // Zero-Config Internet / 4G Remote Control (9-digit ID + Password, zero VPS!)
+  ipcMain.handle('duo:getInternetRemoteStatus', () => internetRemote?.getStatus() || null);
+
+  ipcMain.handle('duo:setInternetRemoteEnabled', (_ev, enabled: boolean) => {
+    authStore?.setInternetRemoteEnabled(Boolean(enabled));
+    return internetRemote?.setEnabled(Boolean(enabled)) || null;
+  });
+
+  ipcMain.handle('duo:rotateInternetPassword', (_ev, customPassword?: string) => {
+    const status = internetRemote?.rotatePassword(customPassword);
+    if (status?.password) authStore?.setInternetRemotePassword(status.password);
+    return status || null;
+  });
+
+  ipcMain.handle('duo:setKeepAwakeEnabled', (_ev, enabled: boolean) => {
+    const val = Boolean(enabled);
+    authStore?.setKeepAwakeEnabled(val);
+    startSystemKeepAwake(val);
+    return internetRemote?.setKeepAwakeState(val) || null;
+  });
+
+  ipcMain.handle('duo:resolveInternetRemotePeer', async (_ev, deviceId: string, password: string) => {
+    return resolveInternetRemotePeer(deviceId, password);
+  });
+
   ipcMain.handle('duo:getDisplays', async () => {
     if (extendedDisplays) {
       const osDisplays = await extendedDisplays.getOsDisplays();
@@ -1561,8 +1599,8 @@ function registerIpcHandlers(): void {
 
 if (gotSingleInstanceLock) {
 app.whenReady().then(async () => {
-  startSystemKeepAwake();
   authStore = new WindowsAuthStore(app.getPath('userData'));
+  startSystemKeepAwake(authStore.getKeepAwakeEnabled());
   hubServer = new DuoHubServer(undefined, authStore);
   logExporter = new DuoLogExporter(app.getPath('userData'), authStore);
   hubServer.setLogExporter(logExporter);
@@ -1581,6 +1619,22 @@ app.whenReady().then(async () => {
     }
   });
   relayClient = new DuoRelayClient(hubServer);
+  internetRemote = new DuoInternetRemoteManager({
+    dataDir: app.getPath('userData'),
+    hubPort: HUB_PORT,
+    deviceId: authStore.getDeviceId(),
+    password: authStore.getInternetRemotePassword(),
+    enabled: authStore.getInternetRemoteEnabled(),
+    keepAwake: authStore.getKeepAwakeEnabled(),
+    onStatusChanged: (st) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('duo:internetRemoteStatus', st);
+      }
+    },
+    onAccessGateChanged: (enabled, token, kickActive) => {
+      hubServer?.setInternetAccessGate(enabled, token, kickActive);
+    },
+  });
   extendedDisplays = new ExtendedDisplayManager(app.getPath('userData'));
   hubServer.setDisplayManager(extendedDisplays);
   hubServer.setPeerDisconnectedHandler((peerId) => {
@@ -1625,6 +1679,7 @@ app.whenReady().then(async () => {
   if (authStore.getRelayUrl()) {
     relayClient.start(authStore.getRelayUrl(), authStore.getDeviceId(), authStore.getSession()?.token || '');
   }
+  internetRemote.start();
 
   registerIpcHandlers();
   // Keep Windows Startup entry pointing to THIS latest DUO.exe if user enabled auto-start
@@ -1737,6 +1792,7 @@ app.on('window-all-closed', () => {
   extendedDisplays?.closeAll();
   nativeLoopbackCapture?.stop();
   stopWindowsVolumeHelper();
+  internetRemote?.stop();
   relayClient?.stop();
   hubServer?.stop();
   if (process.platform !== 'darwin') app.quit();

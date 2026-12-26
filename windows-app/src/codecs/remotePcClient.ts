@@ -8,6 +8,9 @@ export interface RemotePcSession {
   hostName: string;
   hostOs?: 'windows' | 'android';
   isUsb?: boolean;
+  isInternet?: boolean;
+  baseUrl?: string;
+  internetToken?: string;
   screenWidth: number;
   screenHeight: number;
   displaySlot: number;
@@ -56,6 +59,8 @@ export class RemoteHostClient {
   public connect(opts: {
     hostIp: string;
     port?: number;
+    baseUrl?: string;
+    internetToken?: string;
     hostName?: string;
     hostOs?: 'windows' | 'android';
     selfDeviceId: string;
@@ -66,21 +71,29 @@ export class RemoteHostClient {
     maxRetries?: number;
   }, attempt = 0): void {
     this.disconnect();
-    const port = opts.port || 19840;
-    const isUsb = opts.hostIp === '127.0.0.1' || opts.hostIp === 'localhost';
+    const rawBaseUrl = (opts.baseUrl || '').trim().replace(/\/+$/, '');
+    const isInternet = rawBaseUrl.startsWith('https://') || rawBaseUrl.startsWith('wss://');
+    const port = isInternet ? 443 : (opts.port || 19840);
+    const isUsb = !isInternet && (opts.hostIp === '127.0.0.1' || opts.hostIp === 'localhost');
     const maxRetries = Math.max(0, Math.min(5, opts.maxRetries ?? 0));
     const peerId = `win-${(opts.selfDeviceId || 'pc').replace(/[^a-zA-Z0-9_-]/g, '')}`;
-    const baseWs = `ws://${opts.hostIp}:${port}`;
-    const query = `role=peer&peerId=${encodeURIComponent(peerId)}&os=windows`;
+    const baseWs = rawBaseUrl
+      ? rawBaseUrl.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://')
+      : `ws://${opts.hostIp}:${port}`;
+    const tokenQs = opts.internetToken ? `&itoken=${encodeURIComponent(opts.internetToken)}` : '';
+    const query = `role=peer&peerId=${encodeURIComponent(peerId)}&os=windows${tokenQs}`;
 
     this.session = {
       connected: false,
       connecting: true,
-      hostIp: opts.hostIp,
+      hostIp: isInternet ? rawBaseUrl : opts.hostIp,
       port,
-      hostName: opts.hostName || `Host (${opts.hostIp})`,
+      hostName: opts.hostName || (isInternet ? 'Internet PC' : `Host (${opts.hostIp})`),
       hostOs: opts.hostOs || 'windows',
       isUsb,
+      isInternet,
+      baseUrl: rawBaseUrl || undefined,
+      internetToken: opts.internetToken,
       screenWidth: 1920,
       screenHeight: 1080,
       displaySlot: 2,
@@ -118,7 +131,7 @@ export class RemoteHostClient {
         port: 19840,
         localIp: opts.selfIp,
         accessibilityEnabled: true,
-        version: '6.11.20',
+        version: '6.11.38',
       });
 
       if (opts.initialProjectMode && opts.initialProjectMode !== 'source_only') {
@@ -127,7 +140,8 @@ export class RemoteHostClient {
         }, 180);
       } else if (opts.autoStartStream === true) {
         setTimeout(() => {
-          this.requestStreamStart('auto', sw, sh, 60, 14);
+          // Over Internet/4G use smooth adaptive 5 Mbps; over LAN/USB use 14 Mbps
+          this.requestStreamStart('auto', sw, sh, isInternet ? 45 : 60, isInternet ? 5 : 14);
         }, 180);
       }
 

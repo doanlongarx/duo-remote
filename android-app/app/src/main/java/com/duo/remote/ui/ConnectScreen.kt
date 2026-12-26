@@ -42,12 +42,22 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import com.duo.remote.network.InternetRemoteResolver
+import com.duo.remote.network.SavedInternetPeer
 import androidx.compose.material.icons.rounded.Monitor
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -92,12 +102,18 @@ fun ConnectScreen(
     authSession: AndroidAuthSession?,
     savedRelayUrl: String,
     savedRemoteId: String,
+    savedInternetPeers: List<SavedInternetPeer> = emptyList(),
+    internetResolving: Boolean = false,
+    internetError: String? = null,
     discoveredHosts: List<DiscoveredHost>,
     displayNodes: List<DisplayNode> = emptyList(),
     hostClients: List<AndroidHostClient> = emptyList(),
     localPeerId: String = "",
     accessibilityEnabled: Boolean,
     onConnect: (ip: String, port: Int) -> Unit,
+    onConnectInternetRemote: (deviceId: String, password: String, remember: Boolean) -> Unit = { _, _, _ -> },
+    onRemoveSavedInternetPeer: (deviceId: String) -> Unit = {},
+    onClearInternetError: () -> Unit = {},
     onConnectGlobalRelay: (relayUrl: String, remoteDeviceId: String) -> Unit,
     onStartWifiDirectGroup: () -> Unit,
     onScanWifiDirect: () -> Unit,
@@ -126,6 +142,10 @@ fun ConnectScreen(
     var manualWakeOs by remember { mutableStateOf("windows") }
     var relayUrl by remember(savedRelayUrl) { mutableStateOf(savedRelayUrl) }
     var remoteDeviceId by remember(savedRemoteId) { mutableStateOf(savedRemoteId) }
+    var inetTargetId by remember { mutableStateOf(savedInternetPeers.firstOrNull()?.deviceId ?: "") }
+    var inetTargetPass by remember { mutableStateOf(savedInternetPeers.firstOrNull()?.password ?: "") }
+    var inetShowPass by remember { mutableStateOf(false) }
+    var inetRemember by remember { mutableStateOf(true) }
     var wakingHostIp by remember { mutableStateOf("") }
     var deleteRevealedIp by remember { mutableStateOf<String?>(null) }
     var revealedDisconnectedKey by remember { mutableStateOf<String?>(null) }
@@ -1295,6 +1315,218 @@ fun ConnectScreen(
                 suggestedHostPort = bondingHostPort,
                 localPeerId = localPeerId
             )
+
+            // 3.5 ZERO-CONFIG INTERNET / 4G REMOTE CONTROL (9-digit Device ID + Password, zero VPS!)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(DuoColors.Surface)
+                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Public,
+                            contentDescription = null,
+                            tint = DuoColors.Accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Điều khiển máy khác qua 4G / Internet",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DuoColors.InkPrimary
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = inetTargetId,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(9)
+                        inetTargetId = when {
+                            digits.length <= 3 -> digits
+                            digits.length <= 6 -> "${digits.substring(0, 3)} ${digits.substring(3)}"
+                            else -> "${digits.substring(0, 3)} ${digits.substring(3, 6)} ${digits.substring(6)}"
+                        }
+                        if (internetError != null) onClearInternetError()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Mã máy (9 số)", fontSize = 12.sp) },
+                    placeholder = { Text("Ví dụ: 699 480 923", fontSize = 12.sp) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = DuoColors.Accent,
+                        unfocusedBorderColor = DuoColors.Hairline,
+                        focusedTextColor = DuoColors.InkPrimary,
+                        unfocusedTextColor = DuoColors.InkPrimary
+                    )
+                )
+
+                OutlinedTextField(
+                    value = inetTargetPass,
+                    onValueChange = {
+                        inetTargetPass = it
+                        if (internetError != null) onClearInternetError()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Mật khẩu", fontSize = 12.sp) },
+                    placeholder = { Text("Nhập mật khẩu hiện trên PC ở nhà", fontSize = 12.sp) },
+                    visualTransformation = if (inetShowPass) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { inetShowPass = !inetShowPass }) {
+                            Icon(
+                                if (inetShowPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = null,
+                                tint = DuoColors.InkSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = DuoColors.Accent,
+                        unfocusedBorderColor = DuoColors.Hairline,
+                        focusedTextColor = DuoColors.InkPrimary,
+                        unfocusedTextColor = DuoColors.InkPrimary
+                    )
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .duoInteractive(RoundedCornerShape(8.dp)) { inetRemember = !inetRemember }
+                            .padding(end = 8.dp)
+                    ) {
+                        Checkbox(
+                            checked = inetRemember,
+                            onCheckedChange = { inetRemember = it },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = DuoColors.Accent,
+                                checkmarkColor = DuoColors.OnAccent
+                            )
+                        )
+                        Text(
+                            text = "Nhớ mật khẩu",
+                            fontSize = 12.5.sp,
+                            color = DuoColors.InkPrimary
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        onConnectInternetRemote(inetTargetId, inetTargetPass, inetRemember)
+                    },
+                    enabled = !internetResolving &&
+                        InternetRemoteResolver.normalizeDeviceIdDigits(inetTargetId).length >= 6 &&
+                        inetTargetPass.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(44.dp).duoFocusRing(CircleShape),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DuoColors.Accent,
+                        contentColor = DuoColors.OnAccent
+                    )
+                ) {
+                    if (internetResolving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = DuoColors.OnAccent
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Đang tìm & kết nối qua 4G...", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
+                    } else {
+                        Icon(Icons.Default.Public, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Kết nối qua 4G / Internet", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
+                    }
+                }
+
+                if (!internetError.isNullOrBlank()) {
+                    Text(
+                        text = internetError,
+                        fontSize = 12.sp,
+                        color = Color(0xFFEF4444),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                Text(
+                    text = "Nhập mã máy và mật khẩu hiện trên máy ở nhà. Kết nối được từ Wi-Fi khác hoặc 4G/5G.",
+                    fontSize = 11.5.sp,
+                    color = DuoColors.InkSecondary
+                )
+
+                if (savedInternetPeers.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Máy đã lưu:", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkSecondary)
+                        savedInternetPeers.take(4).forEach { sp ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(DuoColors.Canvas)
+                                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                                    .duoInteractive(RoundedCornerShape(12.dp)) {
+                                        inetTargetId = sp.deviceId
+                                        inetTargetPass = sp.password
+                                        onConnectInternetRemote(sp.deviceId, sp.password, true)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = sp.deviceName.ifBlank { sp.deviceId },
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = DuoColors.InkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = sp.deviceId,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = DuoColors.Accent
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveSavedInternetPeer(sp.deviceId) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Xóa",
+                                        tint = DuoColors.InkSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // 4. COLLAPSIBLE ADVANCED CONNECTIONS (Manual IP / Wi-Fi Direct P2P / Global 9-Digit WAN ID)
             Column(

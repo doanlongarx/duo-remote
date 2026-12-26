@@ -261,6 +261,22 @@ contextBridge.exposeInMainWorld('duo', {
   setRelayUrl: (url: string): Promise<unknown> => ipcRenderer.invoke('duo:setRelayUrl', url),
   getRelayStatus: (): Promise<unknown> => ipcRenderer.invoke('duo:getRelayStatus'),
 
+  // Zero-Config Internet / 4G Remote Control (9-digit ID + Password)
+  getInternetRemoteStatus: (): Promise<unknown> => ipcRenderer.invoke('duo:getInternetRemoteStatus'),
+  setInternetRemoteEnabled: (enabled: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('duo:setInternetRemoteEnabled', enabled),
+  rotateInternetPassword: (customPassword?: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:rotateInternetPassword', customPassword),
+  setKeepAwakeEnabled: (enabled: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('duo:setKeepAwakeEnabled', enabled),
+  resolveInternetRemotePeer: (deviceId: string, password: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:resolveInternetRemotePeer', deviceId, password),
+  onInternetRemoteStatus: (cb: (status: unknown) => void): (() => void) => {
+    const listener = (_ev: unknown, status: unknown) => cb(status);
+    ipcRenderer.on('duo:internetRemoteStatus', listener);
+    return () => ipcRenderer.removeListener('duo:internetRemoteStatus', listener);
+  },
+
   listAdbDevices: (): Promise<unknown[]> => ipcRenderer.invoke('duo:listAdbDevices'),
   removeDevice: (idOrIp: string): Promise<{ ok: boolean; removed: boolean }> =>
     ipcRenderer.invoke('duo:removeDevice', idOrIp),

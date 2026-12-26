@@ -39,6 +39,7 @@ import {
 } from '../types';
 import { MeshModeBar } from './MeshModeBar';
 import { AdaptiveBondingPanel } from './AdaptiveBondingPanel';
+import { InternetRemoteCard } from './InternetRemoteCard';
 import { PowerControlModal } from './PowerControlModal';
 
 interface HubViewProps {
@@ -73,6 +74,13 @@ interface HubViewProps {
   onWakeDevice: (targetIdOrIp: string, opts?: { pushInstaller?: boolean; targetOs?: 'android' | 'windows' }) => Promise<void>;
   onInviteDevice: (ip: string, peerId?: string) => Promise<void>;
   onConnectRemotePc: (ip: string, port?: number, name?: string, asMonitor2?: boolean) => void;
+  onConnectInternetPeer?: (opts: {
+    url: string;
+    token: string;
+    deviceName: string;
+    deviceId: string;
+    os?: 'windows' | 'android';
+  }) => void;
   onDisconnectRemotePc: () => void;
   onReclaimHostFromRemote?: () => void;
   onOpenRemotePcDisplay: () => void;
@@ -103,6 +111,7 @@ export const HubView: React.FC<HubViewProps> = ({
   onWakeDevice,
   onInviteDevice,
   onConnectRemotePc,
+  onConnectInternetPeer,
   onDisconnectRemotePc,
   onReclaimHostFromRemote,
   onOpenRemotePcDisplay,
@@ -1034,6 +1043,20 @@ export const HubView: React.FC<HubViewProps> = ({
         </div>
 
         <AdaptiveBondingPanel />
+
+        {/* Zero-Config Internet / 4G Remote Control (9-digit ID + Password, zero VPS!) */}
+        <div
+          style={{
+            borderTop: '1px solid var(--border-hairline)',
+            paddingTop: 14,
+          }}
+        >
+          <InternetRemoteCard
+            onConnectInternetPeer={(opts) => {
+              onConnectInternetPeer?.(opts);
+            }}
+          />
+        </div>
 
         {/* Optional Collapsible Drawer for Manual PC-to-PC IP, QR, USB ADB & Global WAN Relay */}
         {showMoreOptions && (
