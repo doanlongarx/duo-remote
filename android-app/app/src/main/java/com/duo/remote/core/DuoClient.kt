@@ -243,7 +243,63 @@ class DuoClient(private val context: Context) {
     private val _rdpNeedsViewerPrompt = MutableStateFlow<com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp?>(null)
     val rdpNeedsViewerPrompt: StateFlow<com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp?> = _rdpNeedsViewerPrompt.asStateFlow()
     private val rdpTunnelProxy by lazy { com.duo.remote.network.AndroidRdpTunnelProxy(okHttp) }
+    val embeddedRdpSession by lazy { com.duo.remote.network.DuoEmbeddedRdpSession(context) }
+    val embeddedRdpState: StateFlow<com.duo.remote.network.EmbeddedRdpUiState>
+        get() = embeddedRdpSession.state
     @Volatile private var applyingRemoteAccountSettings = false
+
+    fun disconnectEmbeddedRdp() {
+        embeddedRdpSession.disconnect(keepActiveUi = false)
+        rdpTunnelProxy.stop()
+    }
+
+    private suspend fun launchEmbeddedOrFallbackRdp(
+        endpoint: String,
+        rdpUser: String,
+        deviceName: String,
+        modeLabel: String,
+        credKey: String
+    ) {
+        val lastColon = endpoint.lastIndexOf(':')
+        val host = if (lastColon > 0) endpoint.substring(0, lastColon) else endpoint
+        val port = if (lastColon > 0) endpoint.substring(lastColon + 1).toIntOrNull() ?: 3389 else 3389
+
+        if (embeddedRdpSession.isAvailable()) {
+            // Crisp desktop 16:9 resolution inside DUO (dynamic /disp resize also supported on rotate)
+            val (dw, dh) = getDeviceResolution()
+            val longSide = maxOf(dw, dh).coerceIn(1280, 1920)
+            val shortSide = ((longSide * 9) / 16).coerceIn(720, 1080)
+            embeddedRdpSession.connect(
+                host = host,
+                port = port,
+                username = rdpUser,
+                deviceName = deviceName,
+                modeLabel = modeLabel,
+                targetWidth = longSide,
+                targetHeight = shortSide,
+                credKey = credKey
+            )
+            _rdpStatusMessage.value = "Đang điều khiển Windows RDP trực tiếp trong DUO ($modeLabel)"
+            return
+        }
+
+        // Graceful fallback ONLY if running on an unsupported CPU ABI
+        val launched = withContext(Dispatchers.Main) {
+            rdpTunnelProxy.launchSystemRdpViewer(context, endpoint, rdpUser)
+        }
+        if (launched) {
+            _rdpStatusMessage.value = "Đã mở Windows RDP tới $deviceName qua $modeLabel" +
+                if (rdpUser.isNotBlank()) " · User: $rdpUser" else ""
+        } else {
+            _rdpNeedsViewerPrompt.value = com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp(
+                mode = modeLabel,
+                endpoint = endpoint,
+                rdpUser = rdpUser,
+                deviceName = deviceName
+            )
+            _rdpStatusMessage.value = "Cầu nối RDP ($modeLabel) đã sẵn sàng tại $endpoint"
+        }
+    }
 
     private val _syncedThemeMode = MutableStateFlow<String?>(null)
     val syncedThemeMode: StateFlow<String?> = _syncedThemeMode.asStateFlow()
@@ -471,21 +527,13 @@ class DuoClient(private val context: Context) {
                     "direct_lan" -> "Direct LAN (TCP+UDP)"
                     else -> "Kênh mã hóa 4G/Internet"
                 }
-                val launched = withContext(Dispatchers.Main) {
-                    rdpTunnelProxy.launchSystemRdpViewer(context, endpoint, finalRdpUser)
-                }
-                if (launched) {
-                    _rdpStatusMessage.value = "Đã mở Windows RDP tới ${dev.deviceName} qua $modeLabel" +
-                        if (finalRdpUser.isNotBlank()) " · User: $finalRdpUser" else ""
-                } else {
-                    _rdpNeedsViewerPrompt.value = com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp(
-                        mode = modeLabel,
-                        endpoint = endpoint,
-                        rdpUser = finalRdpUser,
-                        deviceName = dev.deviceName
-                    )
-                    _rdpStatusMessage.value = "Cầu nối RDP ($modeLabel) đã sẵn sàng tại $endpoint"
-                }
+                launchEmbeddedOrFallbackRdp(
+                    endpoint = endpoint,
+                    rdpUser = finalRdpUser,
+                    deviceName = dev.deviceName,
+                    modeLabel = modeLabel,
+                    credKey = dev.deviceId.ifBlank { dev.deviceName }
+                )
             } finally {
                 _internetResolving.value = false
             }
@@ -655,21 +703,13 @@ class DuoClient(private val context: Context) {
                             "direct_lan" -> "Direct LAN (TCP+UDP)"
                             else -> "Kênh mã hóa 4G/Internet"
                         }
-                        val launched = withContext(Dispatchers.Main) {
-                            rdpTunnelProxy.launchSystemRdpViewer(context, endpoint, res.rdpUser)
-                        }
-                        if (launched) {
-                            _rdpStatusMessage.value = "Đã mở Windows RDP tới ${res.deviceName} qua $modeLabel" +
-                                if (res.rdpUser.isNotBlank()) " · User: ${res.rdpUser}" else ""
-                        } else {
-                            _rdpNeedsViewerPrompt.value = com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp(
-                                mode = modeLabel,
-                                endpoint = endpoint,
-                                rdpUser = res.rdpUser,
-                                deviceName = res.deviceName
-                            )
-                            _rdpStatusMessage.value = "Cầu nối RDP ($modeLabel) đã sẵn sàng tại $endpoint"
-                        }
+                        launchEmbeddedOrFallbackRdp(
+                            endpoint = endpoint,
+                            rdpUser = res.rdpUser,
+                            deviceName = res.deviceName.ifBlank { cleanId },
+                            modeLabel = modeLabel,
+                            credKey = cleanId
+                        )
                     }
                     is com.duo.remote.network.InternetResolveResult.Failure -> {
                         _internetError.value = res.message
@@ -6615,6 +6655,7 @@ class DuoClient(private val context: Context) {
         }
         externalNetCallback = null
         disconnect()
+        disconnectEmbeddedRdp()
         accountSyncManager.stop()
         multiDisplayManager.releaseAll()
         usbLinkManager.stop()

@@ -145,6 +145,7 @@ import com.duo.remote.ui.DuoSecondaryModals
 import com.duo.remote.ui.DuoSettingsModal
 import com.duo.remote.ui.DuoSpeakerAndIdentifyOverlays
 import com.duo.remote.ui.DuoTheme
+import com.duo.remote.ui.EmbeddedRdpScreen
 import com.duo.remote.ui.FilesScreen
 import com.duo.remote.ui.LogsScreen
 import com.duo.remote.ui.MusicScreen
@@ -786,6 +787,14 @@ private fun DuoAndroidApp(
     }
 
     val state by client.state.collectAsState()
+    val embeddedRdpState by client.embeddedRdpState.collectAsState()
+    if (embeddedRdpState.active) {
+        EmbeddedRdpScreen(
+            session = client.embeddedRdpSession,
+            onClose = { client.disconnectEmbeddedRdp() }
+        )
+        return
+    }
     val wifiDirectState by client.wifiDirect.state.collectAsState()
     val hotspotState by client.hotspotState.collectAsState()
     val hasExternalNetwork by client.hasExternalNetwork.collectAsState()

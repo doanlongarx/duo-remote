@@ -1,0 +1,865 @@
+package com.duo.remote.ui
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.duo.remote.network.DuoEmbeddedRdpSession
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+/**
+ * High-FPS native View that blits FreeRDP's ARGB_8888 Bitmap directly onto the screen
+ * with crisp aspect-preserving scaling and lock-mode pinch-zoom/pan.
+ */
+private class EmbeddedRdpCanvasView(
+    context: Context,
+    private val session: DuoEmbeddedRdpSession
+) : View(context) {
+
+    private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val srcRect = Rect()
+    private val dstRect = RectF()
+
+    var zoomScale: Float = 1f
+    var panX: Float = 0f
+    var panY: Float = 0f
+
+    fun mapViewToRemote(vx: Float, vy: Float): Pair<Int, Int>? {
+        val bmp = session.surfaceBitmap ?: return null
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
+        val rect = computeDisplayRect(bmp.width, bmp.height)
+        if (rect.width() <= 1f || rect.height() <= 1f) return null
+        val nx = ((vx - rect.left) / rect.width()).coerceIn(0f, 1f)
+        val ny = ((vy - rect.top) / rect.height()).coerceIn(0f, 1f)
+        return (nx * (bmp.width - 1)).roundToInt() to (ny * (bmp.height - 1)).roundToInt()
+    }
+
+    private fun computeDisplayRect(bw: Int, bh: Int): RectF {
+        val vw = width.coerceAtLeast(1).toFloat()
+        val vh = height.coerceAtLeast(1).toFloat()
+        val baseScale = minOf(vw / bw.toFloat(), vh / bh.toFloat())
+        val drawW = bw * baseScale * zoomScale
+        val drawH = bh * baseScale * zoomScale
+        val cx = vw / 2f + panX
+        val cy = vh / 2f + panY
+        dstRect.set(cx - drawW / 2f, cy - drawH / 2f, cx + drawW / 2f, cy + drawH / 2f)
+        return dstRect
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawColor(android.graphics.Color.BLACK)
+        synchronized(session.bitmapLock) {
+            val bmp = session.surfaceBitmap
+            if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                srcRect.set(0, 0, bmp.width, bmp.height)
+                computeDisplayRect(bmp.width, bmp.height)
+                canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+            }
+        }
+    }
+}
+
+/**
+ * Full-screen Native Windows Remote Desktop (RDP) Viewer rendered 100% INSIDE DUO!
+ * Powered by embedded FreeRDP 3.34.1 (GDI / RemoteFX / H.264 AVC444 / Audio / Clipboard).
+ * ZERO external Microsoft Windows App required!
+ */
+@Composable
+fun EmbeddedRdpScreen(
+    session: DuoEmbeddedRdpSession,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val rdpState by session.state.collectAsState()
+    var hudExpanded by remember { mutableStateOf(true) }
+    var viewOnlyLocked by remember { mutableStateOf(false) }
+    var hostImeOpen by remember { mutableStateOf(false) }
+    var imeBridge by remember { mutableStateOf<RemoteHostImeBridge?>(null) }
+    var canvasViewRef by remember { mutableStateOf<EmbeddedRdpCanvasView?>(null) }
+    var holdRingPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var orientationOverride by remember { mutableIntStateOf(0) }
+
+    var lockedZoom by remember { mutableFloatStateOf(1f) }
+    var lockedPanX by remember { mutableFloatStateOf(0f) }
+    var lockedPanY by remember { mutableFloatStateOf(0f) }
+
+    val hostActivity = remember(context) {
+        var cur: Context? = context
+        while (cur is ContextWrapper) {
+            if (cur is Activity) break
+            cur = cur.baseContext
+        }
+        cur as? Activity
+    }
+
+    DisposableEffect(session, canvasViewRef) {
+        session.onFrameUpdated = {
+            canvasViewRef?.postInvalidate()
+        }
+        onDispose {
+            session.onFrameUpdated = null
+        }
+    }
+
+    DisposableEffect(hostActivity) {
+        // Auto-open in crisp landscape desktop view right inside DUO; restore orientation on exit
+        orientationOverride = 1
+        runCatching { hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
+        onDispose {
+            runCatching { hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        }
+    }
+
+    fun toggleRotation() {
+        val act = hostActivity ?: return
+        val currentlyPortrait = context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        if (currentlyPortrait) {
+            orientationOverride = 1
+            runCatching { act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
+            session.requestMonitorResize(1920, 1080)
+        } else {
+            orientationOverride = 2
+            runCatching { act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+            session.requestMonitorResize(1080, 1920)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        // 1. Live Native FreeRDP Surface Canvas
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                EmbeddedRdpCanvasView(ctx, session).apply {
+                    canvasViewRef = this
+                    var downX = 0f
+                    var downY = 0f
+                    var prevX = 0f
+                    var prevY = 0f
+                    var downTs = 0L
+                    var lastTapTs = 0L
+                    var lastTapX = 0f
+                    var lastTapY = 0f
+                    var movedDist = 0f
+                    var maxPointers = 1
+                    var dragging = false
+                    var twoFingerScrolling = false
+                    var longPressArmed = false
+                    var pinchPrevSpan = 0f
+                    var pinchPrevCx = 0f
+                    var pinchPrevCy = 0f
+                    var longPressRunnable: Runnable? = null
+
+                    fun cancelHold(v: View) {
+                        longPressRunnable?.let { v.removeCallbacks(it) }
+                        longPressRunnable = null
+                        holdRingPx = null
+                    }
+
+                    // Physical USB/BT mouse hover & wheel support
+                    setOnGenericMotionListener { _, ev ->
+                        if (viewOnlyLocked) return@setOnGenericMotionListener false
+                        if ((ev.source and InputDevice.SOURCE_CLASS_POINTER) == 0) return@setOnGenericMotionListener false
+                        val pt = mapViewToRemote(ev.x, ev.y) ?: return@setOnGenericMotionListener false
+                        when (ev.actionMasked) {
+                            MotionEvent.ACTION_HOVER_MOVE -> {
+                                session.sendMouseMove(pt.first, pt.second)
+                                true
+                            }
+                            MotionEvent.ACTION_SCROLL -> {
+                                val vScroll = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                                if (vScroll != 0f) {
+                                    session.sendMouseWheel(pt.first, pt.second, (vScroll * 120f).roundToInt())
+                                }
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+
+                    setOnTouchListener { v, ev ->
+                        // Lock mode: 2-finger pinch zoom + 1-finger pan (Google Maps style!)
+                        if (viewOnlyLocked) {
+                            when (ev.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    prevX = ev.x; prevY = ev.y
+                                }
+                                MotionEvent.ACTION_POINTER_DOWN -> {
+                                    if (ev.pointerCount >= 2) {
+                                        pinchPrevSpan = hypot(
+                                            (ev.getX(0) - ev.getX(1)).toDouble(),
+                                            (ev.getY(0) - ev.getY(1)).toDouble()
+                                        ).toFloat().coerceAtLeast(1f)
+                                        pinchPrevCx = (ev.getX(0) + ev.getX(1)) / 2f
+                                        pinchPrevCy = (ev.getY(0) + ev.getY(1)) / 2f
+                                    }
+                                }
+                                MotionEvent.ACTION_MOVE -> {
+                                    if (ev.pointerCount >= 2) {
+                                        val span = hypot(
+                                            (ev.getX(0) - ev.getX(1)).toDouble(),
+                                            (ev.getY(0) - ev.getY(1)).toDouble()
+                                        ).toFloat().coerceAtLeast(1f)
+                                        val cx = (ev.getX(0) + ev.getX(1)) / 2f
+                                        val cy = (ev.getY(0) + ev.getY(1)) / 2f
+                                        if (pinchPrevSpan > 1f) {
+                                            lockedZoom = (lockedZoom * (span / pinchPrevSpan)).coerceIn(1f, 4.5f)
+                                            lockedPanX += (cx - pinchPrevCx)
+                                            lockedPanY += (cy - pinchPrevCy)
+                                            if (lockedZoom <= 1.02f) {
+                                                lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                            }
+                                            zoomScale = lockedZoom; panX = lockedPanX; panY = lockedPanY
+                                            invalidate()
+                                        }
+                                        pinchPrevSpan = span; pinchPrevCx = cx; pinchPrevCy = cy
+                                    } else if (lockedZoom > 1.02f) {
+                                        lockedPanX += (ev.x - prevX)
+                                        lockedPanY += (ev.y - prevY)
+                                        zoomScale = lockedZoom; panX = lockedPanX; panY = lockedPanY
+                                        invalidate()
+                                    }
+                                    prevX = ev.x; prevY = ev.y
+                                }
+                                MotionEvent.ACTION_POINTER_UP -> {
+                                    pinchPrevSpan = 0f
+                                }
+                            }
+                            return@setOnTouchListener true
+                        }
+
+                        // Physical USB/BT mouse clicks
+                        if (ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) {
+                            val pt = mapViewToRemote(ev.x, ev.y) ?: return@setOnTouchListener true
+                            val isRight = (ev.buttonState and MotionEvent.BUTTON_SECONDARY) != 0
+                            when (ev.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    if (isRight) session.sendMouseClick(pt.first, pt.second, rightButton = true)
+                                    else session.sendMouseLeft(pt.first, pt.second, true)
+                                }
+                                MotionEvent.ACTION_MOVE -> session.sendMouseMove(pt.first, pt.second)
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                    if (!isRight) session.sendMouseLeft(pt.first, pt.second, false)
+                                }
+                            }
+                            return@setOnTouchListener true
+                        }
+
+                        // Native Windows Touchscreen gestures inside DUO
+                        if (ev.pointerCount > maxPointers) maxPointers = ev.pointerCount
+                        when (ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                cancelHold(v)
+                                imeBridge?.resetComposingBuffer()
+                                downX = ev.x; downY = ev.y
+                                prevX = ev.x; prevY = ev.y
+                                downTs = System.currentTimeMillis()
+                                movedDist = 0f
+                                maxPointers = 1
+                                dragging = false
+                                twoFingerScrolling = false
+                                longPressArmed = false
+                                mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
+                                    session.sendMouseMove(rx, ry)
+                                }
+                                val r = Runnable {
+                                    if (maxPointers == 1 && movedDist < 24f && !dragging) {
+                                        longPressArmed = true
+                                        holdRingPx = downX to downY
+                                    }
+                                }
+                                longPressRunnable = r
+                                v.postDelayed(r, 450L)
+                            }
+                            MotionEvent.ACTION_POINTER_DOWN -> {
+                                cancelHold(v)
+                                longPressArmed = false
+                                if (dragging) {
+                                    mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
+                                        session.sendMouseLeft(rx, ry, false)
+                                    }
+                                    dragging = false
+                                }
+                                if (ev.pointerCount == 2) {
+                                    prevX = (ev.getX(0) + ev.getX(1)) / 2f
+                                    prevY = (ev.getY(0) + ev.getY(1)) / 2f
+                                }
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                if (ev.pointerCount >= 2) {
+                                    val cx = (ev.getX(0) + ev.getX(1)) / 2f
+                                    val cy = (ev.getY(0) + ev.getY(1)) / 2f
+                                    val dy = cy - prevY
+                                    if (kotlin.math.abs(dy) > 3f) {
+                                        twoFingerScrolling = true
+                                        mapViewToRemote(cx, cy)?.let { (rx, ry) ->
+                                            session.sendMouseWheel(rx, ry, (dy * 4f).roundToInt())
+                                        }
+                                    }
+                                    prevX = cx; prevY = cy
+                                } else {
+                                    val d = hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble()).toFloat()
+                                    if (d > movedDist) movedDist = d
+                                    if (d > 20f) {
+                                        cancelHold(v)
+                                        longPressArmed = false
+                                        if (!dragging) {
+                                            mapViewToRemote(downX, downY)?.let { (rx, ry) ->
+                                                session.sendMouseLeft(rx, ry, true)
+                                                dragging = true
+                                            }
+                                        }
+                                        mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
+                                            session.sendMouseMove(rx, ry)
+                                        }
+                                    }
+                                    prevX = ev.x; prevY = ev.y
+                                }
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                cancelHold(v)
+                                val pt = mapViewToRemote(ev.x, ev.y)
+                                val elapsed = System.currentTimeMillis() - downTs
+                                when {
+                                    dragging -> {
+                                        pt?.let { (rx, ry) -> session.sendMouseLeft(rx, ry, false) }
+                                        dragging = false
+                                    }
+                                    twoFingerScrolling -> {
+                                        twoFingerScrolling = false
+                                    }
+                                    maxPointers >= 2 && elapsed < 450L -> {
+                                        mapViewToRemote(downX, downY)?.let { (rx, ry) ->
+                                            session.sendMouseClick(rx, ry, rightButton = true)
+                                        }
+                                    }
+                                    longPressArmed -> {
+                                        mapViewToRemote(downX, downY)?.let { (rx, ry) ->
+                                            session.sendMouseClick(rx, ry, rightButton = true)
+                                        }
+                                        longPressArmed = false
+                                    }
+                                    pt != null -> {
+                                        val now = System.currentTimeMillis()
+                                        val tapDelta = hypot((ev.x - lastTapX).toDouble(), (ev.y - lastTapY).toDouble())
+                                        if (now - lastTapTs < 300L && tapDelta < 48.0) {
+                                            session.sendMouseDoubleClick(pt.first, pt.second)
+                                            lastTapTs = 0L
+                                        } else {
+                                            session.sendMouseClick(pt.first, pt.second, rightButton = false)
+                                            lastTapTs = now
+                                            lastTapX = ev.x
+                                            lastTapY = ev.y
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        true
+                    }
+                }
+            },
+            update = { view ->
+                canvasViewRef = view
+                view.zoomScale = lockedZoom
+                view.panX = lockedPanX
+                view.panY = lockedPanY
+                view.invalidate()
+            }
+        )
+
+        // Hold ring for long-press right-click
+        holdRingPx?.let { (rx, ry) ->
+            val halfPx = with(LocalDensity.current) { 23.dp.toPx() }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset { IntOffset((rx - halfPx).roundToInt(), (ry - halfPx).roundToInt()) }
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x33EA6526))
+                    .border(2.dp, DuoColors.Accent, CircleShape)
+            )
+        }
+
+        // 2. Hidden native Android IME bridge for typing full Vietnamese/Unicode into Windows RDP
+        AndroidView(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .size(2.dp)
+                .alpha(0.01f),
+            factory = { ctx ->
+                RemoteHostImeBridge(ctx).apply {
+                    onTextDelta = { del, txt -> session.sendTextDelta(del, txt) }
+                    onSpecialKey = { key -> session.sendSpecialKey(key) }
+                    onKeyboardVisibilityHint = { vis -> hostImeOpen = vis }
+                    imeBridge = this
+                }
+            },
+            update = { view -> imeBridge = view }
+        )
+
+        // 3. Sleek DUO Floating Top HUD Pill (never leaves DUO!)
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 8.dp, start = 10.dp, end = 10.dp)
+                .clip(CircleShape)
+                .background(Color(0xD9121216))
+                .border(1.dp, Color(0x55EA6526), CircleShape)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            // Orange status dot (tap to collapse/expand pill)
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF222228))
+                    .duoInteractive(CircleShape) { hudExpanded = !hudExpanded },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                rdpState.connected -> Color(0xFF22C55E)
+                                rdpState.connecting || rdpState.reconnecting -> DuoColors.Accent
+                                else -> Color(0xFFEF4444)
+                            }
+                        )
+                )
+            }
+
+            if (hudExpanded) {
+                Text(
+                    text = "RDP · ${rdpState.deviceName}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                // Keyboard toggle
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(if (hostImeOpen) DuoColors.Accent else Color(0xFF24242C))
+                        .duoInteractive(CircleShape) {
+                            if (hostImeOpen) imeBridge?.hideSoftKeyboard()
+                            else imeBridge?.openSoftKeyboard()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Keyboard,
+                        contentDescription = "Bàn phím",
+                        tint = if (hostImeOpen) DuoColors.OnAccent else Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+
+                // Rotate screen
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF24242C))
+                        .duoInteractive(CircleShape) { toggleRotation() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.ScreenRotation,
+                        contentDescription = "Xoay màn hình",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+
+                // Lock / Pinch-zoom toggle
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(if (viewOnlyLocked) DuoColors.Accent else Color(0xFF24242C))
+                        .duoInteractive(CircleShape) {
+                            viewOnlyLocked = !viewOnlyLocked
+                            if (!viewOnlyLocked) {
+                                lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                        contentDescription = "Khóa / Zoom",
+                        tint = if (viewOnlyLocked) DuoColors.OnAccent else Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+
+                // Disconnect & exit RDP
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF3A1D1D))
+                        .duoInteractive(CircleShape) {
+                            imeBridge?.hideSoftKeyboard()
+                            onClose()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Ngắt RDP",
+                        tint = Color(0xFFFF7A7A),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+
+        // 4. Compact Windows Shortcut Bar floating above Keyboard when keyboard is open
+        if (hostImeOpen && rdpState.connected && !viewOnlyLocked) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 8.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xE8141418))
+                    .border(1.dp, Color(0x55EA6526), CircleShape)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(
+                    "Win" to { session.sendSpecialKey("Win") },
+                    "Chép" to { session.sendSpecialKey("Ctrl+C") },
+                    "Dán" to { session.sendSpecialKey("Ctrl+V") },
+                    "Chọn hết" to { session.sendSpecialKey("Ctrl+A") },
+                    "Alt+Tab" to { session.sendSpecialKey("Alt+Tab") },
+                    "Ẩn" to {
+                        imeBridge?.hideSoftKeyboard()
+                        hostImeOpen = false
+                    }
+                ).forEach { (label, act) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (label == "Ẩn") DuoColors.Accent else Color(0xFF24242A))
+                            .duoInteractive(CircleShape) { act() }
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (label == "Ẩn") DuoColors.OnAccent else Color.White
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Connecting / Reconnecting Overlay
+        if ((rdpState.connecting || rdpState.reconnecting) && !rdpState.needsAuthPrompt) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xC80A0A0D)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(24.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF15151A))
+                        .border(1.dp, Color(0x44EA6526), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 24.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = DuoColors.Accent,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Text(
+                        text = if (rdpState.reconnecting) "Đang tự động kết nối lại RDP..." else "Đang kết nối Windows Remote Desktop...",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "${rdpState.deviceName} · ${rdpState.modeLabel}" +
+                            if (rdpState.h264Enabled) " · AVC444/H.264" else "",
+                        fontSize = 11.5.sp,
+                        color = Color(0xFFA7A39D)
+                    )
+                    OutlinedButton(
+                        onClick = onClose,
+                        shape = CircleShape
+                    ) {
+                        Text("Hủy", color = Color.White, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // 6. Error / Disconnected Overlay inside DUO
+        if (!rdpState.connected && !rdpState.connecting && !rdpState.needsAuthPrompt && !rdpState.errorMessage.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xD90A0A0D)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.88f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF15151A))
+                        .border(1.dp, Color(0x55EA6526), RoundedCornerShape(22.dp))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Windows Remote Desktop (RDP)",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.Accent
+                    )
+                    Text(
+                        text = rdpState.errorMessage ?: "",
+                        fontSize = 12.5.sp,
+                        color = Color.White
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { session.retryConnect() },
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DuoColors.Accent,
+                                contentColor = DuoColors.OnAccent
+                            )
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Kết nối lại", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { session.promptPasswordChange() },
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape
+                        ) {
+                            Text("Nhập mật khẩu", fontSize = 11.5.sp, color = Color.White)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onClose,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape
+                    ) {
+                        Text("Quay về DUO", fontSize = 12.sp, color = Color(0xFFA7A39D))
+                    }
+                }
+            }
+        }
+
+        // 7. In-DUO Windows Account Credential Prompt (only shown if PC asks for Windows password)
+        if (rdpState.needsAuthPrompt) {
+            var userDraft by remember(rdpState.username) { mutableStateOf(rdpState.username.ifBlank { "ADMIN" }) }
+            var passDraft by remember { mutableStateOf("") }
+            var showPass by remember { mutableStateOf(false) }
+            var rememberCred by remember { mutableStateOf(true) }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xDC08080B)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.88f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF17171D))
+                        .border(1.dp, DuoColors.Accent, RoundedCornerShape(22.dp))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Đăng nhập Windows (${rdpState.deviceName})",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.Accent
+                    )
+                    Text(
+                        text = rdpState.authPromptHint.ifBlank {
+                            "Nhập tài khoản & mật khẩu Windows (để trống nếu PC không đặt mật khẩu)."
+                        },
+                        fontSize = 11.5.sp,
+                        color = Color(0xFFB5B0A6)
+                    )
+                    OutlinedTextField(
+                        value = userDraft,
+                        onValueChange = { userDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Tài khoản Windows", fontSize = 12.sp) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = DuoColors.Accent,
+                            unfocusedBorderColor = Color(0xFF3A3A44),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        )
+                    )
+                    OutlinedTextField(
+                        value = passDraft,
+                        onValueChange = { passDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Mật khẩu Windows", fontSize = 12.sp) },
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPass = !showPass }) {
+                                Icon(
+                                    if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = null,
+                                    tint = Color(0xFFA7A39D)
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = DuoColors.Accent,
+                            unfocusedBorderColor = Color(0xFF3A3A44),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        )
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.duoInteractive(RoundedCornerShape(8.dp)) { rememberCred = !rememberCred }
+                    ) {
+                        Checkbox(
+                            checked = rememberCred,
+                            onCheckedChange = { rememberCred = it },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = DuoColors.Accent,
+                                checkmarkColor = DuoColors.OnAccent
+                            )
+                        )
+                        Text("Nhớ mật khẩu Windows cho máy này", fontSize = 12.sp, color = Color.White)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { session.cancelAuthPrompt() },
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape
+                        ) {
+                            Text("Hủy", color = Color(0xFFA7A39D), fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = { session.submitAuthCredentials(userDraft, passDraft, rememberCred) },
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DuoColors.Accent,
+                                contentColor = DuoColors.OnAccent
+                            )
+                        ) {
+                            Text("Đăng nhập", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

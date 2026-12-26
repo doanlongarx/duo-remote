@@ -19,6 +19,7 @@ android-app/app/build/
 android-app/local.properties
 android-app/app/libs/duo_bonding*.aar
 android-app/app/libs/duo_bonding*-sources.jar
+android-app/app/src/main/freerdpJniLibs/
 core-bonding/dist/
 *.iml
 .idea/

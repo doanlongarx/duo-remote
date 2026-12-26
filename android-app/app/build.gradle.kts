@@ -54,10 +54,16 @@ android {
         compose = true
         buildConfig = true
     }
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDirs("src/main/jniLibs", "src/main/freerdpJniLibs")
+        }
+    }
     packaging {
         jniLibs {
-            // Ensure bundled libaapt2.so is extracted to nativeLibraryDir with +x for on-device AAB->APK conversion
+            // Ensure bundled libaapt2.so & FreeRDP 3.x native libs extract cleanly with +x
             useLegacyPackaging = true
+            pickFirsts += listOf("**/libc++_shared.so", "**/libcrypto.so", "**/libssl.so")
         }
     }
     androidResources {
