@@ -56,6 +56,11 @@ object DuoIrohBridge {
         return runCatching { nativeGetLastError() }.getOrDefault("")
     }
 
+    fun getProxyStats(port: Int): String {
+        if (!loaded || port <= 0) return ""
+        return runCatching { nativeGetProxyStats(port) }.getOrDefault("")
+    }
+
     fun version(): String = if (loaded) runCatching { nativeVersion() }.getOrDefault("iroh") else "unavailable"
 
     @JvmStatic
@@ -66,6 +71,9 @@ object DuoIrohBridge {
 
     @JvmStatic
     private external fun nativeStartProxy(addrJson: String, token: String, target: String): Int
+
+    @JvmStatic
+    private external fun nativeGetProxyStats(port: Int): String
 
     @JvmStatic
     private external fun nativeStopProxy(port: Int)

@@ -12,8 +12,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 data class EmbeddedRdpUiState(
@@ -25,8 +27,11 @@ data class EmbeddedRdpUiState(
     val endpoint: String = "",
     val modeLabel: String = "",
     val username: String = "",
-    val width: Int = 1920,
-    val height: Int = 1080,
+    val width: Int = 1280,
+    val height: Int = 720,
+    val qualityPreset: String = "720p",
+    val fps: Int = 0,
+    val netStats: String = "",
     val needsAuthPrompt: Boolean = false,
     val authPromptHint: String = "",
     val errorMessage: String? = null,
@@ -42,7 +47,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("duo_embedded_rdp_creds", Context.MODE_PRIVATE)
     private val ioExecutor = Executors.newSingleThreadExecutor()
-    private val inputExecutor = Executors.newSingleThreadExecutor()
+    private val inputExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     private val sessionGen = AtomicLong(0L)
 
     @Volatile private var instancePtr: Long = 0L
@@ -56,6 +61,18 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     @Volatile private var currentPort: Int = 3389
     @Volatile private var currentModeLabel: String = ""
     @Volatile private var currentDeviceName: String = ""
+    @Volatile private var currentIrohPort: Int = -1
+
+    // 60Hz mouse-move coalescing (prevents 240Hz touch digitizer from flooding RDP input queue!)
+    private val pendingMoveX = AtomicInteger(-1)
+    private val pendingMoveY = AtomicInteger(-1)
+    private val moveFlushScheduled = AtomicBoolean(false)
+    @Volatile private var lastMoveSentNs: Long = 0L
+
+    // VSync frame coalescing + live FPS telemetry
+    val frameDirty = AtomicBoolean(false)
+    private val renderedFramesWindow = AtomicInteger(0)
+    @Volatile private var statsTask: java.util.concurrent.ScheduledFuture<*>? = null
 
     val bitmapLock = Any()
     @Volatile var surfaceBitmap: Bitmap? = null
@@ -63,6 +80,10 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
     @Volatile var onFrameUpdated: (() -> Unit)? = null
     @Volatile var onSessionEnded: (() -> Unit)? = null
+
+    fun markFrameDrawn() {
+        renderedFramesWindow.incrementAndGet()
+    }
 
     private val _state = MutableStateFlow(EmbeddedRdpUiState())
     val state: StateFlow<EmbeddedRdpUiState> = _state.asStateFlow()
@@ -165,7 +186,8 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         targetWidth: Int,
         targetHeight: Int,
         credKey: String = deviceName,
-        explicitPassword: String? = null
+        explicitPassword: String? = null,
+        irohProxyPort: Int = -1
     ) {
         if (!LibFreeRDP.isNativeAvailable()) {
             _state.value = EmbeddedRdpUiState(
@@ -187,15 +209,22 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         val resolvedPass = explicitPassword ?: getSavedPassword(credKey)
         val w = (targetWidth.coerceIn(720, 2560) and 0xFFFC)
         val h = (targetHeight.coerceIn(480, 2560) and 0xFFFC)
+        val preset = when {
+            maxOf(w, h) <= 1360 -> "720p"
+            maxOf(w, h) <= 1680 -> "900p"
+            else -> "1080p"
+        }
 
         currentCredKey = credKey
         currentHost = host
         currentPort = port
         currentModeLabel = modeLabel
         currentDeviceName = deviceName
+        currentIrohPort = irohProxyPort
         authAttemptCount = 0
         pendingAuthUser = resolvedUser
         pendingAuthPass = resolvedPass
+        renderedFramesWindow.set(0)
 
         _state.value = EmbeddedRdpUiState(
             active = true,
@@ -208,8 +237,28 @@ class DuoEmbeddedRdpSession(private val context: Context) {
             username = resolvedUser,
             width = w,
             height = h,
+            qualityPreset = preset,
+            fps = 0,
+            netStats = if (irohProxyPort > 0) "P2P" else "LAN",
             h264Enabled = LibFreeRDP.hasH264Support()
         )
+
+        // Lightweight 1-second FPS & Iroh P2P/Relay RTT telemetry ticker
+        statsTask?.cancel(false)
+        statsTask = inputExecutor.scheduleAtFixedRate({
+            if (sessionGen.get() != gen) return@scheduleAtFixedRate
+            val cur = _state.value
+            if (!cur.connected) return@scheduleAtFixedRate
+            val fpsVal = renderedFramesWindow.getAndSet(0)
+            val stats = if (currentIrohPort > 0) {
+                DuoIrohBridge.getProxyStats(currentIrohPort).ifBlank { "P2P" }
+            } else {
+                "Direct"
+            }
+            if (fpsVal != cur.fps || stats != cur.netStats) {
+                _state.value = cur.copy(fps = fpsVal, netStats = stats)
+            }
+        }, 1000L, 1000L, TimeUnit.MILLISECONDS)
 
         ioExecutor.execute {
             if (sessionGen.get() != gen) return@execute
@@ -228,6 +277,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                     if (sessionGen.get() != gen || width <= 0 || height <= 0) return
                     allocateBitmap(width, height)
                     _state.value = _state.value.copy(width = width, height = height)
+                    frameDirty.set(true)
                     onFrameUpdated?.invoke()
                 }
 
@@ -300,13 +350,17 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                         if (bmp.isRecycled) return
                         LibFreeRDP.updateGraphics(curInst, bmp, x, y, width, height)
                     }
-                    onFrameUpdated?.invoke()
+                    // Coalesce multiple dirty-rect updates per frame into a single VSync SurfaceView blit!
+                    if (frameDirty.compareAndSet(false, true)) {
+                        onFrameUpdated?.invoke()
+                    }
                 }
 
                 override fun OnGraphicsResize(width: Int, height: Int, bpp: Int) {
                     if (sessionGen.get() != gen || width <= 0 || height <= 0) return
                     allocateBitmap(width, height)
                     _state.value = _state.value.copy(width = width, height = height)
+                    frameDirty.set(true)
                     onFrameUpdated?.invoke()
                 }
 
@@ -349,16 +403,20 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 add("/bpp:32")
                 add("/network:auto")
                 add("/rfx")
+                // Single-stream H.264 AVC420 cuts mobile CPU decode & 4G bandwidth in HALF vs dual-stream AVC444!
                 if (LibFreeRDP.hasH264Support()) {
-                    add("/gfx:AVC444,AVC420,RFX,progressive")
+                    add("/gfx:AVC420")
                 } else {
                     add("/gfx")
                 }
-                add("+wallpaper")
-                add("+window-drag")
+                add("+compression")
+                // Disable heavy Windows DWM acrylic blur / wallpaper / menu animations for instant responsiveness
+                add("-wallpaper")
+                add("-aero")
+                add("-window-drag")
+                add("-menu-anims")
                 add("+themes")
                 add("+fonts")
-                add("+aero")
                 add("+clipboard")
                 add("/disp")
                 add("/audio-mode:0")
@@ -425,7 +483,8 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 targetWidth = _state.value.width,
                 targetHeight = _state.value.height,
                 credKey = currentCredKey,
-                explicitPassword = password
+                explicitPassword = password,
+                irohProxyPort = currentIrohPort
             )
         }
     }
@@ -446,8 +505,26 @@ class DuoEmbeddedRdpSession(private val context: Context) {
             modeLabel = currentModeLabel,
             targetWidth = _state.value.width,
             targetHeight = _state.value.height,
-            credKey = currentCredKey
+            credKey = currentCredKey,
+            irohProxyPort = currentIrohPort
         )
+    }
+
+    fun cycleResolutionPreset(isPortrait: Boolean) {
+        val next = when (_state.value.qualityPreset) {
+            "720p" -> "900p"
+            "900p" -> "1080p"
+            else -> "720p"
+        }
+        val (longSide, shortSide) = when (next) {
+            "720p" -> 1280 to 720
+            "900p" -> 1600 to 900
+            else -> 1920 to 1080
+        }
+        val targetW = if (isPortrait) shortSide else longSide
+        val targetH = if (isPortrait) longSide else shortSide
+        _state.value = _state.value.copy(qualityPreset = next)
+        requestMonitorResize(targetW, targetH)
     }
 
     fun promptPasswordChange() {
@@ -470,7 +547,28 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     fun sendMouseMove(x: Int, y: Int) {
         val inst = instancePtr
         if (inst == 0L || !_state.value.connected) return
-        inputExecutor.execute {
+        pendingMoveX.set(x)
+        pendingMoveY.set(y)
+        val nowNs = System.nanoTime()
+        val elapsedNs = nowNs - lastMoveSentNs
+        if (elapsedNs >= 16_000_000L) {
+            if (moveFlushScheduled.compareAndSet(false, true)) {
+                inputExecutor.execute { flushPendingMouseMove() }
+            }
+        } else if (moveFlushScheduled.compareAndSet(false, true)) {
+            val delayMs = ((16_000_000L - elapsedNs) / 1_000_000L).coerceIn(1L, 16L)
+            inputExecutor.schedule({ flushPendingMouseMove() }, delayMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun flushPendingMouseMove() {
+        moveFlushScheduled.set(false)
+        val inst = instancePtr
+        if (inst == 0L || !_state.value.connected) return
+        val x = pendingMoveX.getAndSet(-1)
+        val y = pendingMoveY.getAndSet(-1)
+        if (x >= 0 && y >= 0) {
+            lastMoveSentNs = System.nanoTime()
             runCatching { LibFreeRDP.sendCursorEvent(inst, x, y, LibFreeRDP.PTRFLAGS_MOVE) }
         }
     }
@@ -479,6 +577,8 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         val inst = instancePtr
         if (inst == 0L || !_state.value.connected) return
         val flags = LibFreeRDP.PTRFLAGS_LBUTTON or (if (down) LibFreeRDP.PTRFLAGS_DOWN else 0)
+        pendingMoveX.set(-1)
+        pendingMoveY.set(-1)
         inputExecutor.execute {
             runCatching { LibFreeRDP.sendCursorEvent(inst, x, y, flags) }
         }
@@ -616,6 +716,12 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
     fun disconnect(keepActiveUi: Boolean = false) {
         sessionGen.incrementAndGet()
+        statsTask?.cancel(false)
+        statsTask = null
+        frameDirty.set(false)
+        pendingMoveX.set(-1)
+        pendingMoveY.set(-1)
+        moveFlushScheduled.set(false)
         pendingAuthCancelled = true
         pendingAuthLatch?.countDown()
         val oldInst = instancePtr

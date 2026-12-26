@@ -9,9 +9,14 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
+import android.view.Choreographer
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -77,35 +82,99 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * High-FPS native View that blits FreeRDP's ARGB_8888 Bitmap directly onto the screen
- * with crisp aspect-preserving scaling and lock-mode pinch-zoom/pan.
+ * High-FPS VSync-coalesced hardware SurfaceView that blits FreeRDP's ARGB_8888 Bitmap onto a
+ * dedicated Surface layer completely decoupled from Jetpack Compose's UI tree!
+ * Eliminates 30x/frame postInvalidate() spam, software DITHER overhead, and UI thread stalls.
  */
 private class EmbeddedRdpCanvasView(
     context: Context,
     private val session: DuoEmbeddedRdpSession
-) : View(context) {
+) : SurfaceView(context), SurfaceHolder.Callback {
 
-    private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val srcRect = Rect()
     private val dstRect = RectF()
+    private val vsyncScheduled = AtomicBoolean(false)
+    @Volatile private var surfaceReady = false
 
     var zoomScale: Float = 1f
     var panX: Float = 0f
     var panY: Float = 0f
 
+    init {
+        holder.addCallback(this)
+    }
+
+    private val frameCallback = Choreographer.FrameCallback {
+        vsyncScheduled.set(false)
+        renderNow()
+    }
+
+    fun requestVSyncRender() {
+        if (!surfaceReady) return
+        if (vsyncScheduled.compareAndSet(false, true)) {
+            post {
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+            }
+        }
+    }
+
+    fun renderNow() {
+        if (!surfaceReady) return
+        val h = holder
+        if (!h.surface.isValid) return
+        session.frameDirty.set(false)
+        val canvas: Canvas? = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) h.lockHardwareCanvas() else h.lockCanvas()
+        } catch (_: Throwable) {
+            null
+        }
+        if (canvas == null) return
+        try {
+            canvas.drawColor(android.graphics.Color.BLACK)
+            synchronized(session.bitmapLock) {
+                val bmp = session.surfaceBitmap
+                if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                    srcRect.set(0, 0, bmp.width, bmp.height)
+                    computeDisplayRect(bmp.width, bmp.height, canvas.width, canvas.height)
+                    canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                }
+            }
+            session.markFrameDrawn()
+        } finally {
+            runCatching { h.unlockCanvasAndPost(canvas) }
+        }
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        surfaceReady = true
+        renderNow()
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        surfaceReady = true
+        renderNow()
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        surfaceReady = false
+        vsyncScheduled.set(false)
+        runCatching { Choreographer.getInstance().removeFrameCallback(frameCallback) }
+    }
+
     fun mapViewToRemote(vx: Float, vy: Float): Pair<Int, Int>? {
         val bmp = session.surfaceBitmap ?: return null
         if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
-        val rect = computeDisplayRect(bmp.width, bmp.height)
+        val rect = computeDisplayRect(bmp.width, bmp.height, width, height)
         if (rect.width() <= 1f || rect.height() <= 1f) return null
         val nx = ((vx - rect.left) / rect.width()).coerceIn(0f, 1f)
         val ny = ((vy - rect.top) / rect.height()).coerceIn(0f, 1f)
         return (nx * (bmp.width - 1)).roundToInt() to (ny * (bmp.height - 1)).roundToInt()
     }
 
-    private fun computeDisplayRect(bw: Int, bh: Int): RectF {
-        val vw = width.coerceAtLeast(1).toFloat()
-        val vh = height.coerceAtLeast(1).toFloat()
+    private fun computeDisplayRect(bw: Int, bh: Int, surfaceW: Int, surfaceH: Int): RectF {
+        val vw = surfaceW.coerceAtLeast(1).toFloat()
+        val vh = surfaceH.coerceAtLeast(1).toFloat()
         val baseScale = minOf(vw / bw.toFloat(), vh / bh.toFloat())
         val drawW = bw * baseScale * zoomScale
         val drawH = bh * baseScale * zoomScale
@@ -113,18 +182,6 @@ private class EmbeddedRdpCanvasView(
         val cy = vh / 2f + panY
         dstRect.set(cx - drawW / 2f, cy - drawH / 2f, cx + drawW / 2f, cy + drawH / 2f)
         return dstRect
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(android.graphics.Color.BLACK)
-        synchronized(session.bitmapLock) {
-            val bmp = session.surfaceBitmap
-            if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
-                srcRect.set(0, 0, bmp.width, bmp.height)
-                computeDisplayRect(bmp.width, bmp.height)
-                canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
-            }
-        }
     }
 }
 
@@ -163,7 +220,7 @@ fun EmbeddedRdpScreen(
 
     DisposableEffect(session, canvasViewRef) {
         session.onFrameUpdated = {
-            canvasViewRef?.postInvalidate()
+            canvasViewRef?.requestVSyncRender()
         }
         onDispose {
             session.onFrameUpdated = null
@@ -182,14 +239,19 @@ fun EmbeddedRdpScreen(
     fun toggleRotation() {
         val act = hostActivity ?: return
         val currentlyPortrait = context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val (longSide, shortSide) = when (rdpState.qualityPreset) {
+            "720p" -> 1280 to 720
+            "900p" -> 1600 to 900
+            else -> 1920 to 1080
+        }
         if (currentlyPortrait) {
             orientationOverride = 1
             runCatching { act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
-            session.requestMonitorResize(1920, 1080)
+            session.requestMonitorResize(longSide, shortSide)
         } else {
             orientationOverride = 2
             runCatching { act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
-            session.requestMonitorResize(1080, 1920)
+            session.requestMonitorResize(shortSide, longSide)
         }
     }
 
@@ -282,14 +344,14 @@ fun EmbeddedRdpScreen(
                                                 lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
                                             }
                                             zoomScale = lockedZoom; panX = lockedPanX; panY = lockedPanY
-                                            invalidate()
+                                            requestVSyncRender()
                                         }
                                         pinchPrevSpan = span; pinchPrevCx = cx; pinchPrevCy = cy
                                     } else if (lockedZoom > 1.02f) {
                                         lockedPanX += (ev.x - prevX)
                                         lockedPanY += (ev.y - prevY)
                                         zoomScale = lockedZoom; panX = lockedPanX; panY = lockedPanY
-                                        invalidate()
+                                        requestVSyncRender()
                                     }
                                     prevX = ev.x; prevY = ev.y
                                 }
@@ -433,10 +495,12 @@ fun EmbeddedRdpScreen(
             },
             update = { view ->
                 canvasViewRef = view
-                view.zoomScale = lockedZoom
-                view.panX = lockedPanX
-                view.panY = lockedPanY
-                view.invalidate()
+                if (view.zoomScale != lockedZoom || view.panX != lockedPanX || view.panY != lockedPanY) {
+                    view.zoomScale = lockedZoom
+                    view.panX = lockedPanX
+                    view.panY = lockedPanY
+                    view.requestVSyncRender()
+                }
             }
         )
 
@@ -515,6 +579,42 @@ fun EmbeddedRdpScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+
+                if (rdpState.connected) {
+                    Text(
+                        text = buildString {
+                            if (rdpState.fps > 0) append("${rdpState.fps}fps")
+                            if (rdpState.netStats.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(rdpState.netStats)
+                            }
+                        }.ifBlank { "H.264" },
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFFFB285),
+                        maxLines = 1
+                    )
+                }
+
+                // 1-tap live resolution switcher (720p <-> 900p <-> 1080p) via /disp without reconnecting!
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xFF24242C))
+                        .duoInteractive(CircleShape) {
+                            val isPortrait = context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+                            session.cycleResolutionPreset(isPortrait)
+                        }
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = rdpState.qualityPreset,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.Accent
+                    )
+                }
 
                 // Keyboard toggle
                 Box(

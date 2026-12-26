@@ -4,16 +4,51 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iroh::{
-    endpoint::{presets, Connection},
+    endpoint::{presets, Connection, QuicTransportConfig, VarInt},
     protocol::{AcceptError, ProtocolHandler, Router},
     Endpoint, EndpointAddr,
 };
 use once_cell::sync::Lazy;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, RwLock};
 
 pub const DUO_IROH_ALPN: &[u8] = b"duo/p2p/1";
+
+/// High-throughput, low-latency QUIC transport configuration tuned for 60fps Remote Desktop & video:
+/// - 8 MB stream receive window / 16 MB connection receive & send window (eliminates flow-control stalls)
+/// - 45 ms initial RTT (fast congestion ramp-up over Wi-Fi/4G instead of 333ms RFC default)
+/// - 5 s keep-alive interval (keeps 4G/5G NAT UDP pinhole open so Direct P2P doesn't drop to Relay)
+fn build_low_latency_quic_config() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .stream_receive_window(VarInt::from_u32(8 * 1024 * 1024))
+        .receive_window(VarInt::from_u32(16 * 1024 * 1024))
+        .send_window(16 * 1024 * 1024)
+        .initial_rtt(Duration::from_millis(45))
+        .keep_alive_interval(Duration::from_secs(5))
+        .datagram_receive_buffer_size(Some(2 * 1024 * 1024))
+        .datagram_send_buffer_size(2 * 1024 * 1024)
+        .build()
+}
+
+/// 64 KB zero-delay unidirectional pump: forwards every read chunk immediately without Nagle/8KB splitting.
+async fn pump_zero_delay<R, W>(mut reader: R, mut writer: W) -> std::io::Result<u64>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n]).await?;
+        total += n as u64;
+    }
+    Ok(total)
+}
 
 #[derive(Clone)]
 pub struct HostBridgeConfig {
@@ -99,12 +134,12 @@ impl ProtocolHandler for DuoIrohHostHandler {
                 let (mut tcp_rd, mut tcp_wr) = tcp.split();
 
                 let c2s = async {
-                    let res = tokio::io::copy(&mut quic_recv_raw, &mut tcp_wr).await;
+                    let res = pump_zero_delay(&mut quic_recv_raw, &mut tcp_wr).await;
                     let _ = tcp_wr.shutdown().await;
                     res
                 };
                 let s2c = async {
-                    let res = tokio::io::copy(&mut tcp_rd, &mut quic_send).await;
+                    let res = pump_zero_delay(&mut tcp_rd, &mut quic_send).await;
                     let _ = quic_send.finish();
                     res
                 };
@@ -116,7 +151,9 @@ impl ProtocolHandler for DuoIrohHostHandler {
 }
 
 pub async fn start_host_router(cfg: HostBridgeConfig) -> Result<(Router, EndpointAddr), String> {
-    let endpoint = Endpoint::bind(presets::N0)
+    let endpoint = Endpoint::builder(presets::N0)
+        .transport_config(build_low_latency_quic_config())
+        .bind()
         .await
         .map_err(|e| format!("iroh bind failed: {e}"))?;
     let router = Router::builder(endpoint)
@@ -129,6 +166,7 @@ pub async fn start_host_router(cfg: HostBridgeConfig) -> Result<(Router, Endpoin
 
 struct ActiveProxy {
     stop_tx: Option<oneshot::Sender<()>>,
+    shared_conn: Arc<tokio::sync::Mutex<Option<Connection>>>,
 }
 
 static RUNTIME: Lazy<tokio::runtime::Runtime> = Lazy::new(|| {
@@ -161,7 +199,7 @@ pub async fn start_dial_proxy(
     token: String,
     target: String,
     listen_port: u16,
-) -> Result<(u16, oneshot::Sender<()>), String> {
+) -> Result<(u16, oneshot::Sender<()>, Arc<tokio::sync::Mutex<Option<Connection>>>), String> {
     let remote_addr: EndpointAddr =
         serde_json::from_str(&addr_json).map_err(|e| format!("Invalid iroh EndpointAddr JSON: {e}"))?;
 
@@ -173,7 +211,9 @@ pub async fn start_dial_proxy(
         .map_err(|e| format!("local_addr failed: {e}"))?
         .port();
 
-    let endpoint = Endpoint::bind(presets::N0)
+    let endpoint = Endpoint::builder(presets::N0)
+        .transport_config(build_low_latency_quic_config())
+        .bind()
         .await
         .map_err(|e| format!("iroh client bind failed: {e}"))?;
 
@@ -188,6 +228,7 @@ pub async fn start_dial_proxy(
 
     let shared_conn: Arc<tokio::sync::Mutex<Option<Connection>>> =
         Arc::new(tokio::sync::Mutex::new(Some(conn)));
+    let shared_conn_ret = shared_conn.clone();
 
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
 
@@ -256,12 +297,12 @@ pub async fn start_dial_proxy(
                         let (mut tcp_rd, mut tcp_wr) = tcp.split();
 
                         let l2r = async {
-                            let res = tokio::io::copy(&mut tcp_rd, &mut quic_send).await;
+                            let res = pump_zero_delay(&mut tcp_rd, &mut quic_send).await;
                             let _ = quic_send.finish();
                             res
                         };
                         let r2l = async {
-                            let res = tokio::io::copy(&mut quic_recv_raw, &mut tcp_wr).await;
+                            let res = pump_zero_delay(&mut quic_recv_raw, &mut tcp_wr).await;
                             let _ = tcp_wr.shutdown().await;
                             res
                         };
@@ -276,16 +317,22 @@ pub async fn start_dial_proxy(
         endpoint.close().await;
     });
 
-    Ok((local_port, stop_tx))
+    Ok((local_port, stop_tx, shared_conn_ret))
 }
 
 pub fn start_proxy_blocking(addr_json: String, token: String, target: String) -> i32 {
     set_last_error("");
     let res = RUNTIME.block_on(start_dial_proxy(addr_json, token, target, 0));
     match res {
-        Ok((port, stop_tx)) => {
+        Ok((port, stop_tx, shared_conn)) => {
             if let Ok(mut map) = ACTIVE_PROXIES.lock() {
-                map.insert(port, ActiveProxy { stop_tx: Some(stop_tx) });
+                map.insert(
+                    port,
+                    ActiveProxy {
+                        stop_tx: Some(stop_tx),
+                        shared_conn,
+                    },
+                );
             }
             port as i32
         }
@@ -294,6 +341,35 @@ pub fn start_proxy_blocking(addr_json: String, token: String, target: String) ->
             -1
         }
     }
+}
+
+pub fn get_proxy_stats(port: u16) -> String {
+    let sc = {
+        let Ok(map) = ACTIVE_PROXIES.lock() else {
+            return String::new();
+        };
+        map.get(&port).map(|p| p.shared_conn.clone())
+    };
+    let Some(shared_conn) = sc else {
+        return String::new();
+    };
+    let Ok(guard) = shared_conn.try_lock() else {
+        return String::new();
+    };
+    let Some(conn) = guard.as_ref() else {
+        return String::new();
+    };
+    let paths = conn.paths();
+    let selected = paths
+        .iter()
+        .find(|p| p.is_selected())
+        .or_else(|| paths.iter().next());
+    let Some(p) = selected else {
+        return String::new();
+    };
+    let kind = if p.is_ip() { "P2P" } else { "Relay" };
+    let rtt_ms = p.rtt().as_millis();
+    format!("{kind} {rtt_ms}ms")
 }
 
 pub fn stop_proxy(port: u16) {
@@ -366,6 +442,22 @@ mod android_jni {
             return -1;
         };
         start_proxy_blocking(a, t, tgt) as jint
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_duo_remote_network_DuoIrohBridge_nativeGetProxyStats<'local>(
+        env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        port: jint,
+    ) -> jstring {
+        let stats = if port > 0 && port <= 65535 {
+            get_proxy_stats(port as u16)
+        } else {
+            String::new()
+        };
+        env.new_string(stats)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
     }
 
     #[no_mangle]

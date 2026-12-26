@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import com.duo.remote.core.DuoLogger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -90,18 +93,22 @@ class AndroidRdpTunnelProxy(private val baseHttpClient: OkHttpClient) {
     suspend fun probeDirectCandidate(candidates: List<DirectRdpHost>): DirectRdpHost? =
         withContext(Dispatchers.IO) {
             if (candidates.isEmpty()) return@withContext null
-            // Prefer VPN direct (Tailscale/WireGuard/ZeroTier) over LAN, test with tight 650ms TCP timeout
-            val ordered = candidates.sortedBy { if (it.kind == "vpn") 0 else 1 }
-            for (cand in ordered) {
-                val ok = runCatching {
-                    Socket().use { s ->
-                        s.connect(InetSocketAddress(cand.host, cand.port), 650)
-                        true
+            // Race ALL VPN & LAN candidates in parallel with tight 450ms timeout so startup never stalls!
+            val hits = coroutineScope {
+                candidates.map { cand ->
+                    async {
+                        val ok = runCatching {
+                            Socket().use { s ->
+                                s.connect(InetSocketAddress(cand.host, cand.port), 450)
+                                true
+                            }
+                        }.getOrDefault(false)
+                        if (ok) cand else null
                     }
-                }.getOrDefault(false)
-                if (ok) return@withContext cand
+                }.awaitAll().filterNotNull()
             }
-            null
+            // Prefer VPN direct (Tailscale/WireGuard/ZeroTier) over LAN, else first reachable LAN IP
+            hits.firstOrNull { it.kind == "vpn" } ?: hits.firstOrNull()
         }
 
     fun startLoopbackBridge(tunnelUrl: String, token: String): Int {

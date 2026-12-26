@@ -21,6 +21,7 @@ export interface WindowsRdpState {
   listening: boolean;
   port: number;
   nlaEnabled: boolean;
+  optimized60fps: boolean;
   username: string;
   firewallTcpEnabled: boolean;
   firewallUdpEnabled: boolean;
@@ -132,6 +133,7 @@ export async function inspectWindowsRdpState(): Promise<WindowsRdpState> {
       listening: false,
       port: 3389,
       nlaEnabled: false,
+      optimized60fps: false,
       username,
       firewallTcpEnabled: false,
       firewallUdpEnabled: false,
@@ -143,7 +145,9 @@ export async function inspectWindowsRdpState(): Promise<WindowsRdpState> {
   const ps = `
 $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
 $ts = Get-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server" -ErrorAction SilentlyContinue
+$ws = Get-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations" -ErrorAction SilentlyContinue
 $rdp = Get-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp" -ErrorAction SilentlyContinue
+$pol = Get-ItemProperty "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services" -ErrorAction SilentlyContinue
 $svc = Get-Service TermService -ErrorAction SilentlyContinue
 $fwTcp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-TCP" -ErrorAction SilentlyContinue).Enabled
 $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction SilentlyContinue).Enabled
@@ -153,6 +157,8 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
   deny = if ($null -ne $ts) { [int]$ts.fDenyTSConnections } else { 1 }
   port = if ($null -ne $rdp -and $rdp.PortNumber) { [int]$rdp.PortNumber } else { 3389 }
   nla = if ($null -ne $rdp) { [int]$rdp.UserAuthentication } else { 1 }
+  dwmInterval = if ($null -ne $ws -and $null -ne $ws.DWMFRAMEINTERVAL) { [int]$ws.DWMFRAMEINTERVAL } else { 33 }
+  avcHw = if ($null -ne $pol -and $null -ne $pol.AVCHardwareEncodePreferred) { [int]$pol.AVCHardwareEncodePreferred } else { 0 }
   svcRunning = ($null -ne $svc -and $svc.Status -eq 'Running')
   fwTcp = ([string]$fwTcp -eq 'True')
   fwUdp = ([string]$fwUdp -eq 'True')
@@ -164,6 +170,8 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
   let deny = 1;
   let port = 3389;
   let nla = 1;
+  let dwmInterval = 33;
+  let avcHw = 0;
   let svcRunning = false;
   let fwTcp = false;
   let fwUdp = false;
@@ -176,6 +184,8 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
         deny?: number;
         port?: number;
         nla?: number;
+        dwmInterval?: number;
+        avcHw?: number;
         svcRunning?: boolean;
         fwTcp?: boolean;
         fwUdp?: boolean;
@@ -185,6 +195,8 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
       deny = typeof parsed.deny === 'number' ? parsed.deny : deny;
       port = typeof parsed.port === 'number' && parsed.port > 0 ? parsed.port : 3389;
       nla = typeof parsed.nla === 'number' ? parsed.nla : 1;
+      dwmInterval = typeof parsed.dwmInterval === 'number' ? parsed.dwmInterval : 33;
+      avcHw = typeof parsed.avcHw === 'number' ? parsed.avcHw : 0;
       svcRunning = Boolean(parsed.svcRunning);
       fwTcp = Boolean(parsed.fwTcp);
       fwUdp = Boolean(parsed.fwUdp);
@@ -197,12 +209,13 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
   const isHome = /home/i.test(caption) || sku === 101 || sku === 100 || sku === 98 || sku === 99;
   const listening = await probeTcpPort('127.0.0.1', port, 400);
   const enabled = !isHome && deny === 0 && (svcRunning || listening);
+  const optimized60fps = dwmInterval > 0 && dwmInterval <= 16 && avcHw === 1;
   const directCandidates = collectLocalDirectRdpCandidates(port);
 
   const statusText = isHome
     ? 'Windows Home chưa có RDP Server gốc (vẫn điều khiển qua DUO H.264)'
     : enabled && listening
-      ? `Windows RDP sẵn sàng (TCP+UDP :${port} · User: ${username})`
+      ? `Windows RDP sẵn sàng${optimized60fps ? ' (60fps GPU H.264)' : ''} · User: ${username}`
       : 'Windows Remote Desktop đang tắt — bấm Tự động bật RDP';
 
   return {
@@ -212,6 +225,7 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
     listening,
     port,
     nlaEnabled: nla === 1,
+    optimized60fps,
     username,
     firewallTcpEnabled: fwTcp,
     firewallUdpEnabled: fwUdp,
@@ -235,13 +249,21 @@ export async function autoSetupWindowsRdp(): Promise<{ ok: boolean; state: Windo
       error: 'Phiên bản Windows Home không tích hợp sẵn RDP Server của Microsoft. Bạn vẫn có thể dùng chế độ DUO H.264.',
     };
   }
-  if (before.enabled && before.listening && before.firewallTcpEnabled && before.firewallUdpEnabled) {
+  if (before.enabled && before.listening && before.firewallTcpEnabled && before.firewallUdpEnabled && before.optimized60fps) {
     return { ok: true, state: before };
   }
 
   const setupCmd = [
     'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server" -Name "fDenyTSConnections" -Value 0 -Force',
     'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp" -Name "UserAuthentication" -Value 1 -Force',
+    // Unlock 60 FPS DWM over RDP (default Windows cap is 30 FPS / 33ms)
+    'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations" -Name "DWMFRAMEINTERVAL" -Value 15 -Type DWord -Force',
+    // Enable GPU Hardware H.264 (NVENC/QSV/VCE) AVC420 low-latency encoding for smooth 4G/LAN RDP
+    'New-Item -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services" -Force | Out-Null',
+    'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services" -Name "AVCHardwareEncodePreferred" -Value 1 -Type DWord -Force',
+    'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services" -Name "bEnumerateHWBeforeSW" -Value 1 -Type DWord -Force',
+    'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services" -Name "fEnableVirtualizedGraphics" -Value 1 -Type DWord -Force',
+    'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services" -Name "AVC444ModePreferred" -Value 0 -Type DWord -Force',
     'Enable-NetFirewallRule -DisplayGroup "Remote Desktop" -ErrorAction SilentlyContinue',
     'Set-Service -Name TermService -StartupType Automatic -ErrorAction SilentlyContinue',
     'Start-Service -Name TermService -ErrorAction SilentlyContinue',

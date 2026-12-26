@@ -114,7 +114,7 @@ async fn run_dial(args: &[String]) {
         .unwrap_or(0);
 
     match start_dial_proxy(addr, token, target, listen_port).await {
-        Ok((port, stop_tx)) => {
+        Ok((port, stop_tx, _shared_conn)) => {
             println!("IROH_LISTEN {port}");
             let stdin = BufReader::new(tokio::io::stdin());
             let mut lines = stdin.lines();

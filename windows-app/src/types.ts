@@ -297,6 +297,7 @@ export interface WindowsRdpState {
   listening: boolean;
   port: number;
   nlaEnabled: boolean;
+  optimized60fps?: boolean;
   username: string;
   firewallTcpEnabled: boolean;
   firewallUdpEnabled: boolean;

@@ -272,26 +272,30 @@ class DuoClient(private val context: Context) {
         rdpUser: String,
         deviceName: String,
         modeLabel: String,
-        credKey: String
+        credKey: String,
+        irohProxyPort: Int = -1
     ) {
         val lastColon = endpoint.lastIndexOf(':')
         val host = if (lastColon > 0) endpoint.substring(0, lastColon) else endpoint
         val port = if (lastColon > 0) endpoint.substring(lastColon + 1).toIntOrNull() ?: 3389 else 3389
 
         if (embeddedRdpSession.isAvailable()) {
-            // Crisp desktop 16:9 resolution inside DUO (dynamic /disp resize also supported on rotate)
-            val (dw, dh) = getDeviceResolution()
-            val longSide = maxOf(dw, dh).coerceIn(1280, 1920)
-            val shortSide = ((longSide * 9) / 16).coerceIn(720, 1080)
+            // Smart default resolution:
+            // - Over 4G/Internet P2P QUIC (127.0.0.1 proxy): 1280x720 (2.25x faster H.264 decode & lower bandwidth!)
+            // - Over Direct LAN/VPN: 1600x900 (crisp & smooth, 1-tap switchable up to 1080p live in HUD!)
+            val isRemoteTunnel = host == "127.0.0.1" || host == "localhost"
+            val targetW = if (isRemoteTunnel) 1280 else 1600
+            val targetH = if (isRemoteTunnel) 720 else 900
             embeddedRdpSession.connect(
                 host = host,
                 port = port,
                 username = rdpUser,
                 deviceName = deviceName,
                 modeLabel = modeLabel,
-                targetWidth = longSide,
-                targetHeight = shortSide,
-                credKey = credKey
+                targetWidth = targetW,
+                targetHeight = targetH,
+                credKey = credKey,
+                irohProxyPort = irohProxyPort
             )
             _rdpStatusMessage.value = "Đang điều khiển Windows RDP trực tiếp trong DUO ($modeLabel)"
             return
@@ -544,7 +548,8 @@ class DuoClient(private val context: Context) {
                     rdpUser = finalRdpUser,
                     deviceName = dev.deviceName,
                     modeLabel = modeLabel,
-                    credKey = dev.deviceId.ifBlank { dev.deviceName }
+                    credKey = dev.deviceId.ifBlank { dev.deviceName },
+                    irohProxyPort = if (mode == "iroh_p2p") activeIrohRdpPort else -1
                 )
             } finally {
                 _internetResolving.value = false
@@ -760,7 +765,8 @@ class DuoClient(private val context: Context) {
                             rdpUser = res.rdpUser,
                             deviceName = res.deviceName.ifBlank { cleanId },
                             modeLabel = modeLabel,
-                            credKey = cleanId
+                            credKey = cleanId,
+                            irohProxyPort = if (mode == "iroh_p2p") activeIrohRdpPort else -1
                         )
                     }
                     is com.duo.remote.network.InternetResolveResult.Failure -> {
