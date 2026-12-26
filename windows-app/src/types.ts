@@ -999,6 +999,7 @@ export interface DuoBridgeApi {
   resolveInternetRemotePeer?: (deviceId: string, password: string) => Promise<InternetResolveResult>;
   getWindowsRdpState?: () => Promise<WindowsRdpState | null>;
   autoSetupWindowsRdp?: () => Promise<{ ok: boolean; state: WindowsRdpState; error?: string }>;
+  onWindowsRdpState?: (cb: (state: WindowsRdpState) => void) => () => void;
   connectWindowsRdpByCode?: (deviceId: string, password: string) => Promise<RdpLaunchResult>;
   getAccountSyncState?: () => Promise<AccountSyncSnapshot | null>;
   signInAccountSync?: (

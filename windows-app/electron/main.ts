@@ -1074,6 +1074,9 @@ function registerIpcHandlers(): void {
       username: res.state.username,
       directHosts: res.state.directCandidates.map((c) => ({ host: c.host, port: c.port, kind: c.kind })),
     });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('duo:windowsRdpState', res.state);
+    }
     return res;
   });
 
@@ -1790,8 +1793,8 @@ app.whenReady().then(async () => {
   }
   internetRemote.start();
   accountSync.start();
-  // Auto-inspect native Windows RDP (port 3389, user, VPN/LAN direct endpoints) and publish into encrypted beacon
-  void inspectWindowsRdpState().then((st) => {
+  // Auto-inspect native Windows RDP (port 3389, user, VPN/LAN direct endpoints) and auto-optimize 60fps GPU + P2P UDP on startup!
+  const applyRdpStateToServices = (st: Awaited<ReturnType<typeof inspectWindowsRdpState>>) => {
     hubServer?.setRdpBridgePort(st.port);
     internetRemote?.setRdpBeaconInfo({
       enabled: st.enabled && st.listening,
@@ -1800,6 +1803,20 @@ app.whenReady().then(async () => {
       directHosts: st.directCandidates.map((c) => ({ host: c.host, port: c.port, kind: c.kind })),
     });
     accountSync?.publishSelfPresenceNow();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('duo:windowsRdpState', st);
+    }
+  };
+
+  void inspectWindowsRdpState().then(async (st) => {
+    applyRdpStateToServices(st);
+    if (st.supported && (!st.enabled || !st.listening || !st.optimized60fps)) {
+      duoLogger.info('network', 'Auto-optimizing Windows RDP (60fps GPU H.264 + P2P UDP 19849) on startup...');
+      // Wait briefly so the main DUO window appears first before applying/elevating once
+      await new Promise((r) => setTimeout(r, 1500));
+      const res = await autoSetupWindowsRdp();
+      applyRdpStateToServices(res.state);
+    }
   });
 
   registerIpcHandlers();

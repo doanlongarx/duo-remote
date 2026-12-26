@@ -278,12 +278,24 @@ export async function autoSetupWindowsRdp(): Promise<{ ok: boolean; state: Windo
   ].join('; ');
 
   const encodedInner = Buffer.from(setupCmd, 'utf16le').toString('base64');
-  const elevatePs = `Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -EncodedCommand ${encodedInner}" -Verb RunAs -Wait`;
-  const run = await runPowerShell(elevatePs, 30_000);
+  // If DUO already runs elevated (Admin), apply silently with ZERO UAC popup; otherwise request standard UAC once.
+  const runOrElevatePs = `
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($isAdmin) {
+  & powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodedInner}
+} else {
+  Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -EncodedCommand ${encodedInner}" -Verb RunAs -Wait
+}
+`;
+  const run = await runPowerShell(runOrElevatePs, 35_000);
   await new Promise((r) => setTimeout(r, 900));
   const after = await inspectWindowsRdpState();
+  if (after.enabled && after.listening && after.optimized60fps) {
+    duoLogger.info('network', `Windows RDP auto-optimized (60fps GPU H.264 + P2P UDP 19849, :${after.port}, user=${after.username})`);
+    return { ok: true, state: after };
+  }
   if (after.enabled && after.listening) {
-    duoLogger.info('network', `Windows RDP auto-setup completed (TCP+UDP :${after.port}, user=${after.username})`);
+    duoLogger.info('network', `Windows RDP ready (:${after.port}, user=${after.username}, optimized60fps=${after.optimized60fps})`);
     return { ok: true, state: after };
   }
   return {

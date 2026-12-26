@@ -111,9 +111,13 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
     const unsub = window.duo?.onInternetRemoteStatus?.((st) => {
       if (alive && st) setStatus(st);
     });
+    const unsubRdp = window.duo?.onWindowsRdpState?.((st) => {
+      if (alive && st) setRdpState(st);
+    });
     return () => {
       alive = false;
       unsub?.();
+      unsubRdp?.();
     };
   }, []);
 
@@ -492,7 +496,7 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
                   <ShieldCheck size={13} color={rdpState.enabled && rdpState.listening ? '#22C55E' : '#D95D24'} />
                   <span>{rdpState.statusText}</span>
                 </span>
-                {rdpState.supported && (!(rdpState.enabled && rdpState.listening) || !rdpState.optimized60fps) && (
+                {rdpState.supported && !(rdpState.enabled && rdpState.listening) && (
                   <button
                     type="button"
                     className="btn-pill btn-accent"
@@ -500,11 +504,7 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
                     disabled={rdpSettingUp}
                     onClick={() => void handleAutoSetupRdp()}
                   >
-                    {rdpSettingUp
-                      ? 'Đang tối ưu...'
-                      : rdpState.enabled && rdpState.listening
-                        ? 'Tối ưu 60fps & P2P'
-                        : 'Tự động bật RDP'}
+                    {rdpSettingUp ? 'Đang bật...' : 'Tự động bật RDP'}
                   </button>
                 )}
               </div>

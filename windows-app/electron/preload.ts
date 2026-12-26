@@ -273,6 +273,11 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:resolveInternetRemotePeer', deviceId, password),
   getWindowsRdpState: (): Promise<unknown> => ipcRenderer.invoke('duo:getWindowsRdpState'),
   autoSetupWindowsRdp: (): Promise<unknown> => ipcRenderer.invoke('duo:autoSetupWindowsRdp'),
+  onWindowsRdpState: (cb: (state: unknown) => void): (() => void) => {
+    const listener = (_ev: unknown, state: unknown) => cb(state);
+    ipcRenderer.on('duo:windowsRdpState', listener);
+    return () => ipcRenderer.removeListener('duo:windowsRdpState', listener);
+  },
   connectWindowsRdpByCode: (deviceId: string, password: string): Promise<unknown> =>
     ipcRenderer.invoke('duo:connectWindowsRdpByCode', deviceId, password),
   getAccountSyncState: (): Promise<unknown> => ipcRenderer.invoke('duo:getAccountSyncState'),
