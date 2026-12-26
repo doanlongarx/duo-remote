@@ -105,15 +105,19 @@ fun ConnectScreen(
     savedInternetPeers: List<SavedInternetPeer> = emptyList(),
     internetResolving: Boolean = false,
     internetError: String? = null,
+    rdpStatusMessage: String? = null,
+    rdpNeedsViewer: com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp? = null,
     discoveredHosts: List<DiscoveredHost>,
     displayNodes: List<DisplayNode> = emptyList(),
     hostClients: List<AndroidHostClient> = emptyList(),
     localPeerId: String = "",
     accessibilityEnabled: Boolean,
     onConnect: (ip: String, port: Int) -> Unit,
+    onConnectInternetRdp: (deviceId: String, password: String, remember: Boolean) -> Unit = { _, _, _ -> },
     onConnectInternetRemote: (deviceId: String, password: String, remember: Boolean) -> Unit = { _, _, _ -> },
     onRemoveSavedInternetPeer: (deviceId: String) -> Unit = {},
     onClearInternetError: () -> Unit = {},
+    onOpenRdpStoreInstall: () -> Unit = {},
     onConnectGlobalRelay: (relayUrl: String, remoteDeviceId: String) -> Unit,
     onStartWifiDirectGroup: () -> Unit,
     onScanWifiDirect: () -> Unit,
@@ -1342,7 +1346,7 @@ fun ConnectScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Điều khiển máy khác qua 4G / Internet",
+                            text = "Windows Remote Desktop (RDP) · 4G / Internet",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = DuoColors.InkPrimary
@@ -1432,32 +1436,97 @@ fun ConnectScreen(
                     }
                 }
 
-                Button(
-                    onClick = {
-                        onConnectInternetRemote(inetTargetId, inetTargetPass, inetRemember)
-                    },
-                    enabled = !internetResolving &&
-                        InternetRemoteResolver.normalizeDeviceIdDigits(inetTargetId).length >= 6 &&
-                        inetTargetPass.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().height(44.dp).duoFocusRing(CircleShape),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = DuoColors.Accent,
-                        contentColor = DuoColors.OnAccent
-                    )
+                val canConnectInet = !internetResolving &&
+                    InternetRemoteResolver.normalizeDeviceIdDigits(inetTargetId).length >= 6 &&
+                    inetTargetPass.isNotBlank()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (internetResolving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = DuoColors.OnAccent
+                    Button(
+                        onClick = {
+                            onConnectInternetRdp(inetTargetId, inetTargetPass, inetRemember)
+                        },
+                        enabled = canConnectInet,
+                        modifier = Modifier.weight(1.4f).height(44.dp).duoFocusRing(CircleShape),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = DuoColors.Accent,
+                            contentColor = DuoColors.OnAccent
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Đang tìm & kết nối qua 4G...", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
-                    } else {
-                        Icon(Icons.Default.Public, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Kết nối qua 4G / Internet", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
+                    ) {
+                        if (internetResolving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = DuoColors.OnAccent
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Đang kết nối...", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
+                        } else {
+                            Icon(Icons.Default.Computer, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Remote Desktop", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            onConnectInternetRemote(inetTargetId, inetTargetPass, inetRemember)
+                        },
+                        enabled = canConnectInet,
+                        modifier = Modifier.weight(0.95f).height(44.dp).duoFocusRing(CircleShape),
+                        shape = CircleShape
+                    ) {
+                        Text("DUO H.264", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                    }
+                }
+
+                if (!rdpStatusMessage.isNullOrBlank()) {
+                    Text(
+                        text = rdpStatusMessage,
+                        fontSize = 12.sp,
+                        color = Color(0xFF22C55E),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (rdpNeedsViewer != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Accent, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Máy chưa cài trình xem Microsoft Remote Desktop (Windows App). Cầu nối RDP (${rdpNeedsViewer.mode}) đã mở sẵn tại ${rdpNeedsViewer.endpoint}.",
+                            fontSize = 11.5.sp,
+                            color = DuoColors.InkPrimary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onOpenRdpStoreInstall,
+                                modifier = Modifier.weight(1f).height(36.dp),
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = DuoColors.Accent,
+                                    contentColor = DuoColors.OnAccent
+                                )
+                            ) {
+                                Text("Cài Windows App", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
+                            }
+                            OutlinedButton(
+                                onClick = { onConnectInternetRemote(inetTargetId, inetTargetPass, inetRemember) },
+                                modifier = Modifier.weight(1f).height(36.dp),
+                                shape = CircleShape
+                            ) {
+                                Text("Dùng DUO ngay", fontSize = 11.5.sp, color = DuoColors.InkPrimary)
+                            }
+                        }
                     }
                 }
 
@@ -1471,7 +1540,7 @@ fun ConnectScreen(
                 }
 
                 Text(
-                    text = "Nhập mã máy và mật khẩu hiện trên máy ở nhà. Kết nối được từ Wi-Fi khác hoặc 4G/5G.",
+                    text = "Nhập Mã máy & Mật khẩu trên PC ở nhà. Tự chọn Direct TCP+UDP (LAN/VPN) hoặc cầu nối bảo mật qua 4G/5G.",
                     fontSize = 11.5.sp,
                     color = DuoColors.InkSecondary
                 )
@@ -1489,7 +1558,7 @@ fun ConnectScreen(
                                     .duoInteractive(RoundedCornerShape(12.dp)) {
                                         inetTargetId = sp.deviceId
                                         inetTargetPass = sp.password
-                                        onConnectInternetRemote(sp.deviceId, sp.password, true)
+                                        onConnectInternetRdp(sp.deviceId, sp.password, true)
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,

@@ -5,10 +5,12 @@ import {
   Eye,
   EyeOff,
   Globe,
+  Monitor,
   RefreshCw,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { InternetRemoteStatus } from '../types';
+import { InternetRemoteStatus, WindowsRdpState } from '../types';
 
 interface SavedInternetPeer {
   deviceId: string;
@@ -67,6 +69,8 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
   onConnectInternetPeer,
 }) => {
   const [status, setStatus] = useState<InternetRemoteStatus | null>(null);
+  const [rdpState, setRdpState] = useState<WindowsRdpState | null>(null);
+  const [rdpSettingUp, setRdpSettingUp] = useState(false);
   const [startupEnabled, setStartupEnabled] = useState(false);
   const [copied, setCopied] = useState(false);
   const [rotating, setRotating] = useState(false);
@@ -77,13 +81,18 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
   const [showTargetPass, setShowTargetPass] = useState(false);
   const [rememberPassword, setRememberPassword] = useState(true);
   const [connecting, setConnecting] = useState(false);
+  const [connectingMode, setConnectingMode] = useState<'rdp' | 'duo' | null>(null);
   const [connectError, setConnectError] = useState('');
+  const [connectSuccess, setConnectSuccess] = useState('');
   const [savedPeers, setSavedPeers] = useState<SavedInternetPeer[]>(() => loadSavedPeers());
 
   useEffect(() => {
     let alive = true;
     void window.duo?.getInternetRemoteStatus?.().then((st) => {
       if (alive && st) setStatus(st);
+    });
+    void window.duo?.getWindowsRdpState?.().then((rst) => {
+      if (alive && rst) setRdpState(rst);
     });
     void window.duo?.getStartupEnabled?.().then((res) => {
       if (alive && res) setStartupEnabled(Boolean(res.enabled));
@@ -96,6 +105,19 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
       unsub?.();
     };
   }, []);
+
+  const handleAutoSetupRdp = async () => {
+    if (!window.duo?.autoSetupWindowsRdp) return;
+    setRdpSettingUp(true);
+    setConnectError('');
+    try {
+      const res = await window.duo.autoSetupWindowsRdp();
+      if (res?.state) setRdpState(res.state);
+      if (res && !res.ok && res.error) setConnectError(res.error);
+    } finally {
+      setRdpSettingUp(false);
+    }
+  };
 
   const handleCopyCredentials = () => {
     if (!status) return;
@@ -140,7 +162,60 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
     if (next) setStatus(next);
   };
 
-  const handleConnect = async (overrideId?: string, overridePass?: string) => {
+  const persistRememberedPeer = (idClean: string, passClean: string, deviceName?: string) => {
+    const formatted = formatIdInput(idClean);
+    if (!rememberPassword) return formatted;
+    const nextList: SavedInternetPeer[] = [
+      {
+        deviceId: formatted,
+        password: passClean,
+        deviceName: deviceName || formatted,
+        savedAt: Date.now(),
+      },
+      ...savedPeers.filter((p) => p.deviceId.replace(/[^0-9]/g, '') !== idClean),
+    ];
+    setSavedPeers(nextList);
+    savePeers(nextList);
+    return formatted;
+  };
+
+  const handleConnectRdp = async (overrideId?: string, overridePass?: string) => {
+    const idClean = (overrideId ?? targetId).replace(/[^0-9]/g, '');
+    const passClean = (overridePass ?? targetPassword).trim();
+    if (idClean.length < 6 || !passClean) {
+      setConnectError('Vui lòng nhập đầy đủ Mã máy (9 số) và Mật khẩu.');
+      return;
+    }
+    if (!window.duo?.connectWindowsRdpByCode) return;
+    setConnecting(true);
+    setConnectingMode('rdp');
+    setConnectError('');
+    setConnectSuccess('');
+    try {
+      const res = await window.duo.connectWindowsRdpByCode(idClean, passClean);
+      if (!res?.ok) {
+        setConnectError(res?.error || 'Không thể mở phiên Windows Remote Desktop (RDP).');
+        return;
+      }
+      persistRememberedPeer(idClean, passClean, res.deviceName);
+      const modeLabel =
+        res.mode === 'direct_vpn'
+          ? 'Direct VPN (TCP+UDP)'
+          : res.mode === 'direct_lan'
+            ? 'Direct LAN (TCP+UDP)'
+            : 'Kênh mã hóa 4G/Internet';
+      setConnectSuccess(
+        `Đã mở Windows Remote Desktop tới ${res.deviceName || idClean} qua ${modeLabel}${res.rdpUser ? ` · User: ${res.rdpUser}` : ''}`
+      );
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : 'Lỗi kết nối Remote Desktop.');
+    } finally {
+      setConnecting(false);
+      setConnectingMode(null);
+    }
+  };
+
+  const handleConnectDuoStream = async (overrideId?: string, overridePass?: string) => {
     const idClean = (overrideId ?? targetId).replace(/[^0-9]/g, '');
     const passClean = (overridePass ?? targetPassword).trim();
     if (idClean.length < 6 || !passClean) {
@@ -149,27 +224,16 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
     }
     if (!window.duo?.resolveInternetRemotePeer) return;
     setConnecting(true);
+    setConnectingMode('duo');
     setConnectError('');
+    setConnectSuccess('');
     try {
       const res = await window.duo.resolveInternetRemotePeer(idClean, passClean);
       if (!res?.ok || !res.url || !res.token) {
         setConnectError(res?.error || 'Không thể kết nối tới máy đích.');
         return;
       }
-      const formatted = formatIdInput(idClean);
-      if (rememberPassword) {
-        const nextList: SavedInternetPeer[] = [
-          {
-            deviceId: formatted,
-            password: passClean,
-            deviceName: res.deviceName || formatted,
-            savedAt: Date.now(),
-          },
-          ...savedPeers.filter((p) => p.deviceId.replace(/[^0-9]/g, '') !== idClean),
-        ];
-        setSavedPeers(nextList);
-        savePeers(nextList);
-      }
+      const formatted = persistRememberedPeer(idClean, passClean, res.deviceName);
       onConnectInternetPeer({
         url: res.url,
         token: res.token,
@@ -181,6 +245,7 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
       setConnectError(err instanceof Error ? err.message : 'Lỗi kết nối Internet.');
     } finally {
       setConnecting(false);
+      setConnectingMode(null);
     }
   };
 
@@ -260,7 +325,7 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Globe size={15} color="var(--accent)" />
           <span style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
-            Điều khiển từ xa qua Internet / 4G
+            Windows Remote Desktop (RDP) & Điều khiển qua Internet / 4G
           </span>
           <span
             style={{
@@ -272,7 +337,7 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
               color: 'var(--accent)',
             }}
           >
-            Không cần thuê server
+            Tự setup · GDI/DirectX/AVC444
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--ink-secondary)' }}>
@@ -385,17 +450,50 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 11.5, color: 'var(--ink-secondary)', marginTop: 'auto', paddingTop: 2 }}>
-            <span
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: '50%',
-                background: dotColor,
-                flexShrink: 0,
-              }}
-            />
-            <span>{status?.statusMessage || 'Đang khởi tạo kết nối Internet...'}</span>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 'auto', paddingTop: 4 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  background: dotColor,
+                  flexShrink: 0,
+                }}
+              />
+              <span>{status?.statusMessage || 'Đang khởi tạo kết nối Internet...'}</span>
+            </div>
+            {rdpState && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '6px 10px',
+                  borderRadius: 10,
+                  background: rdpState.enabled && rdpState.listening ? 'rgba(34, 197, 94, 0.10)' : 'rgba(217, 93, 36, 0.10)',
+                  border: `1px solid ${rdpState.enabled && rdpState.listening ? 'rgba(34, 197, 94, 0.30)' : 'rgba(217, 93, 36, 0.30)'}`,
+                  fontSize: 11,
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--ink-primary)', fontWeight: 600 }}>
+                  <ShieldCheck size={13} color={rdpState.enabled && rdpState.listening ? '#22C55E' : '#D95D24'} />
+                  <span>{rdpState.statusText}</span>
+                </span>
+                {rdpState.supported && !(rdpState.enabled && rdpState.listening) && (
+                  <button
+                    type="button"
+                    className="btn-pill btn-accent"
+                    style={{ height: 24, padding: '0 9px', fontSize: 10.5, whiteSpace: 'nowrap', flexShrink: 0 }}
+                    disabled={rdpSettingUp}
+                    onClick={() => void handleAutoSetupRdp()}
+                  >
+                    {rdpSettingUp ? 'Đang bật...' : 'Tự động bật RDP'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -440,7 +538,7 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
                   if (connectError) setConnectError('');
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !connecting) void handleConnect();
+                  if (e.key === 'Enter' && !connecting) void handleConnectRdp();
                 }}
                 placeholder="Nhập mật khẩu máy đích"
               />
@@ -483,16 +581,35 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
             <span>Nhớ mật khẩu</span>
           </label>
 
-          <button
-            type="button"
-            className="btn-pill btn-accent"
-            style={{ height: 38, fontSize: 13, fontWeight: 700, justifyContent: 'center' }}
-            disabled={connecting || targetId.replace(/[^0-9]/g, '').length < 6 || !targetPassword.trim()}
-            onClick={() => void handleConnect()}
-          >
-            <Globe size={14} />
-            <span>{connecting ? 'Đang tìm & kết nối qua Internet...' : 'Kết nối'}</span>
-          </button>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }}>
+            <button
+              type="button"
+              className="btn-pill btn-accent"
+              style={{ height: 38, fontSize: 12.5, fontWeight: 700, justifyContent: 'center' }}
+              disabled={connecting || targetId.replace(/[^0-9]/g, '').length < 6 || !targetPassword.trim()}
+              onClick={() => void handleConnectRdp()}
+            >
+              <Monitor size={14} />
+              <span>{connecting && connectingMode === 'rdp' ? 'Đang mở RDP...' : 'Remote Desktop (RDP)'}</span>
+            </button>
+            <button
+              type="button"
+              className="btn-pill btn-light"
+              style={{ height: 38, padding: '0 12px', fontSize: 12, fontWeight: 600, justifyContent: 'center' }}
+              title="Dùng luồng DUO H.264 (không khóa màn hình máy ở nhà, chạy cả Windows Home)"
+              disabled={connecting || targetId.replace(/[^0-9]/g, '').length < 6 || !targetPassword.trim()}
+              onClick={() => void handleConnectDuoStream()}
+            >
+              <Globe size={13} />
+              <span>{connecting && connectingMode === 'duo' ? '...' : 'DUO H.264'}</span>
+            </button>
+          </div>
+
+          {connectSuccess && (
+            <div style={{ fontSize: 11.5, color: '#22C55E', fontWeight: 600 }}>
+              {connectSuccess}
+            </div>
+          )}
 
           {connectError && (
             <div style={{ fontSize: 11.5, color: '#EF4444', fontWeight: 500 }}>
@@ -501,7 +618,7 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
           )}
 
           <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', lineHeight: 1.45 }}>
-            Nhập mã máy và mật khẩu hiện trên máy ở nhà. Kết nối được từ Wi-Fi khác hoặc 4G/5G.
+            Chỉ cần nhập Mã máy & Mật khẩu: DUO tự ưu tiên <strong>Direct TCP+UDP</strong> (LAN/Tailscale/WireGuard), tự mở cầu nối mã hóa qua 4G/Internet nếu khác mạng và bật thẳng Windows Remote Desktop.
           </div>
 
           {savedPeers.length > 0 && (
@@ -527,7 +644,7 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
                       onClick={() => {
                         setTargetId(sp.deviceId);
                         setTargetPassword(sp.password);
-                        void handleConnect(sp.deviceId, sp.password);
+                        void handleConnectRdp(sp.deviceId, sp.password);
                       }}
                       style={{
                         border: 'none',

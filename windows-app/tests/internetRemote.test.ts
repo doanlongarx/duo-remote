@@ -8,6 +8,7 @@ import {
   generateRemotePassword,
   normalizeDeviceIdDigits,
 } from '../electron/internetRemote';
+import { buildRdpProfileContent } from '../electron/rdpManager';
 
 test('Device ID formatting and normalization handles spaces and dashes', () => {
   assert.equal(normalizeDeviceIdDigits('699 480 923'), '699480923');
@@ -46,4 +47,24 @@ test('AES-256-GCM beacon encrypt/decrypt round-trips and rejects wrong password'
   if (!badRes.ok) {
     assert.equal(badRes.reason, 'wrong_password');
   }
+});
+
+test('RDP profile configures native UDP for Direct LAN/VPN and TCP-only for 4G TLS bridge', () => {
+  const direct = buildRdpProfileContent({
+    address: '100.64.1.20:3389',
+    username: 'ADMIN',
+    useDirectUdp: true,
+  });
+  assert.ok(direct.includes('full address:s:100.64.1.20:3389'));
+  assert.ok(direct.includes('username:s:ADMIN'));
+  assert.ok(direct.includes('use udp:i:1'));
+  assert.ok(direct.includes('enablecredsspsupport:i:1'));
+
+  const tunneled = buildRdpProfileContent({
+    address: '127.0.0.1:41234',
+    username: 'ADMIN',
+    useDirectUdp: false,
+  });
+  assert.ok(tunneled.includes('full address:s:127.0.0.1:41234'));
+  assert.ok(tunneled.includes('use udp:i:0'));
 });

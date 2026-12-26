@@ -283,6 +283,37 @@ export interface InternetRemoteStatus {
   lastError?: string;
 }
 
+export interface DirectRdpCandidate {
+  host: string;
+  port: number;
+  kind: 'vpn' | 'lan';
+  iface?: string;
+}
+
+export interface WindowsRdpState {
+  supported: boolean;
+  edition: string;
+  enabled: boolean;
+  listening: boolean;
+  port: number;
+  nlaEnabled: boolean;
+  username: string;
+  firewallTcpEnabled: boolean;
+  firewallUdpEnabled: boolean;
+  directCandidates: DirectRdpCandidate[];
+  statusText: string;
+}
+
+export interface RdpLaunchResult {
+  ok: boolean;
+  mode?: 'direct_vpn' | 'direct_lan' | 'tunnel_tls';
+  endpoint?: string;
+  deviceName?: string;
+  rdpUser?: string;
+  errorCode?: string;
+  error?: string;
+}
+
 export interface InternetResolveResult {
   ok: boolean;
   url?: string;
@@ -291,6 +322,10 @@ export interface InternetResolveResult {
   os?: 'windows' | 'android';
   screenWidth?: number;
   screenHeight?: number;
+  rdpEnabled?: boolean;
+  rdpPort?: number;
+  rdpUser?: string;
+  directHosts?: DirectRdpCandidate[];
   errorCode?: 'wrong_password' | 'offline' | 'invalid_input' | 'network';
   error?: string;
 }
@@ -893,6 +928,9 @@ export interface DuoBridgeApi {
   rotateInternetPassword?: (customPassword?: string) => Promise<InternetRemoteStatus | null>;
   setKeepAwakeEnabled?: (enabled: boolean) => Promise<InternetRemoteStatus | null>;
   resolveInternetRemotePeer?: (deviceId: string, password: string) => Promise<InternetResolveResult>;
+  getWindowsRdpState?: () => Promise<WindowsRdpState | null>;
+  autoSetupWindowsRdp?: () => Promise<{ ok: boolean; state: WindowsRdpState; error?: string }>;
+  connectWindowsRdpByCode?: (deviceId: string, password: string) => Promise<RdpLaunchResult>;
   onInternetRemoteStatus?: (cb: (status: InternetRemoteStatus) => void) => () => void;
 
   listAdbDevices: () => Promise<AdbDevice[]>;

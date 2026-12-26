@@ -4,6 +4,7 @@ import { clipboard } from 'electron';
 import dgram from 'dgram';
 import fs from 'fs';
 import http from 'http';
+import net from 'net';
 import os from 'os';
 import path from 'path';
 import { URL } from 'url';
@@ -229,6 +230,9 @@ export class DuoHubServer {
   private wssVideo: WebSocketServer;
   private wssAudio: WebSocketServer;
   private wssWeb: WebSocketServer;
+  private wssRdp: WebSocketServer;
+  private rdpTargetPort = 3389;
+  private activeRdpSockets = new Set<WebSocket>();
   private udpSocket: dgram.Socket | null = null;
   private beaconTimer: NodeJS.Timeout | null = null;
   private mdnsServer: DuoMdnsServer;
@@ -427,10 +431,20 @@ export class DuoHubServer {
     });
   }
 
+  public setRdpBridgePort(port: number): void {
+    if (Number.isFinite(port) && port > 0 && port <= 65535) {
+      this.rdpTargetPort = Math.round(port);
+    }
+  }
+
   public setInternetAccessGate(enabled: boolean, token: string, kickActive = false): void {
     this.internetGateEnabled = enabled;
     this.internetGateToken = token;
     if (kickActive) {
+      for (const rws of Array.from(this.activeRdpSockets)) {
+        try { rws.close(4001, 'Access rotated'); } catch { /* ignore */ }
+      }
+      this.activeRdpSockets.clear();
       for (const [pid, conn] of Array.from(this.peers.entries())) {
         if (conn.info.transport === 'cloud') {
           try { conn.controlWs?.close(); } catch { /* ignore */ }
@@ -839,6 +853,7 @@ export class DuoHubServer {
     this.wssVideo = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 16 * 1024 * 1024 });
     this.wssAudio = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
     this.wssWeb = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 8 * 1024 * 1024 });
+    this.wssRdp = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 4 * 1024 * 1024 });
 
     this.server = http.createServer((req, res) => this.handleHttp(req, res));
     this.server.on('connection', (socket) => {
@@ -880,6 +895,10 @@ export class DuoHubServer {
       } else if (parsed.pathname === '/ws/web') {
         this.wssWeb.handleUpgrade(req, socket, head, (ws) =>
           this.handleWebSocket(ws, parsed, remoteIp)
+        );
+      } else if (parsed.pathname === '/ws/rdp') {
+        this.wssRdp.handleUpgrade(req, socket, head, (ws) =>
+          this.handleRdpTunnelSocket(ws, remoteIp)
         );
       } else {
         socket.destroy();
@@ -1119,7 +1138,58 @@ export class DuoHubServer {
     this.wssVideo.close();
     this.wssAudio.close();
     this.wssWeb.close();
+    this.wssRdp.close();
     this.server.close();
+  }
+
+  /**
+   * Token-authenticated WebSocket <-> Native Windows RDP (127.0.0.1:3389) TCP Bridge.
+   * Allows native Microsoft Remote Desktop (GDI/DirectX/AVC444 + Lock Screen + UAC)
+   * over 4G/5G/Internet through DUO's encrypted tunnel without exposing port 3389 raw!
+   */
+  private handleRdpTunnelSocket(ws: WebSocket, remoteIp: string): void {
+    this.activeRdpSockets.add(ws);
+    const tcp = net.connect({ host: '127.0.0.1', port: this.rdpTargetPort });
+    tcp.setNoDelay(true);
+    tcp.setKeepAlive(true, 10_000);
+    duoLogger.info('network', `RDP tunnel bridge opened from ${remoteIp} -> 127.0.0.1:${this.rdpTargetPort}`);
+
+    const cleanup = () => {
+      this.activeRdpSockets.delete(ws);
+      try { tcp.destroy(); } catch { /* ignore */ }
+      try {
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close();
+      } catch { /* ignore */ }
+    };
+
+    tcp.on('data', (chunk: Buffer) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        if (ws.bufferedAmount > 4 * 1024 * 1024) {
+          tcp.pause();
+          const checkDrain = setInterval(() => {
+            if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount < 512 * 1024) {
+              clearInterval(checkDrain);
+              if (!tcp.destroyed) tcp.resume();
+            }
+          }, 15);
+        }
+        ws.send(chunk, { binary: true, compress: false });
+      }
+    });
+
+    ws.on('message', (data, isBinary) => {
+      if (!isBinary || tcp.destroyed) return;
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      tcp.write(buf);
+    });
+
+    tcp.on('close', cleanup);
+    tcp.on('error', (err) => {
+      duoLogger.warn('network', `RDP local TCP (:${this.rdpTargetPort}) error: ${err.message}`);
+      cleanup();
+    });
+    ws.on('close', cleanup);
+    ws.on('error', cleanup);
   }
 
   public getPeers(): PeerInfo[] {

@@ -1413,12 +1413,17 @@ private fun DuoAndroidApp(
                         savedInternetPeers = client.savedInternetPeers.collectAsState().value,
                         internetResolving = client.internetResolving.collectAsState().value,
                         internetError = client.internetError.collectAsState().value,
+                        rdpStatusMessage = client.rdpStatusMessage.collectAsState().value,
+                        rdpNeedsViewer = client.rdpNeedsViewerPrompt.collectAsState().value,
                         discoveredHosts = discovered,
                         displayNodes = displayLayout,
                         hostClients = hostClients,
                         localPeerId = client.stablePeerId,
                         accessibilityEnabled = accessibilityEnabled,
                         onConnect = { ip, port -> client.connect(ip, port) },
+                        onConnectInternetRdp = { devId, pass, rem ->
+                            client.connectWindowsRdpByCode(devId, pass, rem)
+                        },
                         onConnectInternetRemote = { devId, pass, rem ->
                             client.connectInternetRemote(devId, pass, rem)
                         },
@@ -1426,6 +1431,7 @@ private fun DuoAndroidApp(
                             client.removeSavedInternetPeer(devId)
                         },
                         onClearInternetError = { client.clearInternetError() },
+                        onOpenRdpStoreInstall = { client.openRdpViewerStore() },
                         onConnectGlobalRelay = { url, devId -> client.connectViaRelay(url, devId) },
                         onStartWifiDirectGroup = { client.wifiDirect.startDirectGroup() },
                         onScanWifiDirect = { client.wifiDirect.discoverPeers() },

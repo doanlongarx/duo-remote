@@ -22,6 +22,19 @@ export interface InternetRemoteStatus {
   lastError?: string;
 }
 
+export interface DirectHostEndpoint {
+  host: string;
+  port: number;
+  kind: 'vpn' | 'lan';
+}
+
+export interface RdpBeaconInfo {
+  enabled: boolean;
+  port: number;
+  username: string;
+  directHosts: DirectHostEndpoint[];
+}
+
 export interface InternetResolveResult {
   ok: boolean;
   url?: string;
@@ -30,6 +43,10 @@ export interface InternetResolveResult {
   os?: 'windows' | 'android';
   screenWidth?: number;
   screenHeight?: number;
+  rdpEnabled?: boolean;
+  rdpPort?: number;
+  rdpUser?: string;
+  directHosts?: DirectHostEndpoint[];
   errorCode?: 'wrong_password' | 'offline' | 'invalid_input' | 'network';
   error?: string;
 }
@@ -328,6 +345,15 @@ export async function resolveInternetRemotePeer(
                 const ts = Number(d.ts || 0);
                 // Ignore ancient stale retained beacons older than 24h while waiting for fresh /req reply
                 if (url.startsWith('https://') && token.length >= 16 && (!ts || Date.now() - ts < 24 * 3600_000)) {
+                  const rawDirect = Array.isArray(d.directHosts) ? d.directHosts : [];
+                  const directHosts: DirectHostEndpoint[] = rawDirect
+                    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+                    .map((x) => ({
+                      host: String(x.host || '').trim(),
+                      port: Number(x.port || 3389),
+                      kind: (x.kind === 'vpn' ? 'vpn' : 'lan') as 'vpn' | 'lan',
+                    }))
+                    .filter((x) => x.host.length > 0 && x.port > 0);
                   finish({
                     ok: true,
                     url,
@@ -336,6 +362,10 @@ export async function resolveInternetRemotePeer(
                     os: d.os === 'android' ? 'android' : 'windows',
                     screenWidth: Number(d.screenWidth || 1920),
                     screenHeight: Number(d.screenHeight || 1080),
+                    rdpEnabled: typeof d.rdpEnabled === 'boolean' ? d.rdpEnabled : undefined,
+                    rdpPort: typeof d.rdpPort === 'number' ? d.rdpPort : 3389,
+                    rdpUser: typeof d.rdpUser === 'string' ? d.rdpUser : '',
+                    directHosts,
                   });
                   return;
                 }
@@ -402,6 +432,12 @@ export class DuoInternetRemoteManager {
   private brokers: BrokerLink[] = [];
   private downloading = false;
   private disposed = false;
+  private rdpInfo: RdpBeaconInfo = {
+    enabled: false,
+    port: 3389,
+    username: '',
+    directHosts: [],
+  };
 
   private onStatusChanged?: (status: InternetRemoteStatus) => void;
   private onAccessGateChanged?: (enabled: boolean, token: string, kickActive: boolean) => void;
@@ -478,6 +514,13 @@ export class DuoInternetRemoteManager {
     this.keepAwake = keepAwake;
     this.emitStatus();
     return this.getStatus();
+  }
+
+  public setRdpBeaconInfo(info: RdpBeaconInfo): void {
+    this.rdpInfo = info;
+    if (this.enabled && this.tunnelUrl) {
+      this.publishBeaconToAll();
+    }
   }
 
   public rotatePassword(newPassword?: string): InternetRemoteStatus {
@@ -811,6 +854,10 @@ export class DuoInternetRemoteManager {
       os: 'windows',
       screenWidth: bounds.width,
       screenHeight: bounds.height,
+      rdpEnabled: this.rdpInfo.enabled,
+      rdpPort: this.rdpInfo.port || 3389,
+      rdpUser: this.rdpInfo.username || '',
+      directHosts: this.rdpInfo.directHosts || [],
       ts: Date.now(),
     });
   }

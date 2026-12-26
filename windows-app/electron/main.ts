@@ -30,6 +30,12 @@ import { getWindowsBatteryStatus, runWindowsNetworkSpeedTest } from './networkSp
 import { getHostMonoUs } from './ptpClockServer';
 import { DuoRelayClient } from './relayClient';
 import { DuoInternetRemoteManager, resolveInternetRemotePeer } from './internetRemote';
+import {
+  autoSetupWindowsRdp,
+  connectWindowsRdpByCode,
+  inspectWindowsRdpState,
+  stopAllLocalRdpBridges,
+} from './rdpManager';
 import { checkOnlineUpdate, downloadUpdateAsset } from './updater';
 import {
   getWindowsMasterVolume,
@@ -1038,6 +1044,37 @@ function registerIpcHandlers(): void {
     return resolveInternetRemotePeer(deviceId, password);
   });
 
+  // Windows Native Remote Desktop (RDP — GDI/DirectX/AVC444 + Direct TCP/UDP + 4G TLS Bridge)
+  const syncRdpBeaconNow = async () => {
+    const st = await inspectWindowsRdpState();
+    hubServer?.setRdpBridgePort(st.port);
+    internetRemote?.setRdpBeaconInfo({
+      enabled: st.enabled && st.listening,
+      port: st.port,
+      username: st.username,
+      directHosts: st.directCandidates.map((c) => ({ host: c.host, port: c.port, kind: c.kind })),
+    });
+    return st;
+  };
+
+  ipcMain.handle('duo:getWindowsRdpState', async () => syncRdpBeaconNow());
+
+  ipcMain.handle('duo:autoSetupWindowsRdp', async () => {
+    const res = await autoSetupWindowsRdp();
+    hubServer?.setRdpBridgePort(res.state.port);
+    internetRemote?.setRdpBeaconInfo({
+      enabled: res.state.enabled && res.state.listening,
+      port: res.state.port,
+      username: res.state.username,
+      directHosts: res.state.directCandidates.map((c) => ({ host: c.host, port: c.port, kind: c.kind })),
+    });
+    return res;
+  });
+
+  ipcMain.handle('duo:connectWindowsRdpByCode', async (_ev, deviceId: string, password: string) => {
+    return connectWindowsRdpByCode(deviceId, password);
+  });
+
   ipcMain.handle('duo:getDisplays', async () => {
     if (extendedDisplays) {
       const osDisplays = await extendedDisplays.getOsDisplays();
@@ -1680,6 +1717,16 @@ app.whenReady().then(async () => {
     relayClient.start(authStore.getRelayUrl(), authStore.getDeviceId(), authStore.getSession()?.token || '');
   }
   internetRemote.start();
+  // Auto-inspect native Windows RDP (port 3389, user, VPN/LAN direct endpoints) and publish into encrypted beacon
+  void inspectWindowsRdpState().then((st) => {
+    hubServer?.setRdpBridgePort(st.port);
+    internetRemote?.setRdpBeaconInfo({
+      enabled: st.enabled && st.listening,
+      port: st.port,
+      username: st.username,
+      directHosts: st.directCandidates.map((c) => ({ host: c.host, port: c.port, kind: c.kind })),
+    });
+  });
 
   registerIpcHandlers();
   // Keep Windows Startup entry pointing to THIS latest DUO.exe if user enabled auto-start
@@ -1792,6 +1839,7 @@ app.on('window-all-closed', () => {
   extendedDisplays?.closeAll();
   nativeLoopbackCapture?.stop();
   stopWindowsVolumeHelper();
+  stopAllLocalRdpBridges();
   internetRemote?.stop();
   relayClient?.stop();
   hubServer?.stop();

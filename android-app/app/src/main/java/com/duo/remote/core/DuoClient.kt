@@ -238,6 +238,11 @@ class DuoClient(private val context: Context) {
     val internetResolving: StateFlow<Boolean> = _internetResolving.asStateFlow()
     private val _internetError = MutableStateFlow<String?>(null)
     val internetError: StateFlow<String?> = _internetError.asStateFlow()
+    private val _rdpStatusMessage = MutableStateFlow<String?>(null)
+    val rdpStatusMessage: StateFlow<String?> = _rdpStatusMessage.asStateFlow()
+    private val _rdpNeedsViewerPrompt = MutableStateFlow<com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp?>(null)
+    val rdpNeedsViewerPrompt: StateFlow<com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp?> = _rdpNeedsViewerPrompt.asStateFlow()
+    private val rdpTunnelProxy by lazy { com.duo.remote.network.AndroidRdpTunnelProxy(okHttp) }
 
     init {
         loadSavedInternetPeers()
@@ -294,6 +299,115 @@ class DuoClient(private val context: Context) {
 
     fun clearInternetError() {
         _internetError.value = null
+        _rdpNeedsViewerPrompt.value = null
+    }
+
+    fun dismissRdpViewerPrompt() {
+        _rdpNeedsViewerPrompt.value = null
+    }
+
+    fun openRdpViewerStore() {
+        runCatching {
+            val intent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://play.google.com/store/apps/details?id=com.microsoft.rdc.androidx")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
+    /**
+     * Zero-Config 1-Tap Windows Remote Desktop (RDP — GDI/DirectX/AVC444) from Android over 4G/Internet:
+     * 1. Resolves Host via AES-256-GCM MQTT rendezvous (9-digit Code + Password).
+     * 2. Races Direct VPN (Tailscale/WireGuard/ZeroTier) & LAN TCP+UDP (:3389) first.
+     * 3. Falls back to background loopback `127.0.0.1:<port>` <-> `wss://<tunnel>/ws/rdp` TLS bridge.
+     * 4. Opens native Microsoft Windows App / Remote Desktop (`rdp://`) with zero manual setup!
+     */
+    fun connectWindowsRdpByCode(rawDeviceId: String, rawPassword: String, remember: Boolean = true) {
+        val cleanId = com.duo.remote.network.InternetRemoteResolver.normalizeDeviceIdDigits(rawDeviceId)
+        val pass = rawPassword.trim()
+        if (cleanId.length < 6 || pass.isEmpty()) {
+            _internetError.value = "Vui lòng nhập đầy đủ Mã máy (9 số) và Mật khẩu."
+            return
+        }
+        if (_internetResolving.value) return
+        _internetResolving.value = true
+        _internetError.value = null
+        _rdpStatusMessage.value = null
+        _rdpNeedsViewerPrompt.value = null
+        scope.launch {
+            try {
+                when (val res = com.duo.remote.network.InternetRemoteResolver.resolve(okHttp, cleanId, pass)) {
+                    is com.duo.remote.network.InternetResolveResult.Success -> {
+                        val formatted = com.duo.remote.network.InternetRemoteResolver.formatDeviceIdSpaced(cleanId)
+                        if (remember) {
+                            val existing = _savedInternetPeers.value.filter {
+                                com.duo.remote.network.InternetRemoteResolver.normalizeDeviceIdDigits(it.deviceId) != cleanId
+                            }
+                            persistSavedInternetPeers(
+                                listOf(
+                                    com.duo.remote.network.SavedInternetPeer(
+                                        deviceId = formatted,
+                                        password = pass,
+                                        deviceName = res.deviceName.ifBlank { formatted },
+                                        savedAt = System.currentTimeMillis()
+                                    )
+                                ) + existing
+                            )
+                        }
+                        if (!res.rdpEnabled) {
+                            _internetError.value = "Máy đích chưa bật Windows Remote Desktop (hoặc đang dùng Windows Home). Hãy bật RDP trên PC hoặc bấm nút \"DUO H.264\"."
+                            return@launch
+                        }
+
+                        val directHit = rdpTunnelProxy.probeDirectCandidate(res.directHosts)
+                        val endpoint: String
+                        val mode: String
+                        if (directHit != null) {
+                            endpoint = "${directHit.host}:${directHit.port}"
+                            mode = if (directHit.kind == "vpn") "direct_vpn" else "direct_lan"
+                            DuoLogger.info("network", "Android RDP Direct ($mode) -> $endpoint")
+                        } else {
+                            // Keep DuoBackgroundService alive while user works inside Windows App / Remote Desktop!
+                            DuoBackgroundService.syncState(
+                                context,
+                                true,
+                                "Cầu nối Windows Remote Desktop (RDP) tới ${res.deviceName}"
+                            )
+                            val localPort = rdpTunnelProxy.startLoopbackBridge(res.url, res.token)
+                            endpoint = "127.0.0.1:$localPort"
+                            mode = "tunnel_tls"
+                        }
+
+                        val modeLabel = when (mode) {
+                            "direct_vpn" -> "Direct VPN (TCP+UDP)"
+                            "direct_lan" -> "Direct LAN (TCP+UDP)"
+                            else -> "Kênh mã hóa 4G/Internet"
+                        }
+                        val launched = withContext(Dispatchers.Main) {
+                            rdpTunnelProxy.launchSystemRdpViewer(context, endpoint, res.rdpUser)
+                        }
+                        if (launched) {
+                            _rdpStatusMessage.value = "Đã mở Windows RDP tới ${res.deviceName} qua $modeLabel" +
+                                if (res.rdpUser.isNotBlank()) " · User: ${res.rdpUser}" else ""
+                        } else {
+                            _rdpNeedsViewerPrompt.value = com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp(
+                                mode = modeLabel,
+                                endpoint = endpoint,
+                                rdpUser = res.rdpUser,
+                                deviceName = res.deviceName
+                            )
+                            _rdpStatusMessage.value = "Cầu nối RDP ($modeLabel) đã sẵn sàng tại $endpoint"
+                        }
+                    }
+                    is com.duo.remote.network.InternetResolveResult.Failure -> {
+                        _internetError.value = res.message
+                    }
+                }
+            } finally {
+                _internetResolving.value = false
+            }
+        }
     }
 
     @SuppressLint("HardwareIds")

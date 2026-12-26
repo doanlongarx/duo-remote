@@ -34,7 +34,11 @@ sealed class InternetResolveResult {
         val deviceName: String,
         val os: String,
         val screenWidth: Int,
-        val screenHeight: Int
+        val screenHeight: Int,
+        val rdpEnabled: Boolean = false,
+        val rdpPort: Int = 3389,
+        val rdpUser: String = "",
+        val directHosts: List<DirectRdpHost> = emptyList()
     ) : InternetResolveResult()
 
     data class Failure(
@@ -294,6 +298,19 @@ object InternetRemoteResolver {
                                 val token = data.optString("token", "").trim()
                                 val ts = data.optLong("ts", 0L)
                                 if (url.startsWith("https://") && token.length >= 16 && (ts == 0L || System.currentTimeMillis() - ts < 24 * 3600_000L)) {
+                                    val directList = mutableListOf<DirectRdpHost>()
+                                    val arr = data.optJSONArray("directHosts")
+                                    if (arr != null) {
+                                        for (i in 0 until arr.length()) {
+                                            val item = arr.optJSONObject(i) ?: continue
+                                            val h = item.optString("host", "").trim()
+                                            val p = item.optInt("port", 3389)
+                                            val k = item.optString("kind", "lan")
+                                            if (h.isNotEmpty() && p > 0) {
+                                                directList.add(DirectRdpHost(h, p, if (k == "vpn") "vpn" else "lan"))
+                                            }
+                                        }
+                                    }
                                     result.complete(
                                         InternetResolveResult.Success(
                                             url = url,
@@ -301,7 +318,11 @@ object InternetRemoteResolver {
                                             deviceName = data.optString("deviceName", "Windows PC"),
                                             os = data.optString("os", "windows"),
                                             screenWidth = data.optInt("screenWidth", 1920),
-                                            screenHeight = data.optInt("screenHeight", 1080)
+                                            screenHeight = data.optInt("screenHeight", 1080),
+                                            rdpEnabled = data.optBoolean("rdpEnabled", false),
+                                            rdpPort = data.optInt("rdpPort", 3389),
+                                            rdpUser = data.optString("rdpUser", ""),
+                                            directHosts = directList
                                         )
                                     )
                                     return
