@@ -64,4 +64,16 @@ class AndroidAccountSyncTest {
         assertNull(badObj)
         assertEquals("invalid", badReason)
     }
+
+    @Test
+    fun rdpUriKeepsLiteralColonsForMicrosoftRemoteDesktop() {
+        val proxy = AndroidRdpTunnelProxy(okhttp3.OkHttpClient())
+        val uri = proxy.buildRdpUri("127.0.0.1:54321", "ADMIN")
+        assertEquals("rdp://full%20address=s:127.0.0.1:54321&username=s:ADMIN&audiomode=i:0&redirectclipboard=i:1", uri)
+        assertTrue(!uri.contains("%3A"))
+        assertTrue(!uri.contains("%3a"))
+
+        val uriSpaces = proxy.buildRdpUri("192.168.1.50:3389", "Doan Long")
+        assertEquals("rdp://full%20address=s:192.168.1.50:3389&username=s:Doan%20Long&audiomode=i:0&redirectclipboard=i:1", uriSpaces)
+    }
 }

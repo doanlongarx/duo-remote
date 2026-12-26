@@ -411,25 +411,59 @@ class DuoClient(private val context: Context) {
                 val directHit = rdpTunnelProxy.probeDirectCandidate(dev.directHosts)
                 val endpoint: String
                 val mode: String
+                var finalRdpUser = dev.rdpUser
                 if (directHit != null) {
                     endpoint = "${directHit.host}:${directHit.port}"
                     mode = if (directHit.kind == "vpn") "direct_vpn" else "direct_lan"
-                } else if (dev.tunnelUrl.isNotBlank() && dev.internetToken.isNotBlank()) {
-                    DuoBackgroundService.syncState(
-                        context,
-                        true,
-                        "Cầu nối Windows Remote Desktop (RDP) tới ${dev.deviceName}"
-                    )
-                    val localPort = rdpTunnelProxy.startLoopbackBridge(dev.tunnelUrl, dev.internetToken)
-                    endpoint = "127.0.0.1:$localPort"
-                    mode = "tunnel_tls"
-                } else if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
-                    _internetResolving.value = false
-                    connectWindowsRdpByCode(dev.deviceId, dev.internetPassword, remember = true)
-                    return@launch
                 } else {
-                    _internetError.value = "${dev.deviceName} chưa có địa chỉ RDP khả dụng."
-                    return@launch
+                    var activeTunnelUrl = dev.tunnelUrl
+                    var activeToken = dev.internetToken
+                    // Verify cached account tunnel URL is live; if stale/offline, re-resolve fresh via MQTT rendezvous!
+                    if (activeTunnelUrl.isNotBlank() && activeToken.isNotBlank()) {
+                        val tunnelAlive = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val probeReq = Request.Builder()
+                                    .url("${activeTunnelUrl.trimEnd('/')}/api/host")
+                                    .header("X-Duo-Internet-Token", activeToken)
+                                    .build()
+                                okHttp.newBuilder()
+                                    .connectTimeout(2500, TimeUnit.MILLISECONDS)
+                                    .readTimeout(2500, TimeUnit.MILLISECONDS)
+                                    .build()
+                                    .newCall(probeReq)
+                                    .execute()
+                                    .use { it.isSuccessful }
+                            }.getOrDefault(false)
+                        }
+                        if (!tunnelAlive && dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
+                            DuoLogger.info("network", "Cached account tunnel URL stale -> re-resolving fresh tunnel for ${dev.deviceName}")
+                            when (val fresh = com.duo.remote.network.InternetRemoteResolver.resolve(okHttp, dev.deviceId, dev.internetPassword)) {
+                                is com.duo.remote.network.InternetResolveResult.Success -> {
+                                    activeTunnelUrl = fresh.url
+                                    activeToken = fresh.token
+                                    if (fresh.rdpUser.isNotBlank()) finalRdpUser = fresh.rdpUser
+                                }
+                                else -> {}
+                            }
+                        }
+                    }
+                    if (activeTunnelUrl.isNotBlank() && activeToken.isNotBlank()) {
+                        DuoBackgroundService.syncState(
+                            context,
+                            true,
+                            "Cầu nối Windows Remote Desktop (RDP) tới ${dev.deviceName}"
+                        )
+                        val localPort = rdpTunnelProxy.startLoopbackBridge(activeTunnelUrl, activeToken)
+                        endpoint = "127.0.0.1:$localPort"
+                        mode = "tunnel_tls"
+                    } else if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
+                        _internetResolving.value = false
+                        connectWindowsRdpByCode(dev.deviceId, dev.internetPassword, remember = true)
+                        return@launch
+                    } else {
+                        _internetError.value = "${dev.deviceName} chưa có địa chỉ RDP khả dụng."
+                        return@launch
+                    }
                 }
 
                 val modeLabel = when (mode) {
@@ -438,16 +472,16 @@ class DuoClient(private val context: Context) {
                     else -> "Kênh mã hóa 4G/Internet"
                 }
                 val launched = withContext(Dispatchers.Main) {
-                    rdpTunnelProxy.launchSystemRdpViewer(context, endpoint, dev.rdpUser)
+                    rdpTunnelProxy.launchSystemRdpViewer(context, endpoint, finalRdpUser)
                 }
                 if (launched) {
                     _rdpStatusMessage.value = "Đã mở Windows RDP tới ${dev.deviceName} qua $modeLabel" +
-                        if (dev.rdpUser.isNotBlank()) " · User: ${dev.rdpUser}" else ""
+                        if (finalRdpUser.isNotBlank()) " · User: $finalRdpUser" else ""
                 } else {
                     _rdpNeedsViewerPrompt.value = com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp(
                         mode = modeLabel,
                         endpoint = endpoint,
-                        rdpUser = dev.rdpUser,
+                        rdpUser = finalRdpUser,
                         deviceName = dev.deviceName
                     )
                     _rdpStatusMessage.value = "Cầu nối RDP ($modeLabel) đã sẵn sàng tại $endpoint"

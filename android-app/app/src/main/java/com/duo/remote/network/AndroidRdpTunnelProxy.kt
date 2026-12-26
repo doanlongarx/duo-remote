@@ -68,13 +68,22 @@ class AndroidRdpTunnelProxy(private val baseHttpClient: OkHttpClient) {
         private set
 
     fun buildRdpUri(hostPort: String, username: String): String {
-        val encAddr = URLEncoder.encode("s:$hostPort", "UTF-8").replace("+", "%20")
-        val sb = StringBuilder("rdp://full%20address=").append(encAddr)
-        if (username.isNotBlank()) {
-            val encUser = URLEncoder.encode("s:${username.trim()}", "UTF-8").replace("+", "%20")
-            sb.append("&username=").append(encUser)
+        // Microsoft Remote Desktop Android (MS-RDPURI) REQUIRES literal `s:` type prefix
+        // and literal `:` between host and port (percent-encoding `:` to `%3A` triggers Error 0x104!).
+        val cleanHostPort = hostPort.trim().replace(" ", "")
+        val sb = StringBuilder("rdp://full%20address=s:").append(cleanHostPort)
+        val cleanUser = username.trim()
+        if (cleanUser.isNotEmpty()) {
+            // Preserve `s:` prefix literally and keep backslash/domain chars readable; encode only spaces & query delimiters
+            val safeUser = cleanUser
+                .replace("%", "%25")
+                .replace(" ", "%20")
+                .replace("&", "%26")
+                .replace("=", "%3D")
+                .replace("#", "%23")
+            sb.append("&username=s:").append(safeUser)
         }
-        sb.append("&audiomode=i:0&redirectclipboard=i:1&smart%20sizing=i:1")
+        sb.append("&audiomode=i:0&redirectclipboard=i:1")
         return sb.toString()
     }
 
@@ -165,6 +174,7 @@ class AndroidRdpTunnelProxy(private val baseHttpClient: OkHttpClient) {
 
         val ws = wsClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                DuoLogger.info("network", "Android RDP tunnel WS connected (${response.code})")
                 synchronized(txLock) {
                     wsReady = true
                     for (chunk in pendingTx) {
@@ -184,6 +194,7 @@ class AndroidRdpTunnelProxy(private val baseHttpClient: OkHttpClient) {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                DuoLogger.warn("network", "Android RDP tunnel WS failed: ${t.message} (code=${response?.code})")
                 cleanup()
             }
 
@@ -219,7 +230,9 @@ class AndroidRdpTunnelProxy(private val baseHttpClient: OkHttpClient) {
     }
 
     fun launchSystemRdpViewer(context: Context, hostPort: String, username: String): Boolean {
-        val uri = Uri.parse(buildRdpUri(hostPort, username))
+        val uriStr = buildRdpUri(hostPort, username)
+        DuoLogger.info("network", "Launching system RDP viewer: $uriStr")
+        val uri = Uri.parse(uriStr)
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
