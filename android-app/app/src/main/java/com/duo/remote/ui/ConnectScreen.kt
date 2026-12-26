@@ -107,6 +107,13 @@ fun ConnectScreen(
     internetError: String? = null,
     rdpStatusMessage: String? = null,
     rdpNeedsViewer: com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp? = null,
+    accountSync: com.duo.remote.network.AndroidAccountSyncSnapshot = com.duo.remote.network.AndroidAccountSyncSnapshot(),
+    onSignInAccount: (type: String, identifier: String, syncPassword: String) -> Pair<Boolean, String?> = { _, _, _ -> false to null },
+    onSignOutAccount: () -> Unit = {},
+    onSyncAccountNow: () -> Unit = {},
+    onConnectAccountDeviceRdp: (com.duo.remote.network.SyncedAccountDevice) -> Unit = {},
+    onConnectAccountDeviceDuo: (com.duo.remote.network.SyncedAccountDevice) -> Unit = {},
+    onConnectAccountDeviceLan: (com.duo.remote.network.SyncedAccountDevice) -> Unit = {},
     discoveredHosts: List<DiscoveredHost>,
     displayNodes: List<DisplayNode> = emptyList(),
     hostClients: List<AndroidHostClient> = emptyList(),
@@ -1318,6 +1325,17 @@ fun ConnectScreen(
                 suggestedHostName = bondingHostName,
                 suggestedHostPort = bondingHostPort,
                 localPeerId = localPeerId
+            )
+
+            // 3.4 OPTIONAL ACCOUNT SYNC (Gmail / Phone) — Local LAN / Hotspot / USB ALWAYS work without login!
+            AccountSyncSectionCard(
+                accountSync = accountSync,
+                onSignIn = onSignInAccount,
+                onSignOut = onSignOutAccount,
+                onSyncNow = onSyncAccountNow,
+                onConnectRdp = onConnectAccountDeviceRdp,
+                onConnectDuo = onConnectAccountDeviceDuo,
+                onConnectLan = onConnectAccountDeviceLan
             )
 
             // 3.5 ZERO-CONFIG INTERNET / 4G REMOTE CONTROL (9-digit Device ID + Password, zero VPS!)

@@ -330,6 +330,20 @@ class MainActivity : ComponentActivity() {
             var spatialCardTransparencyPct by remember {
                 mutableStateOf(duoPrefs.getInt("spatial_card_transparency_pct", 50).coerceIn(0, 100))
             }
+            val syncedThemeMode by client.syncedThemeMode.collectAsState()
+            val syncedSpatialOpacity by client.syncedSpatialOpacity.collectAsState()
+            LaunchedEffect(syncedThemeMode) {
+                val next = syncedThemeMode
+                if (next == "dark" || next == "light") {
+                    themeModePref = next
+                }
+            }
+            LaunchedEffect(syncedSpatialOpacity) {
+                val next = syncedSpatialOpacity
+                if (next != null) {
+                    spatialCardTransparencyPct = next.coerceIn(0, 100)
+                }
+            }
             val kvmMouseSettings by client.kvmMouseSettings.collectAsState()
             val learningKvmButton by client.learningKvmButton.collectAsState()
             val kvmLearnStatusText by client.kvmLearnStatusText.collectAsState()
@@ -348,6 +362,7 @@ class MainActivity : ComponentActivity() {
                         onChangeThemeMode = { mode ->
                             themeModePref = mode
                             duoPrefs.edit().putString("theme_mode", mode).apply()
+                            client.pushAccountSettingsFromUi(themeMode = mode)
                         },
                         autoStartBoot = autoStartBootPref,
                         onToggleAutoStartBoot = { enabled ->
@@ -364,6 +379,7 @@ class MainActivity : ComponentActivity() {
                                 this@MainActivity,
                                 curSpatial.copy(speakerCardTransparencyPct = clean)
                             )
+                            client.pushAccountSettingsFromUi(spatialCardOpacity = clean)
                         },
                         kvmMouseSettings = kvmMouseSettings,
                         onChangeKvmMouseSettings = { cfg -> client.updateKvmMouseSettings(cfg) },
@@ -1267,8 +1283,7 @@ private fun DuoAndroidApp(
                                 Text(
                                     text = if (state.connected) {
                                         "#${state.displaySlot} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
-                                    } else if (authSession == null) strings.verifyFirst
-                                    else strings.standby,
+                                    } else strings.standby,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = DuoColors.InkSecondary,
@@ -1403,19 +1418,40 @@ private fun DuoAndroidApp(
         } else {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
-                    0 -> ConnectScreen(
-                        strings = strings,
-                        state = state,
-                        wifiDirectState = wifiDirectState,
-                        authSession = authSession,
-                        savedRelayUrl = savedRelayUrl,
-                        savedRemoteId = savedRemoteId,
-                        savedInternetPeers = client.savedInternetPeers.collectAsState().value,
-                        internetResolving = client.internetResolving.collectAsState().value,
-                        internetError = client.internetError.collectAsState().value,
-                        rdpStatusMessage = client.rdpStatusMessage.collectAsState().value,
-                        rdpNeedsViewer = client.rdpNeedsViewerPrompt.collectAsState().value,
-                        discoveredHosts = discovered,
+                    0 -> {
+                        val accountSyncSnap by client.accountSyncState.collectAsState()
+                        val showBatteryOverlayPref by client.prefsStore.showBatteryOverlay.collectAsState()
+                        LaunchedEffect(langPref, showBatteryOverlayPref, accountSyncSnap.signedIn) {
+                            if (accountSyncSnap.signedIn) {
+                                client.pushAccountSettingsFromUi(
+                                    language = langPref,
+                                    showBatteryOverlay = showBatteryOverlayPref
+                                )
+                            }
+                        }
+                        ConnectScreen(
+                            strings = strings,
+                            state = state,
+                            wifiDirectState = wifiDirectState,
+                            authSession = authSession,
+                            savedRelayUrl = savedRelayUrl,
+                            savedRemoteId = savedRemoteId,
+                            savedInternetPeers = client.savedInternetPeers.collectAsState().value,
+                            internetResolving = client.internetResolving.collectAsState().value,
+                            internetError = client.internetError.collectAsState().value,
+                            rdpStatusMessage = client.rdpStatusMessage.collectAsState().value,
+                            rdpNeedsViewer = client.rdpNeedsViewerPrompt.collectAsState().value,
+                            accountSync = accountSyncSnap,
+                            onSignInAccount = { type, id, pw -> client.signInAccount(type, id, pw) },
+                            onSignOutAccount = { client.signOutAccount() },
+                            onSyncAccountNow = { client.syncAccountNow() },
+                            onConnectAccountDeviceRdp = { dev -> client.connectAccountDeviceRdp(dev) },
+                            onConnectAccountDeviceDuo = { dev ->
+                                client.connectAccountDeviceDuo(dev)
+                                tab = 1
+                            },
+                            onConnectAccountDeviceLan = { dev -> client.connectAccountDeviceLan(dev) },
+                            discoveredHosts = discovered,
                         displayNodes = displayLayout,
                         hostClients = hostClients,
                         localPeerId = client.stablePeerId,
@@ -1506,6 +1542,7 @@ private fun DuoAndroidApp(
                         onRunInBackground = onRunInBackground,
                         contentEntryFocus = connectEntryFocus
                     )
+                    }
                     1 -> DisplayScreen(
                         client = client,
                         state = state,

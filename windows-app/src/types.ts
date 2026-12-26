@@ -314,6 +314,73 @@ export interface RdpLaunchResult {
   error?: string;
 }
 
+export type AccountLoginType = 'email' | 'phone';
+
+export interface SyncedAccountDevice {
+  deviceKey: string;
+  deviceId: string;
+  deviceName: string;
+  os: 'windows' | 'android';
+  lanIp: string;
+  port: number;
+  screenWidth: number;
+  screenHeight: number;
+  tunnelUrl?: string;
+  internetToken?: string;
+  internetPassword?: string;
+  rdpEnabled?: boolean;
+  rdpPort?: number;
+  rdpUser?: string;
+  directHosts?: DirectRdpCandidate[];
+  updatedAt: number;
+  online: boolean;
+  isSelf?: boolean;
+}
+
+export interface SyncedSavedPeer {
+  deviceId: string;
+  password: string;
+  deviceName?: string;
+  savedAt: number;
+}
+
+export interface SyncedAppSettings {
+  themeMode?: 'light' | 'dark';
+  language?: string;
+  showBatteryOverlay?: boolean;
+  keepAwakeEnabled?: boolean;
+  spatialCardOpacity?: number;
+  streamSettings?: {
+    mode?: string;
+    fps?: number;
+    bitrateMbps?: number;
+    includeAudio?: boolean;
+  };
+  kvmMouseSettings?: {
+    pointerSpeed?: number;
+    scrollSpeed?: number;
+    bindings?: unknown[];
+  };
+  displayAliases?: Record<string, string>;
+  savedInternetPeers?: SyncedSavedPeer[];
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface AccountSyncSnapshot {
+  signedIn: boolean;
+  accountType?: AccountLoginType;
+  identifier?: string;
+  canonicalId?: string;
+  brokersConnected: number;
+  syncing: boolean;
+  lastSyncedAt: number;
+  statusMessage: string;
+  lastError?: string;
+  devices: SyncedAccountDevice[];
+  settings: SyncedAppSettings | null;
+}
+
 export interface InternetResolveResult {
   ok: boolean;
   url?: string;
@@ -931,6 +998,17 @@ export interface DuoBridgeApi {
   getWindowsRdpState?: () => Promise<WindowsRdpState | null>;
   autoSetupWindowsRdp?: () => Promise<{ ok: boolean; state: WindowsRdpState; error?: string }>;
   connectWindowsRdpByCode?: (deviceId: string, password: string) => Promise<RdpLaunchResult>;
+  getAccountSyncState?: () => Promise<AccountSyncSnapshot | null>;
+  signInAccountSync?: (
+    type: AccountLoginType,
+    identifier: string,
+    syncPassword: string
+  ) => Promise<{ ok: boolean; snapshot?: AccountSyncSnapshot; error?: string }>;
+  signOutAccountSync?: () => Promise<AccountSyncSnapshot | null>;
+  pushAccountSettings?: (partial: Omit<SyncedAppSettings, 'updatedAt' | 'updatedBy'>) => Promise<AccountSyncSnapshot | null>;
+  triggerAccountSyncNow?: () => Promise<AccountSyncSnapshot | null>;
+  onAccountSyncSnapshot?: (cb: (snap: AccountSyncSnapshot) => void) => () => void;
+  onAccountSettingsSynced?: (cb: (settings: SyncedAppSettings) => void) => () => void;
   onInternetRemoteStatus?: (cb: (status: InternetRemoteStatus) => void) => () => void;
 
   listAdbDevices: () => Promise<AdbDevice[]>;

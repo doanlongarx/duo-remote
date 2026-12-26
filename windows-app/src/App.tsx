@@ -38,7 +38,6 @@ import {
 import { RemoteHostClient, RemotePcSession } from './codecs/remotePcClient';
 import { PwaScreenStreamer } from './codecs/pwaStreamer';
 import { AndroidVideoReceiver, WindowsScreenSender } from './codecs/videoStreamer';
-import { AuthView } from './components/AuthView';
 import { BondingPairModal } from './components/BondingPairModal';
 import { PeerVolumeMap } from './components/DeviceVolumePanel';
 import { DisplayView } from './components/DisplayView';
@@ -67,6 +66,7 @@ import {
   saveLangPref,
 } from './i18n';
 import {
+  AccountSyncSnapshot,
   AdbDevice,
   AudioOutputTarget,
   AudioQualityMode,
@@ -92,6 +92,9 @@ import {
   PeerInfo,
   ProjectMode,
   SpatialAudioConfig,
+  SyncedAccountDevice,
+  SyncedAppSettings,
+  SyncedSavedPeer,
   UsbAttachEvent,
   WifiDirectApSnapshot,
   StreamDirection,
@@ -164,6 +167,11 @@ function computeTargetResolution(
 export const App: React.FC = () => {
   const [section, setSection] = useState<NavSection>('connect');
   const [authState, setAuthState] = useState<AuthStateSnapshot | null>(null);
+  const [accountSync, setAccountSync] = useState<AccountSyncSnapshot | null>(null);
+  const applyingRemoteSettingsRef = useRef<boolean>(false);
+  const accountSyncSignedInRef = useRef<boolean>(false);
+  accountSyncSignedInRef.current = Boolean(accountSync?.signedIn);
+  const [savedPeersSyncRev, setSavedPeersSyncRev] = useState<number>(0);
   const [host, setHost] = useState<HostInfo | null>(null);
   const [peer, setPeer] = useState<PeerInfo | null>(null);
   const [peers, setPeers] = useState<PeerInfo[]>([]);
@@ -1174,6 +1182,204 @@ export const App: React.FC = () => {
     },
     []
   );
+
+  const handleConnectAccountDeviceRdp = useCallback(
+    async (dev: SyncedAccountDevice) => {
+      const cleanId = String(dev.deviceId || '').trim();
+      const pw = String(dev.internetPassword || '').trim();
+      if (cleanId && pw && window.duo?.connectWindowsRdpByCode) {
+        const res = await window.duo.connectWindowsRdpByCode(cleanId, pw);
+        const msg = res?.ok
+          ? res.message || `Đã mở Remote Desktop tới ${dev.deviceName}`
+          : res?.error || `Không thể mở Remote Desktop tới ${dev.deviceName}`;
+        setInstallerToast(msg);
+        window.setTimeout(() => setInstallerToast((c) => (c === msg ? '' : c)), 6500);
+        return;
+      }
+      if (dev.tunnelUrl && dev.internetToken) {
+        handleConnectInternetPeer({
+          url: dev.tunnelUrl,
+          token: dev.internetToken,
+          deviceName: dev.deviceName,
+          deviceId: dev.deviceId,
+          os: dev.os,
+        });
+      }
+    },
+    [handleConnectInternetPeer]
+  );
+
+  const collectLocalSyncSettings = useCallback((): Omit<SyncedAppSettings, 'updatedAt' | 'updatedBy'> => {
+    let savedInternetPeers: SyncedSavedPeer[] = [];
+    try {
+      const raw = localStorage.getItem('duo_saved_internet_peers_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          savedInternetPeers = parsed
+            .filter((x) => x && typeof x.deviceId === 'string' && typeof x.password === 'string')
+            .slice(0, 12);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      themeMode: themeMode === 'dark' ? 'dark' : 'light',
+      language: langPref,
+      showBatteryOverlay,
+      spatialCardOpacity:
+        typeof spatialConfig.speakerCardTransparencyPct === 'number'
+          ? spatialConfig.speakerCardTransparencyPct
+          : undefined,
+      streamSettings: {
+        mode: settings.mode,
+        fps: settings.fps,
+        bitrateMbps: settings.bitrateMbps,
+        includeAudio: settings.includeAudio,
+      },
+      kvmMouseSettings: {
+        pointerSpeed: kvmMouseSettings.pointerSpeed,
+        scrollSpeed: kvmMouseSettings.scrollSpeed,
+        bindings: kvmMouseSettings.bindings,
+      },
+      savedInternetPeers,
+    };
+  }, [themeMode, langPref, showBatteryOverlay, spatialConfig.speakerCardTransparencyPct, settings, kvmMouseSettings]);
+
+  const applySyncedRemoteSettings = useCallback((remote: SyncedAppSettings) => {
+    if (!remote) return;
+    applyingRemoteSettingsRef.current = true;
+    try {
+      if (remote.themeMode === 'dark' || remote.themeMode === 'light') {
+        setThemeMode(remote.themeMode);
+      }
+      if (typeof remote.language === 'string' && remote.language.trim()) {
+        const nextLang = remote.language as AppLangPref;
+        saveLangPref(nextLang);
+        setLangPref(nextLang);
+      }
+      if (typeof remote.showBatteryOverlay === 'boolean') {
+        setShowBatteryOverlay(remote.showBatteryOverlay);
+        try {
+          localStorage.setItem('duo_show_battery_overlay', remote.showBatteryOverlay ? '1' : 'false');
+        } catch {
+          // ignore
+        }
+      }
+      if (typeof remote.spatialCardOpacity === 'number' && Number.isFinite(remote.spatialCardOpacity)) {
+        const pct = Math.max(0, Math.min(100, Math.round(remote.spatialCardOpacity)));
+        setSpatialConfig((prev) => ({ ...prev, speakerCardTransparencyPct: pct }));
+      }
+      if (remote.streamSettings && typeof remote.streamSettings === 'object') {
+        setSettings((prev) => ({
+          ...prev,
+          mode: (remote.streamSettings?.mode as StreamSettings['mode']) || prev.mode,
+          fps: typeof remote.streamSettings?.fps === 'number' ? remote.streamSettings.fps : prev.fps,
+          bitrateMbps:
+            typeof remote.streamSettings?.bitrateMbps === 'number'
+              ? remote.streamSettings.bitrateMbps
+              : prev.bitrateMbps,
+          includeAudio:
+            typeof remote.streamSettings?.includeAudio === 'boolean'
+              ? remote.streamSettings.includeAudio
+              : prev.includeAudio,
+        }));
+      }
+      if (remote.kvmMouseSettings && typeof remote.kvmMouseSettings === 'object') {
+        setKvmMouseSettings((prev) => ({
+          ...prev,
+          pointerSpeed:
+            typeof remote.kvmMouseSettings?.pointerSpeed === 'number'
+              ? Math.max(0.25, Math.min(3, remote.kvmMouseSettings.pointerSpeed))
+              : prev.pointerSpeed,
+          scrollSpeed:
+            typeof remote.kvmMouseSettings?.scrollSpeed === 'number'
+              ? Math.max(0.25, Math.min(3, remote.kvmMouseSettings.scrollSpeed))
+              : prev.scrollSpeed,
+          bindings: Array.isArray(remote.kvmMouseSettings?.bindings)
+            ? (remote.kvmMouseSettings.bindings as KvmMouseSettings['bindings'])
+            : prev.bindings,
+        }));
+      }
+      if (Array.isArray(remote.savedInternetPeers) && remote.savedInternetPeers.length > 0) {
+        try {
+          const existingRaw = localStorage.getItem('duo_saved_internet_peers_v1');
+          const existing: SyncedSavedPeer[] = existingRaw ? JSON.parse(existingRaw) : [];
+          const byId = new Map<string, SyncedSavedPeer>();
+          for (const item of [...existing, ...remote.savedInternetPeers]) {
+            if (!item || typeof item.deviceId !== 'string' || typeof item.password !== 'string') continue;
+            const key = item.deviceId.replace(/[^0-9]/g, '') || item.deviceId;
+            const cur = byId.get(key);
+            if (!cur || (item.savedAt || 0) >= (cur.savedAt || 0)) {
+              byId.set(key, item);
+            }
+          }
+          const merged = Array.from(byId.values())
+            .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0))
+            .slice(0, 12);
+          localStorage.setItem('duo_saved_internet_peers_v1', JSON.stringify(merged));
+          window.dispatchEvent(new CustomEvent('duo-saved-peers-remote-synced'));
+        } catch {
+          // ignore
+        }
+      }
+    } finally {
+      window.setTimeout(() => {
+        applyingRemoteSettingsRef.current = false;
+      }, 900);
+    }
+  }, []);
+
+  const pushLocalSettingsToAccount = useCallback(() => {
+    if (!accountSyncSignedInRef.current) return;
+    void window.duo?.pushAccountSettings?.(collectLocalSyncSettings());
+  }, [collectLocalSyncSettings]);
+
+  useEffect(() => {
+    void window.duo?.getAccountSyncState?.().then((snap) => {
+      if (snap) {
+        setAccountSync(snap);
+        if (snap.signedIn && snap.settings) {
+          applySyncedRemoteSettings(snap.settings);
+        }
+      }
+    });
+    const unsubSnap = window.duo?.onAccountSyncSnapshot?.((snap) => {
+      setAccountSync(snap);
+    });
+    const unsubSettings = window.duo?.onAccountSettingsSynced?.((remote) => {
+      applySyncedRemoteSettings(remote);
+    });
+    const onLocalPeersChanged = () => setSavedPeersSyncRev((v) => v + 1);
+    window.addEventListener('duo-saved-peers-local-changed', onLocalPeersChanged);
+    return () => {
+      unsubSnap?.();
+      unsubSettings?.();
+      window.removeEventListener('duo-saved-peers-local-changed', onLocalPeersChanged);
+    };
+  }, [applySyncedRemoteSettings]);
+
+  // Auto-push app settings whenever user updates them while signed into Gmail/Phone Account Sync
+  useEffect(() => {
+    if (!accountSync?.signedIn || applyingRemoteSettingsRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (!applyingRemoteSettingsRef.current) {
+        void window.duo?.pushAccountSettings?.(collectLocalSyncSettings());
+      }
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [
+    accountSync?.signedIn,
+    themeMode,
+    langPref,
+    showBatteryOverlay,
+    spatialConfig.speakerCardTransparencyPct,
+    settings,
+    kvmMouseSettings,
+    savedPeersSyncRev,
+    collectLocalSyncSettings,
+  ]);
 
   const handleDisconnectRemotePc = useCallback(() => {
     remoteClientSenderRef.current?.stop();
@@ -4503,88 +4709,81 @@ export const App: React.FC = () => {
       />
 
       <main className="duo-main">
-        {authState && !authState.session ? (
-          <AuthView
-            t={t}
-            authState={authState}
-            onVerified={(session) => {
-              setAuthState((prev) => (prev ? { ...prev, session } : prev));
-              void refreshAuthState();
-            }}
-            onRelayUpdated={() => void refreshAuthState()}
-          />
-        ) : (
-          <>
-            {section === 'connect' && (
-              <HubView
-                t={t}
-                host={host}
-                peer={peer}
-                peers={peers}
-                discoveredDevices={discoveredDevices}
-                remotePcSession={remotePcSession}
-                projectMode={projectMode}
-                onOpenProjectDrawer={(pid) => {
-                  if (pid) void window.duo.setActivePeer(pid);
-                  void refreshVddStatus();
-                  setProjectDrawerOpen(true);
-                }}
-                mesh={mesh}
-                authState={authState}
-                rttMs={rttMs}
-                qrDataUrl={qrDataUrl}
-                adbDevices={adbDevices}
-                onRefreshAdb={() => void refreshAdb()}
-                onEnableUsb={(serial) => window.duo.enableUsbBridge(serial)}
-                onSelectPeer={(pid) => {
-                  void window.duo.setActivePeer(pid);
-                  const mp = peersRef.current.find((x) => x.peerId === pid);
-                  const mn = displayNodes.find((n) => n.deviceId === pid);
-                  if (mn?.mode || mp?.projectMode) {
-                    setProjectMode(mn?.mode || mp!.projectMode!);
-                  }
-                }}
-                onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
-                onToggleMesh={(en) => void window.duo.setMeshEnabled(en).then((m) => m && setMesh(m))}
-                onSetMeshMode={(mode) => void window.duo.setMeshMode(mode).then((m) => m && setMesh(m))}
-                onSendPowerCommand={(opts) => window.duo.sendPowerCommand(opts)}
-                onSetPrimaryMeshNode={(nid) => void window.duo.setPrimaryMeshNode(nid).then((m) => m && setMesh(m))}
-                onSaveRelayUrl={async (url) => {
-                  await window.duo.setRelayUrl(url);
-                  await refreshAuthState();
-                }}
-                onSignOut={async () => {
-                  await window.duo.signOut();
-                  await refreshAuthState();
-                }}
-                onLaunchDirection={handleLaunchDirection}
-                onWakeDevice={async (target, opts) => {
-                  const res = await window.duo.wakeDevice(target, opts);
-                  if (res?.installerPush) {
-                    const msg = res.installerPush.delivered
-                      ? `Đã đánh thức & gửi thông báo cài ${res.installerPush.fileName} — chờ thiết bị đồng ý.`
-                      : `Đã đánh thức ${target}. Nếu máy chưa cài DUO, mở ${res.installerPush.installUrl} để tải ${res.installerPush.fileName}.`;
-                    setInstallerToast(msg);
-                    setTimeout(() => setInstallerToast((c) => (c === msg ? '' : c)), 9500);
-                  } else if (opts?.pushInstaller === false) {
-                    const msg = `Đã gửi tín hiệu đánh thức tới ${target}.`;
-                    setInstallerToast(msg);
-                    setTimeout(() => setInstallerToast((c) => (c === msg ? '' : c)), 4500);
-                  }
-                }}
-                onInviteDevice={async (ip, pid) => {
-                  await window.duo.inviteDevice(ip, pid);
-                }}
-                onConnectRemotePc={handleConnectRemotePc}
-                onConnectInternetPeer={handleConnectInternetPeer}
-                onDisconnectRemotePc={handleDisconnectRemotePc}
-                onReclaimHostFromRemote={handleReclaimHostFromRemote}
-                onOpenRemotePcDisplay={() => setSection('display')}
-                onRemoveDevice={async (idOrIp) => {
-                  await window.duo?.removeDevice?.(idOrIp);
-                }}
-              />
-            )}
+        <>
+          {section === 'connect' && (
+            <HubView
+              t={t}
+              host={host}
+              peer={peer}
+              peers={peers}
+              discoveredDevices={discoveredDevices}
+              remotePcSession={remotePcSession}
+              projectMode={projectMode}
+              onOpenProjectDrawer={(pid) => {
+                if (pid) void window.duo.setActivePeer(pid);
+                void refreshVddStatus();
+                setProjectDrawerOpen(true);
+              }}
+              mesh={mesh}
+              authState={authState}
+              rttMs={rttMs}
+              qrDataUrl={qrDataUrl}
+              adbDevices={adbDevices}
+              onRefreshAdb={() => void refreshAdb()}
+              onEnableUsb={(serial) => window.duo.enableUsbBridge(serial)}
+              onSelectPeer={(pid) => {
+                void window.duo.setActivePeer(pid);
+                const mp = peersRef.current.find((x) => x.peerId === pid);
+                const mn = displayNodes.find((n) => n.deviceId === pid);
+                if (mn?.mode || mp?.projectMode) {
+                  setProjectMode(mn?.mode || mp!.projectMode!);
+                }
+              }}
+              onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
+              onToggleMesh={(en) => void window.duo.setMeshEnabled(en).then((m) => m && setMesh(m))}
+              onSetMeshMode={(mode) => void window.duo.setMeshMode(mode).then((m) => m && setMesh(m))}
+              onSendPowerCommand={(opts) => window.duo.sendPowerCommand(opts)}
+              onSetPrimaryMeshNode={(nid) => void window.duo.setPrimaryMeshNode(nid).then((m) => m && setMesh(m))}
+              onSaveRelayUrl={async (url) => {
+                await window.duo.setRelayUrl(url);
+                await refreshAuthState();
+              }}
+              onSignOut={async () => {
+                await window.duo.signOut();
+                await refreshAuthState();
+              }}
+              onLaunchDirection={handleLaunchDirection}
+              onWakeDevice={async (target, opts) => {
+                const res = await window.duo.wakeDevice(target, opts);
+                if (res?.installerPush) {
+                  const msg = res.installerPush.delivered
+                    ? `Đã đánh thức & gửi thông báo cài ${res.installerPush.fileName} — chờ thiết bị đồng ý.`
+                    : `Đã đánh thức ${target}. Nếu máy chưa cài DUO, mở ${res.installerPush.installUrl} để tải ${res.installerPush.fileName}.`;
+                  setInstallerToast(msg);
+                  setTimeout(() => setInstallerToast((c) => (c === msg ? '' : c)), 9500);
+                } else if (opts?.pushInstaller === false) {
+                  const msg = `Đã gửi tín hiệu đánh thức tới ${target}.`;
+                  setInstallerToast(msg);
+                  setTimeout(() => setInstallerToast((c) => (c === msg ? '' : c)), 4500);
+                }
+              }}
+              onInviteDevice={async (ip, pid) => {
+                await window.duo.inviteDevice(ip, pid);
+              }}
+              onConnectRemotePc={handleConnectRemotePc}
+              onConnectInternetPeer={handleConnectInternetPeer}
+              accountSync={accountSync}
+              onAccountSyncChange={(snap) => setAccountSync(snap)}
+              onConnectAccountDeviceRdp={handleConnectAccountDeviceRdp}
+              onPushAccountSettingsNow={pushLocalSettingsToAccount}
+              onDisconnectRemotePc={handleDisconnectRemotePc}
+              onReclaimHostFromRemote={handleReclaimHostFromRemote}
+              onOpenRemotePcDisplay={() => setSection('display')}
+              onRemoveDevice={async (idOrIp) => {
+                await window.duo?.removeDevice?.(idOrIp);
+              }}
+            />
+          )}
 
             {section === 'display' && (
               <DisplayView
@@ -4936,8 +5135,7 @@ export const App: React.FC = () => {
                 onOpenBluetoothAudioSettings={() => void window.duo?.openBluetoothAudioSettings?.()}
               />
             )}
-          </>
-        )}
+        </>
       </main>
 
       {/* HotspotSync Offline Startup Prompt Modal */}

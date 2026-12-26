@@ -275,6 +275,23 @@ contextBridge.exposeInMainWorld('duo', {
   autoSetupWindowsRdp: (): Promise<unknown> => ipcRenderer.invoke('duo:autoSetupWindowsRdp'),
   connectWindowsRdpByCode: (deviceId: string, password: string): Promise<unknown> =>
     ipcRenderer.invoke('duo:connectWindowsRdpByCode', deviceId, password),
+  getAccountSyncState: (): Promise<unknown> => ipcRenderer.invoke('duo:getAccountSyncState'),
+  signInAccountSync: (type: 'email' | 'phone', identifier: string, syncPassword: string): Promise<unknown> =>
+    ipcRenderer.invoke('duo:signInAccountSync', type, identifier, syncPassword),
+  signOutAccountSync: (): Promise<unknown> => ipcRenderer.invoke('duo:signOutAccountSync'),
+  pushAccountSettings: (partial: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke('duo:pushAccountSettings', partial),
+  triggerAccountSyncNow: (): Promise<unknown> => ipcRenderer.invoke('duo:triggerAccountSyncNow'),
+  onAccountSyncSnapshot: (cb: (snap: unknown) => void): (() => void) => {
+    const listener = (_ev: unknown, snap: unknown) => cb(snap);
+    ipcRenderer.on('duo:accountSyncSnapshot', listener);
+    return () => ipcRenderer.removeListener('duo:accountSyncSnapshot', listener);
+  },
+  onAccountSettingsSynced: (cb: (settings: unknown) => void): (() => void) => {
+    const listener = (_ev: unknown, settings: unknown) => cb(settings);
+    ipcRenderer.on('duo:accountSettingsSynced', listener);
+    return () => ipcRenderer.removeListener('duo:accountSettingsSynced', listener);
+  },
   onInternetRemoteStatus: (cb: (status: unknown) => void): (() => void) => {
     const listener = (_ev: unknown, status: unknown) => cb(status);
     ipcRenderer.on('duo:internetRemoteStatus', listener);

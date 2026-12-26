@@ -33,9 +33,12 @@ function loadSavedPeers(): SavedInternetPeer[] {
   }
 }
 
-function savePeers(list: SavedInternetPeer[]): void {
+function savePeers(list: SavedInternetPeer[], notifyLocal = true): void {
   try {
     localStorage.setItem(SAVED_PEERS_KEY, JSON.stringify(list.slice(0, 12)));
+    if (notifyLocal) {
+      window.dispatchEvent(new CustomEvent('duo-saved-peers-local-changed'));
+    }
   } catch {
     // ignore
   }
@@ -85,6 +88,14 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
   const [connectError, setConnectError] = useState('');
   const [connectSuccess, setConnectSuccess] = useState('');
   const [savedPeers, setSavedPeers] = useState<SavedInternetPeer[]>(() => loadSavedPeers());
+
+  useEffect(() => {
+    const onRemoteSynced = () => {
+      setSavedPeers(loadSavedPeers());
+    };
+    window.addEventListener('duo-saved-peers-remote-synced', onRemoteSynced);
+    return () => window.removeEventListener('duo-saved-peers-remote-synced', onRemoteSynced);
+  }, []);
 
   useEffect(() => {
     let alive = true;

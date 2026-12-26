@@ -243,9 +243,240 @@ class DuoClient(private val context: Context) {
     private val _rdpNeedsViewerPrompt = MutableStateFlow<com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp?>(null)
     val rdpNeedsViewerPrompt: StateFlow<com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp?> = _rdpNeedsViewerPrompt.asStateFlow()
     private val rdpTunnelProxy by lazy { com.duo.remote.network.AndroidRdpTunnelProxy(okHttp) }
+    @Volatile private var applyingRemoteAccountSettings = false
+
+    private val _syncedThemeMode = MutableStateFlow<String?>(null)
+    val syncedThemeMode: StateFlow<String?> = _syncedThemeMode.asStateFlow()
+
+    private val _syncedSpatialOpacity = MutableStateFlow<Int?>(null)
+    val syncedSpatialOpacity: StateFlow<Int?> = _syncedSpatialOpacity.asStateFlow()
+
+    val accountSyncManager: com.duo.remote.network.AndroidAccountSyncManager by lazy {
+        com.duo.remote.network.AndroidAccountSyncManager(
+            context = context,
+            baseOkHttp = okHttp,
+            presenceProvider = {
+                val (w, h) = getDeviceResolution()
+                com.duo.remote.network.LocalAccountPresence(
+                    deviceKey = stablePeerId,
+                    deviceId = stablePeerId,
+                    deviceName = Build.MODEL?.ifBlank { "Android" } ?: "Android",
+                    lanIp = DuoInstallerPush.getLocalIpv4(),
+                    port = DuoProtocol.ANDROID_HUB_PORT,
+                    screenWidth = w,
+                    screenHeight = h
+                )
+            }
+        ).apply {
+            onRemoteSettingsReceived = { remote ->
+                applyIncomingAccountSettings(remote)
+            }
+        }
+    }
+
+    val accountSyncState: StateFlow<com.duo.remote.network.AndroidAccountSyncSnapshot>
+        get() = accountSyncManager.snapshot
 
     init {
         loadSavedInternetPeers()
+        scope.launch {
+            delay(400L)
+            accountSyncManager.start()
+        }
+    }
+
+    private fun applyIncomingAccountSettings(remote: com.duo.remote.network.SyncedAccountSettings) {
+        applyingRemoteAccountSettings = true
+        try {
+            val duoPrefs = context.getSharedPreferences("duo_prefs", Context.MODE_PRIVATE)
+            if (remote.themeMode == "dark" || remote.themeMode == "light") {
+                duoPrefs.edit().putString("theme_mode", remote.themeMode).apply()
+                _syncedThemeMode.value = remote.themeMode
+            }
+            if (!remote.language.isNullOrBlank()) {
+                prefsStore.setLangPref(remote.language)
+            }
+            if (remote.showBatteryOverlay != null) {
+                prefsStore.setShowBatteryOverlay(remote.showBatteryOverlay)
+            }
+            if (remote.spatialCardOpacity != null) {
+                val pct = remote.spatialCardOpacity.coerceIn(0, 100)
+                duoPrefs.edit().putInt("spatial_card_transparency_pct", pct).apply()
+                val curSpatial = com.duo.remote.media.SpatialAudioStore.load(context)
+                com.duo.remote.media.SpatialAudioStore.save(
+                    context,
+                    curSpatial.copy(speakerCardTransparencyPct = pct)
+                )
+                _syncedSpatialOpacity.value = pct
+            }
+            if (remote.kvmPointerSpeed != null || remote.kvmScrollSpeed != null) {
+                val cur = _kvmMouseSettings.value
+                val nextPtr = (remote.kvmPointerSpeed ?: cur.pointerSpeed).coerceIn(0.3f, 3.0f)
+                val nextScr = (remote.kvmScrollSpeed ?: cur.scrollSpeed).coerceIn(0.3f, 3.0f)
+                val updated = cur.copy(pointerSpeed = nextPtr, scrollSpeed = nextScr)
+                _kvmMouseSpeed.value = nextPtr
+                _kvmMouseSettings.value = updated
+                duoPrefs.edit()
+                    .putFloat("kvm_mouse_speed", nextPtr)
+                    .putFloat("kvm_scroll_speed", nextScr)
+                    .apply()
+            }
+            if (!remote.savedInternetPeers.isNullOrEmpty()) {
+                val byId = LinkedHashMap<String, com.duo.remote.network.SavedInternetPeer>()
+                for (item in (_savedInternetPeers.value + remote.savedInternetPeers)) {
+                    val key = com.duo.remote.network.InternetRemoteResolver.normalizeDeviceIdDigits(item.deviceId)
+                        .ifEmpty { item.deviceId }
+                    val prev = byId[key]
+                    if (prev == null || item.savedAt >= prev.savedAt) {
+                        byId[key] = item
+                    }
+                }
+                val merged = byId.values.sortedByDescending { it.savedAt }.take(12)
+                persistSavedInternetPeers(merged, pushToAccount = false)
+            }
+            DuoLogger.info("account-sync", "Applied synced settings from ${remote.updatedBy}")
+        } finally {
+            scope.launch {
+                delay(800L)
+                applyingRemoteAccountSettings = false
+            }
+        }
+    }
+
+    fun signInAccount(type: String, identifier: String, syncPassword: String): Pair<Boolean, String?> {
+        val res = accountSyncManager.signIn(type, identifier, syncPassword)
+        if (res.first) {
+            pushAccountSettingsFromUi()
+        }
+        return res
+    }
+
+    fun signOutAccount() {
+        accountSyncManager.signOut()
+    }
+
+    fun syncAccountNow() {
+        pushAccountSettingsFromUi()
+        accountSyncManager.triggerSyncNow()
+    }
+
+    fun pushAccountSettingsFromUi(
+        themeMode: String? = null,
+        language: String? = null,
+        showBatteryOverlay: Boolean? = null,
+        spatialCardOpacity: Int? = null
+    ) {
+        if (applyingRemoteAccountSettings) return
+        if (!accountSyncManager.snapshot.value.signedIn) return
+        val duoPrefs = context.getSharedPreferences("duo_prefs", Context.MODE_PRIVATE)
+        val curTheme = themeMode ?: duoPrefs.getString("theme_mode", "light") ?: "light"
+        val curLang = language ?: prefsStore.langPref.value
+        val curBatt = showBatteryOverlay ?: prefsStore.showBatteryOverlay.value
+        val curOpacity = spatialCardOpacity ?: duoPrefs.getInt("spatial_card_transparency_pct", 50).coerceIn(0, 100)
+        val kvm = _kvmMouseSettings.value
+        accountSyncManager.pushLocalSettings(
+            com.duo.remote.network.SyncedAccountSettings(
+                themeMode = if (curTheme == "dark") "dark" else "light",
+                language = curLang,
+                showBatteryOverlay = curBatt,
+                spatialCardOpacity = curOpacity,
+                kvmPointerSpeed = kvm.pointerSpeed,
+                kvmScrollSpeed = kvm.scrollSpeed,
+                savedInternetPeers = _savedInternetPeers.value
+            )
+        )
+    }
+
+    fun connectAccountDeviceRdp(dev: com.duo.remote.network.SyncedAccountDevice) {
+        if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank() && dev.tunnelUrl.isBlank()) {
+            connectWindowsRdpByCode(dev.deviceId, dev.internetPassword, remember = true)
+            return
+        }
+        if (_internetResolving.value) return
+        _internetResolving.value = true
+        _internetError.value = null
+        _rdpStatusMessage.value = null
+        _rdpNeedsViewerPrompt.value = null
+        scope.launch {
+            try {
+                if (!dev.rdpEnabled) {
+                    if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
+                        _internetResolving.value = false
+                        connectWindowsRdpByCode(dev.deviceId, dev.internetPassword, remember = true)
+                        return@launch
+                    }
+                    _internetError.value = "${dev.deviceName} chưa bật Windows Remote Desktop. Hãy dùng nút DUO 4G hoặc LAN."
+                    return@launch
+                }
+                val directHit = rdpTunnelProxy.probeDirectCandidate(dev.directHosts)
+                val endpoint: String
+                val mode: String
+                if (directHit != null) {
+                    endpoint = "${directHit.host}:${directHit.port}"
+                    mode = if (directHit.kind == "vpn") "direct_vpn" else "direct_lan"
+                } else if (dev.tunnelUrl.isNotBlank() && dev.internetToken.isNotBlank()) {
+                    DuoBackgroundService.syncState(
+                        context,
+                        true,
+                        "Cầu nối Windows Remote Desktop (RDP) tới ${dev.deviceName}"
+                    )
+                    val localPort = rdpTunnelProxy.startLoopbackBridge(dev.tunnelUrl, dev.internetToken)
+                    endpoint = "127.0.0.1:$localPort"
+                    mode = "tunnel_tls"
+                } else if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
+                    _internetResolving.value = false
+                    connectWindowsRdpByCode(dev.deviceId, dev.internetPassword, remember = true)
+                    return@launch
+                } else {
+                    _internetError.value = "${dev.deviceName} chưa có địa chỉ RDP khả dụng."
+                    return@launch
+                }
+
+                val modeLabel = when (mode) {
+                    "direct_vpn" -> "Direct VPN (TCP+UDP)"
+                    "direct_lan" -> "Direct LAN (TCP+UDP)"
+                    else -> "Kênh mã hóa 4G/Internet"
+                }
+                val launched = withContext(Dispatchers.Main) {
+                    rdpTunnelProxy.launchSystemRdpViewer(context, endpoint, dev.rdpUser)
+                }
+                if (launched) {
+                    _rdpStatusMessage.value = "Đã mở Windows RDP tới ${dev.deviceName} qua $modeLabel" +
+                        if (dev.rdpUser.isNotBlank()) " · User: ${dev.rdpUser}" else ""
+                } else {
+                    _rdpNeedsViewerPrompt.value = com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp(
+                        mode = modeLabel,
+                        endpoint = endpoint,
+                        rdpUser = dev.rdpUser,
+                        deviceName = dev.deviceName
+                    )
+                    _rdpStatusMessage.value = "Cầu nối RDP ($modeLabel) đã sẵn sàng tại $endpoint"
+                }
+            } finally {
+                _internetResolving.value = false
+            }
+        }
+    }
+
+    fun connectAccountDeviceDuo(dev: com.duo.remote.network.SyncedAccountDevice) {
+        if (dev.tunnelUrl.isNotBlank() && dev.internetToken.isNotBlank()) {
+            connectDirectUrl(
+                rawUrl = dev.tunnelUrl,
+                internetToken = dev.internetToken,
+                remoteDeviceId = dev.deviceId,
+                remoteHostName = dev.deviceName
+            )
+        } else if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
+            connectInternetRemote(dev.deviceId, dev.internetPassword, remember = true)
+        } else if (dev.lanIp.isNotBlank()) {
+            connect(dev.lanIp, dev.port)
+        }
+    }
+
+    fun connectAccountDeviceLan(dev: com.duo.remote.network.SyncedAccountDevice) {
+        if (dev.lanIp.isNotBlank()) {
+            connect(dev.lanIp, dev.port.takeIf { it > 0 } ?: DuoProtocol.HUB_PORT)
+        }
     }
 
     private fun loadSavedInternetPeers() {
@@ -272,8 +503,11 @@ class DuoClient(private val context: Context) {
         }
     }
 
-    private fun persistSavedInternetPeers(list: List<com.duo.remote.network.SavedInternetPeer>) {
-        _savedInternetPeers.value = list.take(10)
+    private fun persistSavedInternetPeers(
+        list: List<com.duo.remote.network.SavedInternetPeer>,
+        pushToAccount: Boolean = true
+    ) {
+        _savedInternetPeers.value = list.take(12)
         runCatching {
             val arr = JSONArray()
             for (item in _savedInternetPeers.value) {
@@ -286,6 +520,9 @@ class DuoClient(private val context: Context) {
                 )
             }
             internetPrefs.edit().putString("saved_peers_json", arr.toString()).apply()
+        }
+        if (pushToAccount) {
+            pushAccountSettingsFromUi()
         }
     }
 
@@ -924,6 +1161,7 @@ class DuoClient(private val context: Context) {
             .putString("kvm_button_bindings_json", arr.toString())
             .apply()
         syncKvmMouseSettingsToHost()
+        pushAccountSettingsFromUi()
         DuoLogger.info(
             "control",
             "KVM mouse settings -> ptr=${String.format("%.1f", cleanPtr)}x scroll=${String.format("%.1f", cleanScr)}x bindings=${cleanState.bindings.size}"
@@ -6343,6 +6581,7 @@ class DuoClient(private val context: Context) {
         }
         externalNetCallback = null
         disconnect()
+        accountSyncManager.stop()
         multiDisplayManager.releaseAll()
         usbLinkManager.stop()
         peerHubServer.stop()

@@ -31,6 +31,11 @@ import { getHostMonoUs } from './ptpClockServer';
 import { DuoRelayClient } from './relayClient';
 import { DuoInternetRemoteManager, resolveInternetRemotePeer } from './internetRemote';
 import {
+  AccountLoginType,
+  DuoAccountSyncManager,
+  SyncedAppSettings,
+} from './accountSync';
+import {
   autoSetupWindowsRdp,
   connectWindowsRdpByCode,
   inspectWindowsRdpState,
@@ -182,6 +187,7 @@ let bondingSwitcher: BondingModeSwitcher | null = null;
 let logExporter: DuoLogExporter | null = null;
 let relayClient: DuoRelayClient | null = null;
 let internetRemote: DuoInternetRemoteManager | null = null;
+let accountSync: DuoAccountSyncManager | null = null;
 let extendedDisplays: ExtendedDisplayManager | null = null;
 let selectedDisplaySourceId: string | null = null;
 const captureSourceQueue: string[] = [];
@@ -1075,6 +1081,28 @@ function registerIpcHandlers(): void {
     return connectWindowsRdpByCode(deviceId, password);
   });
 
+  // Optional Gmail / Phone Account Sync (syncs connections + app settings; LAN/Hotspot/USB work without sign-in!)
+  ipcMain.handle('duo:getAccountSyncState', () => accountSync?.getSnapshot() || null);
+
+  ipcMain.handle(
+    'duo:signInAccountSync',
+    (_ev, type: AccountLoginType, identifier: string, syncPassword: string) => {
+      if (!accountSync) return { ok: false, error: 'Account sync unavailable' };
+      return accountSync.signIn(type, identifier, syncPassword);
+    }
+  );
+
+  ipcMain.handle('duo:signOutAccountSync', () => accountSync?.signOut() || null);
+
+  ipcMain.handle(
+    'duo:pushAccountSettings',
+    (_ev, partial: Omit<SyncedAppSettings, 'updatedAt' | 'updatedBy'>) => {
+      return accountSync?.pushSettings(partial) || null;
+    }
+  );
+
+  ipcMain.handle('duo:triggerAccountSyncNow', () => accountSync?.syncNow() || null);
+
   ipcMain.handle('duo:getDisplays', async () => {
     if (extendedDisplays) {
       const osDisplays = await extendedDisplays.getOsDisplays();
@@ -1667,9 +1695,52 @@ app.whenReady().then(async () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('duo:internetRemoteStatus', st);
       }
+      if (st.ready) {
+        accountSync?.publishSelfPresenceNow();
+      }
     },
     onAccessGateChanged: (enabled, token, kickActive) => {
       hubServer?.setInternetAccessGate(enabled, token, kickActive);
+    },
+  });
+  accountSync = new DuoAccountSyncManager({
+    dataDir: app.getPath('userData'),
+    selfDeviceKey: `win-${authStore.getDeviceId().replace(/[^0-9A-Za-z]/g, '')}`,
+    selfDeviceProvider: () => {
+      const hostInfo = hubServer?.getHostInfo();
+      const inetSt = internetRemote?.getStatus();
+      const rdpInfo = internetRemote?.getRdpBeaconInfo();
+      return {
+        deviceId: authStore?.getDeviceId() || '000-000-000',
+        deviceName: hostInfo?.deviceName || os.hostname(),
+        os: 'windows',
+        lanIp: hostInfo?.primaryIp || '127.0.0.1',
+        port: HUB_PORT,
+        screenWidth: hostInfo?.screenWidth || 1920,
+        screenHeight: hostInfo?.screenHeight || 1080,
+        tunnelUrl: inetSt?.tunnelUrl || '',
+        internetToken: internetRemote?.getAccessToken() || '',
+        internetPassword: authStore?.getInternetRemotePassword() || '',
+        rdpEnabled: Boolean(rdpInfo?.enabled),
+        rdpPort: rdpInfo?.port || 3389,
+        rdpUser: rdpInfo?.username || '',
+        directHosts: rdpInfo?.directHosts || [],
+      };
+    },
+    onSnapshotChanged: (snap) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('duo:accountSyncSnapshot', snap);
+      }
+    },
+    onRemoteSettingsApplied: (settings) => {
+      if (typeof settings.keepAwakeEnabled === 'boolean') {
+        authStore?.setKeepAwakeEnabled(settings.keepAwakeEnabled);
+        startSystemKeepAwake(settings.keepAwakeEnabled);
+        internetRemote?.setKeepAwakeState(settings.keepAwakeEnabled);
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('duo:accountSettingsSynced', settings);
+      }
     },
   });
   extendedDisplays = new ExtendedDisplayManager(app.getPath('userData'));
@@ -1717,6 +1788,7 @@ app.whenReady().then(async () => {
     relayClient.start(authStore.getRelayUrl(), authStore.getDeviceId(), authStore.getSession()?.token || '');
   }
   internetRemote.start();
+  accountSync.start();
   // Auto-inspect native Windows RDP (port 3389, user, VPN/LAN direct endpoints) and publish into encrypted beacon
   void inspectWindowsRdpState().then((st) => {
     hubServer?.setRdpBridgePort(st.port);
@@ -1726,6 +1798,7 @@ app.whenReady().then(async () => {
       username: st.username,
       directHosts: st.directCandidates.map((c) => ({ host: c.host, port: c.port, kind: c.kind })),
     });
+    accountSync?.publishSelfPresenceNow();
   });
 
   registerIpcHandlers();
@@ -1840,6 +1913,7 @@ app.on('window-all-closed', () => {
   nativeLoopbackCapture?.stop();
   stopWindowsVolumeHelper();
   stopAllLocalRdpBridges();
+  accountSync?.stop();
   internetRemote?.stop();
   relayClient?.stop();
   hubServer?.stop();

@@ -26,6 +26,7 @@ import {
 import { RemotePcSession } from '../codecs/remotePcClient';
 import { DuoStrings } from '../i18n';
 import {
+  AccountSyncSnapshot,
   AdbDevice,
   AuthStateSnapshot,
   DiscoveredAndroidDevice,
@@ -36,9 +37,11 @@ import {
   PowerAction,
   ProjectMode,
   StreamDirection,
+  SyncedAccountDevice,
 } from '../types';
 import { MeshModeBar } from './MeshModeBar';
 import { AdaptiveBondingPanel } from './AdaptiveBondingPanel';
+import { AccountSyncCard } from './AccountSyncCard';
 import { InternetRemoteCard } from './InternetRemoteCard';
 import { PowerControlModal } from './PowerControlModal';
 
@@ -81,6 +84,10 @@ interface HubViewProps {
     deviceId: string;
     os?: 'windows' | 'android';
   }) => void;
+  accountSync?: AccountSyncSnapshot | null;
+  onAccountSyncChange?: (snap: AccountSyncSnapshot | null) => void;
+  onConnectAccountDeviceRdp?: (dev: SyncedAccountDevice) => Promise<void>;
+  onPushAccountSettingsNow?: () => void;
   onDisconnectRemotePc: () => void;
   onReclaimHostFromRemote?: () => void;
   onOpenRemotePcDisplay: () => void;
@@ -112,6 +119,10 @@ export const HubView: React.FC<HubViewProps> = ({
   onInviteDevice,
   onConnectRemotePc,
   onConnectInternetPeer,
+  accountSync,
+  onAccountSyncChange,
+  onConnectAccountDeviceRdp,
+  onPushAccountSettingsNow,
   onDisconnectRemotePc,
   onReclaimHostFromRemote,
   onOpenRemotePcDisplay,
@@ -1043,6 +1054,39 @@ export const HubView: React.FC<HubViewProps> = ({
         </div>
 
         <AdaptiveBondingPanel />
+
+        {/* Optional Gmail / Phone Account Sync (Syncs connections & app settings; LAN/Hotspot/USB work without sign-in!) */}
+        <div
+          style={{
+            borderTop: '1px solid var(--border-hairline)',
+            paddingTop: 14,
+          }}
+        >
+          <AccountSyncCard
+            snapshot={accountSync || null}
+            onRefreshSnapshot={(snap) => onAccountSyncChange?.(snap)}
+            onConnectAccountDeviceRdp={async (dev) => {
+              if (onConnectAccountDeviceRdp) await onConnectAccountDeviceRdp(dev);
+            }}
+            onConnectAccountDeviceDuo={(dev) => {
+              if (dev.tunnelUrl && dev.internetToken) {
+                onConnectInternetPeer?.({
+                  url: dev.tunnelUrl,
+                  token: dev.internetToken,
+                  deviceName: dev.deviceName,
+                  deviceId: dev.deviceId,
+                  os: dev.os,
+                });
+              }
+            }}
+            onConnectAccountDeviceLan={(dev) => {
+              if (dev.lanIp) {
+                onConnectRemotePc(dev.lanIp, dev.port || (dev.os === 'android' ? 19843 : 19840), dev.deviceName);
+              }
+            }}
+            onPushLocalSettingsNow={() => onPushAccountSettingsNow?.()}
+          />
+        </div>
 
         {/* Zero-Config Internet / 4G Remote Control (9-digit ID + Password, zero VPS!) */}
         <div

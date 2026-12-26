@@ -462,6 +462,14 @@ export class DuoInternetRemoteManager {
     this.onAccessGateChanged = opts.onAccessGateChanged;
   }
 
+  public getAccessToken(): string {
+    return this.enabled ? this.accessToken : '';
+  }
+
+  public getRdpBeaconInfo(): RdpBeaconInfo {
+    return this.rdpInfo;
+  }
+
   public getStatus(): InternetRemoteStatus {
     const brokersConnected = this.brokers.filter((b) => b.connected).length;
     const ready = this.enabled && Boolean(this.tunnelUrl) && brokersConnected > 0;
