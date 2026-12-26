@@ -117,7 +117,9 @@ export class WindowsAuthStore {
     try {
       if (fs.existsSync(this.filePath)) {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-        return {
+        const hasValidPw =
+          typeof parsed.internetRemotePassword === 'string' && parsed.internetRemotePassword.trim().length >= 6;
+        const migrated: PersistedAuthState = {
           secret: parsed.secret || crypto.randomBytes(32).toString('hex'),
           deviceId: parsed.deviceId || genDeviceId(),
           relayUrl: typeof parsed.relayUrl === 'string' ? parsed.relayUrl : '',
@@ -125,12 +127,13 @@ export class WindowsAuthStore {
           providers: { ...DEFAULT_PROVIDERS, ...(parsed.providers || {}) },
           customDownloadsDir: typeof parsed.customDownloadsDir === 'string' ? parsed.customDownloadsDir : '',
           internetRemoteEnabled: typeof parsed.internetRemoteEnabled === 'boolean' ? parsed.internetRemoteEnabled : true,
-          internetRemotePassword:
-            typeof parsed.internetRemotePassword === 'string' && parsed.internetRemotePassword.trim().length >= 6
-              ? parsed.internetRemotePassword.trim()
-              : genInternetPassword(10),
+          internetRemotePassword: hasValidPw ? parsed.internetRemotePassword.trim() : genInternetPassword(10),
           keepAwakeEnabled: typeof parsed.keepAwakeEnabled === 'boolean' ? parsed.keepAwakeEnabled : false,
         };
+        if (!hasValidPw || typeof parsed.internetRemoteEnabled !== 'boolean') {
+          this.save(migrated);
+        }
+        return migrated;
       }
     } catch {
       // regenerate cleanly
