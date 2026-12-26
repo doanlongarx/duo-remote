@@ -1108,6 +1108,7 @@ export class DuoInternetRemoteManager {
 
   private startTunnelWatchdog(): void {
     if (this.tunnelWatchdogTimer) clearInterval(this.tunnelWatchdogTimer);
+    const intervalMs = this.irohAddr ? 90_000 : 35_000;
     this.tunnelWatchdogTimer = setInterval(() => {
       if (this.disposed || !this.enabled || !this.tunnelUrl) return;
       const curSig = this.computeNetworkSignature();
@@ -1135,8 +1136,9 @@ export class DuoInternetRemoteManager {
           this.tunnelHealthFailCount = 0;
           return;
         }
-        this.tunnelHealthFailCount += netChanged ? 2 : 1;
-        if (this.tunnelHealthFailCount >= 2) {
+        this.tunnelHealthFailCount += netChanged ? 3 : 1;
+        const failThreshold = this.irohAddr ? 3 : 2;
+        if (this.tunnelHealthFailCount >= failThreshold) {
           duoLogger.warn(
             'network',
             `Cloudflare Quick Tunnel unreachable/expired (${this.tunnelUrl}) — auto-respawning fresh tunnel!`
@@ -1146,7 +1148,7 @@ export class DuoInternetRemoteManager {
           if (b) this.spawnTunnel(b);
         }
       });
-    }, 25_000);
+    }, intervalMs);
   }
 
   private killTunnelProc(): void {

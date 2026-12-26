@@ -1,12 +1,13 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iroh::{
     endpoint::{presets, Connection, QuicTransportConfig, VarInt},
     protocol::{AcceptError, ProtocolHandler, Router},
-    Endpoint, EndpointAddr,
+    Endpoint, EndpointAddr, RelayMode, RelayUrl,
 };
 use once_cell::sync::Lazy;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -14,6 +15,63 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, RwLock};
 
 pub const DUO_IROH_ALPN: &[u8] = b"duo/p2p/1";
+pub const DUO_IROH_HOST_UDP_PORT: u16 = 19849;
+
+const N0_PROD_RELAYS: &[(&str, &str)] = &[
+    ("https://aps1-1.relay.n0.iroh.link.", "aps1-1.relay.n0.iroh.link:443"),
+    ("https://euc1-1.relay.n0.iroh.link.", "euc1-1.relay.n0.iroh.link:443"),
+    ("https://usw1-1.relay.n0.iroh.link.", "usw1-1.relay.n0.iroh.link:443"),
+    ("https://use1-1.relay.n0.iroh.link.", "use1-1.relay.n0.iroh.link:443"),
+];
+
+/// Measures 3 TCP:443 handshakes per n0 relay in parallel and picks the true lowest-RTT region
+/// (taking the minimum after warm-up DNS) so users in Vietnam/Asia ALWAYS land on Singapore (~50ms)
+/// instead of accidentally locking onto US-West (~170-220ms) due to a 1-packet startup jitter!
+async fn pick_fastest_n0_relay() -> Option<RelayUrl> {
+    let mut handles = Vec::with_capacity(N0_PROD_RELAYS.len());
+    for &(url_str, host_port) in N0_PROD_RELAYS {
+        let u = url_str.to_string();
+        let hp = host_port.to_string();
+        handles.push(tokio::spawn(async move {
+            let mut best = Duration::from_secs(10);
+            for _ in 0..3 {
+                let t0 = Instant::now();
+                let ok = tokio::time::timeout(
+                    Duration::from_millis(900),
+                    TcpStream::connect(&hp),
+                )
+                .await;
+                if let Ok(Ok(stream)) = ok {
+                    drop(stream);
+                    let dt = t0.elapsed();
+                    if dt < best {
+                        best = dt;
+                    }
+                }
+            }
+            if best < Duration::from_secs(9) {
+                Some((best, u))
+            } else {
+                None
+            }
+        }));
+    }
+
+    let mut winner: Option<(Duration, String)> = None;
+    for h in handles {
+        if let Ok(Some((rtt, url))) = h.await {
+            if winner.as_ref().map(|(b, _)| rtt < *b).unwrap_or(true) {
+                winner = Some((rtt, url));
+            }
+        }
+    }
+    if let Some((rtt, url)) = winner {
+        eprintln!("[duo-iroh] selected fastest relay: {url} (min TCP RTT = {}ms)", rtt.as_millis());
+        RelayUrl::from_str(&url).ok()
+    } else {
+        None
+    }
+}
 
 /// High-throughput, low-latency QUIC transport configuration tuned for 60fps Remote Desktop & video:
 /// - 8 MB stream receive window / 16 MB connection receive & send window (eliminates flow-control stalls)
@@ -151,11 +209,39 @@ impl ProtocolHandler for DuoIrohHostHandler {
 }
 
 pub async fn start_host_router(cfg: HostBridgeConfig) -> Result<(Router, EndpointAddr), String> {
-    let endpoint = Endpoint::builder(presets::N0)
-        .transport_config(build_low_latency_quic_config())
-        .bind()
-        .await
-        .map_err(|e| format!("iroh bind failed: {e}"))?;
+    let fastest_relay = pick_fastest_n0_relay().await;
+    let relay_mode = match fastest_relay {
+        Some(url) => RelayMode::custom([url]),
+        None => RelayMode::Default,
+    };
+
+    // Bind fixed UDP port 19849 (IPv4 + IPv6) so a single permanent Windows Firewall rule allows
+    // Direct P2P UDP hole-punching across EVERY DUO release! Fallback to ephemeral port if busy.
+    let endpoint = {
+        let pinned_res = Endpoint::builder(presets::N0)
+            .relay_mode(relay_mode.clone())
+            .transport_config(build_low_latency_quic_config())
+            .clear_ip_transports()
+            .bind_addr(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DUO_IROH_HOST_UDP_PORT))
+            .and_then(|b| b.bind_addr(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, DUO_IROH_HOST_UDP_PORT, 0, 0)));
+        match pinned_res {
+            Ok(b) => match b.bind().await {
+                Ok(ep) => ep,
+                Err(_) => Endpoint::builder(presets::N0)
+                    .relay_mode(relay_mode)
+                    .transport_config(build_low_latency_quic_config())
+                    .bind()
+                    .await
+                    .map_err(|e| format!("iroh bind failed: {e}"))?,
+            },
+            Err(_) => Endpoint::builder(presets::N0)
+                .relay_mode(relay_mode)
+                .transport_config(build_low_latency_quic_config())
+                .bind()
+                .await
+                .map_err(|e| format!("iroh bind failed: {e}"))?,
+        }
+    };
     let router = Router::builder(endpoint)
         .accept(DUO_IROH_ALPN, DuoIrohHostHandler { cfg })
         .spawn();
@@ -211,7 +297,18 @@ pub async fn start_dial_proxy(
         .map_err(|e| format!("local_addr failed: {e}"))?
         .port();
 
+    // Pin client relay to the Host's exact relay when present (e.g. Singapore aps1-1 ~54ms)
+    // so both peers share the same nearest relay while hole-punching Direct P2P in parallel!
+    let client_relay_mode = {
+        let host_relays: Vec<RelayUrl> = remote_addr.relay_urls().cloned().collect();
+        if !host_relays.is_empty() {
+            RelayMode::custom(host_relays)
+        } else {
+            RelayMode::Default
+        }
+    };
     let endpoint = Endpoint::builder(presets::N0)
+        .relay_mode(client_relay_mode)
         .transport_config(build_low_latency_quic_config())
         .bind()
         .await

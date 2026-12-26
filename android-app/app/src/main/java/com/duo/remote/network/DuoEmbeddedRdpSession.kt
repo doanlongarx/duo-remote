@@ -401,7 +401,8 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 }
                 add("/size:${w}x${h}")
                 add("/bpp:32")
-                add("/network:auto")
+                // Use broadband-high so Windows RDP doesn't throttle FPS down to 10-15fps over loopback proxies
+                add("/network:broadband-high")
                 add("/rfx")
                 // Single-stream H.264 AVC420 cuts mobile CPU decode & 4G bandwidth in HALF vs dual-stream AVC444!
                 if (LibFreeRDP.hasH264Support()) {

@@ -151,6 +151,7 @@ $pol = Get-ItemProperty "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Termi
 $svc = Get-Service TermService -ErrorAction SilentlyContinue
 $fwTcp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-TCP" -ErrorAction SilentlyContinue).Enabled
 $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction SilentlyContinue).Enabled
+$fwIroh = (Get-NetFirewallRule -DisplayName "DUO Iroh P2P QUIC (UDP 19849)" -ErrorAction SilentlyContinue | Select-Object -First 1).Enabled
 [PSCustomObject]@{
   caption = [string]$os.Caption
   sku = [int]$os.OperatingSystemSKU
@@ -162,6 +163,7 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
   svcRunning = ($null -ne $svc -and $svc.Status -eq 'Running')
   fwTcp = ([string]$fwTcp -eq 'True')
   fwUdp = ([string]$fwUdp -eq 'True')
+  fwIroh = ([string]$fwIroh -eq 'True')
 } | ConvertTo-Json -Compress
 `;
   const res = await runPowerShell(ps, 6000);
@@ -175,6 +177,7 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
   let svcRunning = false;
   let fwTcp = false;
   let fwUdp = false;
+  let fwIroh = false;
 
   if (res.ok && res.stdout) {
     try {
@@ -189,6 +192,7 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
         svcRunning?: boolean;
         fwTcp?: boolean;
         fwUdp?: boolean;
+        fwIroh?: boolean;
       };
       caption = parsed.caption || caption;
       sku = typeof parsed.sku === 'number' ? parsed.sku : sku;
@@ -200,6 +204,7 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
       svcRunning = Boolean(parsed.svcRunning);
       fwTcp = Boolean(parsed.fwTcp);
       fwUdp = Boolean(parsed.fwUdp);
+      fwIroh = Boolean(parsed.fwIroh);
     } catch {
       // ignore parse fallback
     }
@@ -209,13 +214,13 @@ $fwUdp = (Get-NetFirewallRule -Name "RemoteDesktop-UserMode-In-UDP" -ErrorAction
   const isHome = /home/i.test(caption) || sku === 101 || sku === 100 || sku === 98 || sku === 99;
   const listening = await probeTcpPort('127.0.0.1', port, 400);
   const enabled = !isHome && deny === 0 && (svcRunning || listening);
-  const optimized60fps = dwmInterval > 0 && dwmInterval <= 16 && avcHw === 1;
+  const optimized60fps = dwmInterval > 0 && dwmInterval <= 16 && avcHw === 1 && fwIroh;
   const directCandidates = collectLocalDirectRdpCandidates(port);
 
   const statusText = isHome
     ? 'Windows Home chưa có RDP Server gốc (vẫn điều khiển qua DUO H.264)'
     : enabled && listening
-      ? `Windows RDP sẵn sàng${optimized60fps ? ' (60fps GPU H.264)' : ''} · User: ${username}`
+      ? `Windows RDP sẵn sàng${optimized60fps ? ' (60fps GPU + P2P UDP)' : ''} · User: ${username}`
       : 'Windows Remote Desktop đang tắt — bấm Tự động bật RDP';
 
   return {
@@ -264,6 +269,9 @@ export async function autoSetupWindowsRdp(): Promise<{ ok: boolean; state: Windo
     'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services" -Name "bEnumerateHWBeforeSW" -Value 1 -Type DWord -Force',
     'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services" -Name "fEnableVirtualizedGraphics" -Value 1 -Type DWord -Force',
     'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services" -Name "AVC444ModePreferred" -Value 0 -Type DWord -Force',
+    // Permanent Windows Firewall rule for DUO Iroh P2P QUIC UDP hole-punching (works across ALL DUO versions!)
+    'Remove-NetFirewallRule -DisplayName "DUO Iroh P2P QUIC (UDP 19849)" -ErrorAction SilentlyContinue',
+    'New-NetFirewallRule -DisplayName "DUO Iroh P2P QUIC (UDP 19849)" -Direction Inbound -Protocol UDP -LocalPort 19849 -Action Allow -Profile Any -ErrorAction SilentlyContinue | Out-Null',
     'Enable-NetFirewallRule -DisplayGroup "Remote Desktop" -ErrorAction SilentlyContinue',
     'Set-Service -Name TermService -StartupType Automatic -ErrorAction SilentlyContinue',
     'Start-Service -Name TermService -ErrorAction SilentlyContinue',

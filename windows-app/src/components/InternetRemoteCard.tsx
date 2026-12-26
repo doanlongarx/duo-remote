@@ -503,7 +503,7 @@ export const InternetRemoteCard: React.FC<InternetRemoteCardProps> = ({
                     {rdpSettingUp
                       ? 'Đang tối ưu...'
                       : rdpState.enabled && rdpState.listening
-                        ? 'Tối ưu 60fps GPU'
+                        ? 'Tối ưu 60fps & P2P'
                         : 'Tự động bật RDP'}
                   </button>
                 )}
