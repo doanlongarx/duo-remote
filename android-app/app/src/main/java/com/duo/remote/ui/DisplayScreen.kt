@@ -923,6 +923,13 @@ fun DisplayScreen(
                                 var lastTouchMoveSendMs = 0L
                                 var pendingRelDx = 0f
                                 var pendingRelDy = 0f
+                                var trackpadCursorNx = 0.5f
+                                var trackpadCursorNy = 0.5f
+                                var trackpadLastLiftX = -10000f
+                                var trackpadLastLiftY = -10000f
+                                var trackpadLastLiftTs = 0L
+                                var trackpadAimStabilized = false
+                                val screenDensity = ctx.resources.displayMetrics.density
                                 var pendingLongPressRunnable: Runnable? = null
 
                                 fun cancelLongPressTimer(view: android.view.View) {
@@ -1158,14 +1165,43 @@ fun DisplayScreen(
                                             downTs = now
                                             if (isDirectTouch) {
                                                 client.sendMouseMoveAbsolute(nx, ny)
-                                            } else if (trackpadDragging) {
-                                                client.sendMouseButton("left", "down")
+                                            } else {
+                                                // Windows Trackpad mode: cursor sits diagonally UP-LEFT of touched finger so fingertip never hides it!
+                                                val mapped = WindowsTrackpadMapper.mapFingerToCursor(
+                                                    fingerX = ev.x,
+                                                    fingerY = ev.y,
+                                                    rectLeft = 0f,
+                                                    rectTop = 0f,
+                                                    rectWidth = w,
+                                                    rectHeight = h,
+                                                    density = screenDensity
+                                                )
+                                                trackpadAimStabilized = !trackpadDragging && WindowsTrackpadMapper.shouldHoldAimedCursor(
+                                                    downX = ev.x,
+                                                    downY = ev.y,
+                                                    lastLiftX = trackpadLastLiftX,
+                                                    lastLiftY = trackpadLastLiftY,
+                                                    elapsedSinceLiftMs = now - trackpadLastLiftTs,
+                                                    density = screenDensity
+                                                )
+                                                if (!trackpadAimStabilized && !trackpadDragging) {
+                                                    trackpadCursorNx = mapped.nx
+                                                    trackpadCursorNy = mapped.ny
+                                                    client.sendMouseMoveAbsolute(trackpadCursorNx, trackpadCursorNy)
+                                                }
+                                                if (trackpadDragging) {
+                                                    client.sendMouseButton("left", "down", trackpadCursorNx, trackpadCursorNy)
+                                                }
                                             }
                                             val lpRun = Runnable {
                                                 if (maxPointers == 1 && !directLeftDragging && !trackpadDragging && movedDist < 16f) {
                                                     longPressArmed = true
                                                     runCatching { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
-                                                    holdRingPx = downX to downY
+                                                    holdRingPx = if (isDirectTouch) {
+                                                        downX to downY
+                                                    } else {
+                                                        (trackpadCursorNx * w) to (trackpadCursorNy * h)
+                                                    }
                                                 }
                                             }
                                             pendingLongPressRunnable = lpRun
@@ -1205,8 +1241,8 @@ fun DisplayScreen(
                                                         client.sendMouseScroll(
                                                             (mdx / 24f).coerceIn(-3f, 3f),
                                                             (mdy / 22f).coerceIn(-3f, 3f),
-                                                            if (isDirectTouch) twoFingerStartMidNx else null,
-                                                            if (isDirectTouch) twoFingerStartMidNy else null
+                                                            if (isDirectTouch) twoFingerStartMidNx else trackpadCursorNx,
+                                                            if (isDirectTouch) twoFingerStartMidNy else trackpadCursorNy
                                                         )
                                                     }
                                                 }
@@ -1240,19 +1276,31 @@ fun DisplayScreen(
                                                         cancelLongPressTimer(v)
                                                         longPressArmed = false
                                                         trackpadDragging = true
-                                                        client.sendMouseButton("left", "down")
+                                                        client.sendMouseButton("left", "down", trackpadCursorNx, trackpadCursorNy)
                                                     } else if (totalDist >= 16f) {
                                                         cancelLongPressTimer(v)
                                                     }
                                                     if (abs(dx) > 0.5f || abs(dy) > 0.5f) {
-                                                        pendingRelDx += dx * 1.65f
-                                                        pendingRelDy += dy * 1.65f
+                                                        if (trackpadAimStabilized) {
+                                                            trackpadCursorNx = (trackpadCursorNx + dx / w).coerceIn(0f, 1f)
+                                                            trackpadCursorNy = (trackpadCursorNy + dy / h).coerceIn(0f, 1f)
+                                                        } else {
+                                                            val mapped = WindowsTrackpadMapper.mapFingerToCursor(
+                                                                fingerX = ev.x,
+                                                                fingerY = ev.y,
+                                                                rectLeft = 0f,
+                                                                rectTop = 0f,
+                                                                rectWidth = w,
+                                                                rectHeight = h,
+                                                                density = screenDensity
+                                                            )
+                                                            trackpadCursorNx = mapped.nx
+                                                            trackpadCursorNy = mapped.ny
+                                                        }
                                                         val nowMs = android.os.SystemClock.uptimeMillis()
                                                         if (nowMs - lastTouchMoveSendMs >= moveMinMs) {
                                                             lastTouchMoveSendMs = nowMs
-                                                            client.sendMouseMoveRelative(pendingRelDx, pendingRelDy)
-                                                            pendingRelDx = 0f
-                                                            pendingRelDy = 0f
+                                                            client.sendMouseMoveAbsolute(trackpadCursorNx, trackpadCursorNy)
                                                         }
                                                     }
                                                 }
@@ -1268,9 +1316,15 @@ fun DisplayScreen(
                                                 pendingRelDy = 0f
                                             }
                                             val isCancel = ev.actionMasked == MotionEvent.ACTION_CANCEL
+                                            if (!isDirectTouch && !isCancel && movedDist >= 12f) {
+                                                client.sendMouseMoveAbsolute(trackpadCursorNx, trackpadCursorNy)
+                                                trackpadLastLiftX = ev.x
+                                                trackpadLastLiftY = ev.y
+                                                trackpadLastLiftTs = System.currentTimeMillis()
+                                            }
                                             if (isCancel) {
                                                 if (directLeftDragging) client.sendMouseButton("left", "up", nx, ny)
-                                                if (trackpadDragging) client.sendMouseButton("left", "up")
+                                                if (trackpadDragging) client.sendMouseButton("left", "up", trackpadCursorNx, trackpadCursorNy)
                                                 directLeftDragging = false
                                                 trackpadDragging = false
                                                 longPressArmed = false
@@ -1310,23 +1364,23 @@ fun DisplayScreen(
                                                     }
                                                 }
                                             } else if (trackpadDragging) {
-                                                client.sendMouseButton("left", "up")
+                                                client.sendMouseButton("left", "up", trackpadCursorNx, trackpadCursorNy)
                                                 trackpadDragging = false
                                                 lastTapTs = 0L
                                             } else if (longPressArmed) {
-                                                client.sendMouseButton("right", "click")
+                                                client.sendMouseButton("right", "click", trackpadCursorNx, trackpadCursorNy)
                                                 longPressArmed = false
                                             } else {
                                                 val elapsed = System.currentTimeMillis() - downTs
                                                 if (maxPointers >= 2 && !twoFingerScrolling && twoFingerMovedDist < 28f && elapsed < 450L) {
-                                                    client.sendMouseButton("right", "click")
+                                                    client.sendMouseButton("right", "click", trackpadCursorNx, trackpadCursorNy)
                                                 } else if (movedDist < 20f && elapsed < 360L) {
                                                     val now = System.currentTimeMillis()
                                                     if (now - lastTapTs < 280L) {
-                                                        client.sendMouseButton("left", "dblclick")
+                                                        client.sendMouseButton("left", "dblclick", trackpadCursorNx, trackpadCursorNy)
                                                         lastTapTs = 0L
                                                     } else {
-                                                        client.sendMouseButton("left", "click")
+                                                        client.sendMouseButton("left", "click", trackpadCursorNx, trackpadCursorNy)
                                                         lastTapTs = now
                                                     }
                                                 }

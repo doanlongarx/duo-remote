@@ -7,10 +7,12 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.view.Choreographer
+import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -38,8 +40,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -92,14 +96,27 @@ private class EmbeddedRdpCanvasView(
 ) : SurfaceView(context), SurfaceHolder.Callback {
 
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val cursorFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.FILL
+    }
+    private val cursorStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.BLACK
+        style = Paint.Style.STROKE
+        strokeWidth = 2.6f
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val cursorPath = Path()
     private val srcRect = Rect()
     private val dstRect = RectF()
+    private val cursorDstRect = RectF()
     private val vsyncScheduled = AtomicBoolean(false)
     @Volatile private var surfaceReady = false
 
     var zoomScale: Float = 1f
     var panX: Float = 0f
     var panY: Float = 0f
+    @Volatile var showFallbackCursor: Boolean = false
 
     init {
         holder.addCallback(this)
@@ -132,18 +149,61 @@ private class EmbeddedRdpCanvasView(
         if (canvas == null) return
         try {
             canvas.drawColor(android.graphics.Color.BLACK)
+            var frameW = 0
+            var frameH = 0
             synchronized(session.bitmapLock) {
                 val bmp = session.surfaceBitmap
                 if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
-                    srcRect.set(0, 0, bmp.width, bmp.height)
-                    computeDisplayRect(bmp.width, bmp.height, canvas.width, canvas.height)
+                    frameW = bmp.width
+                    frameH = bmp.height
+                    srcRect.set(0, 0, frameW, frameH)
+                    computeDisplayRect(frameW, frameH, canvas.width, canvas.height)
                     canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
                 }
+            }
+            if (frameW > 0 && frameH > 0) {
+                drawRemotePointer(canvas, frameW, frameH)
             }
             session.markFrameDrawn()
         } finally {
             runCatching { h.unlockCanvasAndPost(canvas) }
         }
+    }
+
+    private fun drawRemotePointer(canvas: Canvas, frameW: Int, frameH: Int) {
+        val rx = session.cursorRemoteX
+        val ry = session.cursorRemoteY
+        if (rx < 0 || ry < 0) return
+        if (session.pointerHidden && !showFallbackCursor) return
+        val scaleX = dstRect.width() / frameW.toFloat()
+        val scaleY = dstRect.height() / frameH.toFloat()
+        val sx = dstRect.left + rx * scaleX
+        val sy = dstRect.top + ry * scaleY
+
+        synchronized(session.pointerLock) {
+            val pBmp = session.pointerBitmap
+            if (pBmp != null && !pBmp.isRecycled && pBmp.width > 0 && pBmp.height > 0) {
+                val pScale = maxOf(scaleX, resources.displayMetrics.density * 0.55f)
+                val left = sx - session.pointerHotX * pScale
+                val top = sy - session.pointerHotY * pScale
+                cursorDstRect.set(left, top, left + pBmp.width * pScale, top + pBmp.height * pScale)
+                canvas.drawBitmap(pBmp, null, cursorDstRect, bmpPaint)
+                return
+            }
+        }
+        if (!showFallbackCursor) return
+        val sz = 19f * resources.displayMetrics.density
+        cursorPath.reset()
+        cursorPath.moveTo(sx, sy)
+        cursorPath.lineTo(sx, sy + sz)
+        cursorPath.lineTo(sx + sz * 0.28f, sy + sz * 0.74f)
+        cursorPath.lineTo(sx + sz * 0.48f, sy + sz * 1.06f)
+        cursorPath.lineTo(sx + sz * 0.62f, sy + sz * 0.99f)
+        cursorPath.lineTo(sx + sz * 0.42f, sy + sz * 0.68f)
+        cursorPath.lineTo(sx + sz * 0.72f, sy + sz * 0.68f)
+        cursorPath.close()
+        canvas.drawPath(cursorPath, cursorFillPaint)
+        canvas.drawPath(cursorPath, cursorStrokePaint)
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -170,6 +230,43 @@ private class EmbeddedRdpCanvasView(
         val nx = ((vx - rect.left) / rect.width()).coerceIn(0f, 1f)
         val ny = ((vy - rect.top) / rect.height()).coerceIn(0f, 1f)
         return (nx * (bmp.width - 1)).roundToInt() to (ny * (bmp.height - 1)).roundToInt()
+    }
+
+    /**
+     * Trackpad mode mapper: places the Windows cursor diagonally UP-LEFT of the touched finger
+     * so the fingertip never obscures the cursor tip, while smoothly reaching 100% of edges.
+     */
+    fun mapTrackpadFingerToRemote(vx: Float, vy: Float): Triple<Int, Int, Pair<Float, Float>>? {
+        val bmp = session.surfaceBitmap ?: return null
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
+        val rect = computeDisplayRect(bmp.width, bmp.height, width, height)
+        if (rect.width() <= 1f || rect.height() <= 1f) return null
+        val mapped = WindowsTrackpadMapper.mapFingerToCursor(
+            fingerX = vx,
+            fingerY = vy,
+            rectLeft = rect.left,
+            rectTop = rect.top,
+            rectWidth = rect.width(),
+            rectHeight = rect.height(),
+            density = resources.displayMetrics.density
+        )
+        val rx = (mapped.nx * (bmp.width - 1)).roundToInt().coerceIn(0, bmp.width - 1)
+        val ry = (mapped.ny * (bmp.height - 1)).roundToInt().coerceIn(0, bmp.height - 1)
+        return Triple(rx, ry, mapped.viewX to mapped.viewY)
+    }
+
+    fun getRemoteScale(): Pair<Float, Float>? {
+        val bmp = session.surfaceBitmap ?: return null
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
+        val rect = computeDisplayRect(bmp.width, bmp.height, width, height)
+        if (rect.width() <= 1f || rect.height() <= 1f) return null
+        return (bmp.width / rect.width()) to (bmp.height / rect.height())
+    }
+
+    fun getRemoteSize(): Pair<Int, Int>? {
+        val bmp = session.surfaceBitmap ?: return null
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
+        return bmp.width to bmp.height
     }
 
     private fun computeDisplayRect(bw: Int, bh: Int, surfaceW: Int, surfaceH: Int): RectF {
@@ -199,6 +296,7 @@ fun EmbeddedRdpScreen(
     val rdpState by session.state.collectAsState()
     var hudExpanded by remember { mutableStateOf(true) }
     var viewOnlyLocked by remember { mutableStateOf(false) }
+    var trackpadMode by remember { mutableStateOf(false) }
     var hostImeOpen by remember { mutableStateOf(false) }
     var imeBridge by remember { mutableStateOf<RemoteHostImeBridge?>(null) }
     var canvasViewRef by remember { mutableStateOf<EmbeddedRdpCanvasView?>(null) }
@@ -282,6 +380,16 @@ fun EmbeddedRdpScreen(
                     var pinchPrevSpan = 0f
                     var pinchPrevCx = 0f
                     var pinchPrevCy = 0f
+                    var tpCursorRx = -1
+                    var tpCursorRy = -1
+                    var tpCursorViewX = 0f
+                    var tpCursorViewY = 0f
+                    var tpLastLiftX = -10000f
+                    var tpLastLiftY = -10000f
+                    var tpLastLiftTs = 0L
+                    var tpAimStabilized = false
+                    var tpDragging = false
+                    val screenDensity = ctx.resources.displayMetrics.density
                     var longPressRunnable: Runnable? = null
 
                     fun cancelHold(v: View) {
@@ -379,7 +487,7 @@ fun EmbeddedRdpScreen(
                             return@setOnTouchListener true
                         }
 
-                        // Native Windows Touchscreen gestures inside DUO
+                        // Native Windows Touchscreen / Offset Trackpad gestures inside DUO
                         if (ev.pointerCount > maxPointers) maxPointers = ev.pointerCount
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
@@ -387,19 +495,48 @@ fun EmbeddedRdpScreen(
                                 imeBridge?.resetComposingBuffer()
                                 downX = ev.x; downY = ev.y
                                 prevX = ev.x; prevY = ev.y
-                                downTs = System.currentTimeMillis()
+                                val now = System.currentTimeMillis()
+                                downTs = now
                                 movedDist = 0f
                                 maxPointers = 1
                                 dragging = false
                                 twoFingerScrolling = false
                                 longPressArmed = false
-                                mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
-                                    session.sendMouseMove(rx, ry)
+                                if (trackpadMode) {
+                                    tpDragging = (now - lastTapTs < 280L) && tpCursorRx >= 0
+                                    tpAimStabilized = !tpDragging && tpCursorRx >= 0 && WindowsTrackpadMapper.shouldHoldAimedCursor(
+                                        downX = ev.x,
+                                        downY = ev.y,
+                                        lastLiftX = tpLastLiftX,
+                                        lastLiftY = tpLastLiftY,
+                                        elapsedSinceLiftMs = now - tpLastLiftTs,
+                                        density = screenDensity
+                                    )
+                                    if (!tpAimStabilized && !tpDragging) {
+                                        mapTrackpadFingerToRemote(ev.x, ev.y)?.let { (rx, ry, vPt) ->
+                                            tpCursorRx = rx; tpCursorRy = ry
+                                            tpCursorViewX = vPt.first; tpCursorViewY = vPt.second
+                                            session.sendMouseMove(rx, ry)
+                                        }
+                                    }
+                                    if (tpDragging && tpCursorRx >= 0) {
+                                        session.sendMouseLeft(tpCursorRx, tpCursorRy, true)
+                                    }
+                                } else {
+                                    tpDragging = false
+                                    mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
+                                        session.sendMouseMove(rx, ry)
+                                    }
                                 }
                                 val r = Runnable {
-                                    if (maxPointers == 1 && movedDist < 24f && !dragging) {
+                                    if (maxPointers == 1 && movedDist < 24f && !dragging && !tpDragging) {
                                         longPressArmed = true
-                                        holdRingPx = downX to downY
+                                        runCatching { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+                                        holdRingPx = if (trackpadMode && tpCursorRx >= 0) {
+                                            tpCursorViewX to tpCursorViewY
+                                        } else {
+                                            downX to downY
+                                        }
                                     }
                                 }
                                 longPressRunnable = r
@@ -414,6 +551,10 @@ fun EmbeddedRdpScreen(
                                     }
                                     dragging = false
                                 }
+                                if (tpDragging && tpCursorRx >= 0) {
+                                    session.sendMouseLeft(tpCursorRx, tpCursorRy, false)
+                                    tpDragging = false
+                                }
                                 if (ev.pointerCount == 2) {
                                     prevX = (ev.getX(0) + ev.getX(1)) / 2f
                                     prevY = (ev.getY(0) + ev.getY(1)) / 2f
@@ -426,25 +567,61 @@ fun EmbeddedRdpScreen(
                                     val dy = cy - prevY
                                     if (kotlin.math.abs(dy) > 3f) {
                                         twoFingerScrolling = true
-                                        mapViewToRemote(cx, cy)?.let { (rx, ry) ->
-                                            session.sendMouseWheel(rx, ry, (dy * 4f).roundToInt())
+                                        if (trackpadMode && tpCursorRx >= 0) {
+                                            session.sendMouseWheel(tpCursorRx, tpCursorRy, (dy * 4f).roundToInt())
+                                        } else {
+                                            mapViewToRemote(cx, cy)?.let { (rx, ry) ->
+                                                session.sendMouseWheel(rx, ry, (dy * 4f).roundToInt())
+                                            }
                                         }
                                     }
                                     prevX = cx; prevY = cy
                                 } else {
+                                    val dx = ev.x - prevX
+                                    val dy = ev.y - prevY
                                     val d = hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble()).toFloat()
                                     if (d > movedDist) movedDist = d
-                                    if (d > 20f) {
-                                        cancelHold(v)
-                                        longPressArmed = false
-                                        if (!dragging) {
-                                            mapViewToRemote(downX, downY)?.let { (rx, ry) ->
-                                                session.sendMouseLeft(rx, ry, true)
-                                                dragging = true
+                                    if (trackpadMode) {
+                                        if (longPressArmed && !tpDragging && d > 16f) {
+                                            cancelHold(v)
+                                            longPressArmed = false
+                                            if (tpCursorRx >= 0) {
+                                                session.sendMouseLeft(tpCursorRx, tpCursorRy, true)
+                                                tpDragging = true
+                                            }
+                                        } else if (d > 16f) {
+                                            cancelHold(v)
+                                        }
+                                        if (tpAimStabilized && tpCursorRx >= 0) {
+                                            val scale = getRemoteScale()
+                                            val rSize = getRemoteSize()
+                                            if (scale != null && rSize != null) {
+                                                tpCursorRx = (tpCursorRx + (dx * scale.first).roundToInt()).coerceIn(0, rSize.first - 1)
+                                                tpCursorRy = (tpCursorRy + (dy * scale.second).roundToInt()).coerceIn(0, rSize.second - 1)
+                                                tpCursorViewX += dx
+                                                tpCursorViewY += dy
+                                                session.sendMouseMove(tpCursorRx, tpCursorRy)
+                                            }
+                                        } else {
+                                            mapTrackpadFingerToRemote(ev.x, ev.y)?.let { (rx, ry, vPt) ->
+                                                tpCursorRx = rx; tpCursorRy = ry
+                                                tpCursorViewX = vPt.first; tpCursorViewY = vPt.second
+                                                session.sendMouseMove(rx, ry)
                                             }
                                         }
-                                        mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
-                                            session.sendMouseMove(rx, ry)
+                                    } else {
+                                        if (d > 20f) {
+                                            cancelHold(v)
+                                            longPressArmed = false
+                                            if (!dragging) {
+                                                mapViewToRemote(downX, downY)?.let { (rx, ry) ->
+                                                    session.sendMouseLeft(rx, ry, true)
+                                                    dragging = true
+                                                }
+                                            }
+                                            mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
+                                                session.sendMouseMove(rx, ry)
+                                            }
                                         }
                                     }
                                     prevX = ev.x; prevY = ev.y
@@ -452,38 +629,73 @@ fun EmbeddedRdpScreen(
                             }
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                 cancelHold(v)
-                                val pt = mapViewToRemote(ev.x, ev.y)
                                 val elapsed = System.currentTimeMillis() - downTs
-                                when {
-                                    dragging -> {
-                                        pt?.let { (rx, ry) -> session.sendMouseLeft(rx, ry, false) }
-                                        dragging = false
+                                if (trackpadMode) {
+                                    if (ev.actionMasked != MotionEvent.ACTION_CANCEL && movedDist >= 12f) {
+                                        tpLastLiftX = ev.x
+                                        tpLastLiftY = ev.y
+                                        tpLastLiftTs = System.currentTimeMillis()
                                     }
-                                    twoFingerScrolling -> {
-                                        twoFingerScrolling = false
-                                    }
-                                    maxPointers >= 2 && elapsed < 450L -> {
-                                        mapViewToRemote(downX, downY)?.let { (rx, ry) ->
-                                            session.sendMouseClick(rx, ry, rightButton = true)
-                                        }
-                                    }
-                                    longPressArmed -> {
-                                        mapViewToRemote(downX, downY)?.let { (rx, ry) ->
-                                            session.sendMouseClick(rx, ry, rightButton = true)
-                                        }
-                                        longPressArmed = false
-                                    }
-                                    pt != null -> {
-                                        val now = System.currentTimeMillis()
-                                        val tapDelta = hypot((ev.x - lastTapX).toDouble(), (ev.y - lastTapY).toDouble())
-                                        if (now - lastTapTs < 300L && tapDelta < 48.0) {
-                                            session.sendMouseDoubleClick(pt.first, pt.second)
+                                    when {
+                                        tpDragging -> {
+                                            if (tpCursorRx >= 0) session.sendMouseLeft(tpCursorRx, tpCursorRy, false)
+                                            tpDragging = false
                                             lastTapTs = 0L
-                                        } else {
-                                            session.sendMouseClick(pt.first, pt.second, rightButton = false)
-                                            lastTapTs = now
-                                            lastTapX = ev.x
-                                            lastTapY = ev.y
+                                        }
+                                        twoFingerScrolling -> {
+                                            twoFingerScrolling = false
+                                        }
+                                        maxPointers >= 2 && elapsed < 450L -> {
+                                            if (tpCursorRx >= 0) session.sendMouseClick(tpCursorRx, tpCursorRy, rightButton = true)
+                                        }
+                                        longPressArmed -> {
+                                            if (tpCursorRx >= 0) session.sendMouseClick(tpCursorRx, tpCursorRy, rightButton = true)
+                                            longPressArmed = false
+                                        }
+                                        movedDist < 20f && elapsed < 360L && tpCursorRx >= 0 -> {
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastTapTs < 280L) {
+                                                session.sendMouseDoubleClick(tpCursorRx, tpCursorRy)
+                                                lastTapTs = 0L
+                                            } else {
+                                                session.sendMouseClick(tpCursorRx, tpCursorRy, rightButton = false)
+                                                lastTapTs = now
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    val pt = mapViewToRemote(ev.x, ev.y)
+                                    when {
+                                        dragging -> {
+                                            pt?.let { (rx, ry) -> session.sendMouseLeft(rx, ry, false) }
+                                            dragging = false
+                                        }
+                                        twoFingerScrolling -> {
+                                            twoFingerScrolling = false
+                                        }
+                                        maxPointers >= 2 && elapsed < 450L -> {
+                                            mapViewToRemote(downX, downY)?.let { (rx, ry) ->
+                                                session.sendMouseClick(rx, ry, rightButton = true)
+                                            }
+                                        }
+                                        longPressArmed -> {
+                                            mapViewToRemote(downX, downY)?.let { (rx, ry) ->
+                                                session.sendMouseClick(rx, ry, rightButton = true)
+                                            }
+                                            longPressArmed = false
+                                        }
+                                        pt != null -> {
+                                            val now = System.currentTimeMillis()
+                                            val tapDelta = hypot((ev.x - lastTapX).toDouble(), (ev.y - lastTapY).toDouble())
+                                            if (now - lastTapTs < 300L && tapDelta < 48.0) {
+                                                session.sendMouseDoubleClick(pt.first, pt.second)
+                                                lastTapTs = 0L
+                                            } else {
+                                                session.sendMouseClick(pt.first, pt.second, rightButton = false)
+                                                lastTapTs = now
+                                                lastTapX = ev.x
+                                                lastTapY = ev.y
+                                            }
                                         }
                                     }
                                 }
@@ -495,7 +707,10 @@ fun EmbeddedRdpScreen(
             },
             update = { view ->
                 canvasViewRef = view
-                if (view.zoomScale != lockedZoom || view.panX != lockedPanX || view.panY != lockedPanY) {
+                val needsRedraw = view.zoomScale != lockedZoom || view.panX != lockedPanX ||
+                    view.panY != lockedPanY || view.showFallbackCursor != trackpadMode
+                view.showFallbackCursor = trackpadMode
+                if (needsRedraw) {
                     view.zoomScale = lockedZoom
                     view.panX = lockedPanX
                     view.panY = lockedPanY
@@ -613,6 +828,23 @@ fun EmbeddedRdpScreen(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = DuoColors.Accent
+                    )
+                }
+
+                // Trackpad / Direct Touch toggle (Trackpad offsets cursor diagonally up-left of finger!)
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(if (trackpadMode) DuoColors.Accent else Color(0xFF24242C))
+                        .duoInteractive(CircleShape) { trackpadMode = !trackpadMode },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (trackpadMode) Icons.Default.Mouse else Icons.Default.TouchApp,
+                        contentDescription = if (trackpadMode) "Trackpad" else "Cảm ứng",
+                        tint = if (trackpadMode) DuoColors.OnAccent else Color.White,
+                        modifier = Modifier.size(14.dp)
                     )
                 }
 

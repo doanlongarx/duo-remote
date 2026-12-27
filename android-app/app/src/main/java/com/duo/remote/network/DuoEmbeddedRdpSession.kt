@@ -78,6 +78,21 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     @Volatile var surfaceBitmap: Bitmap? = null
         private set
 
+    // Remote Windows cursor bitmap + hotspot from FreeRDP OnPointerSet + live cursor coordinates
+    val pointerLock = Any()
+    @Volatile var pointerBitmap: Bitmap? = null
+        private set
+    @Volatile var pointerHotX: Int = 0
+        private set
+    @Volatile var pointerHotY: Int = 0
+        private set
+    @Volatile var pointerHidden: Boolean = false
+        private set
+    @Volatile var cursorRemoteX: Int = -1
+        private set
+    @Volatile var cursorRemoteY: Int = -1
+        private set
+
     @Volatile var onFrameUpdated: (() -> Unit)? = null
     @Volatile var onSessionEnded: (() -> Unit)? = null
 
@@ -373,9 +388,44 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 }
 
                 override fun OnRemoteClipboardImageChanged(data: ByteArray?) = Unit
-                override fun OnPointerSet(pixels: IntArray?, width: Int, height: Int, hotX: Int, hotY: Int) = Unit
-                override fun OnPointerSetNull() = Unit
-                override fun OnPointerSetDefault() = Unit
+                override fun OnPointerSet(pixels: IntArray?, width: Int, height: Int, hotX: Int, hotY: Int) {
+                    if (sessionGen.get() != gen) return
+                    if (pixels == null || width <= 0 || height <= 0 || pixels.size < width * height) {
+                        synchronized(pointerLock) {
+                            pointerBitmap = null
+                            pointerHidden = false
+                        }
+                        onFrameUpdated?.invoke()
+                        return
+                    }
+                    runCatching {
+                        val bmp = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+                        synchronized(pointerLock) {
+                            pointerBitmap = bmp
+                            pointerHotX = hotX.coerceIn(0, width - 1)
+                            pointerHotY = hotY.coerceIn(0, height - 1)
+                            pointerHidden = false
+                        }
+                        onFrameUpdated?.invoke()
+                    }
+                }
+                override fun OnPointerSetNull() {
+                    if (sessionGen.get() != gen) return
+                    synchronized(pointerLock) {
+                        pointerHidden = true
+                    }
+                    onFrameUpdated?.invoke()
+                }
+                override fun OnPointerSetDefault() {
+                    if (sessionGen.get() != gen) return
+                    synchronized(pointerLock) {
+                        pointerBitmap = null
+                        pointerHotX = 0
+                        pointerHotY = 0
+                        pointerHidden = false
+                    }
+                    onFrameUpdated?.invoke()
+                }
                 override fun OnRailWindowUpdate(windowId: Long, width: Int, height: Int, pixels: IntArray?) = Unit
                 override fun OnRailWindowMove(windowId: Long, x: Int, y: Int, w: Int, h: Int) = Unit
                 override fun OnRailWindowHide(windowId: Long) = Unit
@@ -548,6 +598,9 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     fun sendMouseMove(x: Int, y: Int) {
         val inst = instancePtr
         if (inst == 0L || !_state.value.connected) return
+        cursorRemoteX = x
+        cursorRemoteY = y
+        onFrameUpdated?.invoke()
         pendingMoveX.set(x)
         pendingMoveY.set(y)
         val nowNs = System.nanoTime()
@@ -577,6 +630,9 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     fun sendMouseLeft(x: Int, y: Int, down: Boolean) {
         val inst = instancePtr
         if (inst == 0L || !_state.value.connected) return
+        cursorRemoteX = x
+        cursorRemoteY = y
+        onFrameUpdated?.invoke()
         val flags = LibFreeRDP.PTRFLAGS_LBUTTON or (if (down) LibFreeRDP.PTRFLAGS_DOWN else 0)
         pendingMoveX.set(-1)
         pendingMoveY.set(-1)
@@ -588,6 +644,9 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     fun sendMouseClick(x: Int, y: Int, rightButton: Boolean = false) {
         val inst = instancePtr
         if (inst == 0L || !_state.value.connected) return
+        cursorRemoteX = x
+        cursorRemoteY = y
+        onFrameUpdated?.invoke()
         val btn = if (rightButton) LibFreeRDP.PTRFLAGS_RBUTTON else LibFreeRDP.PTRFLAGS_LBUTTON
         inputExecutor.execute {
             runCatching {
@@ -600,6 +659,9 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     fun sendMouseDoubleClick(x: Int, y: Int) {
         val inst = instancePtr
         if (inst == 0L || !_state.value.connected) return
+        cursorRemoteX = x
+        cursorRemoteY = y
+        onFrameUpdated?.invoke()
         val down = LibFreeRDP.PTRFLAGS_LBUTTON or LibFreeRDP.PTRFLAGS_DOWN
         val up = LibFreeRDP.PTRFLAGS_LBUTTON
         inputExecutor.execute {
