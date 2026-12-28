@@ -1573,6 +1573,42 @@ export class DuoHubServer {
     }
   }
 
+  public applyAliasToKnownDevices(deviceId: string, customName: string): void {
+    const cleanId = String(deviceId || '').trim();
+    const cleanName = String(customName || '').trim();
+    if (!cleanId) return;
+    let changed = false;
+
+    for (const [k, d] of this.discoveredDevices.entries()) {
+      if (d.id === cleanId || k === cleanId || d.ip === cleanId) {
+        const nextName = cleanName || d.deviceModel || d.name;
+        if (d.name !== nextName) {
+          d.name = nextName;
+          changed = true;
+        }
+      }
+    }
+
+    let peerChanged = false;
+    for (const p of this.peers.values()) {
+      if (p.info.peerId === cleanId || p.info.remoteIp === cleanId) {
+        const nextName = cleanName || p.info.deviceModel || p.info.deviceName;
+        if (p.info.deviceName !== nextName) {
+          p.info.deviceName = nextName;
+          peerChanged = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.saveKnownDevices();
+      this.sendToLocal({ type: 'discovered_devices', devices: this.getDiscoveredDevices() });
+    }
+    if (peerChanged) {
+      this.emitPeersState();
+    }
+  }
+
   public removeDiscoveredDevice(idOrIp: string): { ok: boolean; removed: boolean } {
     const clean = String(idOrIp || '').trim();
     if (!clean) return { ok: false, removed: false };

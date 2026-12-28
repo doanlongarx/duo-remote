@@ -212,6 +212,15 @@ export const App: React.FC = () => {
   const [superConnectingKey, setSuperConnectingKey] = useState<string | null>(null);
   const [superBulkBusy, setSuperBulkBusy] = useState<boolean>(false);
   const [superStatusHint, setSuperStatusHint] = useState<string>('');
+  const [hiddenSuperDeviceIds, setHiddenSuperDeviceIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('duo_hidden_super_devices');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const lastHubBulkActionRef = useRef<'connect' | 'disconnect' | null>(null);
   const superHintTimerRef = useRef<number | null>(null);
   const pendingSmartControlRef = useRef<{
@@ -3396,35 +3405,45 @@ export const App: React.FC = () => {
   };
 
   // Unified, deduplicated Super Device list (USB 0ms -> LAN -> VPN -> Internet RDP/DUO -> Standby)
-  const superDevices = useMemo(
-    () =>
-      buildWindowsSuperDevices({
-        peers,
-        adbDevices,
-        discoveredDevices,
-        accountDevices: accountSync?.devices || [],
-        remotePcHostIp: remotePcSession?.hostIp,
-        remotePcHostName: remotePcSession?.hostName,
-        remotePcConnected: Boolean(remotePcSession?.connected),
-        remotePcRttMs: remotePcSession?.rttMs,
-        selfDeviceId: host?.deviceId,
-        selfDeviceName: host?.deviceName,
-        selfIps: host?.ips || [],
-      }),
-    [
+  const superDevices = useMemo(() => {
+    const hiddenSet = new Set(hiddenSuperDeviceIds.map((s) => s.trim().toLowerCase()).filter(Boolean));
+    const built = buildWindowsSuperDevices({
       peers,
       adbDevices,
       discoveredDevices,
-      accountSync?.devices,
-      remotePcSession?.hostIp,
-      remotePcSession?.hostName,
-      remotePcSession?.connected,
-      remotePcSession?.rttMs,
-      host?.deviceId,
-      host?.deviceName,
-      host?.ips,
-    ]
-  );
+      accountDevices: accountSync?.devices || [],
+      displayNodes,
+      remotePcHostIp: remotePcSession?.hostIp,
+      remotePcHostName: remotePcSession?.hostName,
+      remotePcConnected: Boolean(remotePcSession?.connected),
+      remotePcRttMs: remotePcSession?.rttMs,
+      selfDeviceId: host?.deviceId,
+      selfDeviceName: host?.deviceName,
+      selfIps: host?.ips || [],
+    });
+    if (hiddenSet.size === 0) return built;
+    return built.filter((n) => {
+      if (n.connected) return true;
+      const keys = [n.key, n.canonicalPeerId, n.hardwareSerial, n.lanIp]
+        .filter(Boolean)
+        .map((s) => String(s).trim().toLowerCase());
+      return !keys.some((k) => hiddenSet.has(k));
+    });
+  }, [
+    peers,
+    adbDevices,
+    discoveredDevices,
+    accountSync?.devices,
+    displayNodes,
+    hiddenSuperDeviceIds,
+    remotePcSession?.hostIp,
+    remotePcSession?.hostName,
+    remotePcSession?.connected,
+    remotePcSession?.rttMs,
+    host?.deviceId,
+    host?.deviceName,
+    host?.ips,
+  ]);
 
   // Auto-fulfill smart connect/extend the instant a woken/invited/USB-bridged Android peer connects!
   useEffect(() => {
@@ -5069,6 +5088,47 @@ export const App: React.FC = () => {
                   void window.duo?.disconnectPeer?.(node.peer.peerId);
                 } else if (remotePcSession?.connected && node.os === 'windows') {
                   handleDisconnectRemotePc();
+                }
+              }}
+              onRenameDevice={async (node, newName) => {
+                const targetId =
+                  node.canonicalPeerId ||
+                  node.peer?.peerId ||
+                  node.discovered?.id ||
+                  node.accountDevice?.deviceKey ||
+                  node.lanIp ||
+                  node.key;
+                const res = await window.duo?.setDisplayAlias?.(targetId, newName);
+                if (res?.nodes) setDisplayNodes(res.nodes);
+              }}
+              onRemoveDevice={async (node) => {
+                if (node.peer) {
+                  await window.duo?.disconnectPeer?.(node.peer.peerId);
+                } else if (remotePcSession?.connected && node.os === 'windows') {
+                  handleDisconnectRemotePc();
+                }
+                const targetId =
+                  node.discovered?.id ||
+                  node.canonicalPeerId ||
+                  node.peer?.peerId ||
+                  node.lanIp ||
+                  '';
+                if (targetId) {
+                  await window.duo?.removeDevice?.(targetId);
+                }
+                const hideTokens = [node.key, node.canonicalPeerId, node.hardwareSerial, node.lanIp].filter(
+                  (x): x is string => Boolean(x && x.trim())
+                );
+                if (hideTokens.length > 0) {
+                  setHiddenSuperDeviceIds((prev) => {
+                    const next = Array.from(new Set([...prev, ...hideTokens]));
+                    try {
+                      localStorage.setItem('duo_hidden_super_devices', JSON.stringify(next));
+                    } catch {
+                      // ignore
+                    }
+                    return next;
+                  });
                 }
               }}
               onToggleAllDevices={() => void handleToggleAllSuperDevices()}

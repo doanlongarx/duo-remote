@@ -39,6 +39,8 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -133,10 +135,14 @@ fun SuperDeviceScreen(
     onExtendScreen: (SuperDeviceNode) -> Unit,
     onSendFiles: (SuperDeviceNode) -> Unit,
     onDisconnectDevice: (SuperDeviceNode) -> Unit,
+    onRenameDevice: (SuperDeviceNode, String) -> Unit,
+    onRemoveDevice: (SuperDeviceNode) -> Unit,
     onToggleAllDevices: () -> Unit,
     onOpenAccountDialog: () -> Unit
 ) {
+    var showOfflineDevices by remember { mutableStateOf(false) }
     var actionSheetKey by remember { mutableStateOf<String?>(null) }
+    var renameTargetNode by remember { mutableStateOf<SuperDeviceNode?>(null) }
     var draggingKey by remember { mutableStateOf<String?>(null) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
@@ -317,7 +323,10 @@ fun SuperDeviceScreen(
         }
 
         val dockedDevices = remember(devices) { devices.filter { it.connected } }
-        val orbitalDevices = remember(devices) { devices.filter { !it.connected } }
+        val offlineDevices = remember(devices) { devices.filter { !it.connected && !it.online } }
+        val orbitalDevices = remember(devices, showOfflineDevices) {
+            devices.filter { !it.connected && (showOfflineDevices || it.online) }
+        }
 
         // 3. Center Hub Orb: THIS DEVICE — 1st tap connects all secondary devices, 2nd tap disconnects all
         Box(
@@ -627,122 +636,86 @@ fun SuperDeviceScreen(
             }
         }
 
-        // 5. Minimal Floating Quick Action Sheet (shown ONLY on long-press of a device orb)
-        if (liveSheetNode != null) {
-            Column(
+        // 5. Minimal Bottom-Right Corner Dot: collects ALL offline devices (hidden by default; 1st tap opens, 2nd tap hides)
+        if (offlineDevices.isNotEmpty()) {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp, vertical = 62.dp)
-                    .widthIn(max = 420.dp)
-                    .fillMaxWidth()
-                    .shadow(16.dp, RoundedCornerShape(22.dp))
-                    .clip(RoundedCornerShape(22.dp))
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 52.dp)
+                    .size(34.dp)
+                    .shadow(elevation = if (showOfflineDevices) 8.dp else 4.dp, shape = CircleShape)
+                    .clip(CircleShape)
                     .background(DuoColors.Surface)
-                    .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .border(
+                        width = if (showOfflineDevices) 1.5.dp else 1.dp,
+                        color = if (showOfflineDevices) DuoColors.Accent else DuoColors.Hairline,
+                        shape = CircleShape
+                    )
+                    .duoInteractive(CircleShape) { showOfflineDevices = !showOfflineDevices },
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = liveSheetNode.name,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DuoColors.InkPrimary,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(DuoColors.AccentSoft)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = liveSheetNode.routeBadge,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = DuoColors.Accent
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(DuoColors.Subtle)
-                            .duoInteractive(CircleShape) { actionSheetKey = null },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Đóng",
-                            tint = DuoColors.InkSecondary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SuperActionPill(
-                        label = "Điều khiển",
-                        icon = Icons.Default.Monitor,
-                        primary = true,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            actionSheetKey = null
-                            onSmartConnect(liveSheetNode)
-                        }
-                    )
-                    if (liveSheetNode.os == "windows" || liveSheetNode.connected) {
-                        SuperActionPill(
-                            label = "Màn hình phụ",
-                            icon = Icons.Default.Tablet,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                actionSheetKey = null
-                                onExtendScreen(liveSheetNode)
-                            }
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SuperActionPill(
-                        label = "Gửi tệp",
-                        icon = Icons.Default.FolderOpen,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            actionSheetKey = null
-                            onSendFiles(liveSheetNode)
-                        }
-                    )
-                    if (liveSheetNode.connected) {
-                        SuperActionPill(
-                            label = "Ngắt",
-                            icon = Icons.Default.PowerSettingsNew,
-                            danger = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                actionSheetKey = null
-                                onDisconnectDevice(liveSheetNode)
-                            }
-                        )
-                    }
-                }
+                Box(
+                    modifier = Modifier
+                        .size(if (showOfflineDevices) 10.dp else 8.dp)
+                        .clip(CircleShape)
+                        .background(if (showOfflineDevices) DuoColors.Accent else DuoColors.InkMuted)
+                )
             }
         }
 
-        // 6. Quiet Bottom Status / Single-line Gmail or Phone Sync Pill
+        // 6. Minimal Floating Quick Action Sheet (shown on long-press — displays #index, IP, route, actions + Rename/Delete)
+        if (liveSheetNode != null) {
+            SuperDeviceActionSheet(
+                node = liveSheetNode,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 62.dp),
+                onDismiss = { actionSheetKey = null },
+                onSmartConnect = {
+                    actionSheetKey = null
+                    onSmartConnect(liveSheetNode)
+                },
+                onExtendScreen = {
+                    actionSheetKey = null
+                    onExtendScreen(liveSheetNode)
+                },
+                onSendFiles = {
+                    actionSheetKey = null
+                    onSendFiles(liveSheetNode)
+                },
+                onDisconnect = {
+                    actionSheetKey = null
+                    onDisconnectDevice(liveSheetNode)
+                },
+                onOpenRename = {
+                    actionSheetKey = null
+                    renameTargetNode = liveSheetNode
+                },
+                onDelete = {
+                    actionSheetKey = null
+                    onRemoveDevice(liveSheetNode)
+                }
+            )
+        }
+
+        if (renameTargetNode != null) {
+            SuperDeviceRenameDialog(
+                node = renameTargetNode!!,
+                onConfirm = { newName ->
+                    val target = renameTargetNode!!
+                    renameTargetNode = null
+                    onRenameDevice(target, newName)
+                },
+                onDelete = {
+                    val target = renameTargetNode!!
+                    renameTargetNode = null
+                    onRemoveDevice(target)
+                },
+                onDismiss = { renameTargetNode = null }
+            )
+        }
+
+        // 7. Quiet Bottom Status / Single-line Gmail or Phone Sync Pill
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -817,14 +790,270 @@ fun SuperDeviceScreen(
                         textAlign = TextAlign.Center
                     )
                 }
-                else -> {
+                allPositioned.isEmpty() && offlineDevices.isNotEmpty() -> {
                     Text(
-                        text = "Chạm tâm để kết nối / ngắt tất cả · Chạm thiết bị để điều khiển · Nhấn giữ chọn tác vụ",
+                        text = "Chưa có thiết bị trực tuyến · Chạm chấm góc phải dưới để mở ${offlineDevices.size} máy ngoại tuyến",
                         fontSize = 11.sp,
                         color = DuoColors.InkMuted,
                         textAlign = TextAlign.Center
                     )
                 }
+                else -> {
+                    Text(
+                        text = "Chạm tâm kết nối / ngắt tất cả · Ấn giữ thiết bị để xem IP, đổi tên hoặc xóa",
+                        fontSize = 11.sp,
+                        color = DuoColors.InkMuted,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuperDeviceActionSheet(
+    node: SuperDeviceNode,
+    modifier: Modifier = Modifier,
+    onDismiss: () -> Unit,
+    onSmartConnect: () -> Unit,
+    onExtendScreen: () -> Unit,
+    onSendFiles: () -> Unit,
+    onDisconnect: () -> Unit,
+    onOpenRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val ipLabel = node.lanIp.takeIf { it.isNotBlank() && it != "127.0.0.1" }
+        ?: node.discoveredHost?.ip?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
+        ?: if (node.route == com.duo.remote.core.SmartRouteKind.USB) "USB 0ms" else "Internet P2P"
+
+    Column(
+        modifier = modifier
+            .widthIn(max = 420.dp)
+            .fillMaxWidth()
+            .shadow(16.dp, RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(22.dp))
+            .background(DuoColors.Surface)
+            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(DuoColors.Accent)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "#${node.displayIndex}",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
+                )
+            }
+            Text(
+                text = node.name,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = DuoColors.InkPrimary,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(DuoColors.Canvas)
+                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = ipLabel,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = DuoColors.InkSecondary
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(DuoColors.AccentSoft)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = node.routeBadge,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.Accent
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(DuoColors.Subtle)
+                    .duoInteractive(CircleShape) { onDismiss() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Đóng",
+                    tint = DuoColors.InkSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SuperActionPill(
+                label = "Điều khiển",
+                icon = Icons.Default.Monitor,
+                primary = true,
+                modifier = Modifier.weight(1f),
+                onClick = onSmartConnect
+            )
+            if (node.os == "windows" || node.connected) {
+                SuperActionPill(
+                    label = "Màn hình phụ",
+                    icon = Icons.Default.Tablet,
+                    modifier = Modifier.weight(1f),
+                    onClick = onExtendScreen
+                )
+            }
+            SuperActionPill(
+                label = "Gửi tệp",
+                icon = Icons.Default.FolderOpen,
+                modifier = Modifier.weight(1f),
+                onClick = onSendFiles
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SuperActionPill(
+                label = "Đổi tên",
+                icon = Icons.Default.Edit,
+                modifier = Modifier.weight(1f),
+                onClick = onOpenRename
+            )
+            if (node.connected) {
+                SuperActionPill(
+                    label = "Ngắt",
+                    icon = Icons.Default.PowerSettingsNew,
+                    danger = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDisconnect
+                )
+            }
+            SuperActionPill(
+                label = "Xóa",
+                icon = Icons.Default.DeleteOutline,
+                danger = true,
+                modifier = Modifier.weight(1f),
+                onClick = onDelete
+            )
+        }
+    }
+}
+
+@Composable
+private fun SuperDeviceRenameDialog(
+    node: SuperDeviceNode,
+    onConfirm: (String) -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var nameDraft by remember(node.key) { mutableStateOf(node.name) }
+    val ipLabel = node.lanIp.takeIf { it.isNotBlank() && it != "127.0.0.1" }
+        ?: if (node.route == com.duo.remote.core.SmartRouteKind.USB) "USB 0ms" else "Internet P2P"
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.88f)
+                .widthIn(max = 380.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(DuoColors.Surface)
+                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(22.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(DuoColors.Accent)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text("#${node.displayIndex}", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                }
+                Text(
+                    text = "Đổi tên / Xóa thiết bị",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.InkPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = ipLabel,
+                    fontSize = 10.5.sp,
+                    color = DuoColors.InkSecondary
+                )
+            }
+
+            OutlinedTextField(
+                value = nameDraft,
+                onValueChange = { nameDraft = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("Nhập tên thiết bị...", fontSize = 12.5.sp) },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = DuoColors.Accent,
+                    unfocusedBorderColor = DuoColors.Hairline,
+                    focusedTextColor = DuoColors.InkPrimary,
+                    unfocusedTextColor = DuoColors.InkPrimary
+                )
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SuperActionPill(
+                    label = "Lưu tên",
+                    icon = Icons.Default.Check,
+                    primary = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val clean = nameDraft.trim()
+                        if (clean.isNotEmpty()) onConfirm(clean)
+                    }
+                )
+                SuperActionPill(
+                    label = "Xóa thiết bị",
+                    icon = Icons.Default.DeleteOutline,
+                    danger = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDelete
+                )
             }
         }
     }

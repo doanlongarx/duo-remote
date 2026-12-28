@@ -1,6 +1,7 @@
 import {
   AdbDevice,
   DiscoveredAndroidDevice,
+  DisplayNode,
   PeerInfo,
   SyncedAccountDevice,
 } from '../types';
@@ -34,6 +35,7 @@ export interface SuperDeviceNode {
   route: SmartRouteKind;
   routeBadge: string;
   rttMs: number;
+  displayIndex: number; // #2, #3, ... (Host is #1)
   // Canonical hardware identity fields (prevents duplicates AND protects twin same-model units!)
   canonicalPeerId?: string;
   hardwareSerial?: string;
@@ -180,6 +182,7 @@ export interface BuildWindowsSuperDevicesInput {
   adbDevices: AdbDevice[];
   discoveredDevices: DiscoveredAndroidDevice[];
   accountDevices: SyncedAccountDevice[];
+  displayNodes?: DisplayNode[];
   remotePcHostIp?: string;
   remotePcHostName?: string;
   remotePcConnected?: boolean;
@@ -308,6 +311,26 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
     return undefined;
   };
 
+  const displayNodeById = new Map<string, DisplayNode>();
+  for (const dn of input.displayNodes || []) {
+    if (dn.isHost) continue;
+    const norm = extractRealCanonicalId(dn.deviceId);
+    if (norm) displayNodeById.set(norm, dn);
+  }
+
+  const resolveKnownDisplayIndex = (
+    peerSlot?: number,
+    ...candidateIds: Array<string | undefined>
+  ): number => {
+    if (peerSlot && peerSlot >= 2) return peerSlot;
+    for (const raw of candidateIds) {
+      const norm = extractRealCanonicalId(raw);
+      const found = norm ? displayNodeById.get(norm) : undefined;
+      if (found && found.displayIndex >= 2) return found.displayIndex;
+    }
+    return 0;
+  };
+
   // 1. Connected active peers (highest priority — already live!)
   for (const p of input.peers) {
     const isUsb = p.transport === 'usb' || p.remoteIp === '127.0.0.1' || p.remoteIp === 'localhost';
@@ -327,6 +350,7 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
       route,
       routeBadge: formatRouteBadge(route, true),
       rttMs: p.rttMs || 0,
+      displayIndex: resolveKnownDisplayIndex(p.displaySlot, p.peerId),
       canonicalPeerId: p.peerId,
       hardwareSerial: hwSerial,
       deviceModel: p.deviceModel,
@@ -355,6 +379,7 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
         route,
         routeBadge: formatRouteBadge(route, true),
         rttMs: input.remotePcRttMs || 0,
+        displayIndex: 2,
         lanIp: isRemoteUrl ? undefined : input.remotePcHostIp,
         lanPort: 19840,
       });
@@ -376,6 +401,7 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
     });
     if (existing) {
       existing.discovered = d;
+      if (!existing.displayIndex) existing.displayIndex = resolveKnownDisplayIndex(undefined, discoveredId);
       if (!existing.canonicalPeerId && extractRealCanonicalId(discoveredId)) existing.canonicalPeerId = discoveredId;
       if (!existing.hardwareSerial && d.hardwareSerial) existing.hardwareSerial = d.hardwareSerial;
       if (!existing.deviceModel && d.deviceModel) existing.deviceModel = d.deviceModel;
@@ -399,6 +425,7 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
         route,
         routeBadge: formatRouteBadge(route, false),
         rttMs: 0,
+        displayIndex: resolveKnownDisplayIndex(undefined, discoveredId),
         canonicalPeerId: extractRealCanonicalId(discoveredId) ? discoveredId : undefined,
         hardwareSerial: d.hardwareSerial,
         deviceModel: d.deviceModel,
@@ -463,6 +490,7 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
         route,
         routeBadge: formatRouteBadge(route, false),
         rttMs: 0,
+        displayIndex: resolveKnownDisplayIndex(undefined, adb.duoPeerId),
         canonicalPeerId: adb.duoPeerId || undefined,
         hardwareSerial: hwSerial || undefined,
         deviceModel: adb.model || undefined,
@@ -494,6 +522,7 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
 
     if (existing) {
       existing.accountDevice = dev;
+      if (!existing.displayIndex) existing.displayIndex = resolveKnownDisplayIndex(undefined, dev.deviceKey, dev.deviceId);
       if (!existing.canonicalPeerId && extractRealCanonicalId(dev.deviceKey)) existing.canonicalPeerId = dev.deviceKey;
       if (!existing.hardwareSerial && dev.hardwareSerial) existing.hardwareSerial = dev.hardwareSerial;
       if (!existing.deviceModel && dev.deviceModel) existing.deviceModel = dev.deviceModel;
@@ -536,6 +565,7 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
         route,
         routeBadge: formatRouteBadge(route, false),
         rttMs: 0,
+        displayIndex: resolveKnownDisplayIndex(undefined, dev.deviceKey, dev.deviceId),
         canonicalPeerId: extractRealCanonicalId(dev.deviceKey) ? dev.deviceKey : undefined,
         hardwareSerial: dev.hardwareSerial,
         deviceModel: dev.deviceModel,
@@ -555,10 +585,30 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
     offline: 5,
   };
 
-  return nodes.sort((a, b) => {
+  const sorted = nodes.sort((a, b) => {
     if (a.connected !== b.connected) return a.connected ? -1 : 1;
     if (a.online !== b.online) return a.online ? -1 : 1;
     if (routeRank[a.route] !== routeRank[b.route]) return routeRank[a.route] - routeRank[b.route];
     return a.name.localeCompare(b.name);
   });
+
+  // Assign deterministic non-colliding display slot numbers (#2, #3, ...) for any unassigned devices
+  const usedSlots = new Set<number>([1]);
+  for (const n of sorted) {
+    if (n.displayIndex >= 2 && !usedSlots.has(n.displayIndex)) {
+      usedSlots.add(n.displayIndex);
+    } else if (n.displayIndex >= 2) {
+      n.displayIndex = 0;
+    }
+  }
+  let nextSlot = 2;
+  for (const n of sorted) {
+    if (n.displayIndex < 2) {
+      while (usedSlots.has(nextSlot)) nextSlot++;
+      n.displayIndex = nextSlot;
+      usedSlots.add(nextSlot);
+    }
+  }
+
+  return sorted;
 }

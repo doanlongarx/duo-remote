@@ -485,6 +485,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:setDisplayAlias', async (_ev, deviceId: string, customName: string) => {
     if (!extendedDisplays || !hubServer) return { ok: false };
     const res = extendedDisplays.setCustomAlias(deviceId, customName);
+    hubServer.applyAliasToKnownDevices(deviceId, customName);
     const updated = await hubServer.broadcastDisplayLayout();
     return { ...res, nodes: updated };
   });

@@ -9,11 +9,13 @@ import {
   LogOut,
   Monitor,
   MonitorUp,
+  Pencil,
   Power,
   RefreshCw,
   Smartphone,
   Speaker,
   Tablet,
+  Trash2,
   Tv,
   UserCheck,
   Volume2,
@@ -36,6 +38,8 @@ interface SuperDeviceViewProps {
   onToggleAudioSpeaker: (node: SuperDeviceNode) => void;
   onSendFileToDevice: (node: SuperDeviceNode) => void;
   onDisconnectDevice: (node: SuperDeviceNode) => void;
+  onRenameDevice: (node: SuperDeviceNode, newName: string) => void;
+  onRemoveDevice: (node: SuperDeviceNode) => void;
   onToggleAllDevices: () => void;
   onRefreshScan: () => void;
   onOpenAccountModal: () => void;
@@ -202,6 +206,8 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   onToggleAudioSpeaker,
   onSendFileToDevice,
   onDisconnectDevice,
+  onRenameDevice,
+  onRemoveDevice,
   onToggleAllDevices,
   onRefreshScan: _onRefreshScan,
   onOpenAccountModal,
@@ -209,11 +215,15 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number } | null>(null);
   const [pulseEpoch, setPulseEpoch] = useState(0);
+  const [showOfflineDevices, setShowOfflineDevices] = useState(false);
   const [selectedMenuNode, setSelectedMenuNode] = useState<SuperDeviceNode | null>(null);
+  const [manageNode, setManageNode] = useState<SuperDeviceNode | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dragDelta, setDragDelta] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [nearCenter, setNearCenter] = useState(false);
 
+  const longPressTimerRef = useRef<number | null>(null);
   const dragOriginRef = useRef<{
     key: string;
     startX: number;
@@ -221,7 +231,23 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
     baseX: number;
     baseY: number;
     moved: boolean;
+    longPressed: boolean;
   } | null>(null);
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearLongPressTimer(), []);
+
+  const openManageDialog = (node: SuperDeviceNode) => {
+    setSelectedMenuNode(null);
+    setManageNode(node);
+    setRenameDraft(node.name || '');
+  };
 
   useLayoutEffect(() => {
     const el = stageRef.current;
@@ -253,7 +279,16 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   const outerOrbitR = Math.max(158, Math.min(minDim * 0.36, 235));
 
   const dockedDevices = useMemo(() => devices.filter((d) => d.connected), [devices]);
-  const orbitalDevices = useMemo(() => devices.filter((d) => !d.connected), [devices]);
+  const offlineDevices = useMemo(() => devices.filter((d) => !d.connected && !d.online), [devices]);
+  const orbitalDevices = useMemo(
+    () => devices.filter((d) => !d.connected && (showOfflineDevices || d.online)),
+    [devices, showOfflineDevices]
+  );
+
+  // Keep open manage / quick-action menu synced with latest device state
+  const liveManageNode = manageNode
+    ? devices.find((d) => d.key === manageNode.key) || manageNode
+    : null;
 
   // Huawei Super Device geometry:
   // - Connected devices magnetically dock onto the lower-left / lower-right rim of the center orb
@@ -317,6 +352,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   ) => {
     if (e.button === 2) return; // right-click handled by onContextMenu
     e.currentTarget.setPointerCapture(e.pointerId);
+    clearLongPressTimer();
     dragOriginRef.current = {
       key: node.key,
       startX: e.clientX,
@@ -324,19 +360,30 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
       baseX,
       baseY,
       moved: false,
+      longPressed: false,
     };
     setDraggingKey(node.key);
     setDragDelta({ x: 0, y: 0 });
     setNearCenter(false);
+    longPressTimerRef.current = window.setTimeout(() => {
+      const cur = dragOriginRef.current;
+      if (!cur || cur.key !== node.key || cur.moved) return;
+      cur.longPressed = true;
+      setDraggingKey(null);
+      setDragDelta({ x: 0, y: 0 });
+      setNearCenter(false);
+      openManageDialog(node);
+    }, 480);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const orig = dragOriginRef.current;
-    if (!orig) return;
+    if (!orig || orig.longPressed) return;
     const dx = e.clientX - orig.startX;
     const dy = e.clientY - orig.startY;
     if (Math.hypot(dx, dy) > 8) {
       orig.moved = true;
+      clearLongPressTimer();
     }
     setDragDelta({ x: dx, y: dy });
     const distToCenter = Math.hypot(orig.baseX + dx - cx, orig.baseY + dy - cy);
@@ -344,6 +391,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>, node: SuperDeviceNode) => {
+    clearLongPressTimer();
     const orig = dragOriginRef.current;
     if (!orig || orig.key !== node.key) return;
     try {
@@ -351,11 +399,12 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
     } catch {
       // ignore
     }
+    const wasLongPress = orig.longPressed;
     const dx = e.clientX - orig.startX;
     const dy = e.clientY - orig.startY;
     const distToCenter = Math.hypot(orig.baseX + dx - cx, orig.baseY + dy - cy);
-    const snapped = orig.moved && distToCenter <= centerRadius + orbRadius * 0.95;
-    const wasTap = !orig.moved;
+    const snapped = !wasLongPress && orig.moved && distToCenter <= centerRadius + orbRadius * 0.95;
+    const wasTap = !wasLongPress && !orig.moved;
 
     dragOriginRef.current = null;
     setDraggingKey(null);
@@ -514,6 +563,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={() => {
+              clearLongPressTimer();
               dragOriginRef.current = null;
               setDraggingKey(null);
               setDragDelta({ x: 0, y: 0 });
@@ -522,19 +572,54 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
             onContextMenu={(e, targetNode) => {
               e.preventDefault();
               e.stopPropagation();
+              clearLongPressTimer();
+              setManageNode(null);
               setSelectedMenuNode(targetNode);
             }}
           />
         ))}
 
-      {/* Minimalist Floating Action Capsule (only on right-click of a device orb) */}
+      {/* Minimal bottom-right corner dot: collects ALL offline devices (hidden by default; 1st click opens, 2nd click hides) */}
+      {offlineDevices.length > 0 && (
+        <button
+          type="button"
+          className={`duo-super-offline-dot-btn ${showOfflineDevices ? 'is-open' : ''}`}
+          title={
+            showOfflineDevices
+              ? `Ẩn ${offlineDevices.length} thiết bị không trực tuyến`
+              : `Hiện ${offlineDevices.length} thiết bị không trực tuyến`
+          }
+          aria-label={
+            showOfflineDevices
+              ? `Ẩn ${offlineDevices.length} thiết bị không trực tuyến`
+              : `Hiện ${offlineDevices.length} thiết bị không trực tuyến`
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowOfflineDevices((prev) => !prev);
+          }}
+        >
+          <span className="duo-super-offline-dot-core" />
+        </button>
+      )}
+
+      {/* Minimalist Floating Action Capsule (right-click on a device orb — shows #index, IP, route & quick actions) */}
       {liveMenuNode && (
         <div
           className="duo-super-action-sheet"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="duo-super-action-head">
-            <span className="duo-super-action-title">{liveMenuNode.name}</span>
+            <div className="duo-super-action-title-wrap">
+              <span className="duo-super-action-slot">#{liveMenuNode.displayIndex}</span>
+              <span className="duo-super-action-title">{liveMenuNode.name}</span>
+            </div>
+            <span className="duo-super-action-ip">
+              {liveMenuNode.lanIp ||
+                liveMenuNode.peer?.remoteIp ||
+                liveMenuNode.discovered?.ip ||
+                (liveMenuNode.route === 'usb' ? 'USB 0ms' : 'Internet P2P')}
+            </span>
             <span className="duo-super-action-badge">{liveMenuNode.routeBadge}</span>
             <button
               type="button"
@@ -595,6 +680,14 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                 <span>Gửi tệp</span>
               </button>
             )}
+            <button
+              type="button"
+              className="duo-super-act-btn"
+              onClick={() => openManageDialog(liveMenuNode)}
+            >
+              <Pencil size={14} />
+              <span>Đổi tên</span>
+            </button>
             {liveMenuNode.connected && (
               <button
                 type="button"
@@ -608,6 +701,95 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                 <span>Ngắt</span>
               </button>
             )}
+            <button
+              type="button"
+              className="duo-super-act-btn danger"
+              onClick={() => {
+                setSelectedMenuNode(null);
+                onRemoveDevice(liveMenuNode);
+              }}
+            >
+              <Trash2 size={14} />
+              <span>Xóa</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Long-press Rename / Delete Device Modal */}
+      {liveManageNode && (
+        <div
+          className="duo-super-manage-backdrop"
+          onClick={() => setManageNode(null)}
+        >
+          <div
+            className="duo-super-manage-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="duo-super-action-head">
+              <div className="duo-super-action-title-wrap">
+                <span className="duo-super-action-slot">#{liveManageNode.displayIndex}</span>
+                <span className="duo-super-action-title">Quản lý thiết bị</span>
+              </div>
+              <span className="duo-super-action-ip">
+                {liveManageNode.lanIp ||
+                  liveManageNode.peer?.remoteIp ||
+                  liveManageNode.discovered?.ip ||
+                  (liveManageNode.route === 'usb' ? 'USB 0ms' : 'Internet P2P')}
+              </span>
+              <button
+                type="button"
+                className="duo-super-action-close"
+                onClick={() => setManageNode(null)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            <form
+              style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = renameDraft.trim();
+                if (clean) {
+                  onRenameDevice(liveManageNode, clean);
+                  setManageNode(null);
+                }
+              }}
+            >
+              <input
+                type="text"
+                autoFocus
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                placeholder="Nhập tên thiết bị..."
+                className="duo-super-rename-input"
+              />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="submit"
+                  className="duo-super-act-btn primary"
+                  style={{ flex: 1, justifyContent: 'center' }}
+                  disabled={!renameDraft.trim()}
+                >
+                  <Check size={14} />
+                  <span>Đổi tên</span>
+                </button>
+                <button
+                  type="button"
+                  className="duo-super-act-btn danger"
+                  style={{ flex: 1, justifyContent: 'center' }}
+                  onClick={() => {
+                    const target = liveManageNode;
+                    setManageNode(null);
+                    onRemoveDevice(target);
+                  }}
+                >
+                  <Trash2 size={14} />
+                  <span>Xóa thiết bị</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -635,9 +817,13 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
           <div className="duo-super-hint">
             Đang tự động tìm thiết bị xung quanh và trong tài khoản {accountSync.identifier}
           </div>
+        ) : positionedNodes.length === 0 && offlineDevices.length > 0 ? (
+          <div className="duo-super-hint">
+            Chưa có thiết bị trực tuyến · Nhấn chấm góc phải dưới để mở {offlineDevices.length} thiết bị ngoại tuyến
+          </div>
         ) : (
           <div className="duo-super-hint">
-            Nhấn tâm để kết nối / ngắt tất cả · Chạm hoặc kéo thiết bị vào tâm · Chuột phải để chọn tác vụ
+            Nhấn tâm kết nối / ngắt tất cả · Ấn giữ để đổi tên / xóa · Chuột phải xem IP & tác vụ
           </div>
         )}
       </div>

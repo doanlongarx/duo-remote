@@ -39,8 +39,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -826,12 +828,30 @@ fun DuoConnectTabHost(
         val smartBulkBusy by client.smartBulkBusy.collectAsState()
         val smartStatusHint by client.smartStatusHint.collectAsState()
         val internetErrMsg by client.internetError.collectAsState()
+        val appCtx = LocalContext.current.applicationContext
+        val superPrefs = remember { appCtx.getSharedPreferences("duo_super_device_ui", Context.MODE_PRIVATE) }
+        var hiddenDeviceKeys by remember {
+            mutableStateOf(
+                superPrefs.getStringSet("hidden_keys", emptySet())?.toSet() ?: emptySet()
+            )
+        }
+        var localAliases by remember {
+            mutableStateOf(
+                buildMap<String, String> {
+                    superPrefs.all.forEach { (k, v) ->
+                        if (k.startsWith("alias:") && v is String && v.isNotBlank()) {
+                            put(k.removePrefix("alias:"), v)
+                        }
+                    }
+                }
+            )
+        }
         val cfg = LocalConfiguration.current
         val density = LocalDensity.current
         val selfW = (cfg.screenWidthDp * density.density).toInt().coerceAtLeast(320)
         val selfH = (cfg.screenHeightDp * density.density).toInt().coerceAtLeast(240)
-        val superDevices = remember(state, hostClients, discovered, accountSyncSnap.devices) {
-            SuperDeviceEngine.buildAndroidSuperDevices(
+        val superDevices = remember(state, hostClients, discovered, accountSyncSnap.devices, hiddenDeviceKeys, localAliases) {
+            val raw = SuperDeviceEngine.buildAndroidSuperDevices(
                 state = state,
                 hostClients = hostClients,
                 discoveredHosts = discovered,
@@ -839,6 +859,17 @@ fun DuoConnectTabHost(
                 localPeerId = client.stablePeerId,
                 localDeviceName = Build.MODEL ?: "Android"
             )
+            raw.filter { node ->
+                if (node.connected) return@filter true
+                val tokens = listOf(node.key, node.canonicalPeerId, node.hardwareSerial, node.lanIp)
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotEmpty() }
+                tokens.none { it in hiddenDeviceKeys }
+            }.map { node ->
+                val alias = listOf(node.canonicalPeerId, node.key, node.lanIp)
+                    .firstNotNullOfOrNull { k -> k.takeIf { it.isNotBlank() }?.let { localAliases[it] } }
+                if (!alias.isNullOrBlank()) node.copy(name = alias) else node
+            }
         }
         SuperDeviceScreen(
             selfName = Build.MODEL?.ifBlank { "Thiết bị này" } ?: "Thiết bị này",
@@ -870,6 +901,33 @@ fun DuoConnectTabHost(
                 } else if (node.hostClient != null) {
                     client.setHostClientMode(node.hostClient.peerId, "source_only")
                 }
+            },
+            onRenameDevice = { node, newName ->
+                val targetId = node.canonicalPeerId.ifBlank { node.key }
+                client.setDisplayAlias(targetId, newName)
+                val nextMap = localAliases.toMutableMap()
+                nextMap[targetId] = newName
+                nextMap[node.key] = newName
+                localAliases = nextMap
+                superPrefs.edit()
+                    .putString("alias:$targetId", newName)
+                    .putString("alias:${node.key}", newName)
+                    .apply()
+            },
+            onRemoveDevice = { node ->
+                if (node.isActiveHostConnection) {
+                    client.disconnect()
+                }
+                val ipToRemove = node.discoveredHost?.ip?.ifBlank { node.lanIp } ?: node.lanIp
+                if (ipToRemove.isNotBlank()) {
+                    client.removeDiscoveredHost(ipToRemove)
+                }
+                val tokens = listOf(node.key, node.canonicalPeerId, node.hardwareSerial, node.lanIp)
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotEmpty() }
+                val nextHidden = hiddenDeviceKeys + tokens
+                hiddenDeviceKeys = nextHidden
+                superPrefs.edit().putStringSet("hidden_keys", nextHidden).apply()
             },
             onToggleAllDevices = {
                 client.toggleAllSuperDevices(superDevices)

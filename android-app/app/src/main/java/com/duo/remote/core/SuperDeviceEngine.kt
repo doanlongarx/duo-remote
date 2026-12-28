@@ -29,6 +29,7 @@ data class SuperDeviceNode(
     val route: SmartRouteKind,
     val routeBadge: String,
     val rttMs: Int = 0,
+    val displayIndex: Int = 2,
     val canonicalPeerId: String = "",
     val hardwareSerial: String = "",
     val isActiveHostConnection: Boolean = false,
@@ -445,16 +446,25 @@ object SuperDeviceEngine {
                 { it.name.lowercase() }
             )
         )
+        val usedSlots = HashSet<Int>().apply { add(1) }
         val seenKeys = HashSet<String>(sorted.size)
+        var nextSlot = 2
         return sorted.mapIndexed { idx, node ->
             val baseKey = node.key.ifBlank { "node_$idx" }
-            if (seenKeys.add(baseKey)) {
-                if (baseKey == node.key) node else node.copy(key = baseKey)
-            } else {
-                val unique = "${baseKey}_$idx"
-                seenKeys.add(unique)
-                node.copy(key = unique)
+            val uniqueKey = if (seenKeys.add(baseKey)) baseKey else "${baseKey}_$idx".also { seenKeys.add(it) }
+            val preferredSlot = when {
+                (node.hostClient?.displayIndex ?: 0) >= 2 -> node.hostClient!!.displayIndex
+                node.isActiveHostConnection && state.displaySlot >= 2 -> state.displaySlot
+                else -> 0
             }
+            val assignedSlot = if (preferredSlot >= 2 && usedSlots.add(preferredSlot)) {
+                preferredSlot
+            } else {
+                while (usedSlots.contains(nextSlot)) nextSlot++
+                usedSlots.add(nextSlot)
+                nextSlot
+            }
+            node.copy(key = uniqueKey, displayIndex = assignedSlot)
         }
     }
 }
