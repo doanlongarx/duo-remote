@@ -40,6 +40,7 @@ import { PwaScreenStreamer } from './codecs/pwaStreamer';
 import { AndroidVideoReceiver, WindowsScreenSender } from './codecs/videoStreamer';
 import { BondingPairModal } from './components/BondingPairModal';
 import { PeerVolumeMap } from './components/DeviceVolumePanel';
+import { DisplayArrangementPanel } from './components/DisplayArrangementPanel';
 import { DisplayView } from './components/DisplayView';
 import { FilesView } from './components/FilesView';
 import { HubView } from './components/HubView';
@@ -213,7 +214,42 @@ export const App: React.FC = () => {
     }
     return 'minimal';
   });
+  const uiModeRef = useRef<UiMode>(uiMode);
+  uiModeRef.current = uiMode;
+  const [minimalControlOverlayOpen, setMinimalControlOverlayOpen] = useState<boolean>(false);
+  const [minimalArrangeOpen, setMinimalArrangeOpen] = useState<boolean>(false);
   const [minimalAccountModalOpen, setMinimalAccountModalOpen] = useState<boolean>(false);
+  const localVolWriteTsRef = useRef<{ win: number; all: number; peers: Record<string, number> }>({
+    win: 0,
+    all: 0,
+    peers: {},
+  });
+
+  // Minimalist mode NEVER opens the separate "Màn hình" tab: keep everything inside "Thiết bị".
+  useEffect(() => {
+    if (uiMode === 'minimal' && section === 'display') {
+      setSection('connect');
+    }
+  }, [uiMode, section]);
+
+  const openDisplayOrMinimalOverlay = useCallback((kind: 'control' | 'project', hint?: string) => {
+    if (uiModeRef.current === 'minimal') {
+      setSection('connect');
+      if (kind === 'control') {
+        setMinimalArrangeOpen(false);
+        setMinimalControlOverlayOpen(true);
+      } else {
+        setMinimalControlOverlayOpen(false);
+        if (hint) {
+          setSuperStatusHint(hint);
+          if (superHintTimerRef.current !== null) window.clearTimeout(superHintTimerRef.current);
+          superHintTimerRef.current = window.setTimeout(() => setSuperStatusHint(''), 2600);
+        }
+      }
+    } else {
+      setSection('display');
+    }
+  }, []);
   const [superConnectingKey, setSuperConnectingKey] = useState<string | null>(null);
   const [superBulkBusy, setSuperBulkBusy] = useState<boolean>(false);
   const [superStatusHint, setSuperStatusHint] = useState<string>('');
@@ -1198,9 +1234,9 @@ export const App: React.FC = () => {
         autoStartStream: true,
         initialProjectMode: asMonitor2 ? 'extend' : 'duplicate',
       });
-      setSection('display');
+      openDisplayOrMinimalOverlay('control');
     },
-    []
+    [openDisplayOrMinimalOverlay]
   );
 
   const handleConnectInternetPeer = useCallback(
@@ -1222,9 +1258,9 @@ export const App: React.FC = () => {
         autoStartStream: true,
         initialProjectMode: 'duplicate',
       });
-      setSection('display');
+      openDisplayOrMinimalOverlay('control');
     },
-    []
+    [openDisplayOrMinimalOverlay]
   );
 
   const handleConnectAccountDeviceRdp = useCallback(
@@ -1984,15 +2020,23 @@ export const App: React.FC = () => {
             }
 
             case 'source_volume_state': {
+              const nowMs = Date.now();
               const lvl = Number(msg.level ?? 80);
               const muted = Boolean(msg.muted);
               const fromPid = typeof msg.fromPeerId === 'string' ? msg.fromPeerId : '';
+              // Ignore stale delayed echoes right after local drag / wheel changes so volume sliders NEVER jump!
+              if (nowMs - localVolWriteTsRef.current.all < 1100) {
+                break;
+              }
               if (msg.source === 'android' || fromPid) {
                 const pid = fromPid || peerRef.current?.peerId || '';
                 if (pid) {
+                  const lastPeerWrite = localVolWriteTsRef.current.peers[pid] || 0;
+                  if (nowMs - lastPeerWrite < 950) break;
                   setPeerVolumes((prev) => ({ ...prev, [pid]: { level: lvl, muted } }));
                 }
               } else {
+                if (nowMs - localVolWriteTsRef.current.win < 950) break;
                 setSourceWinVolume(lvl);
                 setSourceWinMuted(muted);
               }
@@ -3002,6 +3046,7 @@ export const App: React.FC = () => {
 
   const handleSetSourceWinVolume = (pct: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    localVolWriteTsRef.current.win = Date.now();
     setSourceWinVolume(clamped);
     setSourceWinMuted(clamped === 0);
     sendControl({ type: 'source_volume', target: 'windows', action: 'set', level: clamped });
@@ -3009,12 +3054,14 @@ export const App: React.FC = () => {
 
   const handleToggleSourceWinMute = () => {
     const nextMute = !sourceWinMuted;
+    localVolWriteTsRef.current.win = Date.now();
     setSourceWinMuted(nextMute);
     sendControl({ type: 'source_volume', target: 'windows', action: 'mute', muted: nextMute });
   };
 
   const handleSetPeerVolume = (peerId: string, pct: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    localVolWriteTsRef.current.peers[peerId] = Date.now();
     setPeerVolumes((prev) => ({ ...prev, [peerId]: { level: clamped, muted: clamped === 0 } }));
     sendControl({
       type: 'source_volume',
@@ -3031,6 +3078,7 @@ export const App: React.FC = () => {
     const prevMuted = cur ? cur.muted : Boolean(pObj?.volumeMuted);
     const prevLevel = cur ? cur.level : (pObj?.volumeLevel ?? 80);
     const nextMuted = !prevMuted;
+    localVolWriteTsRef.current.peers[peerId] = Date.now();
     setPeerVolumes((prev) => ({ ...prev, [peerId]: { level: prevLevel, muted: nextMuted } }));
     sendControl({
       type: 'source_volume',
@@ -3043,11 +3091,15 @@ export const App: React.FC = () => {
 
   const handleSetAllVolumes = (pct: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    const nowMs = Date.now();
+    localVolWriteTsRef.current.all = nowMs;
+    localVolWriteTsRef.current.win = nowMs;
     setSourceWinVolume(clamped);
     setSourceWinMuted(clamped === 0);
     setPeerVolumes((prev) => {
       const next: PeerVolumeMap = { ...prev };
       for (const p of peersRef.current) {
+        localVolWriteTsRef.current.peers[p.peerId] = nowMs;
         next[p.peerId] = { level: clamped, muted: clamped === 0 };
       }
       return next;
@@ -3056,10 +3108,14 @@ export const App: React.FC = () => {
   };
 
   const handleToggleAllMute = (muted: boolean) => {
+    const nowMs = Date.now();
+    localVolWriteTsRef.current.all = nowMs;
+    localVolWriteTsRef.current.win = nowMs;
     setSourceWinMuted(muted);
     setPeerVolumes((prev) => {
       const next: PeerVolumeMap = { ...prev };
       for (const p of peersRef.current) {
+        localVolWriteTsRef.current.peers[p.peerId] = nowMs;
         const curLvl = prev[p.peerId]?.level ?? p.volumeLevel ?? 80;
         next[p.peerId] = { level: curLvl, muted };
       }
@@ -3369,7 +3425,12 @@ export const App: React.FC = () => {
           setSelectedDisplayId(res.slot.sourceId);
           await window.duo.selectDisplay(res.slot.sourceId);
         }
-        setSection('display');
+        openDisplayOrMinimalOverlay(
+          'project',
+          mode === 'duplicate'
+            ? `Đang nhân bản màn hình sang ${targetPeer.deviceName}`
+            : `Đang chiếu chỉ màn phụ sang ${targetPeer.deviceName}`
+        );
         // Force fresh capture restart so switching between modes always sends immediate SPS/PPS + keyframe
         // to the newly attached peer SurfaceView (prevents black/stuck decoder on second_only).
         lastWinStartTsRef.current = 0;
@@ -3391,7 +3452,7 @@ export const App: React.FC = () => {
           void window.duo?.addLog?.('warn', 'project', 'Extend requires Virtual Display Driver (MttVDD) — launching 1-click installer');
           setVddAlert(t.vddNeededHint);
           setProjectDrawerOpen(true);
-          setSection('display');
+          openDisplayOrMinimalOverlay('project', 'Đang cài trình điều khiển màn hình ảo cho Extend...');
           if (!autoPromptedVddRef.current && window.duo?.installVddDriver) {
             autoPromptedVddRef.current = true;
             setInstallingVdd(true);
@@ -3417,7 +3478,7 @@ export const App: React.FC = () => {
           }
         }
         audioBridgeRef.current?.stopPlayback();
-        setSection('display');
+        openDisplayOrMinimalOverlay('project', `Đang mở rộng màn hình sang ${targetPeer.deviceName}`);
         await startDedicatedExtendedStream(targetPeer, res.slot);
         return;
       }
@@ -3434,7 +3495,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      setSection('display');
+      openDisplayOrMinimalOverlay('control');
       sendControl({ type: 'set_android_screen_blank', blank: false, targetPeerId: targetPeer.peerId });
       startAndroidToWindows();
       if (mode === 'second_only') {
@@ -3502,7 +3563,7 @@ export const App: React.FC = () => {
     }
     directionRef.current = dir;
     setDirection(dir);
-    setSection('display');
+    openDisplayOrMinimalOverlay(dir === 'android_to_win' ? 'control' : 'project');
     setTimeout(() => handleStartStream(dir), 60);
   };
 
@@ -3576,7 +3637,6 @@ export const App: React.FC = () => {
     void window.duo.setActivePeer(matched.peerId);
     if (pending.action === 'extend') {
       void handleApplyProjectMode('extend', 'win_to_android', matched);
-      setSection('display');
     } else {
       handleLaunchDirection('android_to_win', matched.peerId);
     }
@@ -3609,11 +3669,10 @@ export const App: React.FC = () => {
         void window.duo.setActivePeer(node.peer.peerId);
         if (action === 'extend' && node.os === 'android') {
           await handleApplyProjectMode('extend', 'win_to_android', node.peer);
-          setSection('display');
         } else if (node.os === 'android') {
           handleLaunchDirection('android_to_win', node.peer.peerId);
         } else {
-          setSection('display');
+          openDisplayOrMinimalOverlay('control');
         }
         setSuperConnectingKey(null);
         setSuperStatusHint('');
@@ -5214,92 +5273,357 @@ export const App: React.FC = () => {
       <main className="duo-main" style={uiMode === 'minimal' && (section === 'connect' || section === 'music') ? { padding: 0, overflow: 'hidden' } : undefined}>
         <>
           {section === 'connect' && uiMode === 'minimal' && (
-            <SuperDeviceView
-              selfName={host?.deviceName || 'Windows PC'}
-              devices={superDevices}
-              connectingKey={superConnectingKey}
-              bulkBusy={superBulkBusy}
-              statusHint={superStatusHint}
-              accountSync={accountSync}
-              activeControlLabel={
-                remotePcSession?.connected
-                  ? `Đang điều khiển ${remotePcSession.hostName}`
-                  : telemetry.active && peer
-                    ? `Đang điều khiển ${peer.deviceName}`
-                    : ''
-              }
-              onReturnToControl={() => setSection('display')}
-              onSmartConnect={(node) => void handleSmartConnectDevice(node, 'control')}
-              onExtendScreen={(node) => void handleSmartConnectDevice(node, 'extend')}
-              onToggleAudioSpeaker={(node) => {
-                if (node.peer) {
-                  void window.duo?.setPeerAudioSync?.(node.peer.peerId, !node.peer.audioSyncEnabled);
+            <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
+              <SuperDeviceView
+                selfName={host?.deviceName || 'Windows PC'}
+                devices={superDevices}
+                connectingKey={superConnectingKey}
+                bulkBusy={superBulkBusy}
+                statusHint={superStatusHint}
+                accountSync={accountSync}
+                activeControlLabel={
+                  remotePcSession?.connected
+                    ? `Đang điều khiển ${remotePcSession.hostName}`
+                    : (telemetry.active && direction === 'android_to_win') || controlledPeerIds.length > 0
+                      ? `Đang điều khiển ${peer?.deviceName || 'thiết bị'}`
+                      : ''
                 }
-              }}
-              onSendFileToDevice={(node) => {
-                if (node.peer) {
-                  void window.duo?.pickAndSendFilesToPeers?.([node.peer.peerId]);
-                } else if (node.lanIp && node.os === 'windows') {
-                  void window.duo?.pickAndSendFilesToRemoteHost?.(node.lanIp, node.lanPort || 19840);
-                } else {
-                  setSection('files');
-                }
-              }}
-              onDisconnectDevice={(node) => {
-                if (node.peer) {
-                  void window.duo?.disconnectPeer?.(node.peer.peerId);
-                } else if (remotePcSession?.connected && node.os === 'windows') {
-                  handleDisconnectRemotePc();
-                }
-              }}
-              onRenameDevice={async (node, newName) => {
-                const targetId =
-                  node.canonicalPeerId ||
-                  node.peer?.peerId ||
-                  node.discovered?.id ||
-                  node.accountDevice?.deviceKey ||
-                  node.lanIp ||
-                  node.key;
-                const res = await window.duo?.setDisplayAlias?.(targetId, newName);
-                if (res?.nodes) setDisplayNodes(res.nodes);
-              }}
-              onRemoveDevice={async (node) => {
-                if (node.peer) {
-                  await window.duo?.disconnectPeer?.(node.peer.peerId);
-                } else if (remotePcSession?.connected && node.os === 'windows') {
-                  handleDisconnectRemotePc();
-                }
-                const targetId =
-                  node.discovered?.id ||
-                  node.canonicalPeerId ||
-                  node.peer?.peerId ||
-                  node.lanIp ||
-                  '';
-                if (targetId) {
-                  await window.duo?.removeDevice?.(targetId);
-                }
-                const hideTokens = [node.key, node.canonicalPeerId, node.hardwareSerial, node.lanIp].filter(
-                  (x): x is string => Boolean(x && x.trim())
-                );
-                if (hideTokens.length > 0) {
-                  setHiddenSuperDeviceIds((prev) => {
-                    const next = Array.from(new Set([...prev, ...hideTokens]));
-                    try {
-                      localStorage.setItem('duo_hidden_super_devices', JSON.stringify(next));
-                    } catch {
-                      // ignore
+                onReturnToControl={() => setMinimalControlOverlayOpen(true)}
+                onSmartConnect={(node) => void handleSmartConnectDevice(node, 'control')}
+                onExtendScreen={(node) => void handleSmartConnectDevice(node, 'extend')}
+                onProjectMode={async (node, mode) => {
+                  if (node.peer) {
+                    void window.duo.setActivePeer(node.peer.peerId);
+                    await handleApplyProjectMode(mode, 'win_to_android', node.peer);
+                    if (mode === 'kvm') {
+                      openDisplayOrMinimalOverlay('project', `Đã bật chuột/phím chung KVM với ${node.name}`);
+                    } else if (mode === 'source_only') {
+                      openDisplayOrMinimalOverlay('project', `Đã tắt chiếu màn hình trên ${node.name}`);
                     }
-                    return next;
-                  });
-                }
-              }}
-              onToggleAllDevices={() => void handleToggleAllSuperDevices()}
-              onRefreshScan={() => {
-                void refreshAdb();
-                void window.duo?.triggerAccountSyncNow?.();
-              }}
-              onOpenAccountModal={() => setMinimalAccountModalOpen(true)}
-            />
+                  } else if (mode === 'extend') {
+                    await handleSmartConnectDevice(node, 'extend');
+                  } else {
+                    await handleSmartConnectDevice(node, 'control');
+                  }
+                }}
+                onOpenDisplayArrangement={() => {
+                  void refreshVddStatus();
+                  setMinimalArrangeOpen(true);
+                }}
+                onToggleAudioSpeaker={(node) => {
+                  if (node.peer) {
+                    void window.duo?.setPeerAudioSync?.(node.peer.peerId, !node.peer.audioSyncEnabled);
+                  }
+                }}
+                onSendFileToDevice={(node) => {
+                  if (node.peer) {
+                    void window.duo?.pickAndSendFilesToPeers?.([node.peer.peerId]);
+                  } else if (node.lanIp && node.os === 'windows') {
+                    void window.duo?.pickAndSendFilesToRemoteHost?.(node.lanIp, node.lanPort || 19840);
+                  } else {
+                    setSection('files');
+                  }
+                }}
+                onDisconnectDevice={(node) => {
+                  if (node.peer) {
+                    void window.duo?.disconnectPeer?.(node.peer.peerId);
+                  } else if (remotePcSession?.connected && node.os === 'windows') {
+                    handleDisconnectRemotePc();
+                  }
+                }}
+                onRenameDevice={async (node, newName) => {
+                  const targetId =
+                    node.canonicalPeerId ||
+                    node.peer?.peerId ||
+                    node.discovered?.id ||
+                    node.accountDevice?.deviceKey ||
+                    node.lanIp ||
+                    node.key;
+                  const res = await window.duo?.setDisplayAlias?.(targetId, newName);
+                  if (res?.nodes) setDisplayNodes(res.nodes);
+                }}
+                onRemoveDevice={async (node) => {
+                  if (node.peer) {
+                    await window.duo?.disconnectPeer?.(node.peer.peerId);
+                  } else if (remotePcSession?.connected && node.os === 'windows') {
+                    handleDisconnectRemotePc();
+                  }
+                  const targetId =
+                    node.discovered?.id ||
+                    node.canonicalPeerId ||
+                    node.peer?.peerId ||
+                    node.lanIp ||
+                    '';
+                  if (targetId) {
+                    await window.duo?.removeDevice?.(targetId);
+                  }
+                  const hideTokens = [node.key, node.canonicalPeerId, node.hardwareSerial, node.lanIp].filter(
+                    (x): x is string => Boolean(x && x.trim())
+                  );
+                  if (hideTokens.length > 0) {
+                    setHiddenSuperDeviceIds((prev) => {
+                      const next = Array.from(new Set([...prev, ...hideTokens]));
+                      try {
+                        localStorage.setItem('duo_hidden_super_devices', JSON.stringify(next));
+                      } catch {
+                        // ignore
+                      }
+                      return next;
+                    });
+                  }
+                }}
+                onToggleAllDevices={() => void handleToggleAllSuperDevices()}
+                onRefreshScan={() => {
+                  void refreshAdb();
+                  void window.duo?.triggerAccountSyncNow?.();
+                }}
+                onOpenAccountModal={() => setMinimalAccountModalOpen(true)}
+              />
+
+              {/* Inline Minimalist Live Control Overlay (lives INSIDE Thiết bị — NEVER opens Màn hình tab!) */}
+              {minimalControlOverlayOpen &&
+                (remotePcSession?.connected ||
+                  controlledPeerIds.length > 0 ||
+                  (telemetry.active && direction === 'android_to_win')) && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      zIndex: 60,
+                      background: '#0D0D0D',
+                    }}
+                  >
+                    <DisplayView
+                      minimalOverlayMode
+                      onMinimizeOverlay={() => setMinimalControlOverlayOpen(false)}
+                      t={t}
+                      host={host}
+                      peer={peer}
+                      peers={peers}
+                      projectMode={projectMode}
+                      showBatteryOverlay={showBatteryOverlay}
+                      onToggleBatteryOverlay={(enabled) => {
+                        setShowBatteryOverlay(enabled);
+                        try {
+                          localStorage.setItem('duo_show_battery_overlay', enabled ? '1' : 'false');
+                        } catch {
+                          // ignore
+                        }
+                        sendControl({ type: 'set_battery_overlay', enabled, broadcast: true });
+                      }}
+                      vddStatus={vddStatus}
+                      displayNodes={displayNodes}
+                      installingVdd={installingVdd}
+                      vddAlert={vddAlert}
+                      remotePcSession={remotePcSession}
+                      onOpenProjectDrawer={() => {
+                        void refreshVddStatus();
+                        setProjectDrawerOpen(true);
+                      }}
+                      onQuickProjectMode={(m, targetP) => void handleApplyProjectMode(m, 'win_to_android', targetP || peer)}
+                      onApplyDisplayLayout={async (nodes) => {
+                        const res = await window.duo?.applyDisplayLayout?.(
+                          nodes.map((n) => ({ deviceId: n.deviceId, x: n.x, y: n.y, isPrimary: n.isPrimary }))
+                        );
+                        if (res?.nodes) setDisplayNodes(res.nodes);
+                        await refreshVddStatus();
+                      }}
+                      onRenameDisplayAlias={async (deviceId, customName) => {
+                        const res = await window.duo?.setDisplayAlias?.(deviceId, customName);
+                        if (res?.nodes) setDisplayNodes(res.nodes);
+                      }}
+                      onIdentifyDisplays={async () => {
+                        await window.duo?.identifyDisplays?.(3000);
+                      }}
+                      onSetDeviceProjectMode={async (deviceId, m) => {
+                        const p = peers.find((x) => x.peerId === deviceId);
+                        if (p) await handleApplyProjectMode(m, 'win_to_android', p);
+                      }}
+                      onSetDeviceMinFps={async (deviceId, minFps) => {
+                        const res = await window.duo?.setDisplayMinFps?.(deviceId, minFps);
+                        if (res?.nodes) setDisplayNodes(res.nodes);
+                        const ext = extendedSendersRef.current.get(deviceId);
+                        if (ext) ext.sender.setMinFps(minFps);
+                        else if (peerRef.current?.peerId === deviceId) screenSenderRef.current?.setMinFps(minFps);
+                      }}
+                      onExtendAllPeers={async () => {
+                        for (const p of peers) {
+                          await handleApplyProjectMode('extend', 'win_to_android', p);
+                        }
+                      }}
+                      onKvmAllPeers={async () => {
+                        for (const p of peers) {
+                          await handleApplyProjectMode('kvm', 'win_to_android', p);
+                        }
+                      }}
+                      kvmFocusedDeviceId={kvmFocusedDeviceId}
+                      loadingDevices={loadingDevices}
+                      onFocusKvmPeer={async (pid) => {
+                        const st = await window.duo?.focusKvmPeer?.(pid);
+                        if (st?.focusedDeviceId) setKvmFocusedDeviceId(st.focusedDeviceId);
+                      }}
+                      mesh={mesh}
+                      onSetMeshMode={(mode) => void window.duo.setMeshMode(mode).then((m) => m && setMesh(m))}
+                      onInstallVdd={(cnt) => void handleInstallVdd(cnt)}
+                      onOpenWinDisplaySettings={() => void window.duo?.openWindowsDisplaySettings?.()}
+                      onWakePeer={(pid) => void window.duo.wakeDevice(pid)}
+                      onSelectPeer={(pid) => void window.duo.setActivePeer(pid)}
+                      onAssignExtended={(p, mode) => void handleAssignExtended(p, mode)}
+                      onRotateControlled={handleRotateControlled}
+                      displays={displays}
+                      selectedDisplayId={selectedDisplayId}
+                      onSelectDisplay={(id) => {
+                        setSelectedDisplayId(id);
+                        void window.duo?.selectDisplay(id);
+                      }}
+                      direction={direction}
+                      controlledPeerIds={controlledPeerIds}
+                      onStartMultiAndroid={(ids) => startMultiAndroidToWindows(ids)}
+                      onCloseAndroidScreen={(pid) => {
+                        const remaining = controlledPeerIds.filter((id) => id !== pid);
+                        closeSingleAndroidScreen(pid);
+                        if (remaining.length === 0) setMinimalControlOverlayOpen(false);
+                      }}
+                      onChangeDirection={(d) => {
+                        directionRef.current = d;
+                        setDirection(d);
+                      }}
+                      settings={settings}
+                      onUpdateSettings={handleUpdateSettings}
+                      telemetry={telemetry}
+                      onStartStream={handleStartStream}
+                      onStopStream={() => {
+                        stopStream(true, true);
+                        setMinimalControlOverlayOpen(false);
+                      }}
+                      onSendControl={sendControl}
+                      onSendRemotePcControl={(msg) => remotePcClientRef.current?.send(msg)}
+                      onRemotePcProjectMode={(m) => remotePcClientRef.current?.requestProjectMode(m, projectPosition)}
+                      onDisconnectRemotePc={() => {
+                        void window.duo?.stopIrohHubProxy?.();
+                        handleDisconnectRemotePc();
+                        setMinimalControlOverlayOpen(false);
+                      }}
+                      networkSpeedMbps={networkSpeed.downloadMbps}
+                      onSwitchRemoteToRdp={
+                        remotePcSession?.hostOs === 'windows'
+                          ? () => {
+                              const target = (accountSync?.devices || []).find(
+                                (d) =>
+                                  d.os === 'windows' &&
+                                  (d.deviceName === remotePcSession.hostName || d.lanIp === remotePcSession.hostIp)
+                              );
+                              if (target) void handleConnectAccountDeviceRdp(target);
+                            }
+                          : undefined
+                      }
+                      sourceWinVolume={sourceWinVolume}
+                      sourceWinMuted={sourceWinMuted}
+                      peerVolumes={peerVolumes}
+                      syncAllVolumes={syncAllVolumes}
+                      onToggleSyncAllVolumes={setSyncAllVolumes}
+                      onSetSourceWinVolume={handleSetSourceWinVolume}
+                      onToggleSourceWinMute={handleToggleSourceWinMute}
+                      onSetPeerVolume={handleSetPeerVolume}
+                      onTogglePeerMute={handleTogglePeerMute}
+                      onSetAllVolumes={handleSetAllVolumes}
+                      onToggleAllMute={handleToggleAllMute}
+                      canvasRef={canvasRef}
+                    />
+                  </div>
+                )}
+
+              {/* Floating Display Arrangement Popover directly inside Thiết bị */}
+              {minimalArrangeOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    zIndex: 65,
+                    background: 'rgba(11, 11, 13, 0.56)',
+                    backdropFilter: 'blur(8px)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 20,
+                    overflowY: 'auto',
+                  }}
+                  onClick={() => setMinimalArrangeOpen(false)}
+                >
+                  <div
+                    style={{ width: 880, maxWidth: '94vw', maxHeight: '88vh', overflowY: 'auto' }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <DisplayArrangementPanel
+                      nodes={
+                        displayNodes.length > 0
+                          ? displayNodes
+                          : [
+                              {
+                                deviceId: 'windows-host',
+                                customName: host?.deviceName || 'Windows PC',
+                                deviceName: host?.deviceName || 'Windows PC',
+                                displayIndex: 1,
+                                width: host?.screenWidth || 1920,
+                                height: host?.screenHeight || 1080,
+                                refreshRate: 60,
+                                x: 0,
+                                y: 0,
+                                platform: 'windows',
+                                isPrimary: true,
+                                connected: true,
+                                mode: 'source_only',
+                                backingType: 'os_monitor',
+                              },
+                            ]
+                      }
+                      selectedDeviceId={peer?.peerId || 'windows-host'}
+                      onSelectDevice={(id) => {
+                        if (id !== 'windows-host') void window.duo.setActivePeer(id);
+                      }}
+                      onApplyLayout={async (nodes) => {
+                        const res = await window.duo?.applyDisplayLayout?.(
+                          nodes.map((n) => ({ deviceId: n.deviceId, x: n.x, y: n.y, isPrimary: n.isPrimary }))
+                        );
+                        if (res?.nodes) setDisplayNodes(res.nodes);
+                        await refreshVddStatus();
+                      }}
+                      onRenameAlias={async (deviceId, customName) => {
+                        const res = await window.duo?.setDisplayAlias?.(deviceId, customName);
+                        if (res?.nodes) setDisplayNodes(res.nodes);
+                      }}
+                      onIdentify={async () => {
+                        await window.duo?.identifyDisplays?.(3000);
+                      }}
+                      onSetDeviceMode={async (deviceId, m) => {
+                        const p = peers.find((x) => x.peerId === deviceId);
+                        if (p) await handleApplyProjectMode(m, 'win_to_android', p);
+                      }}
+                      onSetDeviceMinFps={async (deviceId, minFps) => {
+                        const res = await window.duo?.setDisplayMinFps?.(deviceId, minFps);
+                        if (res?.nodes) setDisplayNodes(res.nodes);
+                        const ext = extendedSendersRef.current.get(deviceId);
+                        if (ext) ext.sender.setMinFps(minFps);
+                        else if (peerRef.current?.peerId === deviceId) screenSenderRef.current?.setMinFps(minFps);
+                      }}
+                      onExtendAll={async () => {
+                        for (const p of peers) {
+                          await handleApplyProjectMode('extend', 'win_to_android', p);
+                        }
+                      }}
+                      onKvmAll={async () => {
+                        for (const p of peers) {
+                          await handleApplyProjectMode('kvm', 'win_to_android', p);
+                        }
+                      }}
+                      kvmFocusedDeviceId={kvmFocusedDeviceId}
+                      loadingDevices={loadingDevices}
+                      onClose={() => setMinimalArrangeOpen(false)}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {section === 'connect' && uiMode === 'advanced' && (
@@ -5377,7 +5701,7 @@ export const App: React.FC = () => {
             />
           )}
 
-            {section === 'display' && (
+            {section === 'display' && uiMode === 'advanced' && (
               <DisplayView
                 t={t}
                 host={host}

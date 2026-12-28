@@ -165,8 +165,29 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
   const [dismissedCalText, setDismissedCalText] = useState('');
   const [scrubRatio, setScrubRatio] = useState<number | null>(null);
   const [waveTick, setWaveTick] = useState(0);
+  // Smooth, jump-free slider dragging + mouse-wheel volume badge state
+  const [masterDragVal, setMasterDragVal] = useState<number | null>(null);
+  const [masterHoldVal, setMasterHoldVal] = useState<number | null>(null);
+  const masterHoldTimerRef = useRef<number | null>(null);
+  const masterThrottleRef = useRef<number>(0);
+  const masterLatestRef = useRef<number>(80);
+
+  const [peerDragMap, setPeerDragMap] = useState<Record<string, number>>({});
+  const peerThrottleRef = useRef<Record<string, number>>({});
+
+  const [wheelBadge, setWheelBadge] = useState<{ targetId: string; pct: number } | null>(null);
+  const wheelBadgeTimerRef = useRef<number | null>(null);
+  const wheelOptimisticRef = useRef<Record<string, { pct: number; ts: number }>>({});
+
   const dragMetaRef = useRef<{ id: string; startX: number; startY: number; moved: boolean } | null>(null);
   const autoFittedRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (masterHoldTimerRef.current !== null) window.clearTimeout(masterHoldTimerRef.current);
+      if (wheelBadgeTimerRef.current !== null) window.clearTimeout(wheelBadgeTimerRef.current);
+    };
+  }, []);
 
   const allTracks = useMemo(() => [...windowsTracks, ...androidTracks], [windowsTracks, androidTracks]);
   const isLiveAppMode = liveBridgeDirection !== 'off';
@@ -198,6 +219,91 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
     const avg = Math.round(levels.reduce((a, b) => a + b, 0) / Math.max(1, levels.length));
     return { level: avg, allMuted };
   }, [peers, peerVolumes, sourceWinMuted, sourceWinVolume]);
+
+  const effectiveMasterLevel =
+    masterDragVal !== null
+      ? masterDragVal
+      : masterHoldVal !== null
+        ? masterHoldVal
+        : masterVolSummary.level;
+  masterLatestRef.current = effectiveMasterLevel;
+
+  const commitMasterVolumeSmooth = (nextPct: number, immediate: boolean) => {
+    const clamped = clamp(Math.round(nextPct), 0, 100);
+    masterLatestRef.current = clamped;
+    setMasterHoldVal(clamped);
+    if (masterHoldTimerRef.current !== null) window.clearTimeout(masterHoldTimerRef.current);
+    masterHoldTimerRef.current = window.setTimeout(() => {
+      setMasterHoldVal(null);
+    }, 950);
+    const now = performance.now();
+    if (immediate || now - masterThrottleRef.current >= 75) {
+      masterThrottleRef.current = now;
+      onSetAllVolumes(clamped);
+    }
+  };
+
+  const showWheelPctBadge = (targetId: string, pct: number) => {
+    setWheelBadge({ targetId, pct });
+    if (wheelBadgeTimerRef.current !== null) window.clearTimeout(wheelBadgeTimerRef.current);
+    wheelBadgeTimerRef.current = window.setTimeout(() => {
+      setWheelBadge(null);
+    }, 1100);
+  };
+
+  const handleWheelSpeakerAdjust = (
+    ev: React.WheelEvent,
+    badgeKey: string,
+    target: 'master' | 'host' | string,
+    fallbackCurrentPct: number
+  ) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const now = Date.now();
+    const cached = wheelOptimisticRef.current[target];
+    const base = cached && now - cached.ts < 1200 ? cached.pct : fallbackCurrentPct;
+    const step = ev.deltaY < 0 ? 4 : -4;
+    const next = clamp(Math.round(base + step), 0, 100);
+    wheelOptimisticRef.current[target] = { pct: next, ts: now };
+    showWheelPctBadge(badgeKey, next);
+
+    if (target === 'master') {
+      commitMasterVolumeSmooth(next, true);
+    } else if (target === 'host') {
+      onSetSourceWinVolume(next);
+    } else {
+      onSetPeerVolume(target, next);
+    }
+  };
+
+  const renderWheelBadge = (badgeKey: string, topOffset = -28) => {
+    if (!wheelBadge || wheelBadge.targetId !== badgeKey) return null;
+    return (
+      <div
+        style={{
+          position: 'absolute',
+          top: topOffset,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          padding: '2px 7px',
+          borderRadius: 999,
+          background: 'rgba(17, 17, 21, 0.94)',
+          border: '1px solid rgba(217, 93, 36, 0.8)',
+          color: '#FF8A4C',
+          fontSize: 10,
+          fontFamily: 'var(--font-mono)',
+          fontWeight: 800,
+          lineHeight: 1.25,
+          whiteSpace: 'nowrap',
+          pointerEvents: 'none',
+          boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
+          zIndex: 50,
+        }}
+      >
+        {wheelBadge.pct}%
+      </div>
+    );
+  };
 
   useEffect(() => {
     const el = stageRef.current;
@@ -617,6 +723,10 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
         const spActive = device.isHost ? !sourceWinMuted : peerObj?.audioSyncEnabled !== false;
         const pv = peerObj ? peerVolumes[peerObj.peerId] || { level: peerObj.volumeLevel ?? 80, muted: Boolean(peerObj.volumeMuted) } : null;
         const orbSize = device.isHost ? 68 : 54;
+        const orbVolPct = device.isHost
+          ? (sourceWinMuted ? 0 : sourceWinVolume)
+          : (pv?.muted ? 0 : (pv?.level ?? 80));
+        const orbBadgeKey = `orb:${device.deviceId}`;
 
         return (
           <div
@@ -625,6 +735,14 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
             onPointerMove={(e) => handlePointerMoveSpeaker(e, device.deviceId)}
             onPointerUp={(e) => handlePointerUpSpeaker(e, device.deviceId, device.isHost)}
             onPointerCancel={(e) => handlePointerUpSpeaker(e, device.deviceId, device.isHost)}
+            onWheel={(e) =>
+              handleWheelSpeakerAdjust(
+                e,
+                orbBadgeKey,
+                device.isHost ? 'host' : device.deviceId,
+                orbVolPct
+              )
+            }
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => {
               e.preventDefault();
@@ -645,10 +763,11 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
             }}
             title={
               device.isHost
-                ? `${device.name} (Host) · Nhấn để Phát/Tạm dừng · Kéo để đặt vị trí 2D · Chuột phải chỉnh âm lượng`
-                : `${device.name} · Kéo để đặt vị trí 2D · Nhấn để chỉnh khoảng cách, trim & âm lượng`
+                ? `${device.name} (Host) · Nhấn Phát/Tạm dừng · Lăn chuột chỉnh âm lượng (${orbVolPct}%) · Kéo đặt vị trí 2D`
+                : `${device.name} · Lăn chuột chỉnh âm lượng (${orbVolPct}%) · Kéo đặt vị trí 2D · Nhấn chỉnh chi tiết`
             }
           >
+            {renderWheelBadge(orbBadgeKey, -24)}
             <div
               style={{
                 position: 'relative',
@@ -949,10 +1068,11 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
         </div>
       )}
 
-      {/* 6a. Overall Master Volume Pill (opened by Speaker button on bottom dock) */}
+      {/* 6a. Overall Master Volume Pill (opened by Speaker button on bottom dock — smooth jump-free drag + wheel!) */}
       {masterVolumeOpen && !selectedEntry && (
         <div
           onClick={(e) => e.stopPropagation()}
+          onWheel={(e) => handleWheelSpeakerAdjust(e, 'master-pill', 'master', effectiveMasterLevel)}
           style={{
             position: 'absolute',
             bottom: 102,
@@ -971,18 +1091,21 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
             zIndex: 22,
           }}
         >
-          <button
-            type="button"
-            className="win-btn"
-            onClick={() => onToggleAllMute(!masterVolSummary.allMuted)}
-            title={masterVolSummary.allMuted ? 'Bật tiếng tất cả loa' : 'Tắt tiếng tất cả loa'}
-          >
-            {masterVolSummary.allMuted || masterVolSummary.level === 0 ? (
-              <VolumeX size={16} color="var(--accent)" />
-            ) : (
-              <Volume2 size={16} color="var(--accent)" />
-            )}
-          </button>
+          <div style={{ position: 'relative', display: 'inline-flex' }}>
+            {renderWheelBadge('master-pill', -28)}
+            <button
+              type="button"
+              className="win-btn"
+              onClick={() => onToggleAllMute(!masterVolSummary.allMuted)}
+              title={masterVolSummary.allMuted ? 'Bật tiếng tất cả loa (lăn chuột chỉnh âm lượng)' : 'Tắt tiếng tất cả loa (lăn chuột chỉnh âm lượng)'}
+            >
+              {masterVolSummary.allMuted || effectiveMasterLevel === 0 ? (
+                <VolumeX size={16} color="var(--accent)" />
+              ) : (
+                <Volume2 size={16} color="var(--accent)" />
+              )}
+            </button>
+          </div>
           <div style={{ minWidth: 112 }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-primary)' }}>Âm lượng tổng thể</div>
             <div style={{ fontSize: 10, color: 'var(--ink-muted)' }}>{resolvedSpeakers.length} thiết bị đồng bộ</div>
@@ -991,12 +1114,29 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
             type="range"
             min={0}
             max={100}
-            value={masterVolSummary.level}
-            onChange={(e) => onSetAllVolumes(Number(e.target.value))}
-            style={{ flex: 1, accentColor: '#D95D24' }}
+            step={1}
+            value={effectiveMasterLevel}
+            onPointerDown={() => setMasterDragVal(effectiveMasterLevel)}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setMasterDragVal(v);
+              commitMasterVolumeSmooth(v, false);
+            }}
+            onPointerUp={(e) => {
+              const v = Number((e.currentTarget as HTMLInputElement).value);
+              setMasterDragVal(null);
+              commitMasterVolumeSmooth(v, true);
+            }}
+            onPointerCancel={() => setMasterDragVal(null)}
+            onKeyUp={(e) => {
+              const v = Number((e.currentTarget as HTMLInputElement).value);
+              setMasterDragVal(null);
+              commitMasterVolumeSmooth(v, true);
+            }}
+            style={{ flex: 1, accentColor: '#D95D24', cursor: 'pointer' }}
           />
           <span style={{ fontSize: 11.5, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--accent)', minWidth: 34, textAlign: 'right' }}>
-            {masterVolSummary.level}%
+            {effectiveMasterLevel}%
           </span>
           <button type="button" className="win-btn" style={{ width: 22, height: 22 }} onClick={() => setMasterVolumeOpen(false)}>
             <X size={12} />
@@ -1036,47 +1176,104 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
             </div>
           </div>
 
-          {/* Independent Volume & Mute */}
+          {/* Independent Volume & Mute (smooth jump-free drag + mouse wheel on speaker icon!) */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 130 }}>
-            {selectedPeer ? (
+            {selectedPeer ? (() => {
+              const curPeerLvl =
+                peerDragMap[selectedPeer.peerId] ??
+                (peerVolumes[selectedPeer.peerId]?.level ?? selectedPeer.volumeLevel ?? 80);
+              const curPeerMuted = peerVolumes[selectedPeer.peerId]?.muted ?? Boolean(selectedPeer.volumeMuted);
+              return (
               <>
-                <button type="button" className="win-btn" onClick={() => onTogglePeerMute(selectedPeer.peerId)}>
-                  {(peerVolumes[selectedPeer.peerId]?.muted ?? Boolean(selectedPeer.volumeMuted)) ? (
-                    <VolumeX size={14} color="var(--accent)" />
-                  ) : (
-                    <Volume2 size={14} color="var(--accent)" />
-                  )}
-                </button>
+                <div
+                  style={{ position: 'relative', display: 'inline-flex' }}
+                  onWheel={(e) => handleWheelSpeakerAdjust(e, `sel:${selectedPeer.peerId}`, selectedPeer.peerId, curPeerMuted ? 0 : curPeerLvl)}
+                >
+                  {renderWheelBadge(`sel:${selectedPeer.peerId}`, -28)}
+                  <button type="button" className="win-btn" onClick={() => onTogglePeerMute(selectedPeer.peerId)} title="Tắt/bật tiếng (lăn chuột chỉnh âm lượng)">
+                    {curPeerMuted ? (
+                      <VolumeX size={14} color="var(--accent)" />
+                    ) : (
+                      <Volume2 size={14} color="var(--accent)" />
+                    )}
+                  </button>
+                </div>
                 <input
                   type="range"
                   min={0}
                   max={100}
-                  value={peerVolumes[selectedPeer.peerId]?.level ?? selectedPeer.volumeLevel ?? 80}
-                  onChange={(e) => onSetPeerVolume(selectedPeer.peerId, Number(e.target.value))}
-                  style={{ flex: 1, accentColor: '#D95D24' }}
+                  step={1}
+                  value={curPeerLvl}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setPeerDragMap((prev) => ({ ...prev, [selectedPeer.peerId]: v }));
+                    const now = performance.now();
+                    if (now - (peerThrottleRef.current[selectedPeer.peerId] || 0) >= 75) {
+                      peerThrottleRef.current[selectedPeer.peerId] = now;
+                      onSetPeerVolume(selectedPeer.peerId, v);
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    const v = Number((e.currentTarget as HTMLInputElement).value);
+                    onSetPeerVolume(selectedPeer.peerId, v);
+                    setPeerDragMap((prev) => {
+                      const next = { ...prev };
+                      delete next[selectedPeer.peerId];
+                      return next;
+                    });
+                  }}
+                  style={{ flex: 1, accentColor: '#D95D24', cursor: 'pointer' }}
                 />
                 <span style={{ fontSize: 10.5, fontWeight: 700, minWidth: 28, color: 'var(--ink-secondary)' }}>
-                  {peerVolumes[selectedPeer.peerId]?.level ?? selectedPeer.volumeLevel ?? 80}%
+                  {curPeerLvl}%
                 </span>
               </>
-            ) : (
+              );
+            })() : (() => {
+              const curHostLvl = peerDragMap['__host__'] ?? sourceWinVolume;
+              return (
               <>
-                <button type="button" className="win-btn" onClick={onToggleSourceWinMute}>
-                  {sourceWinMuted ? <VolumeX size={14} color="var(--accent)" /> : <Volume2 size={14} color="var(--accent)" />}
-                </button>
+                <div
+                  style={{ position: 'relative', display: 'inline-flex' }}
+                  onWheel={(e) => handleWheelSpeakerAdjust(e, 'sel:__host__', 'host', sourceWinMuted ? 0 : curHostLvl)}
+                >
+                  {renderWheelBadge('sel:__host__', -28)}
+                  <button type="button" className="win-btn" onClick={onToggleSourceWinMute} title="Tắt/bật tiếng Host (lăn chuột chỉnh âm lượng)">
+                    {sourceWinMuted ? <VolumeX size={14} color="var(--accent)" /> : <Volume2 size={14} color="var(--accent)" />}
+                  </button>
+                </div>
                 <input
                   type="range"
                   min={0}
                   max={100}
-                  value={sourceWinVolume}
-                  onChange={(e) => onSetSourceWinVolume(Number(e.target.value))}
-                  style={{ flex: 1, accentColor: '#D95D24' }}
+                  step={1}
+                  value={curHostLvl}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setPeerDragMap((prev) => ({ ...prev, __host__: v }));
+                    const now = performance.now();
+                    if (now - (peerThrottleRef.current.__host__ || 0) >= 75) {
+                      peerThrottleRef.current.__host__ = now;
+                      onSetSourceWinVolume(v);
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    const v = Number((e.currentTarget as HTMLInputElement).value);
+                    onSetSourceWinVolume(v);
+                    setPeerDragMap((prev) => {
+                      const next = { ...prev };
+                      delete next.__host__;
+                      return next;
+                    });
+                  }}
+                  style={{ flex: 1, accentColor: '#D95D24', cursor: 'pointer' }}
                 />
                 <span style={{ fontSize: 10.5, fontWeight: 700, minWidth: 28, color: 'var(--ink-secondary)' }}>
-                  {sourceWinVolume}%
+                  {curHostLvl}%
                 </span>
               </>
-            )}
+              );
+            })()}
           </div>
 
           {/* Quick Distance ±0.1m & Trim ±0.5dB */}
@@ -1247,22 +1444,28 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
             <button type="button" className="win-btn" onClick={onNext} title="Bài tiếp">
               <SkipForward size={15} />
             </button>
-            <button
-              type="button"
-              className="win-btn"
-              style={{
-                color: masterVolumeOpen ? 'var(--accent)' : 'var(--ink-secondary)',
-                background: masterVolumeOpen ? 'rgba(217, 93, 36, 0.14)' : undefined,
-                borderRadius: '50%',
-              }}
-              onClick={() => {
-                setSelectedSpeakerId(null);
-                setMasterVolumeOpen((v) => !v);
-              }}
-              title={`Âm lượng tổng thể (${masterVolSummary.level}%)`}
+            <div
+              style={{ position: 'relative', display: 'inline-flex' }}
+              onWheel={(e) => handleWheelSpeakerAdjust(e, 'dock-master', 'master', effectiveMasterLevel)}
             >
-              {masterVolSummary.allMuted || masterVolSummary.level === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
-            </button>
+              {renderWheelBadge('dock-master', -28)}
+              <button
+                type="button"
+                className="win-btn"
+                style={{
+                  color: masterVolumeOpen ? 'var(--accent)' : 'var(--ink-secondary)',
+                  background: masterVolumeOpen ? 'rgba(217, 93, 36, 0.14)' : undefined,
+                  borderRadius: '50%',
+                }}
+                onClick={() => {
+                  setSelectedSpeakerId(null);
+                  setMasterVolumeOpen((v) => !v);
+                }}
+                title={`Âm lượng tổng thể (${effectiveMasterLevel}%) · Lăn chuột để tăng/giảm nhanh`}
+              >
+                {masterVolSummary.allMuted || effectiveMasterLevel === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+              </button>
+            </div>
           </div>
         </div>
 

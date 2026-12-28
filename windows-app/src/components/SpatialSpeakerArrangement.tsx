@@ -80,6 +80,10 @@ interface SpatialSpeakerArrangementProps {
   onRunCalibration?: () => void;
   onRunVerification?: () => void;
   calibrationState?: SpatialCalibrationUiState;
+  getSpeakerVolumePct?: (deviceId: string, isHost: boolean) => number;
+  onWheelSpeakerVolume?: (deviceId: string, isHost: boolean, nextPct: number) => void;
+  onWheelAllVolume?: (nextPct: number) => void;
+  allVolumePct?: number;
 }
 
 const BASE_CELL_PX = 42;
@@ -94,6 +98,10 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
   onRunCalibration,
   onRunVerification,
   calibrationState,
+  getSpeakerVolumePct,
+  onWheelSpeakerVolume,
+  onWheelAllVolume,
+  allVolumePct = 80,
 }) => {
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 680, height: 340 });
@@ -101,6 +109,34 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [editingDistId, setEditingDistId] = useState<string | null>(null);
   const [distInput, setDistInput] = useState('');
+  const [wheelBadge, setWheelBadge] = useState<{ key: string; pct: number } | null>(null);
+  const wheelBadgeTimerRef = useRef<number | null>(null);
+  const wheelOptRef = useRef<Record<string, { pct: number; ts: number }>>({});
+
+  useEffect(() => {
+    return () => {
+      if (wheelBadgeTimerRef.current !== null) window.clearTimeout(wheelBadgeTimerRef.current);
+    };
+  }, []);
+
+  const triggerSpeakerWheel = (
+    ev: React.WheelEvent,
+    key: string,
+    currentPct: number,
+    apply: (nextPct: number) => void
+  ) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const now = Date.now();
+    const cached = wheelOptRef.current[key];
+    const base = cached && now - cached.ts < 1200 ? cached.pct : currentPct;
+    const next = clamp(Math.round(base + (ev.deltaY < 0 ? 4 : -4)), 0, 100);
+    wheelOptRef.current[key] = { pct: next, ts: now };
+    setWheelBadge({ key, pct: next });
+    if (wheelBadgeTimerRef.current !== null) window.clearTimeout(wheelBadgeTimerRef.current);
+    wheelBadgeTimerRef.current = window.setTimeout(() => setWheelBadge(null), 1100);
+    apply(next);
+  };
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -272,7 +308,36 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
       {/* Header Row */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 700 }}>
+          <div
+            style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 700 }}
+            onWheel={
+              onWheelAllVolume
+                ? (e) => triggerSpeakerWheel(e, 'spatial-all', allVolumePct, onWheelAllVolume)
+                : undefined
+            }
+            title={onWheelAllVolume ? 'Lăn chuột trên biểu tượng loa để chỉnh âm lượng tổng thể' : undefined}
+          >
+            {wheelBadge?.key === 'spatial-all' && (
+              <span
+                style={{
+                  position: 'absolute',
+                  top: -24,
+                  left: 0,
+                  padding: '2px 7px',
+                  borderRadius: 999,
+                  background: 'rgba(17, 17, 21, 0.94)',
+                  border: '1px solid rgba(217, 93, 36, 0.8)',
+                  color: '#FF8A4C',
+                  fontSize: 9.5,
+                  fontFamily: 'var(--font-mono)',
+                  fontWeight: 800,
+                  pointerEvents: 'none',
+                  zIndex: 40,
+                }}
+              >
+                {wheelBadge.pct}%
+              </span>
+            )}
             <Speaker size={14} color="var(--accent)" />
             <span>BỐ TRÍ LOA KHÔNG GIAN 2D ({devices.length})</span>
           </div>
@@ -609,6 +674,17 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
               onPointerMove={(e) => handlePointerMoveSpeaker(e, device.deviceId)}
               onPointerUp={(e) => handlePointerUpSpeaker(e, device.deviceId)}
               onPointerCancel={(e) => handlePointerUpSpeaker(e, device.deviceId)}
+              onWheel={
+                onWheelSpeakerVolume
+                  ? (e) =>
+                      triggerSpeakerWheel(
+                        e,
+                        `card:${device.deviceId}`,
+                        getSpeakerVolumePct ? getSpeakerVolumePct(device.deviceId, device.isHost) : 80,
+                        (pct) => onWheelSpeakerVolume(device.deviceId, device.isHost, pct)
+                      )
+                  : undefined
+              }
               style={{
                 ['--duo-card-alpha' as string]: String(cardBgAlpha),
                 position: 'absolute',
@@ -635,6 +711,29 @@ export const SpatialSpeakerArrangement: React.FC<SpatialSpeakerArrangementProps>
                 fontSize: 10,
               }}
             >
+              {wheelBadge?.key === `card:${device.deviceId}` && (
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: -24,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    background: 'rgba(17, 17, 21, 0.94)',
+                    border: '1px solid rgba(217, 93, 36, 0.8)',
+                    color: '#FF8A4C',
+                    fontSize: 10,
+                    fontFamily: 'var(--font-mono)',
+                    fontWeight: 800,
+                    whiteSpace: 'nowrap',
+                    pointerEvents: 'none',
+                    zIndex: 50,
+                  }}
+                >
+                  {wheelBadge.pct}%
+                </span>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                 {device.os === 'windows' ? (
                   <Laptop size={11} color="#D95D24" />

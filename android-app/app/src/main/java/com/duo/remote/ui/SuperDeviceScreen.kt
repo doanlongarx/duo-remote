@@ -41,9 +41,11 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
@@ -142,6 +144,8 @@ fun SuperDeviceScreen(
     onReturnToControl: () -> Unit,
     onSmartConnect: (SuperDeviceNode) -> Unit,
     onExtendScreen: (SuperDeviceNode) -> Unit,
+    onProjectMode: (SuperDeviceNode, String) -> Unit = { n, m -> if (m == "extend") onExtendScreen(n) else onSmartConnect(n) },
+    onOpenDisplayMode: () -> Unit = {},
     onSendFiles: (SuperDeviceNode) -> Unit,
     onDisconnectDevice: (SuperDeviceNode) -> Unit,
     onRenameDevice: (SuperDeviceNode, String) -> Unit,
@@ -671,34 +675,62 @@ fun SuperDeviceScreen(
             }
         }
 
-        // 5. Minimal Bottom-Right Corner Dot: collects ALL offline devices (hidden by default; 1st tap opens, 2nd tap hides)
-        if (offlineDevices.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 52.dp)
-                    .size(34.dp)
-                    .shadow(elevation = if (showOfflineDevices) 8.dp else 4.dp, shape = CircleShape)
-                    .clip(CircleShape)
-                    .background(DuoColors.Surface)
-                    .border(
-                        width = if (showOfflineDevices) 1.5.dp else 1.dp,
-                        color = if (showOfflineDevices) DuoColors.Accent else DuoColors.Hairline,
-                        shape = CircleShape
-                    )
-                    .duoInteractive(CircleShape) { showOfflineDevices = !showOfflineDevices },
-                contentAlignment = Alignment.Center
-            ) {
+        // 5. Minimal Bottom-Right Corner Controls: Display Mode/Layout icon (when connected) + Offline Devices dot
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 52.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (dockedDevices.isNotEmpty()) {
                 Box(
                     modifier = Modifier
-                        .size(if (showOfflineDevices) 10.dp else 8.dp)
+                        .size(34.dp)
+                        .shadow(elevation = 4.dp, shape = CircleShape)
                         .clip(CircleShape)
-                        .background(if (showOfflineDevices) DuoColors.Accent else DuoColors.InkMuted)
-                )
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) {
+                            actionSheetKey = null
+                            onOpenDisplayMode()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.GridView,
+                        contentDescription = "Chế độ màn hình & bố trí",
+                        tint = DuoColors.InkSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            if (offlineDevices.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .shadow(elevation = if (showOfflineDevices) 8.dp else 4.dp, shape = CircleShape)
+                        .clip(CircleShape)
+                        .background(DuoColors.Surface)
+                        .border(
+                            width = if (showOfflineDevices) 1.5.dp else 1.dp,
+                            color = if (showOfflineDevices) DuoColors.Accent else DuoColors.Hairline,
+                            shape = CircleShape
+                        )
+                        .duoInteractive(CircleShape) { showOfflineDevices = !showOfflineDevices },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (showOfflineDevices) 10.dp else 8.dp)
+                            .clip(CircleShape)
+                            .background(if (showOfflineDevices) DuoColors.Accent else DuoColors.InkMuted)
+                    )
+                }
             }
         }
 
-        // 6. Minimal Floating Quick Action Sheet (shown on long-press — displays #index, IP, route, actions + Rename/Delete)
+        // 6. Minimal Floating Quick Action Sheet (shown on long-press — displays #index, IP, route, Display modes + Rename/Delete)
         if (liveSheetNode != null) {
             SuperDeviceActionSheet(
                 node = liveSheetNode,
@@ -710,9 +742,9 @@ fun SuperDeviceScreen(
                     actionSheetKey = null
                     onSmartConnect(liveSheetNode)
                 },
-                onExtendScreen = {
+                onProjectMode = { mode ->
                     actionSheetKey = null
-                    onExtendScreen(liveSheetNode)
+                    onProjectMode(liveSheetNode, mode)
                 },
                 onSendFiles = {
                     actionSheetKey = null
@@ -852,7 +884,7 @@ private fun SuperDeviceActionSheet(
     modifier: Modifier = Modifier,
     onDismiss: () -> Unit,
     onSmartConnect: () -> Unit,
-    onExtendScreen: () -> Unit,
+    onProjectMode: (String) -> Unit,
     onSendFiles: () -> Unit,
     onDisconnect: () -> Unit,
     onOpenRename: () -> Unit,
@@ -964,18 +996,45 @@ private fun SuperDeviceActionSheet(
             )
             if (node.os == "windows" || node.connected) {
                 SuperActionPill(
-                    label = "Màn hình phụ",
+                    label = "Mở rộng",
                     icon = Icons.Default.Tablet,
                     modifier = Modifier.weight(1f),
-                    onClick = onExtendScreen
+                    onClick = { onProjectMode("extend") }
+                )
+                SuperActionPill(
+                    label = "Nhân bản",
+                    icon = Icons.Default.ContentCopy,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onProjectMode("duplicate") }
+                )
+            } else {
+                SuperActionPill(
+                    label = "Gửi tệp",
+                    icon = Icons.Default.FolderOpen,
+                    modifier = Modifier.weight(1f),
+                    onClick = onSendFiles
                 )
             }
-            SuperActionPill(
-                label = "Gửi tệp",
-                icon = Icons.Default.FolderOpen,
-                modifier = Modifier.weight(1f),
-                onClick = onSendFiles
-            )
+        }
+
+        if (node.os == "windows" || node.connected) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SuperActionPill(
+                    label = "Chỉ màn phụ",
+                    icon = Icons.Default.Tv,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onProjectMode("second_only") }
+                )
+                SuperActionPill(
+                    label = "Gửi tệp",
+                    icon = Icons.Default.FolderOpen,
+                    modifier = Modifier.weight(1f),
+                    onClick = onSendFiles
+                )
+            }
         }
 
         Row(

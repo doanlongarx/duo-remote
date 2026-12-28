@@ -334,12 +334,11 @@ fun DuoMinimalBottomBar(
     streamActive: Boolean,
     onSelectTab: (Int) -> Unit
 ) {
-    val minimalTabs = buildList {
-        add(0 to "Thiết bị")
-        if (streamActive || tab == 1) add(1 to "Màn hình")
-        add(3 to "Âm thanh")
-        add(2 to "Tệp tin")
-    }
+    val minimalTabs = listOf(
+        0 to "Thiết bị",
+        3 to "Âm thanh",
+        2 to "Tệp tin"
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -942,17 +941,33 @@ fun DuoConnectTabHost(
             activeControlLabel = if (state.streamActive && state.streamDirection == "win_to_android") {
                 "Đang điều khiển ${state.hostName}"
             } else "",
-            onReturnToControl = { onSelectTab(1, false) },
+            onReturnToControl = { onSelectTab(0, true) },
             onSmartConnect = { node ->
                 client.smartConnectDevice(node, action = "control") {
-                    onSelectTab(1, false)
+                    onSelectTab(0, true)
                 }
             },
             onExtendScreen = { node ->
                 client.smartConnectDevice(node, action = "extend") {
-                    onSelectTab(1, true)
+                    onSelectTab(0, true)
                 }
             },
+            onProjectMode = { node, mode ->
+                when (mode) {
+                    "extend" -> client.smartConnectDevice(node, action = "extend") { onSelectTab(0, true) }
+                    "duplicate", "second_only", "kvm", "source_only" -> {
+                        if (node.hostClient != null) {
+                            client.setHostClientMode(node.hostClient.peerId, mode)
+                        } else if (node.isActiveHostConnection) {
+                            client.requestProjectMode(mode, "win_to_android")
+                            if (mode in listOf("duplicate", "second_only")) onSelectTab(0, true)
+                        } else {
+                            client.smartConnectDevice(node, action = "control") { onSelectTab(0, true) }
+                        }
+                    }
+                }
+            },
+            onOpenDisplayMode = { onOpenProjectDialog(state.projectDirection) },
             onSendFiles = { _ -> onSelectTab(2, false) },
             onDisconnectDevice = { node ->
                 if (node.isActiveHostConnection) {

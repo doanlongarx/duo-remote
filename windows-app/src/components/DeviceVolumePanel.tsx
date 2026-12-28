@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Laptop, Smartphone, Volume2, VolumeX } from 'lucide-react';
 import { PeerInfo } from '../types';
 
@@ -57,6 +57,97 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
       return pv ? pv.muted : Boolean(p.volumeMuted);
     });
 
+  // Smooth jump-free drag + mouse-wheel speaker icon volume badge
+  const [dragLevels, setDragLevels] = useState<Record<string, number>>({});
+  const [holdAllLevel, setHoldAllLevel] = useState<number | null>(null);
+  const holdAllTimerRef = useRef<number | null>(null);
+  const throttleMapRef = useRef<Record<string, number>>({});
+  const [wheelBadge, setWheelBadge] = useState<{ key: string; pct: number } | null>(null);
+  const wheelBadgeTimerRef = useRef<number | null>(null);
+  const wheelOptRef = useRef<Record<string, { pct: number; ts: number }>>({});
+
+  useEffect(() => {
+    return () => {
+      if (holdAllTimerRef.current !== null) window.clearTimeout(holdAllTimerRef.current);
+      if (wheelBadgeTimerRef.current !== null) window.clearTimeout(wheelBadgeTimerRef.current);
+    };
+  }, []);
+
+  const dispatchAllSmooth = (pct: number, immediate: boolean) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    setHoldAllLevel(clamped);
+    if (holdAllTimerRef.current !== null) window.clearTimeout(holdAllTimerRef.current);
+    holdAllTimerRef.current = window.setTimeout(() => setHoldAllLevel(null), 950);
+    const now = performance.now();
+    if (immediate || now - (throttleMapRef.current.__all__ || 0) >= 75) {
+      throttleMapRef.current.__all__ = now;
+      onSetAllVolumes(clamped);
+    }
+  };
+
+  const handleWheelOnSpeaker = (
+    ev: React.WheelEvent,
+    badgeKey: string,
+    target: 'all' | 'host' | string,
+    currentPct: number
+  ) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const now = Date.now();
+    const prev = wheelOptRef.current[target];
+    const base = prev && now - prev.ts < 1200 ? prev.pct : currentPct;
+    const next = Math.max(0, Math.min(100, Math.round(base + (ev.deltaY < 0 ? 4 : -4))));
+    wheelOptRef.current[target] = { pct: next, ts: now };
+    setWheelBadge({ key: badgeKey, pct: next });
+    if (wheelBadgeTimerRef.current !== null) window.clearTimeout(wheelBadgeTimerRef.current);
+    wheelBadgeTimerRef.current = window.setTimeout(() => setWheelBadge(null), 1100);
+
+    if (target === 'all') dispatchAllSmooth(next, true);
+    else if (target === 'host') onSetSourceWinVolume(next);
+    else onSetPeerVolume(target, next);
+  };
+
+  const renderWheelBadge = (badgeKey: string) => {
+    if (!wheelBadge || wheelBadge.key !== badgeKey) return null;
+    return (
+      <span
+        style={{
+          position: 'absolute',
+          top: -24,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          padding: '2px 6px',
+          borderRadius: 999,
+          background: 'rgba(17, 17, 21, 0.94)',
+          border: '1px solid rgba(217, 93, 36, 0.8)',
+          color: '#FF8A4C',
+          fontSize: 9.5,
+          fontFamily: 'var(--font-mono)',
+          fontWeight: 800,
+          lineHeight: 1.2,
+          whiteSpace: 'nowrap',
+          pointerEvents: 'none',
+          zIndex: 40,
+        }}
+      >
+        {wheelBadge.pct}%
+      </span>
+    );
+  };
+
+  const avgAllPct = Math.round(
+    [
+      sourceWinMuted ? 0 : sourceWinVolume,
+      ...sortedPeers.map((p) => {
+        const pv = peerVolumes[p.peerId];
+        const m = pv ? pv.muted : Boolean(p.volumeMuted);
+        return m ? 0 : (pv ? pv.level : (p.volumeLevel ?? 80));
+      }),
+    ].reduce((a, b) => a + b, 0) / Math.max(1, 1 + sortedPeers.length)
+  );
+  const hostDisplayVal =
+    dragLevels.__host__ ?? (syncAllVolumes && holdAllLevel !== null ? holdAllLevel : (sourceWinMuted ? 0 : sourceWinVolume));
+
   return (
     <div
       className="bridge-card"
@@ -66,7 +157,12 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
+        <div
+          style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}
+          onWheel={(e) => handleWheelOnSpeaker(e, 'hdr-all', 'all', holdAllLevel ?? avgAllPct)}
+          title="Lăn chuột trên biểu tượng loa để chỉnh âm lượng tổng thể"
+        >
+          {renderWheelBadge('hdr-all')}
           <Volume2 size={14} color="var(--accent)" />
           <span>{title}</span>
           <span style={{ fontSize: 11, color: 'var(--ink-muted)', fontWeight: 500 }}>
@@ -111,49 +207,61 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
           </button>
 
           {syncAllVolumes && (
-            <button
-              type="button"
-              className="btn-pill btn-light"
-              style={{
-                height: 26,
-                padding: '0 10px',
-                fontSize: 11,
-                gap: 5,
-                background: allMuted ? '#D95D24' : undefined,
-                borderColor: allMuted ? '#D95D24' : undefined,
-                color: allMuted ? '#FFFFFF' : undefined,
-              }}
-              onClick={() => onToggleAllMute(!allMuted)}
-              title="Tắt/Bật tiếng tất cả thiết bị cùng lúc"
+            <div
+              style={{ position: 'relative', display: 'inline-flex' }}
+              onWheel={(e) => handleWheelOnSpeaker(e, 'btn-all', 'all', holdAllLevel ?? avgAllPct)}
             >
-              {allMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
-              <span>{allMuted ? 'Bật tất cả' : 'Tắt tất cả'}</span>
-            </button>
+              {renderWheelBadge('btn-all')}
+              <button
+                type="button"
+                className="btn-pill btn-light"
+                style={{
+                  height: 26,
+                  padding: '0 10px',
+                  fontSize: 11,
+                  gap: 5,
+                  background: allMuted ? '#D95D24' : undefined,
+                  borderColor: allMuted ? '#D95D24' : undefined,
+                  color: allMuted ? '#FFFFFF' : undefined,
+                }}
+                onClick={() => onToggleAllMute(!allMuted)}
+                title="Tắt/Bật tiếng tất cả thiết bị (lăn chuột chỉnh âm lượng tổng thể)"
+              >
+                {allMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+                <span>{allMuted ? 'Bật tất cả' : 'Tắt tất cả'}</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
 
       {/* #1 Windows Host Volume Row */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <button
-          type="button"
-          className="win-btn"
-          style={{
-            width: 28,
-            height: 28,
-            border: '1px solid var(--border-hairline)',
-            background: sourceWinMuted ? '#D95D24' : undefined,
-            color: sourceWinMuted ? '#FFFFFF' : undefined,
-            flexShrink: 0,
-          }}
-          onClick={() => {
-            if (syncAllVolumes) onToggleAllMute(!allMuted);
-            else onToggleSourceWinMute();
-          }}
-          title={sourceWinMuted ? 'Bật tiếng Windows' : 'Tắt tiếng Windows'}
+        <div
+          style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}
+          onWheel={(e) => handleWheelOnSpeaker(e, 'row-host', syncAllVolumes ? 'all' : 'host', hostDisplayVal)}
         >
-          {sourceWinMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
-        </button>
+          {renderWheelBadge('row-host')}
+          <button
+            type="button"
+            className="win-btn"
+            style={{
+              width: 28,
+              height: 28,
+              border: '1px solid var(--border-hairline)',
+              background: sourceWinMuted ? '#D95D24' : undefined,
+              color: sourceWinMuted ? '#FFFFFF' : undefined,
+              flexShrink: 0,
+            }}
+            onClick={() => {
+              if (syncAllVolumes) onToggleAllMute(!allMuted);
+              else onToggleSourceWinMute();
+            }}
+            title={sourceWinMuted ? 'Bật tiếng Windows (lăn chuột chỉnh âm lượng)' : 'Tắt tiếng Windows (lăn chuột chỉnh âm lượng)'}
+          >
+            {sourceWinMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+          </button>
+        </div>
         <span
           style={{
             width: 24,
@@ -189,11 +297,29 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
           min={0}
           max={100}
           step={1}
-          value={sourceWinMuted ? 0 : sourceWinVolume}
+          value={hostDisplayVal}
           onChange={(e) => {
             const v = Number(e.target.value);
-            if (syncAllVolumes) onSetAllVolumes(v);
+            setDragLevels((prev) => ({ ...prev, __host__: v }));
+            if (syncAllVolumes) {
+              dispatchAllSmooth(v, false);
+            } else {
+              const now = performance.now();
+              if (now - (throttleMapRef.current.__host__ || 0) >= 75) {
+                throttleMapRef.current.__host__ = now;
+                onSetSourceWinVolume(v);
+              }
+            }
+          }}
+          onPointerUp={(e) => {
+            const v = Number((e.currentTarget as HTMLInputElement).value);
+            if (syncAllVolumes) dispatchAllSmooth(v, true);
             else onSetSourceWinVolume(v);
+            setDragLevels((prev) => {
+              const next = { ...prev };
+              delete next.__host__;
+              return next;
+            });
           }}
         />
         <span
@@ -206,7 +332,7 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
             fontWeight: 600,
           }}
         >
-          {sourceWinMuted ? 'MUTE' : `${sourceWinVolume}%`}
+          {sourceWinMuted && hostDisplayVal === 0 ? 'MUTE' : `${hostDisplayVal}%`}
         </span>
       </div>
 
@@ -217,6 +343,8 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
         const muted = pv ? pv.muted : Boolean(p.volumeMuted);
         const isWin = p.os === 'windows';
         const lagSkipped = Boolean(p.audioSyncLagSkipped);
+        const peerDisplayVal =
+          dragLevels[p.peerId] ?? (syncAllVolumes && holdAllLevel !== null ? holdAllLevel : (muted ? 0 : lvl));
         return (
           <div
             key={p.peerId}
@@ -231,25 +359,31 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
             }}
             title={lagSkipped ? `Thiết bị quá lag, tạm bỏ qua khỏi đồng bộ (${p.audioSyncLagReason || 'timeout'})` : undefined}
           >
-            <button
-              type="button"
-              className="win-btn"
-              style={{
-                width: 28,
-                height: 28,
-                border: lagSkipped ? '1px solid rgba(239, 68, 68, 0.55)' : '1px solid var(--border-hairline)',
-                background: lagSkipped ? '#EF4444' : muted ? '#D95D24' : undefined,
-                color: lagSkipped || muted ? '#FFFFFF' : undefined,
-                flexShrink: 0,
-              }}
-              onClick={() => {
-                if (syncAllVolumes) onToggleAllMute(!allMuted);
-                else onTogglePeerMute(p.peerId);
-              }}
-              title={muted ? `Bật tiếng ${p.deviceName}` : `Tắt tiếng ${p.deviceName}`}
+            <div
+              style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}
+              onWheel={(e) => handleWheelOnSpeaker(e, `row-${p.peerId}`, syncAllVolumes ? 'all' : p.peerId, peerDisplayVal)}
             >
-              {muted || lagSkipped ? <VolumeX size={13} /> : <Volume2 size={13} />}
-            </button>
+              {renderWheelBadge(`row-${p.peerId}`)}
+              <button
+                type="button"
+                className="win-btn"
+                style={{
+                  width: 28,
+                  height: 28,
+                  border: lagSkipped ? '1px solid rgba(239, 68, 68, 0.55)' : '1px solid var(--border-hairline)',
+                  background: lagSkipped ? '#EF4444' : muted ? '#D95D24' : undefined,
+                  color: lagSkipped || muted ? '#FFFFFF' : undefined,
+                  flexShrink: 0,
+                }}
+                onClick={() => {
+                  if (syncAllVolumes) onToggleAllMute(!allMuted);
+                  else onTogglePeerMute(p.peerId);
+                }}
+                title={muted ? `Bật tiếng ${p.deviceName} (lăn chuột chỉnh âm lượng)` : `Tắt tiếng ${p.deviceName} (lăn chuột chỉnh âm lượng)`}
+              >
+                {muted || lagSkipped ? <VolumeX size={13} /> : <Volume2 size={13} />}
+              </button>
+            </div>
             <span
               style={{
                 width: 24,
@@ -289,11 +423,29 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
               min={0}
               max={100}
               step={1}
-              value={muted ? 0 : lvl}
+              value={peerDisplayVal}
               onChange={(e) => {
                 const v = Number(e.target.value);
-                if (syncAllVolumes) onSetAllVolumes(v);
+                setDragLevels((prev) => ({ ...prev, [p.peerId]: v }));
+                if (syncAllVolumes) {
+                  dispatchAllSmooth(v, false);
+                } else {
+                  const now = performance.now();
+                  if (now - (throttleMapRef.current[p.peerId] || 0) >= 75) {
+                    throttleMapRef.current[p.peerId] = now;
+                    onSetPeerVolume(p.peerId, v);
+                  }
+                }
+              }}
+              onPointerUp={(e) => {
+                const v = Number((e.currentTarget as HTMLInputElement).value);
+                if (syncAllVolumes) dispatchAllSmooth(v, true);
                 else onSetPeerVolume(p.peerId, v);
+                setDragLevels((prev) => {
+                  const next = { ...prev };
+                  delete next[p.peerId];
+                  return next;
+                });
               }}
             />
             {lagSkipped && (
@@ -328,7 +480,7 @@ export const DeviceVolumePanel: React.FC<DeviceVolumePanelProps> = ({
                 fontWeight: 600,
               }}
             >
-              {muted ? 'MUTE' : `${lvl}%`}
+              {muted && peerDisplayVal === 0 ? 'MUTE' : `${peerDisplayVal}%`}
             </span>
           </div>
         );

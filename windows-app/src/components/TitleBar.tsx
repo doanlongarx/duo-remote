@@ -245,7 +245,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   if (uiMode === 'minimal') {
     const minimalNav: { id: NavSection; label: string }[] = [
       { id: 'connect', label: 'Thiết bị' },
-      ...(hasActiveControlSession || section === 'display' ? [{ id: 'display' as NavSection, label: 'Màn hình' }] : []),
       { id: 'music', label: 'Âm thanh' },
       { id: 'files', label: 'Tệp tin' },
     ];

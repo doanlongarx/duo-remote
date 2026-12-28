@@ -1,13 +1,17 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Copy,
   Eye,
   EyeOff,
   FolderUp,
+  Keyboard,
   Laptop,
+  LayoutGrid,
   Loader2,
   LogOut,
   Monitor,
+  MonitorOff,
   MonitorUp,
   Pencil,
   Power,
@@ -21,7 +25,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { AccountLoginType, AccountSyncSnapshot } from '../types';
+import { AccountLoginType, AccountSyncSnapshot, ProjectMode } from '../types';
 import { SuperDeviceFormFactor, SuperDeviceNode } from '../utils/superDeviceEngine';
 
 interface SuperDeviceViewProps {
@@ -35,6 +39,8 @@ interface SuperDeviceViewProps {
   onReturnToControl?: () => void;
   onSmartConnect: (node: SuperDeviceNode) => void;
   onExtendScreen: (node: SuperDeviceNode) => void;
+  onProjectMode?: (node: SuperDeviceNode, mode: ProjectMode) => void;
+  onOpenDisplayArrangement?: () => void;
   onToggleAudioSpeaker: (node: SuperDeviceNode) => void;
   onSendFileToDevice: (node: SuperDeviceNode) => void;
   onDisconnectDevice: (node: SuperDeviceNode) => void;
@@ -203,6 +209,8 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   onReturnToControl,
   onSmartConnect,
   onExtendScreen,
+  onProjectMode,
+  onOpenDisplayArrangement,
   onToggleAudioSpeaker,
   onSendFileToDevice,
   onDisconnectDevice,
@@ -579,7 +587,26 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
           />
         ))}
 
-      {/* Minimal bottom-right corner dot: collects ALL offline devices (hidden by default; 1st click opens, 2nd click hides) */}
+      {/* Minimal bottom-right corner controls: Display Arrangement icon (when connected) + offline devices dot */}
+      {dockedDevices.length > 0 && onOpenDisplayArrangement && (
+        <button
+          type="button"
+          className="duo-super-offline-dot-btn"
+          style={{
+            right: offlineDevices.length > 0 ? 58 : 18,
+            color: 'var(--ink-secondary)',
+          }}
+          title="Sắp xếp màn hình & chế độ hiển thị (Duplicate · Extend · KVM)"
+          aria-label="Sắp xếp màn hình"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSelectedMenuNode(null);
+            onOpenDisplayArrangement();
+          }}
+        >
+          <LayoutGrid size={14} strokeWidth={2} />
+        </button>
+      )}
       {offlineDevices.length > 0 && (
         <button
           type="button"
@@ -642,16 +669,82 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
               <span>Điều khiển</span>
             </button>
             {liveMenuNode.os === 'android' && (
+              <>
+                <button
+                  type="button"
+                  className="duo-super-act-btn"
+                  onClick={() => {
+                    setSelectedMenuNode(null);
+                    if (onProjectMode) onProjectMode(liveMenuNode, 'extend');
+                    else onExtendScreen(liveMenuNode);
+                  }}
+                >
+                  <MonitorUp size={15} />
+                  <span>Mở rộng</span>
+                </button>
+                {onProjectMode && (
+                  <>
+                    <button
+                      type="button"
+                      className="duo-super-act-btn"
+                      onClick={() => {
+                        setSelectedMenuNode(null);
+                        onProjectMode(liveMenuNode, 'duplicate');
+                      }}
+                    >
+                      <Copy size={14} />
+                      <span>Nhân bản</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="duo-super-act-btn"
+                      onClick={() => {
+                        setSelectedMenuNode(null);
+                        onProjectMode(liveMenuNode, 'second_only');
+                      }}
+                    >
+                      <MonitorOff size={14} />
+                      <span>Chỉ màn phụ</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="duo-super-act-btn"
+                      onClick={() => {
+                        setSelectedMenuNode(null);
+                        onProjectMode(liveMenuNode, 'kvm');
+                      }}
+                    >
+                      <Keyboard size={14} />
+                      <span>KVM</span>
+                    </button>
+                    {liveMenuNode.peer?.projectMode && liveMenuNode.peer.projectMode !== 'source_only' && (
+                      <button
+                        type="button"
+                        className="duo-super-act-btn"
+                        onClick={() => {
+                          setSelectedMenuNode(null);
+                          onProjectMode(liveMenuNode, 'source_only');
+                        }}
+                      >
+                        <X size={14} />
+                        <span>Tắt chiếu</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+            {liveMenuNode.connected && onOpenDisplayArrangement && (
               <button
                 type="button"
                 className="duo-super-act-btn"
                 onClick={() => {
                   setSelectedMenuNode(null);
-                  onExtendScreen(liveMenuNode);
+                  onOpenDisplayArrangement();
                 }}
               >
-                <MonitorUp size={15} />
-                <span>Màn hình phụ</span>
+                <LayoutGrid size={14} />
+                <span>Sắp xếp</span>
               </button>
             )}
             {liveMenuNode.connected && liveMenuNode.peer && (

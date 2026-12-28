@@ -108,6 +108,8 @@ interface DisplayViewProps {
   onSetAllVolumes: (pct: number) => void;
   onToggleAllMute: (muted: boolean) => void;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
+  minimalOverlayMode?: boolean;
+  onMinimizeOverlay?: () => void;
 }
 
 export const DisplayView: React.FC<DisplayViewProps> = ({
@@ -173,6 +175,8 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   onSetAllVolumes,
   onToggleAllMute,
   canvasRef,
+  minimalOverlayMode = false,
+  onMinimizeOverlay,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const pointerDownRef = useRef(false);
@@ -572,8 +576,21 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   };
 
   return (
-    <div className="display-layout">
-      {/* Ultra-Clean Minimal Top Bar */}
+    <div
+      className="display-layout"
+      style={
+        minimalOverlayMode
+          ? {
+              height: '100%',
+              gap: 0,
+              padding: 0,
+              background: '#0D0D0D',
+            }
+          : undefined
+      }
+    >
+      {/* Ultra-Clean Minimal Top Bar (hidden in Minimalist inline overlay inside Thiết bị) */}
+      {!minimalOverlayMode && (
       <div className="control-strip" style={{ position: 'relative' }}>
         <div className="control-group">
           {isControllingRemotePc && remotePcSession ? (
@@ -898,9 +915,10 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* 4-Mode Network Bonding Selector shown during KVM or single/multi-device control */}
-      {!isFullscreen && (projectMode === 'kvm' || isControllingAndroid || isControllingRemotePc) && (
+      {!minimalOverlayMode && !isFullscreen && (projectMode === 'kvm' || isControllingAndroid || isControllingRemotePc) && (
         <MeshModeBar
           mesh={mesh || host?.mesh || null}
           compact
@@ -912,7 +930,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
       )}
 
       {/* Windows Settings-Style Interactive Multi-Display Arrangement Canvas (Drag & Drop + Snap-to-Edge + Custom Alias + Identify) */}
-      {showArrangement && !isFullscreen && !isControllingRemotePc && (
+      {!minimalOverlayMode && showArrangement && !isFullscreen && !isControllingRemotePc && (
         <DisplayArrangementPanel
           nodes={
             displayNodes.length > 0
@@ -955,7 +973,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
       )}
 
       {/* Per-Device Hardware Volume Mixer directly below Display Arrangement in Share Windows mode */}
-      {!isFullscreen && !isControllingAndroid && !isControllingRemotePc && direction === 'win_to_android' && (
+      {!minimalOverlayMode && !isFullscreen && !isControllingAndroid && !isControllingRemotePc && direction === 'win_to_android' && (
         <DeviceVolumePanel
           hostName={host?.deviceName || 'Windows PC'}
           sourceWinVolume={sourceWinVolume}
@@ -980,29 +998,76 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
         className="stage-viewport"
         ref={stageRef}
         style={
-          isControllingAndroid || isControllingRemotePc
+          minimalOverlayMode
             ? {
+                flex: 1,
+                height: '100%',
                 background: '#0D0D0D',
-                border: isFullscreen ? 'none' : '1px solid var(--border-hairline)',
-                borderRadius: isFullscreen ? 0 : undefined,
+                border: 'none',
+                borderRadius: 0,
               }
-            : showArrangement && peer
+            : isControllingAndroid || isControllingRemotePc
               ? {
-                  flex: '0 0 0px',
-                  height: 0,
-                  minHeight: 0,
-                  opacity: 0,
-                  pointerEvents: 'none',
-                  border: 'none',
-                  overflow: 'hidden',
+                  background: '#0D0D0D',
+                  border: isFullscreen ? 'none' : '1px solid var(--border-hairline)',
+                  borderRadius: isFullscreen ? 0 : undefined,
                 }
-              : {
-                  background: '#FFFFFF',
-                  border: '1px solid var(--border-hairline)',
-                  minHeight: 260,
-                }
+              : showArrangement && peer
+                ? {
+                    flex: '0 0 0px',
+                    height: 0,
+                    minHeight: 0,
+                    opacity: 0,
+                    pointerEvents: 'none',
+                    border: 'none',
+                    overflow: 'hidden',
+                  }
+                : {
+                    background: '#FFFFFF',
+                    border: '1px solid var(--border-hairline)',
+                    minHeight: 260,
+                  }
         }
       >
+        {/* Subtle Minimalist Overlay Return Pill (returns straight back to Thiết bị without ever opening Màn hình) */}
+        {minimalOverlayMode && onMinimizeOverlay && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 10,
+              left: 12,
+              zIndex: 35,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <button
+              type="button"
+              className="hud-pill"
+              onClick={onMinimizeOverlay}
+              title="Thu nhỏ về giao diện Thiết bị"
+              style={{ cursor: 'pointer', padding: '0 11px', height: 28, fontSize: 11.5, fontWeight: 600 }}
+            >
+              <Minimize2 size={12} color="#EA6526" />
+              <span>Thiết bị</span>
+            </button>
+            <button
+              type="button"
+              className="hud-pill"
+              onClick={() => {
+                if (isControllingRemotePc) onDisconnectRemotePc();
+                else onStopStream();
+                onMinimizeOverlay();
+              }}
+              title="Ngắt kết nối điều khiển"
+              style={{ cursor: 'pointer', padding: '0 10px', height: 28, fontSize: 11.5, fontWeight: 600, color: '#FF8A65' }}
+            >
+              <Unplug size={12} />
+              <span>Ngắt</span>
+            </button>
+          </div>
+        )}
         {/* Subtle top-left battery watermark when this device displays another PC's secondary screen */}
         {showBatteryOverlay &&
           isControllingRemotePc &&
@@ -1430,10 +1495,16 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                 type="button"
                 className="hud-pill"
                 style={{ cursor: 'pointer', width: 30, height: 30, padding: 0, justifyContent: 'center' }}
-                onClick={toggleFullscreen}
-                title={isFullscreen ? t.exitBtn : t.fullscreenBtn}
+                onClick={() => {
+                  if (minimalOverlayMode && !isFullscreen && onMinimizeOverlay) {
+                    onMinimizeOverlay();
+                  } else {
+                    toggleFullscreen();
+                  }
+                }}
+                title={minimalOverlayMode && !isFullscreen ? 'Thu nhỏ về Thiết bị' : isFullscreen ? t.exitBtn : t.fullscreenBtn}
               >
-                {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                {isFullscreen || minimalOverlayMode ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
               </button>
             </div>
           </div>

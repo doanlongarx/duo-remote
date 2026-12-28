@@ -389,6 +389,7 @@ export class DuoHubServer {
   private syncReadyResolve: (() => void) | null = null;
   private lastLocalAudioTxMs = 0;
   private lastVolumeLogMs = 0;
+  private winVolumeSeq = 0;
   private usbSessionHostRole: 'none' | 'self' | 'peer' = 'none';
   private usbSessionHostName: string = '';
   private pendingUsbModeChooser = false;
@@ -2909,6 +2910,7 @@ export class DuoHubServer {
             const targetOs = String(msg.target || 'windows');
             const act = String(msg.action || 'set');
             if (targetOs === 'windows' || targetOs === 'all') {
+              const mySeq = ++this.winVolumeSeq;
               const op =
                 act === 'get'
                   ? getWindowsMasterVolume()
@@ -2918,6 +2920,7 @@ export class DuoHubServer {
                       ? stepWindowsMasterVolume(act)
                       : setWindowsMasterVolume(Number(msg.level ?? 80));
               void op.then((st) => {
+                if (mySeq !== this.winVolumeSeq) return;
                 const now = Date.now();
                 if (act === 'mute' || now - this.lastVolumeLogMs > 500) {
                   this.lastVolumeLogMs = now;
@@ -3464,6 +3467,7 @@ export class DuoHubServer {
       case 'source_volume': {
         const targetOs = String(msg.target || 'windows');
         const act = String(msg.action || 'set');
+        const mySeq = ++this.winVolumeSeq;
         const op =
           act === 'get'
             ? getWindowsMasterVolume()
@@ -3473,6 +3477,7 @@ export class DuoHubServer {
                 ? stepWindowsMasterVolume(act)
                 : setWindowsMasterVolume(Number(msg.level ?? 80));
         void op.then((st) => {
+          if (mySeq !== this.winVolumeSeq) return;
           const now = Date.now();
           if (act === 'mute' || now - this.lastVolumeLogMs > 500) {
             this.lastVolumeLogMs = now;

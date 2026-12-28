@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -178,6 +178,27 @@ export const MusicView: React.FC<MusicViewProps> = ({
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<MusicSortKey>('quality');
   const [sortAsc, setSortAsc] = useState(false);
+  const [appWheelPct, setAppWheelPct] = useState<number | null>(null);
+  const appWheelTimerRef = useRef<number | null>(null);
+  const appWheelOptRef = useRef<{ pct: number; ts: number }>({ pct: Math.round(volume * 100), ts: 0 });
+
+  useEffect(() => {
+    return () => {
+      if (appWheelTimerRef.current !== null) window.clearTimeout(appWheelTimerRef.current);
+    };
+  }, []);
+
+  const avgAllVolPct = useMemo(() => {
+    const vals = [
+      sourceWinMuted ? 0 : sourceWinVolume,
+      ...peers.map((p) => {
+        const pv = peerVolumes[p.peerId];
+        const m = pv ? pv.muted : Boolean(p.volumeMuted);
+        return m ? 0 : (pv ? pv.level : (p.volumeLevel ?? 80));
+      }),
+    ];
+    return Math.round(vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length));
+  }, [peers, peerVolumes, sourceWinMuted, sourceWinVolume]);
 
   const list = tab === 'windows' ? windowsTracks : androidTracks;
   const filtered = useMemo(() => {
@@ -388,7 +409,43 @@ export const MusicView: React.FC<MusicViewProps> = ({
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '78%' }}>
+              <div
+                style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, width: '78%' }}
+                onWheel={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  const now = Date.now();
+                  const base = now - appWheelOptRef.current.ts < 1200 ? appWheelOptRef.current.pct : Math.round(volume * 100);
+                  const next = Math.max(0, Math.min(100, Math.round(base + (ev.deltaY < 0 ? 4 : -4))));
+                  appWheelOptRef.current = { pct: next, ts: now };
+                  setAppWheelPct(next);
+                  if (appWheelTimerRef.current !== null) window.clearTimeout(appWheelTimerRef.current);
+                  appWheelTimerRef.current = window.setTimeout(() => setAppWheelPct(null), 1100);
+                  onVolumeChange(next / 100);
+                }}
+                title="Lăn chuột trên biểu tượng loa để chỉnh âm lượng"
+              >
+                {appWheelPct !== null && (
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: -22,
+                      left: -6,
+                      padding: '2px 6px',
+                      borderRadius: 999,
+                      background: 'rgba(17, 17, 21, 0.94)',
+                      border: '1px solid rgba(217, 93, 36, 0.8)',
+                      color: '#FF8A4C',
+                      fontSize: 9.5,
+                      fontFamily: 'var(--font-mono)',
+                      fontWeight: 800,
+                      pointerEvents: 'none',
+                      zIndex: 30,
+                    }}
+                  >
+                    {appWheelPct}%
+                  </span>
+                )}
                 <Volume2 size={13} color="var(--ink-secondary)" />
                 <input
                   type="range"
@@ -585,6 +642,19 @@ export const MusicView: React.FC<MusicViewProps> = ({
               onRunCalibration={onRunSpatialCalibration}
               onRunVerification={onRunSpatialVerification}
               calibrationState={spatialCalibrationState}
+              allVolumePct={avgAllVolPct}
+              onWheelAllVolume={(pct) => onSetAllVolumes(pct)}
+              getSpeakerVolumePct={(deviceId, isHost) => {
+                if (isHost) return sourceWinMuted ? 0 : sourceWinVolume;
+                const pv = peerVolumes[deviceId];
+                const pObj = peers.find((x) => x.peerId === deviceId);
+                const m = pv ? pv.muted : Boolean(pObj?.volumeMuted);
+                return m ? 0 : (pv ? pv.level : (pObj?.volumeLevel ?? 80));
+              }}
+              onWheelSpeakerVolume={(deviceId, isHost, nextPct) => {
+                if (isHost) onSetSourceWinVolume(nextPct);
+                else onSetPeerVolume(deviceId, nextPct);
+              }}
             />
           </div>
         )}

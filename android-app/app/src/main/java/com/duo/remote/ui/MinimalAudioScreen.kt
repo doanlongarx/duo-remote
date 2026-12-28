@@ -85,6 +85,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -155,7 +156,38 @@ fun MinimalAudioScreen(
     var selectedSpeakerId by remember { mutableStateOf<String?>(null) }
     var showTrackSheet by remember { mutableStateOf(false) }
     var showVolumeControl by remember { mutableStateOf(false) }
+    var masterHoldPct by remember { mutableStateOf<Int?>(null) }
+    var masterHoldJob by remember { mutableStateOf<Job?>(null) }
+    var wheelBadgeTarget by remember { mutableStateOf<String?>(null) }
+    var wheelBadgePct by remember { mutableStateOf(80) }
+    var wheelBadgeJob by remember { mutableStateOf<Job?>(null) }
     val hostFocus = remember { FocusRequester() }
+
+    val liveMasterPct = (masterHoldPct ?: if (state.sourceVolumeMuted) 0 else state.localSystemVolumePct).coerceIn(0, 100)
+
+    fun commitMasterVolumeSmooth(nextPct: Int) {
+        val clamped = nextPct.coerceIn(0, 100)
+        masterHoldPct = clamped
+        masterHoldJob?.cancel()
+        masterHoldJob = scope.launch {
+            delay(950L)
+            masterHoldPct = null
+        }
+        client.setAllSpeakersVolume(clamped)
+    }
+
+    fun triggerWheelMasterAdjust(targetKey: String, scrollDeltaY: Float) {
+        val step = if (scrollDeltaY < 0f) 4 else -4
+        val next = (liveMasterPct + step).coerceIn(0, 100)
+        wheelBadgeTarget = targetKey
+        wheelBadgePct = next
+        wheelBadgeJob?.cancel()
+        wheelBadgeJob = scope.launch {
+            delay(1100L)
+            wheelBadgeTarget = null
+        }
+        commitMasterVolumeSmooth(next)
+    }
 
     val selfName = Build.MODEL?.ifBlank { "Android" } ?: "Android"
     val isLiveAppMode = state.liveAudioDirection != "off"
@@ -700,6 +732,20 @@ fun MinimalAudioScreen(
                         IntOffset((clampedCx - boxHalfWpx).roundToInt(), (clampedCy - radiusPx).roundToInt())
                     }
                     .width(112.dp)
+                    .pointerInput(d.deviceId, liveMasterPct) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.type == PointerEventType.Scroll) {
+                                    val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                    if (dy != 0f) {
+                                        event.changes.forEach { it.consume() }
+                                        triggerWheelMasterAdjust("orb:${d.deviceId}", dy)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     .pointerInput(d.deviceId, zoom, widthPx, heightPx) {
                         var curPx = sx
                         var curPy = sy
@@ -728,6 +774,24 @@ fun MinimalAudioScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Box(modifier = Modifier.size(radiusDp * 2), contentAlignment = Alignment.Center) {
+                    if (wheelBadgeTarget == "orb:${d.deviceId}") {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .offset(y = (-22).dp)
+                                .clip(CircleShape)
+                                .background(Color(0xF0111115))
+                                .border(1.dp, accentColor.copy(alpha = 0.85f), CircleShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "$wheelBadgePct%",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFFFF8A4C)
+                            )
+                        }
+                    }
                     val orbMod = Modifier
                         .matchParentSize()
                         .shadow(if (d.isHost || isDragging) 14.dp else 7.dp, CircleShape, ambientColor = accentColor, spotColor = accentColor)
@@ -900,13 +964,14 @@ fun MinimalAudioScreen(
                     onClose = { selectedSpeakerId = null }
                 )
             } else if (showVolumeControl) {
-                val masterPct = if (state.sourceVolumeMuted) 0 else state.localSystemVolumePct.coerceIn(0, 100)
                 MinimalAudioVolumePill(
-                    volumePct = masterPct,
-                    muted = state.sourceVolumeMuted || masterPct == 0,
+                    volumePct = liveMasterPct,
+                    muted = state.sourceVolumeMuted || liveMasterPct == 0,
                     deviceCount = resolvedSpeakers.size,
-                    onToggleMute = { client.toggleAllSpeakersMute(!(state.sourceVolumeMuted || masterPct == 0)) },
-                    onVolumeChange = { pct -> client.setAllSpeakersVolume(pct) },
+                    wheelBadgePct = if (wheelBadgeTarget == "master-pill") wheelBadgePct else null,
+                    onWheelScroll = { dy -> triggerWheelMasterAdjust("master-pill", dy) },
+                    onToggleMute = { client.toggleAllSpeakersMute(!(state.sourceVolumeMuted || liveMasterPct == 0)) },
+                    onVolumeChange = { pct -> commitMasterVolumeSmooth(pct) },
                     onClose = { showVolumeControl = false }
                 )
             }
@@ -924,9 +989,11 @@ fun MinimalAudioScreen(
                 durationMs = effDurMs,
                 audioLevel = state.musicAudioLevel,
                 wavePhase = wavePhase,
-                masterVolumePct = if (state.sourceVolumeMuted) 0 else state.localSystemVolumePct.coerceIn(0, 100),
-                masterMuted = state.sourceVolumeMuted || state.localSystemVolumePct == 0,
+                masterVolumePct = liveMasterPct,
+                masterMuted = state.sourceVolumeMuted || liveMasterPct == 0,
                 volumeOpen = showVolumeControl,
+                dockWheelBadgePct = if (wheelBadgeTarget == "dock-master") wheelBadgePct else null,
+                onDockSpeakerWheel = { dy -> triggerWheelMasterAdjust("dock-master", dy) },
                 onOpenTracks = { showTrackSheet = true },
                 onPrev = { client.skipTrack(-1) },
                 onPlayPause = { triggerPlayPause() },
@@ -1272,58 +1339,106 @@ private fun MinimalAudioVolumePill(
     volumePct: Int,
     muted: Boolean,
     deviceCount: Int,
+    wheelBadgePct: Int? = null,
+    onWheelScroll: (Float) -> Unit = {},
     onToggleMute: () -> Unit,
     onVolumeChange: (Int) -> Unit,
     onClose: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(DuoColors.Surface)
-            .border(1.dp, DuoColors.Accent.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .duoInteractive(CircleShape) { onToggleMute() },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                if (muted || volumePct <= 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = "Tắt/bật tiếng tổng thể",
-                tint = DuoColors.Accent,
-                modifier = Modifier.size(16.dp)
-            )
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+    var lastDispatchMs by remember { mutableStateOf(0L) }
+    val displayFraction = (dragFraction ?: (volumePct.coerceIn(0, 100) / 100f)).coerceIn(0f, 1f)
+    val displayPct = (displayFraction * 100f).roundToInt().coerceIn(0, 100)
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        if (wheelBadgePct != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = 8.dp, y = (-24).dp)
+                    .clip(CircleShape)
+                    .background(Color(0xF0111115))
+                    .border(1.dp, DuoColors.Accent.copy(alpha = 0.85f), CircleShape)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text("$wheelBadgePct%", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFFF8A4C))
+            }
         }
-        Column(modifier = Modifier.widthIn(min = 86.dp)) {
-            Text("Âm lượng tổng thể", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary, maxLines = 1)
-            Text("$deviceCount thiết bị", fontSize = 9.5.sp, color = DuoColors.InkMuted, maxLines = 1)
-        }
-        Slider(
-            value = (volumePct.coerceIn(0, 100) / 100f),
-            onValueChange = { v -> onVolumeChange((v * 100f).roundToInt().coerceIn(0, 100)) },
-            valueRange = 0f..1f,
-            modifier = Modifier.weight(1f),
-            colors = SliderDefaults.colors(
-                thumbColor = DuoColors.Accent,
-                activeTrackColor = DuoColors.Accent,
-                inactiveTrackColor = DuoColors.Hairline
-            )
-        )
-        Text("$volumePct%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
-        Box(
+        Row(
             modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .duoInteractive(CircleShape) { onClose() },
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(DuoColors.Surface)
+                .border(1.dp, DuoColors.Accent.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Scroll) {
+                                val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                if (dy != 0f) {
+                                    event.changes.forEach { it.consume() }
+                                    onWheelScroll(dy)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(Icons.Default.Close, contentDescription = "Đóng", tint = DuoColors.InkMuted, modifier = Modifier.size(13.dp))
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .duoInteractive(CircleShape) { onToggleMute() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (muted || displayPct <= 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = "Tắt/bật tiếng tổng thể",
+                    tint = DuoColors.Accent,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Column(modifier = Modifier.widthIn(min = 86.dp)) {
+                Text("Âm lượng tổng thể", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary, maxLines = 1)
+                Text("$deviceCount thiết bị", fontSize = 9.5.sp, color = DuoColors.InkMuted, maxLines = 1)
+            }
+            Slider(
+                value = displayFraction,
+                onValueChange = { v ->
+                    dragFraction = v
+                    val now = System.currentTimeMillis()
+                    if (now - lastDispatchMs >= 75L) {
+                        lastDispatchMs = now
+                        onVolumeChange((v * 100f).roundToInt().coerceIn(0, 100))
+                    }
+                },
+                onValueChangeFinished = {
+                    val finalPct = ((dragFraction ?: displayFraction) * 100f).roundToInt().coerceIn(0, 100)
+                    dragFraction = null
+                    onVolumeChange(finalPct)
+                },
+                valueRange = 0f..1f,
+                modifier = Modifier.weight(1f),
+                colors = SliderDefaults.colors(
+                    thumbColor = DuoColors.Accent,
+                    activeTrackColor = DuoColors.Accent,
+                    inactiveTrackColor = DuoColors.Hairline
+                )
+            )
+            Text("$displayPct%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .duoInteractive(CircleShape) { onClose() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Đóng", tint = DuoColors.InkMuted, modifier = Modifier.size(13.dp))
+            }
         }
     }
 }
@@ -1453,6 +1568,8 @@ private fun MinimalSpatialBottomDock(
     masterVolumePct: Int,
     masterMuted: Boolean,
     volumeOpen: Boolean,
+    dockWheelBadgePct: Int? = null,
+    onDockSpeakerWheel: (Float) -> Unit = {},
     onOpenTracks: () -> Unit,
     onPrev: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1557,20 +1674,49 @@ private fun MinimalSpatialBottomDock(
                 ) {
                     Icon(Icons.Default.SkipNext, contentDescription = "Bài tiếp", tint = DuoColors.InkPrimary, modifier = Modifier.size(18.dp))
                 }
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(if (volumeOpen) DuoColors.AccentSoft else Color.Transparent)
-                        .duoInteractive(CircleShape) { onToggleVolume() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (masterMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = "Âm lượng tổng thể",
-                        tint = if (volumeOpen) DuoColors.Accent else DuoColors.InkSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                Box(contentAlignment = Alignment.Center) {
+                    if (dockWheelBadgePct != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .offset(y = (-24).dp)
+                                .clip(CircleShape)
+                                .background(Color(0xF0111115))
+                                .border(1.dp, DuoColors.Accent.copy(alpha = 0.85f), CircleShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text("$dockWheelBadgePct%", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFFF8A4C))
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(if (volumeOpen) DuoColors.AccentSoft else Color.Transparent)
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        if (event.type == PointerEventType.Scroll) {
+                                            val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                            if (dy != 0f) {
+                                                event.changes.forEach { it.consume() }
+                                                onDockSpeakerWheel(dy)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .duoInteractive(CircleShape) { onToggleVolume() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (masterMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "Âm lượng tổng thể",
+                            tint = if (volumeOpen) DuoColors.Accent else DuoColors.InkSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }

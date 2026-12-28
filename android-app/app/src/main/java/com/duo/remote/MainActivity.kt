@@ -964,18 +964,30 @@ private fun DuoAndroidApp(
         }
     }
 
-    LaunchedEffect(state.projectMode, state.projectDirection, state.streamActive, state.streamDirection) {
+    LaunchedEffect(isMinimalMode, tab) {
+        if (isMinimalMode && tab == 1) {
+            tab = 0
+        }
+    }
+
+    LaunchedEffect(state.projectMode, state.projectDirection, state.streamActive, state.streamDirection, isMinimalMode) {
         if (state.projectDirection == "win_to_android" &&
             state.projectMode in listOf("duplicate", "extend", "second_only")
         ) {
-            tab = 1
-            isDisplayFullscreen = true
+            if (isMinimalMode) {
+                tab = 0
+                isDisplayFullscreen = true
+            } else {
+                tab = 1
+                isDisplayFullscreen = true
+            }
         } else if (state.projectMode == "source_only" && !state.streamActive) {
             isDisplayFullscreen = false
         }
     }
 
-    val showChrome = !(isDisplayFullscreen && tab == 1)
+    val showMinimalDisplayOverlay = isMinimalMode && tab == 0 && isDisplayFullscreen
+    val showChrome = !((isDisplayFullscreen && tab == 1) || showMinimalDisplayOverlay)
     val modalBlockingMainFocus = (!onboardingDone && !isMinimalMode) ||
         showProjectDialog ||
         showLangDialog ||
@@ -1099,8 +1111,18 @@ private fun DuoAndroidApp(
                 }
             } else {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when (tab) {
-                        0 -> DuoConnectTabHost(
+                    when {
+                        showMinimalDisplayOverlay -> DisplayScreen(
+                            client = client,
+                            state = state,
+                            isFullscreen = true,
+                            networkSpeedMbps = speedSnapshot.downloadMbps,
+                            onToggleFullscreen = {
+                                isDisplayFullscreen = false
+                                tab = 0
+                            }
+                        )
+                        tab == 0 -> DuoConnectTabHost(
                             isMinimalMode = isMinimalMode,
                             client = client,
                             state = state,
@@ -1114,8 +1136,13 @@ private fun DuoAndroidApp(
                             onOpenAccessibility = hostActions.onOpenAccessibility,
                             onRunInBackground = hostActions.onRunInBackground,
                             onSelectTab = { nextTab, fs ->
-                                tab = nextTab
-                                isDisplayFullscreen = fs
+                                if (isMinimalMode && nextTab == 1) {
+                                    tab = 0
+                                    isDisplayFullscreen = true
+                                } else {
+                                    tab = nextTab
+                                    isDisplayFullscreen = fs
+                                }
                             },
                             onOpenAccountDialog = { showMinimalAccountDialog = true },
                             onOpenProjectDialog = { dir ->
@@ -1124,14 +1151,14 @@ private fun DuoAndroidApp(
                             },
                             onPendingWakePrompt = { pendingAndroidWakePrompt = it }
                         )
-                        1 -> DisplayScreen(
+                        tab == 1 -> DisplayScreen(
                             client = client,
                             state = state,
                             isFullscreen = isDisplayFullscreen,
                             networkSpeedMbps = speedSnapshot.downloadMbps,
                             onToggleFullscreen = { isDisplayFullscreen = !isDisplayFullscreen }
                         )
-                        2 -> DuoFilesTabHost(
+                        tab == 2 -> DuoFilesTabHost(
                             client = client,
                             state = state,
                             strings = strings,
@@ -1140,7 +1167,7 @@ private fun DuoAndroidApp(
                             hostActions = hostActions,
                             onOpenSendInstaller = { showSendInstallerDialog = true }
                         )
-                        3 -> DuoMusicTabHost(
+                        tab == 3 -> DuoMusicTabHost(
                             isMinimalMode = isMinimalMode,
                             client = client,
                             state = state,
@@ -1214,7 +1241,14 @@ private fun DuoAndroidApp(
             showProjectDialog = showProjectDialog,
             projectDirectionDraft = projectDirectionDraft,
             onChangeProjectDirection = { projectDirectionDraft = it },
-            onSelectProjectTabDisplay = { tab = 1 },
+            onSelectProjectTabDisplay = {
+                if (isMinimalMode) {
+                    tab = 0
+                    isDisplayFullscreen = true
+                } else {
+                    tab = 1
+                }
+            },
             onShowAndroidSecondOnlyConfirm = { showAndroidSecondOnlyConfirm = true },
             onDismissProjectDialog = { showProjectDialog = false },
             showAndroidSecondOnlyConfirm = showAndroidSecondOnlyConfirm,

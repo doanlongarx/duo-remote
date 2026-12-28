@@ -5372,11 +5372,16 @@ class DuoClient(private val context: Context) {
         )
     }
 
+    @Volatile
+    private var lastAllVolumeWriteMs = 0L
+
     fun setAllSpeakersVolume(pct: Int) {
         val clamped = pct.coerceIn(0, 100)
+        lastAllVolumeWriteMs = System.currentTimeMillis()
         setMusicVolume(clamped / 100f)
         handleLocalHardwareVolumeCommand("set", clamped, false)
         _state.value = _state.value.copy(
+            localSystemVolumePct = clamped,
             sourceVolumeLevel = clamped,
             sourceVolumeMuted = clamped == 0
         )
@@ -5392,6 +5397,7 @@ class DuoClient(private val context: Context) {
     }
 
     fun toggleAllSpeakersMute(muted: Boolean) {
+        lastAllVolumeWriteMs = System.currentTimeMillis()
         handleLocalHardwareVolumeCommand("mute", _state.value.localSystemVolumePct, muted)
         _state.value = _state.value.copy(sourceVolumeMuted = muted)
         val cmd = JSONObject()
@@ -6794,6 +6800,7 @@ class DuoClient(private val context: Context) {
                 startAudioSyncFailoverWatchdog()
             }
             "source_volume_state" -> {
+                if (System.currentTimeMillis() - lastAllVolumeWriteMs < 1100L) return
                 val lvl = json.optInt("level", _state.value.sourceVolumeLevel).coerceIn(0, 100)
                 val muted = json.optBoolean("muted", false)
                 _state.value = _state.value.copy(sourceVolumeLevel = lvl, sourceVolumeMuted = muted)
