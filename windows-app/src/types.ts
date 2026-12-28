@@ -316,6 +316,7 @@ export interface RdpLaunchResult {
 }
 
 export type AccountLoginType = 'email' | 'phone';
+export type UiMode = 'minimal' | 'advanced';
 
 export interface SyncedAccountDevice {
   deviceKey: string;
@@ -348,6 +349,7 @@ export interface SyncedSavedPeer {
 
 export interface SyncedAppSettings {
   themeMode?: 'light' | 'dark';
+  uiMode?: UiMode;
   language?: string;
   showBatteryOverlay?: boolean;
   keepAwakeEnabled?: boolean;

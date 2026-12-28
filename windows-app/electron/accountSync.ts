@@ -47,6 +47,7 @@ export interface SyncedSavedPeer {
 
 export interface SyncedAppSettings {
   themeMode?: 'light' | 'dark';
+  uiMode?: 'minimal' | 'advanced';
   language?: string;
   showBatteryOverlay?: boolean;
   keepAwakeEnabled?: boolean;

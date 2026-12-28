@@ -54,6 +54,7 @@ data class SyncedAccountDevice(
 
 data class SyncedAccountSettings(
     val themeMode: String? = null, // "light" | "dark"
+    val uiMode: String? = null, // "minimal" | "advanced"
     val language: String? = null,
     val showBatteryOverlay: Boolean? = null,
     val spatialCardOpacity: Int? = null,
@@ -774,6 +775,7 @@ class AndroidAccountSyncManager(
     private fun serializeSyncedSettings(s: SyncedAccountSettings): JSONObject {
         val obj = JSONObject()
         s.themeMode?.let { obj.put("themeMode", it) }
+        s.uiMode?.let { obj.put("uiMode", it) }
         s.language?.let { obj.put("language", it) }
         s.showBatteryOverlay?.let { obj.put("showBatteryOverlay", it) }
         s.spatialCardOpacity?.let { obj.put("spatialCardOpacity", it) }
@@ -803,6 +805,7 @@ class AndroidAccountSyncManager(
 
     private fun parseSyncedSettings(obj: JSONObject): SyncedAccountSettings {
         val theme = obj.optString("themeMode", "").takeIf { it == "dark" || it == "light" }
+        val uiMode = obj.optString("uiMode", "").takeIf { it == "minimal" || it == "advanced" }
         val lang = obj.optString("language", "").takeIf { it.isNotBlank() }
         val showBatt = if (obj.has("showBatteryOverlay")) obj.optBoolean("showBatteryOverlay") else null
         val opacity = if (obj.has("spatialCardOpacity")) obj.optInt("spatialCardOpacity").coerceIn(0, 100) else null
@@ -831,6 +834,7 @@ class AndroidAccountSyncManager(
         } else null
         return SyncedAccountSettings(
             themeMode = theme,
+            uiMode = uiMode,
             language = lang,
             showBatteryOverlay = showBatt,
             spatialCardOpacity = opacity,

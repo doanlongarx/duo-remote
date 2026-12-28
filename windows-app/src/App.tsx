@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { WindowsAudioBridge } from './codecs/audioBridge';
 import { alignEven, fitAspectAligned16 } from './codecs/h264Utils';
@@ -44,6 +44,8 @@ import { DisplayView } from './components/DisplayView';
 import { FilesView } from './components/FilesView';
 import { HubView } from './components/HubView';
 import { MusicView } from './components/MusicView';
+import { MinimalAccountModal, SuperDeviceView } from './components/SuperDeviceView';
+import { buildWindowsSuperDevices, SuperDeviceNode } from './utils/superDeviceEngine';
 import { CustomKeyBinding, KvmKeymapGuide } from './components/KvmKeymapGuide';
 import { NetworkSpeedModal } from './components/NetworkSpeedModal';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
@@ -95,6 +97,7 @@ import {
   SyncedAccountDevice,
   SyncedAppSettings,
   SyncedSavedPeer,
+  UiMode,
   UsbAttachEvent,
   WifiDirectApSnapshot,
   StreamDirection,
@@ -192,16 +195,29 @@ export const App: React.FC = () => {
       return true;
     }
   });
-  const [showGuide, setShowGuide] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(ONBOARDING_STORAGE_KEY) !== '1';
-    } catch {
-      return true;
-    }
-  });
+  const [showGuide, setShowGuide] = useState<boolean>(false);
   const [guideInitialStep, setGuideInitialStep] = useState<number>(0);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('permissions');
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('appearance');
+  const [uiMode, setUiMode] = useState<UiMode>(() => {
+    try {
+      const saved = localStorage.getItem('duo_ui_mode');
+      if (saved === 'advanced' || saved === 'minimal') return saved;
+    } catch {
+      // ignore
+    }
+    return 'minimal';
+  });
+  const [minimalAccountModalOpen, setMinimalAccountModalOpen] = useState<boolean>(false);
+  const [superConnectingKey, setSuperConnectingKey] = useState<string | null>(null);
+  const [superStatusHint, setSuperStatusHint] = useState<string>('');
+  const pendingSmartControlRef = useRef<{
+    matchName: string;
+    matchIp: string;
+    matchPeerId: string;
+    action: 'control' | 'extend';
+    expiresAt: number;
+  } | null>(null);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     try {
       const saved = localStorage.getItem('duo_theme_mode');
@@ -235,6 +251,14 @@ export const App: React.FC = () => {
       return () => mq.removeEventListener('change', apply);
     }
   }, [themeMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('duo_ui_mode', uiMode);
+    } catch {
+      // ignore
+    }
+  }, [uiMode]);
 
   useEffect(() => {
     void window.duo?.getStartupEnabled?.().then((res) => {
@@ -1226,6 +1250,7 @@ export const App: React.FC = () => {
     }
     return {
       themeMode: themeMode === 'dark' ? 'dark' : 'light',
+      uiMode,
       language: langPref,
       showBatteryOverlay,
       spatialCardOpacity:
@@ -1245,7 +1270,7 @@ export const App: React.FC = () => {
       },
       savedInternetPeers,
     };
-  }, [themeMode, langPref, showBatteryOverlay, spatialConfig.speakerCardTransparencyPct, settings, kvmMouseSettings]);
+  }, [themeMode, uiMode, langPref, showBatteryOverlay, spatialConfig.speakerCardTransparencyPct, settings, kvmMouseSettings]);
 
   const applySyncedRemoteSettings = useCallback((remote: SyncedAppSettings) => {
     if (!remote) return;
@@ -1253,6 +1278,9 @@ export const App: React.FC = () => {
     try {
       if (remote.themeMode === 'dark' || remote.themeMode === 'light') {
         setThemeMode(remote.themeMode);
+      }
+      if (remote.uiMode === 'minimal' || remote.uiMode === 'advanced') {
+        setUiMode(remote.uiMode);
       }
       if (typeof remote.language === 'string' && remote.language.trim()) {
         const nextLang = remote.language as AppLangPref;
@@ -1372,6 +1400,7 @@ export const App: React.FC = () => {
   }, [
     accountSync?.signedIn,
     themeMode,
+    uiMode,
     langPref,
     showBatteryOverlay,
     spatialConfig.speakerCardTransparencyPct,
@@ -3363,6 +3392,187 @@ export const App: React.FC = () => {
     setTimeout(() => handleStartStream(dir), 60);
   };
 
+  // Unified, deduplicated Super Device list (USB 0ms -> LAN -> VPN -> Internet RDP/DUO -> Standby)
+  const superDevices = useMemo(
+    () =>
+      buildWindowsSuperDevices({
+        peers,
+        adbDevices,
+        discoveredDevices,
+        accountDevices: accountSync?.devices || [],
+        remotePcHostIp: remotePcSession?.hostIp,
+        remotePcHostName: remotePcSession?.hostName,
+        remotePcConnected: Boolean(remotePcSession?.connected),
+        remotePcRttMs: remotePcSession?.rttMs,
+        selfDeviceId: host?.deviceId,
+        selfDeviceName: host?.deviceName,
+        selfIps: host?.ips || [],
+      }),
+    [
+      peers,
+      adbDevices,
+      discoveredDevices,
+      accountSync?.devices,
+      remotePcSession?.hostIp,
+      remotePcSession?.hostName,
+      remotePcSession?.connected,
+      remotePcSession?.rttMs,
+      host?.deviceId,
+      host?.deviceName,
+      host?.ips,
+    ]
+  );
+
+  // Auto-fulfill smart connect/extend the instant a woken/invited/USB-bridged Android peer connects!
+  useEffect(() => {
+    const pending = pendingSmartControlRef.current;
+    if (!pending) return;
+    if (Date.now() > pending.expiresAt) {
+      pendingSmartControlRef.current = null;
+      setSuperConnectingKey(null);
+      setSuperStatusHint('');
+      return;
+    }
+    const matched = peers.find((p) => {
+      if (pending.matchPeerId && p.peerId === pending.matchPeerId) return true;
+      if (pending.matchIp && p.remoteIp === pending.matchIp) return true;
+      if (
+        pending.matchName &&
+        p.deviceName.trim().toLowerCase() === pending.matchName.trim().toLowerCase()
+      ) {
+        return true;
+      }
+      if (pending.matchIp === 'usb' && p.transport === 'usb') return true;
+      return false;
+    });
+    if (!matched) return;
+    pendingSmartControlRef.current = null;
+    setSuperConnectingKey(null);
+    setSuperStatusHint('');
+    void window.duo.setActivePeer(matched.peerId);
+    if (pending.action === 'extend') {
+      void handleApplyProjectMode('extend', 'win_to_android', matched);
+      setSection('display');
+    } else {
+      handleLaunchDirection('android_to_win', matched.peerId);
+    }
+  }, [peers]);
+
+  // Zero-question 1-tap / drag-to-center Smart Auto-Connect on Windows:
+  // Automatically selects fastest & smoothest route: USB 0ms -> LAN -> Direct VPN -> Internet RDP / DUO!
+  const handleSmartConnectDevice = async (
+    node: SuperDeviceNode,
+    action: 'control' | 'extend' = 'control'
+  ) => {
+    setSuperConnectingKey(node.key);
+    setSuperStatusHint(`Đang kết nối ${node.name}...`);
+    try {
+      // 1. Already connected peer (USB 0ms or LAN)
+      if (node.peer) {
+        void window.duo.setActivePeer(node.peer.peerId);
+        if (action === 'extend' && node.os === 'android') {
+          await handleApplyProjectMode('extend', 'win_to_android', node.peer);
+          setSection('display');
+        } else if (node.os === 'android') {
+          handleLaunchDirection('android_to_win', node.peer.peerId);
+        } else {
+          setSection('display');
+        }
+        setSuperConnectingKey(null);
+        setSuperStatusHint('');
+        return;
+      }
+
+      // 2. USB ADB Android device plugged in -> bridge 0ms USB immediately & auto-enter control!
+      if (node.adbSerial) {
+        pendingSmartControlRef.current = {
+          matchName: node.name,
+          matchIp: 'usb',
+          matchPeerId: '',
+          action,
+          expiresAt: Date.now() + 14_000,
+        };
+        await window.duo?.enableUsbBridge?.(node.adbSerial);
+        window.setTimeout(() => {
+          if (pendingSmartControlRef.current) {
+            setSuperConnectingKey(null);
+            setSuperStatusHint('');
+          }
+        }, 14_500);
+        return;
+      }
+
+      // 3. Target is Windows PC (LAN direct H.264 -> Remote Direct VPN/RDP -> Remote DUO Internet)
+      if (node.os === 'windows') {
+        if (node.route === 'lan' && node.lanIp) {
+          handleConnectRemotePc(node.lanIp, node.lanPort || 19840, node.name, action === 'extend');
+          setSuperConnectingKey(null);
+          setSuperStatusHint('');
+          return;
+        }
+        if (node.accountDevice) {
+          if (node.route === 'internet_rdp' || node.route === 'direct_vpn') {
+            await handleConnectAccountDeviceRdp(node.accountDevice);
+          } else if (node.accountDevice.tunnelUrl && node.accountDevice.internetToken) {
+            handleConnectInternetPeer({
+              url: node.accountDevice.tunnelUrl,
+              token: node.accountDevice.internetToken,
+              deviceName: node.accountDevice.deviceName,
+              deviceId: node.accountDevice.deviceId,
+              os: 'windows',
+            });
+          } else {
+            await handleConnectAccountDeviceRdp(node.accountDevice);
+          }
+          setSuperConnectingKey(null);
+          setSuperStatusHint('');
+          return;
+        }
+      }
+
+      // 4. LAN-discovered Android device -> silently invite/wake & auto-enter control the moment it joins!
+      if (node.lanIp) {
+        pendingSmartControlRef.current = {
+          matchName: node.name,
+          matchIp: node.lanIp,
+          matchPeerId: node.discovered?.peerId || '',
+          action,
+          expiresAt: Date.now() + 14_000,
+        };
+        if (node.online) {
+          await window.duo?.inviteDevice?.(node.lanIp, node.discovered?.peerId);
+        } else {
+          await window.duo?.wakeDevice?.(node.lanIp, { pushInstaller: false });
+          await window.duo?.inviteDevice?.(node.lanIp, node.discovered?.peerId);
+        }
+        window.setTimeout(() => {
+          if (pendingSmartControlRef.current) {
+            pendingSmartControlRef.current = null;
+            setSuperConnectingKey(null);
+            setSuperStatusHint('');
+          }
+        }, 14_500);
+        return;
+      }
+
+      // 5. Remote Internet Android device synced via Account
+      if (node.accountDevice && node.accountDevice.tunnelUrl && node.accountDevice.internetToken) {
+        handleConnectInternetPeer({
+          url: node.accountDevice.tunnelUrl,
+          token: node.accountDevice.internetToken,
+          deviceName: node.accountDevice.deviceName,
+          deviceId: node.accountDevice.deviceId,
+          os: 'android',
+        });
+      }
+      setSuperConnectingKey(null);
+      setSuperStatusHint('');
+    } catch {
+      setSuperConnectingKey(null);
+      setSuperStatusHint('');
+    }
+  };
+
   // Load persisted Spatial Audio configuration on mount
   useEffect(() => {
     void window.duo?.getSpatialAudioConfig?.().then((loaded) => {
@@ -4257,6 +4467,13 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      <MinimalAccountModal
+        open={minimalAccountModalOpen}
+        accountSync={accountSync}
+        onSyncChange={(snap) => setAccountSync(snap)}
+        onClose={() => setMinimalAccountModalOpen(false)}
+      />
+
       <SettingsModal
         open={settingsOpen}
         activeTab={settingsTab}
@@ -4292,6 +4509,8 @@ export const App: React.FC = () => {
         onToggleSyncLangAll={setSyncLangAll}
         themeMode={themeMode}
         onChangeThemeMode={setThemeMode}
+        uiMode={uiMode}
+        onChangeUiMode={setUiMode}
         startupEnabled={startupEnabled}
         onToggleStartup={(en) => {
           void window.duo?.setStartupEnabled?.(en).then((res) => {
@@ -4318,6 +4537,9 @@ export const App: React.FC = () => {
           setShowGuide(true);
           if (peer) sendControl({ type: 'get_custom_keys' });
         }}
+        onOpenNetworkSpeed={() => setNetworkSpeedOpen(true)}
+        onOpenSendInstaller={() => setShowSendInstallerModal(true)}
+        onToggleScreenOff={() => setScreenOffOverlay((v) => !v)}
       />
 
       <NetworkSpeedModal
@@ -4368,6 +4590,10 @@ export const App: React.FC = () => {
 
       <TitleBar
         t={t}
+        uiMode={uiMode}
+        accountSync={accountSync}
+        onOpenAccountModal={() => setMinimalAccountModalOpen(true)}
+        hasActiveControlSession={Boolean(telemetry.active || remotePcSession?.connected || controlledPeerIds.length > 0)}
         isHost={!remotePcSession?.connected}
         remotePcConnected={Boolean(remotePcSession?.connected)}
         remotePcHostIp={remotePcSession?.hostIp || ''}
@@ -4379,7 +4605,10 @@ export const App: React.FC = () => {
         peers={peers}
         rttMs={rttMs}
         updateInfo={updateInfo}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          if (uiMode === 'minimal') setSettingsTab('appearance');
+          setSettingsOpen(true);
+        }}
         networkSpeed={networkSpeed}
         onOpenNetworkSpeed={() => setNetworkSpeedOpen(true)}
         battery={hostBattery}
@@ -4416,41 +4645,43 @@ export const App: React.FC = () => {
         onClose={() => setShowSendInstallerModal(false)}
       />
 
-      <UsbConnectModal
-        modeChooserPeer={usbModeChooserPeer}
-        usbEvent={usbAttachEvent}
-        onClaimHost={(serial) => {
-          const usbPeer =
-            peersRef.current.find((p) => p.transport === 'usb') ||
-            peersRef.current.find((p) => p.os === 'android') ||
-            null;
-          sendControl({ type: 'usb_role_claimed', role: 'host_by_windows', serial: serial || '', broadcast: true });
-          setUsbAttachEvent(null);
-          if (usbPeer) setUsbModeChooserPeer(usbPeer);
-        }}
-        onSelectMode={(mode, usbPeer) => {
-          setUsbModeChooserPeer(null);
-          setUsbAttachEvent(null);
-          if (mode === 'device_control') {
-            markDeviceLoading(usbPeer.peerId, 'control', usbPeer);
-            setControlledPeerIds([usbPeer.peerId]);
-            setDirection('android_to_win');
-            setSection('display');
-            void window.duo?.openFloatingControlWindow?.([usbPeer.peerId]);
-            window.setTimeout(() => clearDeviceLoading(usbPeer.peerId, false), 2600);
-          } else {
-            void handleApplyProjectMode(mode, 'win_to_android', usbPeer);
-            setSection('display');
+      {uiMode === 'advanced' && (
+        <UsbConnectModal
+          modeChooserPeer={usbModeChooserPeer}
+          usbEvent={usbAttachEvent}
+          onClaimHost={(serial) => {
+            const usbPeer =
+              peersRef.current.find((p) => p.transport === 'usb') ||
+              peersRef.current.find((p) => p.os === 'android') ||
+              null;
+            sendControl({ type: 'usb_role_claimed', role: 'host_by_windows', serial: serial || '', broadcast: true });
+            setUsbAttachEvent(null);
+            if (usbPeer) setUsbModeChooserPeer(usbPeer);
+          }}
+          onSelectMode={(mode, usbPeer) => {
+            setUsbModeChooserPeer(null);
+            setUsbAttachEvent(null);
+            if (mode === 'device_control') {
+              markDeviceLoading(usbPeer.peerId, 'control', usbPeer);
+              setControlledPeerIds([usbPeer.peerId]);
+              setDirection('android_to_win');
+              setSection('display');
+              void window.duo?.openFloatingControlWindow?.([usbPeer.peerId]);
+              window.setTimeout(() => clearDeviceLoading(usbPeer.peerId, false), 2600);
+            } else {
+              void handleApplyProjectMode(mode, 'win_to_android', usbPeer);
+              setSection('display');
+            }
+          }}
+          onInstallUsbApk={(serial) =>
+            window.duo?.installUsbApk?.(serial) || Promise.resolve({ ok: false, error: 'Unavailable' })
           }
-        }}
-        onInstallUsbApk={(serial) =>
-          window.duo?.installUsbApk?.(serial) || Promise.resolve({ ok: false, error: 'Unavailable' })
-        }
-        onDismiss={() => {
-          setUsbModeChooserPeer(null);
-          setUsbAttachEvent(null);
-        }}
-      />
+          onDismiss={() => {
+            setUsbModeChooserPeer(null);
+            setUsbAttachEvent(null);
+          }}
+        />
+      )}
 
       {installerToast && (
         <div
@@ -4708,9 +4939,55 @@ export const App: React.FC = () => {
         onEnded={() => skipTrack(1)}
       />
 
-      <main className="duo-main">
+      <main className="duo-main" style={uiMode === 'minimal' && section === 'connect' ? { padding: 0, overflow: 'hidden' } : undefined}>
         <>
-          {section === 'connect' && (
+          {section === 'connect' && uiMode === 'minimal' && (
+            <SuperDeviceView
+              selfName={host?.deviceName || 'Windows PC'}
+              devices={superDevices}
+              connectingKey={superConnectingKey}
+              statusHint={superStatusHint}
+              accountSync={accountSync}
+              activeControlLabel={
+                remotePcSession?.connected
+                  ? `Đang điều khiển ${remotePcSession.hostName}`
+                  : telemetry.active && peer
+                    ? `Đang điều khiển ${peer.deviceName}`
+                    : ''
+              }
+              onReturnToControl={() => setSection('display')}
+              onSmartConnect={(node) => void handleSmartConnectDevice(node, 'control')}
+              onExtendScreen={(node) => void handleSmartConnectDevice(node, 'extend')}
+              onToggleAudioSpeaker={(node) => {
+                if (node.peer) {
+                  void window.duo?.setPeerAudioSync?.(node.peer.peerId, !node.peer.audioSyncEnabled);
+                }
+              }}
+              onSendFileToDevice={(node) => {
+                if (node.peer) {
+                  void window.duo?.pickAndSendFilesToPeers?.([node.peer.peerId]);
+                } else if (node.lanIp && node.os === 'windows') {
+                  void window.duo?.pickAndSendFilesToRemoteHost?.(node.lanIp, node.lanPort || 19840);
+                } else {
+                  setSection('files');
+                }
+              }}
+              onDisconnectDevice={(node) => {
+                if (node.peer) {
+                  void window.duo?.removeDevice?.(node.peer.peerId);
+                } else if (remotePcSession?.connected && node.os === 'windows') {
+                  handleDisconnectRemotePc();
+                }
+              }}
+              onRefreshScan={() => {
+                void refreshAdb();
+                void window.duo?.triggerAccountSyncNow?.();
+              }}
+              onOpenAccountModal={() => setMinimalAccountModalOpen(true)}
+            />
+          )}
+
+          {section === 'connect' && uiMode === 'advanced' && (
             <HubView
               t={t}
               host={host}

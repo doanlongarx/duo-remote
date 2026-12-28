@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Language
@@ -148,12 +149,16 @@ import com.duo.remote.ui.DuoTheme
 import com.duo.remote.ui.EmbeddedRdpScreen
 import com.duo.remote.ui.FilesScreen
 import com.duo.remote.ui.LogsScreen
+import com.duo.remote.ui.MinimalAccountSyncDialog
 import com.duo.remote.ui.MusicScreen
 import com.duo.remote.ui.OnboardingOverlay
 import com.duo.remote.ui.PermissionGateScreen
 import com.duo.remote.ui.PermissionsPanelContent
 import com.duo.remote.ui.ProjectDialog
 import com.duo.remote.ui.SendInstallerDialog
+import com.duo.remote.ui.SuperDeviceScreen
+import com.duo.remote.ui.currentAndroidFormFactor
+import com.duo.remote.core.SuperDeviceEngine
 import com.duo.remote.ui.duoFocusRing
 import com.duo.remote.ui.duoInteractive
 import com.duo.remote.ui.inspectMandatoryPermissions
@@ -325,6 +330,9 @@ class MainActivity : ComponentActivity() {
             var themeModePref by remember {
                 mutableStateOf(duoPrefs.getString("theme_mode", "light") ?: "light")
             }
+            var uiModePref by remember {
+                mutableStateOf(duoPrefs.getString("ui_mode", "minimal") ?: "minimal")
+            }
             var autoStartBootPref by remember {
                 mutableStateOf(duoPrefs.getBoolean("auto_start_on_boot", true))
             }
@@ -332,11 +340,18 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(duoPrefs.getInt("spatial_card_transparency_pct", 50).coerceIn(0, 100))
             }
             val syncedThemeMode by client.syncedThemeMode.collectAsState()
+            val syncedUiMode by client.syncedUiMode.collectAsState()
             val syncedSpatialOpacity by client.syncedSpatialOpacity.collectAsState()
             LaunchedEffect(syncedThemeMode) {
                 val next = syncedThemeMode
                 if (next == "dark" || next == "light") {
                     themeModePref = next
+                }
+            }
+            LaunchedEffect(syncedUiMode) {
+                val next = syncedUiMode
+                if (next == "minimal" || next == "advanced") {
+                    uiModePref = next
                 }
             }
             LaunchedEffect(syncedSpatialOpacity) {
@@ -364,6 +379,12 @@ class MainActivity : ComponentActivity() {
                             themeModePref = mode
                             duoPrefs.edit().putString("theme_mode", mode).apply()
                             client.pushAccountSettingsFromUi(themeMode = mode)
+                        },
+                        uiModePref = uiModePref,
+                        onChangeUiMode = { mode ->
+                            uiModePref = mode
+                            duoPrefs.edit().putString("ui_mode", mode).apply()
+                            client.pushAccountSettingsFromUi(uiMode = mode)
                         },
                         autoStartBoot = autoStartBootPref,
                         onToggleAutoStartBoot = { enabled ->
@@ -878,7 +899,13 @@ private fun DuoAndroidApp(
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showSendInstallerDialog by remember { mutableStateOf(false) }
-    var settingsTab by rememberSaveable { mutableIntStateOf(0) } // 0: Quyền, 1: Cập nhật, 2: Nhật ký, 3: Ngôn ngữ
+    var showMinimalAccountDialog by remember { mutableStateOf(false) }
+    val isMinimalMode = hostActions.uiModePref == "minimal"
+    var settingsTab by rememberSaveable { mutableIntStateOf(4) } // 4: Giao diện, 0: Quyền, 1: Cập nhật, 2: Nhật ký, 3: Ngôn ngữ, 5: Chuột KVM
+    val accountSyncSnap by client.accountSyncState.collectAsState()
+    val smartConnectingKey by client.smartConnectingKey.collectAsState()
+    val smartStatusHint by client.smartStatusHint.collectAsState()
+    val internetErrMsg by client.internetError.collectAsState()
     var showProjectDialog by remember { mutableStateOf(false) }
     var showAndroidSecondOnlyConfirm by remember { mutableStateOf(false) }
     var pendingAndroidWakePrompt by remember { mutableStateOf<Pair<DiscoveredHost, Pair<Boolean, String>>?>(null) }
@@ -967,11 +994,12 @@ private fun DuoAndroidApp(
     }
 
     val showChrome = !(isDisplayFullscreen && tab == 1)
-    val modalBlockingMainFocus = !onboardingDone ||
+    val modalBlockingMainFocus = (!onboardingDone && !isMinimalMode) ||
         showProjectDialog ||
         showLangDialog ||
         showSpeedDialog ||
         showSettingsDialog ||
+        showMinimalAccountDialog ||
         showSendInstallerDialog ||
         showAndroidSecondOnlyConfirm ||
         pendingAndroidWakePrompt != null
@@ -1007,6 +1035,99 @@ private fun DuoAndroidApp(
                 )
         ) {
             if (showChrome) {
+                if (isMinimalMode) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            DuoLogoMark(isHost = state.isActingAsHost || hostClients.isNotEmpty())
+                            Text(
+                                text = "DUO",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 2.4.sp,
+                                color = DuoColors.InkPrimary
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Surface)
+                                    .border(
+                                        1.dp,
+                                        if (accountSyncSnap.signedIn) DuoColors.Accent.copy(alpha = 0.4f) else DuoColors.Hairline,
+                                        CircleShape
+                                    )
+                                    .duoInteractive(CircleShape) { showMinimalAccountDialog = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (accountSyncSnap.signedIn) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(DuoColors.Accent)
+                                    )
+                                    Text(
+                                        text = accountSyncSnap.identifier,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = DuoColors.InkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 135.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = DuoColors.Accent,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Đăng nhập",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = DuoColors.InkPrimary
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(if (updateInfo?.updateAvailable == true) DuoColors.Accent else DuoColors.Surface)
+                                    .border(1.dp, DuoColors.Hairline, CircleShape)
+                                    .duoInteractive(CircleShape) {
+                                        settingsTab = 4
+                                        showSettingsDialog = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Settings,
+                                    contentDescription = "Cài đặt",
+                                    tint = if (updateInfo?.updateAvailable == true) DuoColors.OnAccent else DuoColors.InkPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1329,6 +1450,7 @@ private fun DuoAndroidApp(
                         }
                     }
                 }
+                }
 
             if (!installerStatusBanner.isNullOrBlank()) {
                 Row(
@@ -1405,7 +1527,9 @@ private fun DuoAndroidApp(
                 }
             }
 
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(DuoColors.Hairline))
+            if (!isMinimalMode) {
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(DuoColors.Hairline))
+            }
         }
 
         if (showAuthScreen && authSession == null) {
@@ -1428,7 +1552,6 @@ private fun DuoAndroidApp(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
                     0 -> {
-                        val accountSyncSnap by client.accountSyncState.collectAsState()
                         val showBatteryOverlayPref by client.prefsStore.showBatteryOverlay.collectAsState()
                         LaunchedEffect(langPref, showBatteryOverlayPref, accountSyncSnap.signedIn) {
                             if (accountSyncSnap.signedIn) {
@@ -1438,6 +1561,63 @@ private fun DuoAndroidApp(
                                 )
                             }
                         }
+                        if (isMinimalMode) {
+                            val (selfW, selfH) = remember { client.getDeviceResolution() }
+                            val superDevices = remember(state, hostClients, discovered, accountSyncSnap.devices) {
+                                SuperDeviceEngine.buildAndroidSuperDevices(
+                                    state = state,
+                                    hostClients = hostClients,
+                                    discoveredHosts = discovered,
+                                    accountDevices = accountSyncSnap.devices,
+                                    localPeerId = client.stablePeerId,
+                                    localDeviceName = Build.MODEL ?: "Android"
+                                )
+                            }
+                            SuperDeviceScreen(
+                                selfName = Build.MODEL?.ifBlank { "Thiết bị này" } ?: "Thiết bị này",
+                                selfFormFactor = currentAndroidFormFactor(selfW, selfH),
+                                devices = superDevices,
+                                connectingKey = smartConnectingKey,
+                                statusHint = smartStatusHint,
+                                internetError = internetErrMsg,
+                                accountSync = accountSyncSnap,
+                                activeControlLabel = if (state.streamActive && state.streamDirection == "win_to_android") {
+                                    "Đang điều khiển ${state.hostName}"
+                                } else "",
+                                onReturnToControl = {
+                                    tab = 1
+                                    isDisplayFullscreen = false
+                                },
+                                onSmartConnect = { node ->
+                                    client.smartConnectDevice(node, action = "control") {
+                                        tab = 1
+                                        isDisplayFullscreen = false
+                                    }
+                                },
+                                onExtendScreen = { node ->
+                                    client.smartConnectDevice(node, action = "extend") {
+                                        tab = 1
+                                        isDisplayFullscreen = true
+                                    }
+                                },
+                                onSendFiles = { _ ->
+                                    tab = 2
+                                    isDisplayFullscreen = false
+                                },
+                                onDisconnectDevice = { node ->
+                                    if (node.isActiveHostConnection) {
+                                        client.disconnect()
+                                    } else if (node.hostClient != null) {
+                                        client.setHostClientMode(node.hostClient.peerId, "source_only")
+                                    }
+                                },
+                                onRefreshScan = {
+                                    client.discovery.sendProbe(clearDismissed = true)
+                                    if (accountSyncSnap.signedIn) client.syncAccountNow()
+                                },
+                                onOpenAccountDialog = { showMinimalAccountDialog = true }
+                            )
+                        } else {
                         ConnectScreen(
                             strings = strings,
                             state = state,
@@ -1551,6 +1731,7 @@ private fun DuoAndroidApp(
                         onRunInBackground = onRunInBackground,
                         contentEntryFocus = connectEntryFocus
                     )
+                        }
                     }
                     1 -> DisplayScreen(
                         client = client,
@@ -1620,6 +1801,58 @@ private fun DuoAndroidApp(
             }
 
             if (showChrome) {
+                if (isMinimalMode) {
+                    val minimalTabs = buildList {
+                        add(0 to "Thiết bị")
+                        if (state.streamActive || tab == 1) add(1 to "Màn hình")
+                        add(3 to "Âm thanh")
+                        add(2 to "Tệp tin")
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(DuoColors.Canvas)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = 420.dp)
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .background(DuoColors.Surface)
+                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            minimalTabs.forEach { (idx, label) ->
+                                val active = tab == idx
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(CircleShape)
+                                        .background(if (active) DuoColors.ActivePillBg else Color.Transparent)
+                                        .duoInteractive(CircleShape) {
+                                            isDisplayFullscreen = false
+                                            tab = idx
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = if (active) DuoColors.OnActivePill else DuoColors.InkSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1691,6 +1924,7 @@ private fun DuoAndroidApp(
                         }
                     }
                 }
+                }
             }
         }
         }
@@ -1704,6 +1938,16 @@ private fun DuoAndroidApp(
                     hotspotPromptDismissed = true
                     hotspotPromptOpen = false
                 }
+            )
+        }
+
+        if (showMinimalAccountDialog) {
+            MinimalAccountSyncDialog(
+                accountSync = accountSyncSnap,
+                onSignIn = { type, id, pw -> client.signInAccount(type, id, pw) },
+                onSignOut = { client.signOutAccount() },
+                onSyncNow = { client.syncAccountNow() },
+                onDismiss = { showMinimalAccountDialog = false }
             )
         }
 
@@ -1726,7 +1970,10 @@ private fun DuoAndroidApp(
                 onUpdateStatusText = { updateStatusText = it },
                 downloadingUpdate = downloadingUpdate,
                 onDownloadingUpdate = { downloadingUpdate = it },
-                hostActions = hostActions,
+                hostActions = hostActions.copy(
+                    onOpenSpeedTest = { showSpeedDialog = true },
+                    onOpenSendInstaller = { showSendInstallerDialog = true }
+                ),
                 onDismiss = { showSettingsDialog = false }
             )
         }
@@ -1780,11 +2027,11 @@ private fun DuoAndroidApp(
             pendingHostSecondOnly = pendingHostSecondOnly,
             pendingAndroidWakePrompt = pendingAndroidWakePrompt,
             onDismissPendingAndroidWakePrompt = { pendingAndroidWakePrompt = null },
-            usbConnectPrompt = if (usbHostLocked || state.isActingAsHost) null else usbConnectPrompt,
+            usbConnectPrompt = if (isMinimalMode || usbHostLocked || state.isActingAsHost) null else usbConnectPrompt,
             showSendInstallerDialog = showSendInstallerDialog,
             onDismissSendInstallerDialog = { showSendInstallerDialog = false },
             onRequestRuntimePermissions = onRequestRuntimePermissions,
-            onboardingDone = onboardingDone,
+            onboardingDone = onboardingDone || isMinimalMode,
             langPref = langPref,
             customKeyBindings = customKeyBindings,
             learningDpadSlot = learningDpadSlot,

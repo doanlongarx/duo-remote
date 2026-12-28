@@ -109,6 +109,8 @@ import kotlinx.coroutines.launch
 data class DuoHostUiActions(
     val themeModePref: String,
     val onChangeThemeMode: (String) -> Unit,
+    val uiModePref: String = "minimal",
+    val onChangeUiMode: (String) -> Unit = {},
     val autoStartBoot: Boolean,
     val onToggleAutoStartBoot: (Boolean) -> Unit,
     val spatialCardTransparencyPct: Int,
@@ -128,6 +130,8 @@ data class DuoHostUiActions(
     val onRunInBackground: () -> Unit,
     val screenOffMode: Boolean = false,
     val onToggleScreenOffMode: (Boolean) -> Unit = {},
+    val onOpenSpeedTest: () -> Unit = {},
+    val onOpenSendInstaller: () -> Unit = {},
     val onSetRecentsLock: (Boolean) -> Unit
 )
 
@@ -405,12 +409,12 @@ fun DuoSettingsModal(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(
+                    4 to "Giao diện",
                     0 to "Quyền",
                     5 to "Cài đặt chuột KVM",
                     1 to "Cập nhật",
                     2 to "Nhật ký",
-                    3 to "Ngôn ngữ",
-                    4 to "Giao diện"
+                    3 to "Ngôn ngữ"
                 ).forEach { (idx, label) ->
                     val selected = settingsTab == idx
                     Box(
@@ -649,7 +653,10 @@ fun DuoSettingsModal(
                         }
                     }
                     4 -> {
-                        DuoAppearanceSettingsTab(hostActions = hostActions)
+                        DuoAppearanceSettingsTab(
+                            hostActions = hostActions,
+                            onDismissSettings = onDismiss
+                        )
                     }
                     5 -> {
                         DuoKvmMouseSettingsTab(hostActions = hostActions)
@@ -662,13 +669,131 @@ fun DuoSettingsModal(
 }
 
 @Composable
-private fun DuoAppearanceSettingsTab(hostActions: DuoHostUiActions) {
+private fun DuoAppearanceSettingsTab(
+    hostActions: DuoHostUiActions,
+    onDismissSettings: () -> Unit = {}
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Minimalist Super Device vs Advanced Full UI Switcher
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(DuoColors.Surface)
+                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "PHONG CÁCH GIAO DIỆN (TINH GIẢN / NÂNG CAO)",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                color = DuoColors.Accent
+            )
+            listOf(
+                Triple(
+                    "minimal",
+                    "Tinh giản (Mặc định · Super Device)",
+                    "Tối giản triệt để — chạm hoặc kéo thiết bị vào tâm để tự chọn đường truyền nhanh & mượt nhất (USB → LAN → RDP/DUO)."
+                ),
+                Triple(
+                    "advanced",
+                    "Nâng cao (Đầy đủ)",
+                    "Mở toàn bộ giao diện chi tiết cũ (Mã 9 số, IP thủ công, Bố trí màn hình, KVM, HotspotSync, Đo sóng âm...)."
+                )
+            ).forEach { (mode, title, desc) ->
+                val selected = hostActions.uiModePref == mode
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (selected) DuoColors.AccentSoft else DuoColors.Canvas)
+                        .border(
+                            if (selected) 1.6.dp else 1.dp,
+                            if (selected) DuoColors.Accent else DuoColors.Hairline,
+                            RoundedCornerShape(14.dp)
+                        )
+                        .duoInteractive(RoundedCornerShape(14.dp)) { hostActions.onChangeUiMode(mode) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DuoColors.InkPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (selected) {
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = DuoColors.Accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = desc,
+                        fontSize = 11.sp,
+                        color = DuoColors.InkSecondary,
+                        lineHeight = 15.sp
+                    )
+                }
+            }
+
+            // Quick utility shortcuts moved cleanly into Settings when in Minimal mode
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "Gửi bộ cài DUO" to {
+                        onDismissSettings()
+                        hostActions.onOpenSendInstaller()
+                    },
+                    "Đo tốc độ mạng" to {
+                        onDismissSettings()
+                        hostActions.onOpenSpeedTest()
+                    },
+                    (if (hostActions.screenOffMode) "Bật màn hình" else "Tắt màn nghe nhạc") to {
+                        onDismissSettings()
+                        hostActions.onToggleScreenOffMode(!hostActions.screenOffMode)
+                    }
+                ).forEach { (label, act) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Canvas)
+                            .border(1.dp, DuoColors.Hairline, CircleShape)
+                            .duoInteractive(CircleShape) { act() }
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DuoColors.InkPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()

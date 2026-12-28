@@ -322,8 +322,19 @@ class DuoClient(private val context: Context) {
     private val _syncedThemeMode = MutableStateFlow<String?>(null)
     val syncedThemeMode: StateFlow<String?> = _syncedThemeMode.asStateFlow()
 
+    private val _syncedUiMode = MutableStateFlow<String?>(null)
+    val syncedUiMode: StateFlow<String?> = _syncedUiMode.asStateFlow()
+
     private val _syncedSpatialOpacity = MutableStateFlow<Int?>(null)
     val syncedSpatialOpacity: StateFlow<Int?> = _syncedSpatialOpacity.asStateFlow()
+
+    private val _smartConnectingKey = MutableStateFlow<String?>(null)
+    val smartConnectingKey: StateFlow<String?> = _smartConnectingKey.asStateFlow()
+
+    private val _smartStatusHint = MutableStateFlow("")
+    val smartStatusHint: StateFlow<String> = _smartStatusHint.asStateFlow()
+
+    @Volatile private var pendingSmartAction: Pair<String, () -> Unit>? = null // ("control"|"extend", onOpenDisplay)
 
     val accountSyncManager: com.duo.remote.network.AndroidAccountSyncManager by lazy {
         com.duo.remote.network.AndroidAccountSyncManager(
@@ -366,6 +377,10 @@ class DuoClient(private val context: Context) {
             if (remote.themeMode == "dark" || remote.themeMode == "light") {
                 duoPrefs.edit().putString("theme_mode", remote.themeMode).apply()
                 _syncedThemeMode.value = remote.themeMode
+            }
+            if (remote.uiMode == "minimal" || remote.uiMode == "advanced") {
+                duoPrefs.edit().putString("ui_mode", remote.uiMode).apply()
+                _syncedUiMode.value = remote.uiMode
             }
             if (!remote.language.isNullOrBlank()) {
                 prefsStore.setLangPref(remote.language)
@@ -436,6 +451,7 @@ class DuoClient(private val context: Context) {
 
     fun pushAccountSettingsFromUi(
         themeMode: String? = null,
+        uiMode: String? = null,
         language: String? = null,
         showBatteryOverlay: Boolean? = null,
         spatialCardOpacity: Int? = null
@@ -444,6 +460,7 @@ class DuoClient(private val context: Context) {
         if (!accountSyncManager.snapshot.value.signedIn) return
         val duoPrefs = context.getSharedPreferences("duo_prefs", Context.MODE_PRIVATE)
         val curTheme = themeMode ?: duoPrefs.getString("theme_mode", "light") ?: "light"
+        val curUiMode = uiMode ?: duoPrefs.getString("ui_mode", "minimal") ?: "minimal"
         val curLang = language ?: prefsStore.langPref.value
         val curBatt = showBatteryOverlay ?: prefsStore.showBatteryOverlay.value
         val curOpacity = spatialCardOpacity ?: duoPrefs.getInt("spatial_card_transparency_pct", 50).coerceIn(0, 100)
@@ -451,6 +468,7 @@ class DuoClient(private val context: Context) {
         accountSyncManager.pushLocalSettings(
             com.duo.remote.network.SyncedAccountSettings(
                 themeMode = if (curTheme == "dark") "dark" else "light",
+                uiMode = if (curUiMode == "advanced") "advanced" else "minimal",
                 language = curLang,
                 showBatteryOverlay = curBatt,
                 spatialCardOpacity = curOpacity,
@@ -597,6 +615,115 @@ class DuoClient(private val context: Context) {
     fun connectAccountDeviceLan(dev: com.duo.remote.network.SyncedAccountDevice) {
         if (dev.lanIp.isNotBlank()) {
             connect(dev.lanIp, dev.port.takeIf { it > 0 } ?: DuoProtocol.HUB_PORT)
+        }
+    }
+
+    /**
+     * Zero-question 1-tap / drag-to-center Smart Auto-Connect for Android Super Device UI:
+     * Automatically selects the fastest, smoothest & most stable path:
+     *   USB 0ms -> LAN / Hotspot direct (<5ms) -> Direct VPN -> Embedded Windows RDP (Iroh P2P QUIC) -> DUO H.264 (Iroh / Tunnel).
+     */
+    fun smartConnectDevice(
+        node: SuperDeviceNode,
+        action: String = "control",
+        onOpenDisplay: () -> Unit
+    ) {
+        if (_smartConnectingKey.value != null) return
+        _smartConnectingKey.value = node.key
+        _smartStatusHint.value = "Đang kết nối ${node.name}..."
+        _internetError.value = null
+
+        scope.launch {
+            try {
+                // 1. Already connected Host Client (this Android is Host)
+                if (node.hostClient != null) {
+                    if (action == "extend") {
+                        setHostClientMode(node.hostClient.peerId, "extend")
+                    } else {
+                        controlHostClient(node.hostClient.peerId)
+                        withContext(Dispatchers.Main) { onOpenDisplay() }
+                    }
+                    return@launch
+                }
+
+                // 2. Already connected to THIS exact Host (USB or LAN)
+                if (node.isActiveHostConnection && _state.value.connected) {
+                    if (action == "extend") {
+                        requestProjectMode("extend", "win_to_android")
+                    } else {
+                        if (!_state.value.streamActive) startControlWindows()
+                    }
+                    withContext(Dispatchers.Main) { onOpenDisplay() }
+                    return@launch
+                }
+
+                // 3. Local USB / LAN / Hotspot discovered device (fastest possible local path!)
+                val dh = node.discoveredHost
+                if (dh != null && (node.route == SmartRouteKind.USB || dh.online)) {
+                    pendingSmartAction = action to onOpenDisplay
+                    connect(dh.ip, dh.port.takeIf { it > 0 } ?: DuoProtocol.HUB_PORT)
+                    delay(9000L)
+                    if (pendingSmartAction != null) pendingSmartAction = null
+                    return@launch
+                }
+
+                // 4. Account-Synced device: probe local LAN Hub first (380ms) before falling back to Internet RDP/DUO!
+                val acct = node.accountDevice
+                if (acct != null) {
+                    val lanPort = acct.port.takeIf { it > 0 }
+                        ?: if (acct.os == "windows") DuoProtocol.HUB_PORT else DuoProtocol.ANDROID_HUB_PORT
+                    val lanReachable = if (acct.lanIp.isNotBlank() && acct.lanIp != "127.0.0.1") {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                java.net.Socket().use { s ->
+                                    s.connect(java.net.InetSocketAddress(acct.lanIp, lanPort), 380)
+                                    true
+                                }
+                            }.getOrDefault(false)
+                        }
+                    } else {
+                        false
+                    }
+
+                    if (lanReachable) {
+                        DuoLogger.info("network", "SmartConnect -> Local LAN fast path for ${acct.deviceName} (${acct.lanIp}:$lanPort)")
+                        pendingSmartAction = action to onOpenDisplay
+                        connect(acct.lanIp, lanPort)
+                        delay(9000L)
+                        if (pendingSmartAction != null) pendingSmartAction = null
+                        return@launch
+                    }
+
+                    // Not on local LAN (4G/5G / different Wi-Fi):
+                    // For Windows with RDP enabled -> Embedded FreeRDP over Iroh P2P QUIC (crispest & lowest bandwidth!)
+                    if (acct.os.equals("windows", ignoreCase = true) && acct.rdpEnabled && action == "control") {
+                        DuoLogger.info("network", "SmartConnect -> Remote Windows Embedded RDP (Iroh P2P QUIC) for ${acct.deviceName}")
+                        connectAccountDeviceRdp(acct)
+                        delay(1500L)
+                        return@launch
+                    }
+
+                    // Otherwise (remote Android or non-RDP Windows) -> DUO H.264 over Iroh P2P QUIC / Tunnel
+                    DuoLogger.info("network", "SmartConnect -> Remote DUO H.264 (Iroh P2P QUIC) for ${acct.deviceName}")
+                    pendingSmartAction = action to onOpenDisplay
+                    connectAccountDeviceDuo(acct)
+                    delay(9000L)
+                    if (pendingSmartAction != null) pendingSmartAction = null
+                    return@launch
+                }
+
+                // 5. Offline LAN host -> silently wake & connect
+                if (dh != null) {
+                    wakeWindowsHost(dh, pushInstaller = false)
+                    pendingSmartAction = action to onOpenDisplay
+                    connect(dh.ip, dh.port.takeIf { it > 0 } ?: DuoProtocol.HUB_PORT)
+                    delay(6000L)
+                    if (pendingSmartAction != null) pendingSmartAction = null
+                }
+            } finally {
+                _smartConnectingKey.value = null
+                _smartStatusHint.value = ""
+            }
         }
     }
 
@@ -2541,6 +2668,24 @@ class DuoClient(private val context: Context) {
                         )
                     }
                     syncCustomKeysToHost()
+                    val smartPending = pendingSmartAction
+                    if (smartPending != null) {
+                        pendingSmartAction = null
+                        val (act, openDisplayCb) = smartPending
+                        scope.launch {
+                            delay(220L)
+                            if (_state.value.connected) {
+                                if (act == "extend") {
+                                    requestProjectMode("extend", "win_to_android")
+                                } else if (!_state.value.streamActive) {
+                                    startControlWindows()
+                                }
+                                withContext(Dispatchers.Main) { openDisplayCb() }
+                            }
+                            _smartConnectingKey.value = null
+                            _smartStatusHint.value = ""
+                        }
+                    }
                     // Report initial Android media volume so Host's multi-device volume mixer is accurate right away!
                     val (initVol, initMuted) = handleLocalHardwareVolumeCommand("get", 80, false)
                     sendControl(

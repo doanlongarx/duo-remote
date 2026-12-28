@@ -30,6 +30,7 @@ import {
   KvmButtonBinding,
   KvmMouseSettings,
   OnlineUpdateInfo,
+  UiMode,
   VddStatusSnapshot,
 } from '../types';
 import { LogsView } from './LogsView';
@@ -101,6 +102,8 @@ interface SettingsModalProps {
   onToggleSyncLangAll: (sync: boolean) => void;
   themeMode?: ThemeMode;
   onChangeThemeMode?: (mode: ThemeMode) => void;
+  uiMode?: UiMode;
+  onChangeUiMode?: (mode: UiMode) => void;
   startupEnabled?: boolean;
   onToggleStartup?: (enabled: boolean) => void;
   spatialCardTransparencyPct?: number;
@@ -108,6 +111,9 @@ interface SettingsModalProps {
   kvmMouseSettings?: KvmMouseSettings;
   onChangeKvmMouseSettings?: (next: KvmMouseSettings) => void;
   onOpenGuide?: () => void;
+  onOpenNetworkSpeed?: () => void;
+  onOpenSendInstaller?: () => void;
+  onToggleScreenOff?: () => void;
 }
 
 interface WinPermissionRow {
@@ -148,6 +154,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleSyncLangAll,
   themeMode = 'light',
   onChangeThemeMode,
+  uiMode = 'minimal',
+  onChangeUiMode,
   startupEnabled = false,
   onToggleStartup,
   spatialCardTransparencyPct = 50,
@@ -155,6 +163,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   kvmMouseSettings = DEFAULT_UI_KVM_MOUSE_SETTINGS,
   onChangeKvmMouseSettings,
   onOpenGuide,
+  onOpenNetworkSpeed,
+  onOpenSendInstaller,
+  onToggleScreenOff,
 }) => {
   const [learningButton, setLearningButton] = useState(false);
   const [learnStatusText, setLearnStatusText] = useState('');
@@ -663,6 +674,112 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {activeTab === 'appearance' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* Minimalist Super Device vs Advanced Full UI Selector */}
+              <div
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 20,
+                  padding: 18,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.09em', textTransform: 'uppercase', color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
+                  PHONG CÁCH GIAO DIỆN (TINH GIẢN / NÂNG CAO)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  {(
+                    [
+                      {
+                        id: 'minimal' as UiMode,
+                        label: 'Tinh giản (Mặc định)',
+                        desc: 'Kiểu Super Device tối giản — chạm hoặc kéo thiết bị vào tâm để tự chọn kết nối mượt nhất (USB → LAN → RDP/DUO).',
+                      },
+                      {
+                        id: 'advanced' as UiMode,
+                        label: 'Nâng cao (Đầy đủ)',
+                        desc: 'Mở toàn bộ giao diện chi tiết cũ (Mã 9 số, IP thủ công, Bố trí màn hình, KVM, HotspotSync, Đo sóng âm...).',
+                      },
+                    ]
+                  ).map((opt) => {
+                    const selected = uiMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeUiMode?.(opt.id)}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'flex-start',
+                          gap: 6,
+                          padding: '14px 16px',
+                          borderRadius: 16,
+                          border: selected ? '2px solid var(--accent)' : '1px solid var(--border-hairline)',
+                          background: selected ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                          color: 'var(--ink-primary)',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                          <span style={{ fontSize: 13.5, fontWeight: 700 }}>{opt.label}</span>
+                          {selected && <Check size={15} color="var(--accent)" />}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>{opt.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Quick utilities moved cleanly out of the minimal titlebar */}
+                {(onOpenNetworkSpeed || onOpenSendInstaller || onToggleScreenOff) && (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 4 }}>
+                    {onOpenSendInstaller && (
+                      <button
+                        type="button"
+                        className="btn-pill btn-light"
+                        style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
+                        onClick={() => {
+                          onClose();
+                          onOpenSendInstaller();
+                        }}
+                      >
+                        Gửi bộ cài DUO
+                      </button>
+                    )}
+                    {onOpenNetworkSpeed && (
+                      <button
+                        type="button"
+                        className="btn-pill btn-light"
+                        style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
+                        onClick={() => {
+                          onClose();
+                          onOpenNetworkSpeed();
+                        }}
+                      >
+                        Đo tốc độ mạng
+                      </button>
+                    )}
+                    {onToggleScreenOff && (
+                      <button
+                        type="button"
+                        className="btn-pill btn-light"
+                        style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
+                        onClick={() => {
+                          onClose();
+                          onToggleScreenOff();
+                        }}
+                      >
+                        Tắt màn hình nghe nhạc
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Dark Mode Selector */}
               <div
                 style={{

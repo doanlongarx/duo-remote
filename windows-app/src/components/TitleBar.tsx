@@ -12,11 +12,12 @@ import {
   Square,
   Unplug,
   Usb,
+  UserCheck,
   Wifi,
   X,
 } from 'lucide-react';
 import { DuoStrings } from '../i18n';
-import { NavSection, NetworkSpeedSnapshot, OnlineUpdateInfo, PeerInfo, ProjectMode, WindowsBatterySnapshot } from '../types';
+import { AccountSyncSnapshot, NavSection, NetworkSpeedSnapshot, OnlineUpdateInfo, PeerInfo, ProjectMode, UiMode, WindowsBatterySnapshot } from '../types';
 import { speedColorForScore } from './NetworkSpeedModal';
 
 interface TitleBarProps {
@@ -43,6 +44,10 @@ interface TitleBarProps {
   remotePcHostIp?: string;
   softApActive?: boolean;
   hasExternalNetwork?: boolean;
+  uiMode?: UiMode;
+  accountSync?: AccountSyncSnapshot | null;
+  onOpenAccountModal?: () => void;
+  hasActiveControlSession?: boolean;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -69,6 +74,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   remotePcHostIp = '',
   softApActive = false,
   hasExternalNetwork = true,
+  uiMode = 'minimal',
+  accountSync = null,
+  onOpenAccountModal,
+  hasActiveControlSession = false,
 }) => {
   const [winSize, setWinSize] = useState<{ w: number; h: number }>(() =>
     typeof window !== 'undefined' ? { w: window.innerWidth, h: window.innerHeight } : { w: 1280, h: 800 }
@@ -220,6 +229,115 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       )}
     </span>
   );
+
+  if (uiMode === 'minimal') {
+    const minimalNav: { id: NavSection; label: string }[] = [
+      { id: 'connect', label: 'Thiết bị' },
+      ...(hasActiveControlSession || section === 'display' ? [{ id: 'display' as NavSection, label: 'Màn hình' }] : []),
+      { id: 'music', label: 'Âm thanh' },
+      { id: 'files', label: 'Tệp tin' },
+    ];
+    return (
+      <header className="duo-titlebar" style={{ borderBottomColor: 'transparent', background: 'transparent' }}>
+        <div className="duo-brand">
+          <div className={`duo-logo-mark${isHost ? ' is-host' : ''}`} aria-hidden="true">
+            <span className="dot-dark" />
+            <span
+              className="dot-light"
+              style={isHost ? { background: 'var(--accent)', borderColor: 'var(--accent)' } : undefined}
+            />
+          </div>
+          <span className="duo-wordmark">DUO</span>
+        </div>
+
+        <nav className="duo-nav" aria-label="Primary navigation" style={{ gap: 4 }}>
+          {minimalNav.map((item) => (
+            <button
+              key={item.id}
+              className={`duo-nav-btn ${section === item.id ? 'active' : ''}`}
+              style={{ padding: '0 15px', fontSize: 12.5 }}
+              onClick={() => onSelectSection(item.id)}
+            >
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="duo-titlebar-right" style={{ gap: 8 }}>
+          {onOpenAccountModal && (
+            <button
+              type="button"
+              className="status-pill"
+              style={{
+                cursor: 'pointer',
+                padding: '0 11px',
+                gap: 6,
+                borderColor: accountSync?.signedIn ? 'rgba(217, 93, 36, 0.35)' : 'var(--border-hairline)',
+                background: 'var(--bg-surface)',
+                color: 'var(--ink-primary)',
+                maxWidth: 190,
+              }}
+              onClick={onOpenAccountModal}
+              title={accountSync?.signedIn ? `Đã đồng bộ: ${accountSync.identifier}` : 'Đăng nhập Gmail / SĐT để đồng bộ thiết bị'}
+            >
+              {accountSync?.signedIn ? (
+                <>
+                  <span className="status-dot online" />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11.5, fontWeight: 600 }}>
+                    {accountSync.identifier}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <UserCheck size={13} color="var(--accent)" />
+                  <span style={{ fontSize: 11.5, fontWeight: 600 }}>Đăng nhập</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            className="win-btn"
+            style={{
+              position: 'relative',
+              border: '1px solid var(--border-hairline)',
+              background: updateInfo?.updateAvailable ? '#D95D24' : 'var(--bg-surface)',
+              color: updateInfo?.updateAvailable ? '#FFFFFF' : 'var(--ink-primary)',
+            }}
+            onClick={onOpenSettings}
+            title="Cài đặt (Chuyển giao diện Nâng cao · Giao diện · Cập nhật · Quyền)"
+          >
+            <Settings size={14} strokeWidth={1.9} />
+            {(updateInfo?.updateAvailable || errorCount > 0) && (
+              <span
+                style={{
+                  position: 'absolute',
+                  top: 3,
+                  right: 3,
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: updateInfo?.updateAvailable ? '#FFFFFF' : '#D95D24',
+                }}
+              />
+            )}
+          </button>
+
+          <div className="win-controls">
+            <button className="win-btn" onClick={() => void window.duo?.minimizeWindow()} title="Minimize">
+              <Minus size={14} strokeWidth={1.7} />
+            </button>
+            <button className="win-btn" onClick={() => void window.duo?.toggleMaximizeWindow()} title="Maximize">
+              <Square size={12} strokeWidth={1.7} />
+            </button>
+            <button className="win-btn close" onClick={() => void window.duo?.closeWindow()} title="Close">
+              <X size={14} strokeWidth={1.7} />
+            </button>
+          </div>
+        </div>
+      </header>
+    );
+  }
 
   return (
     <header className="duo-titlebar">
