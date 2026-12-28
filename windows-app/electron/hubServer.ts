@@ -1,6 +1,6 @@
 import { execFile } from 'child_process';
 import crypto from 'crypto';
-import { clipboard } from 'electron';
+import { clipboard, nativeImage } from 'electron';
 import dgram from 'dgram';
 import fs from 'fs';
 import http from 'http';
@@ -37,6 +37,7 @@ import {
 } from './installerPush';
 import {
   BluetoothTarget,
+  copyFilesToWindowsClipboard,
   generateInstallBaitHtml,
   getCachedBluetoothDevices,
   launchWindowsBluetoothSend,
@@ -254,15 +255,155 @@ export class DuoHubServer {
   private imeSeq = 0;
   private clipboardPollTimer: NodeJS.Timeout | null = null;
   private lastSyncedClipboardText = '';
+  private lastSyncedClipboardKey = '';
   private lastRemoteClipboardTs = 0;
+  private clipboardHostedFiles = new Map<string, { filePath: string; name: string; mime: string; size: number }>();
+
+  private guessMimeType(filePathOrName: string): string {
+    const ext = path.extname(filePathOrName).toLowerCase();
+    switch (ext) {
+      case '.png': return 'image/png';
+      case '.jpg':
+      case '.jpeg': return 'image/jpeg';
+      case '.webp': return 'image/webp';
+      case '.gif': return 'image/gif';
+      case '.bmp': return 'image/bmp';
+      case '.apk': return 'application/vnd.android.package-archive';
+      case '.exe':
+      case '.msi': return 'application/octet-stream';
+      case '.pdf': return 'application/pdf';
+      case '.mp4': return 'video/mp4';
+      case '.mp3': return 'audio/mpeg';
+      case '.zip': return 'application/zip';
+      case '.txt': return 'text/plain';
+      default: return 'application/octet-stream';
+    }
+  }
+
+  private getElectronClipboard() {
+    return clipboard as unknown as {
+      readBuffer: (format: string) => Buffer;
+      readImage: () => Electron.NativeImage;
+      writeImage: (img: Electron.NativeImage) => void;
+      readText: () => string;
+      writeText: (text: string) => void;
+    };
+  }
+
+  private readWindowsClipboardFiles(): { files: string[]; mode: 'copy' | 'cut' } {
+    if (process.platform !== 'win32') return { files: [], mode: 'copy' };
+    try {
+      const eClip = this.getElectronClipboard();
+      const hdrop = eClip.readBuffer('CF_HDROP');
+      if (!hdrop || hdrop.length <= 20) return { files: [], mode: 'copy' };
+      const pFiles = hdrop.readUInt32LE(0);
+      const fWide = hdrop.readUInt32LE(16) !== 0;
+      if (pFiles < 20 || pFiles >= hdrop.length) return { files: [], mode: 'copy' };
+
+      const raw = hdrop.subarray(pFiles);
+      const parsed: string[] = [];
+      if (fWide) {
+        const decoded = raw.toString('utf16le');
+        for (const part of decoded.split('\u0000')) {
+          if (!part) break;
+          parsed.push(part);
+        }
+      } else {
+        const decoded = raw.toString('latin1');
+        for (const part of decoded.split('\u0000')) {
+          if (!part) break;
+          parsed.push(part);
+        }
+      }
+      const files = parsed.filter((p) => {
+        try {
+          return Boolean(p) && fs.existsSync(p) && fs.statSync(p).isFile();
+        } catch {
+          return false;
+        }
+      });
+      if (files.length === 0) return { files: [], mode: 'copy' };
+      let mode: 'copy' | 'cut' = 'copy';
+      try {
+        const eff = eClip.readBuffer('Preferred DropEffect');
+        if (eff && eff.length >= 4 && (eff.readUInt32LE(0) & 2) !== 0) {
+          mode = 'cut';
+        }
+      } catch {
+        // default copy
+      }
+      return { files, mode };
+    } catch {
+      return { files: [], mode: 'copy' };
+    }
+  }
+
+  private registerClipboardHostedFile(filePath: string, name?: string, mime?: string): {
+    token: string;
+    name: string;
+    mime: string;
+    size: number;
+    downloadPath: string;
+  } | null {
+    try {
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) return null;
+      const safeName = name || path.basename(filePath);
+      const resolvedMime = mime || this.guessMimeType(safeName);
+      const token = crypto
+        .createHash('sha1')
+        .update(`${filePath}:${stat.size}:${stat.mtimeMs}`)
+        .digest('hex')
+        .slice(0, 16);
+      if (this.clipboardHostedFiles.size > 60) {
+        const oldestKey = this.clipboardHostedFiles.keys().next().value;
+        if (oldestKey) this.clipboardHostedFiles.delete(oldestKey);
+      }
+      this.clipboardHostedFiles.set(token, {
+        filePath,
+        name: safeName,
+        mime: resolvedMime,
+        size: stat.size,
+      });
+      return {
+        token,
+        name: safeName,
+        mime: resolvedMime,
+        size: stat.size,
+        downloadPath: `/api/clipboard/file/${token}`,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private getClipboardStageDir(): string {
+    const dir = path.join(this.downloadsDir, 'Clipboard');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  private async downloadHttpToFile(urlStr: string, destPath: string): Promise<boolean> {
+    try {
+      const res = await fetch(urlStr, { signal: AbortSignal.timeout(30_000) });
+      if (!res.ok || !res.body) return false;
+      const arrBuf = await res.arrayBuffer();
+      fs.writeFileSync(destPath, Buffer.from(arrBuf));
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   private applyRemoteClipboardText(text: string, fromPeerId?: string): void {
     if (!text) return;
-    const clipped = text.length > 65536 ? text.slice(0, 65536) : text;
-    if (clipped === this.lastSyncedClipboardText && Date.now() - this.lastRemoteClipboardTs < 1200) {
+    const clipped = text.length > 524288 ? text.slice(0, 524288) : text;
+    const key = `text:${crypto.createHash('sha1').update(clipped).digest('hex')}`;
+    if (key === this.lastSyncedClipboardKey && Date.now() - this.lastRemoteClipboardTs < 1200) {
       return;
     }
     this.lastSyncedClipboardText = clipped;
+    this.lastSyncedClipboardKey = key;
     this.lastRemoteClipboardTs = Date.now();
     try {
       clipboard.writeText(clipped);
@@ -274,6 +415,8 @@ export class DuoHubServer {
       if (pid === fromPeerId) continue;
       this.sendToSpecificPeer(p, {
         type: 'clipboard_sync',
+        kind: 'text',
+        clipId: key,
         text: clipped,
         origin: fromPeerId || 'windows-host',
         ts: Date.now(),
@@ -281,16 +424,240 @@ export class DuoHubServer {
     }
   }
 
+  private async applyRemoteClipboardPayload(
+    msg: Record<string, unknown>,
+    fromPeer?: PeerConnection
+  ): Promise<void> {
+    const fromPeerId = fromPeer?.info.peerId;
+    const kind = String(msg.kind || (typeof msg.dataBase64 === 'string' && msg.dataBase64 ? 'image' : Array.isArray(msg.items) && msg.items.length > 0 ? 'files' : 'text'));
+    const clipId = String(msg.clipId || '');
+    if (clipId && clipId === this.lastSyncedClipboardKey && Date.now() - this.lastRemoteClipboardTs < 1500) {
+      return;
+    }
+
+    if (kind === 'text') {
+      const text = typeof msg.text === 'string' ? msg.text : '';
+      if (text) this.applyRemoteClipboardText(text, fromPeerId);
+      return;
+    }
+
+    const resolvePeerDownloadUrl = (downloadPath: string, sourceHttpBase?: string): string => {
+      if (downloadPath.startsWith('http://') || downloadPath.startsWith('https://')) return downloadPath;
+      if (sourceHttpBase && sourceHttpBase.startsWith('http')) {
+        return `${sourceHttpBase.replace(/\/$/, '')}${downloadPath.startsWith('/') ? '' : '/'}${downloadPath}`;
+      }
+      if (fromPeer?.info.remoteIp) {
+        const port = fromPeer.info.os === 'android' ? 19843 : HUB_PORT;
+        return `http://${fromPeer.info.remoteIp}:${port}${downloadPath.startsWith('/') ? '' : '/'}${downloadPath}`;
+      }
+      return '';
+    };
+
+    if (kind === 'image') {
+      try {
+        let imgBuf: Buffer | null = null;
+        if (typeof msg.dataBase64 === 'string' && msg.dataBase64.length > 0) {
+          imgBuf = Buffer.from(msg.dataBase64, 'base64');
+        } else if (typeof msg.downloadPath === 'string' && msg.downloadPath.length > 0) {
+          const url = resolvePeerDownloadUrl(msg.downloadPath, typeof msg.sourceHttpBase === 'string' ? msg.sourceHttpBase : undefined);
+          if (url) {
+            const resp = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+            if (resp.ok) imgBuf = Buffer.from(await resp.arrayBuffer());
+          }
+        }
+        if (!imgBuf || imgBuf.length === 0) return;
+        const hash = crypto.createHash('sha1').update(imgBuf).digest('hex');
+        const key = clipId || `image:${hash}`;
+        if (key === this.lastSyncedClipboardKey && Date.now() - this.lastRemoteClipboardTs < 1500) return;
+        this.lastSyncedClipboardKey = key;
+        this.lastRemoteClipboardTs = Date.now();
+
+        const img = nativeImage.createFromBuffer(imgBuf);
+        if (!img.isEmpty()) {
+          this.getElectronClipboard().writeImage(img);
+        }
+        const safeName = path.basename(String(msg.fileName || `duo-clip-${Date.now()}.png`)).replace(/[<>:"/\\|?*]/g, '_');
+        const outPath = path.join(this.getClipboardStageDir(), safeName);
+        fs.writeFileSync(outPath, imgBuf);
+        const hosted = this.registerClipboardHostedFile(outPath, safeName, String(msg.mime || 'image/png'));
+
+        // Fan-out image to ALL OTHER connected devices (mesh universal clipboard!)
+        const primaryIp = getLocalNetworkInterfaces()[0]?.ip || '127.0.0.1';
+        const fanPayload: Record<string, unknown> = {
+          type: 'clipboard_sync',
+          kind: 'image',
+          clipId: key,
+          fileName: safeName,
+          mime: String(msg.mime || 'image/png'),
+          size: imgBuf.length,
+          origin: fromPeerId || 'windows-host',
+          sourceHttpBase: `http://${primaryIp}:${HUB_PORT}`,
+          downloadPath: hosted?.downloadPath || '',
+          ts: Date.now(),
+        };
+        if (imgBuf.length <= 1_400_000) {
+          fanPayload.dataBase64 = imgBuf.toString('base64');
+        }
+        for (const [pid, p] of this.peers.entries()) {
+          if (pid === fromPeerId) continue;
+          this.sendToSpecificPeer(p, fanPayload);
+        }
+        duoLogger.info('control', `Universal Clipboard synced image (${Math.round(imgBuf.length / 1024)} KB)`, { from: fromPeer?.info.deviceName || 'peer' });
+      } catch (err) {
+        duoLogger.warn('control', 'Failed to apply remote clipboard image', { err: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (kind === 'files' && Array.isArray(msg.items) && msg.items.length > 0) {
+      try {
+        const mode: 'copy' | 'cut' = msg.mode === 'cut' ? 'cut' : 'copy';
+        const stageDir = this.getClipboardStageDir();
+        const downloadedPaths: string[] = [];
+        const hostedItems: Array<{ name: string; size: number; mime: string; downloadPath: string }> = [];
+        const srcBase = typeof msg.sourceHttpBase === 'string' ? msg.sourceHttpBase : undefined;
+
+        for (const rawItem of msg.items as Array<Record<string, unknown>>) {
+          const itemName = path.basename(String(rawItem.name || `clip-${Date.now()}`)).replace(/[<>:"/\\|?*]/g, '_');
+          const dlPath = String(rawItem.downloadPath || '');
+          const url = dlPath ? resolvePeerDownloadUrl(dlPath, srcBase) : '';
+          if (!url) continue;
+          const destPath = path.join(stageDir, itemName);
+          const ok = await this.downloadHttpToFile(url, destPath);
+          if (ok) {
+            downloadedPaths.push(destPath);
+            const h = this.registerClipboardHostedFile(destPath, itemName, String(rawItem.mime || this.guessMimeType(itemName)));
+            if (h) {
+              hostedItems.push({ name: h.name, size: h.size, mime: h.mime, downloadPath: h.downloadPath });
+            }
+          }
+        }
+        if (downloadedPaths.length === 0) return;
+
+        const key = clipId || `files:${mode}:${downloadedPaths.map((p) => path.basename(p)).join('|')}`;
+        this.lastSyncedClipboardKey = key;
+        this.lastRemoteClipboardTs = Date.now();
+
+        // Put files directly onto native Windows CF_HDROP Clipboard (Ctrl+V works everywhere in Explorer/Zalo/Desktop!)
+        await copyFilesToWindowsClipboard(downloadedPaths, mode);
+        this.lastRemoteClipboardTs = Date.now();
+
+        const primaryIp = getLocalNetworkInterfaces()[0]?.ip || '127.0.0.1';
+        const fanPayload = {
+          type: 'clipboard_sync',
+          kind: 'files',
+          mode,
+          clipId: key,
+          origin: fromPeerId || 'windows-host',
+          sourceHttpBase: `http://${primaryIp}:${HUB_PORT}`,
+          items: hostedItems,
+          ts: Date.now(),
+        };
+        for (const [pid, p] of this.peers.entries()) {
+          if (pid === fromPeerId) continue;
+          this.sendToSpecificPeer(p, fanPayload);
+        }
+        duoLogger.info('control', `Universal Clipboard synced ${downloadedPaths.length} file(s) (${mode})`, {
+          from: fromPeer?.info.deviceName || 'peer',
+          files: downloadedPaths.map((p) => path.basename(p)),
+        });
+      } catch (err) {
+        duoLogger.warn('control', 'Failed to apply remote clipboard files', { err: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  }
+
   private async pushCurrentClipboardToPeer(peer?: PeerConnection, force = false): Promise<void> {
     try {
+      const eClip = this.getElectronClipboard();
+      const primaryIp = getLocalNetworkInterfaces()[0]?.ip || '127.0.0.1';
+      const baseUrl = `http://${primaryIp}:${HUB_PORT}`;
+
+      // Priority 1: Native Windows Files / Apps / Folders (CF_HDROP Copy or Cut)
+      const { files, mode } = this.readWindowsClipboardFiles();
+      if (files.length > 0) {
+        const items: Array<{ name: string; size: number; mime: string; downloadPath: string }> = [];
+        const sigParts: string[] = [];
+        for (const fp of files.slice(0, 20)) {
+          const h = this.registerClipboardHostedFile(fp);
+          if (h) {
+            items.push({ name: h.name, size: h.size, mime: h.mime, downloadPath: h.downloadPath });
+            sigParts.push(`${h.token}:${h.size}`);
+          }
+        }
+        if (items.length > 0) {
+          const key = `files:${mode}:${sigParts.join(',')}`;
+          if (!force && key === this.lastSyncedClipboardKey) return;
+          this.lastSyncedClipboardKey = key;
+          const payload = {
+            type: 'clipboard_sync',
+            kind: 'files',
+            mode,
+            clipId: key,
+            origin: 'windows-host',
+            sourceHttpBase: baseUrl,
+            items,
+            ts: Date.now(),
+          };
+          if (peer) this.sendToSpecificPeer(peer, payload);
+          else {
+            if (this.peers.size > 0) this.broadcastToPeers(payload);
+            if (this.localControls.size > 0) this.sendToLocal(payload);
+          }
+          return;
+        }
+      }
+
+      // Priority 2: Native Clipboard Image (Screenshot, copied photo from Chrome/Paint/Zalo/Word...)
+      const img = eClip.readImage();
+      if (img && !img.isEmpty()) {
+        const pngBuf = img.toPNG();
+        if (pngBuf.length > 0) {
+          const hash = crypto.createHash('sha1').update(pngBuf).digest('hex');
+          const key = `image:${hash}`;
+          if (!force && key === this.lastSyncedClipboardKey) return;
+          this.lastSyncedClipboardKey = key;
+          const fileName = `duo-clip-${hash.slice(0, 8)}.png`;
+          const stagePath = path.join(this.getClipboardStageDir(), fileName);
+          fs.writeFileSync(stagePath, pngBuf);
+          const hosted = this.registerClipboardHostedFile(stagePath, fileName, 'image/png');
+          const payload: Record<string, unknown> = {
+            type: 'clipboard_sync',
+            kind: 'image',
+            clipId: key,
+            fileName,
+            mime: 'image/png',
+            size: pngBuf.length,
+            origin: 'windows-host',
+            sourceHttpBase: baseUrl,
+            downloadPath: hosted?.downloadPath || '',
+            ts: Date.now(),
+          };
+          if (pngBuf.length <= 1_400_000) {
+            payload.dataBase64 = pngBuf.toString('base64');
+          }
+          if (peer) this.sendToSpecificPeer(peer, payload);
+          else {
+            if (this.peers.size > 0) this.broadcastToPeers(payload);
+            if (this.localControls.size > 0) this.sendToLocal(payload);
+          }
+          return;
+        }
+      }
+
+      // Priority 3: Plain Text
       const raw = await Promise.resolve(clipboard.readText());
       const text = typeof raw === 'string' ? raw : '';
       if (!text) return;
-      const clipped = text.length > 65536 ? text.slice(0, 65536) : text;
-      if (!force && clipped === this.lastSyncedClipboardText) return;
+      const clipped = text.length > 524288 ? text.slice(0, 524288) : text;
+      const key = `text:${crypto.createHash('sha1').update(clipped).digest('hex')}`;
+      if (!force && key === this.lastSyncedClipboardKey) return;
       this.lastSyncedClipboardText = clipped;
+      this.lastSyncedClipboardKey = key;
       const payload = {
         type: 'clipboard_sync',
+        kind: 'text',
+        clipId: key,
         text: clipped,
         origin: 'windows-host',
         ts: Date.now(),
@@ -298,8 +665,8 @@ export class DuoHubServer {
       if (peer) {
         this.sendToSpecificPeer(peer, payload);
       } else {
-        this.broadcastToPeers(payload);
-        this.sendToLocal(payload);
+        if (this.peers.size > 0) this.broadcastToPeers(payload);
+        if (this.localControls.size > 0) this.sendToLocal(payload);
       }
     } catch {
       // ignore
@@ -307,37 +674,38 @@ export class DuoHubServer {
   }
 
   private scheduleClipboardPushAfterCopy(peer: PeerConnection): void {
-    setTimeout(() => { void this.pushCurrentClipboardToPeer(peer, true); }, 80);
-    setTimeout(() => { void this.pushCurrentClipboardToPeer(peer, true); }, 220);
+    setTimeout(() => { void this.pushCurrentClipboardToPeer(peer, true); }, 90);
+    setTimeout(() => { void this.pushCurrentClipboardToPeer(peer, true); }, 260);
   }
 
   private startClipboardSyncWatcher(): void {
     if (this.clipboardPollTimer) return;
-    void Promise.resolve(clipboard.readText())
-      .then((t) => {
-        if (typeof t === 'string') this.lastSyncedClipboardText = t;
-      })
-      .catch(() => {});
+    // Seed initial clipboard key so we don't blast old content on startup
+    try {
+      const { files, mode } = this.readWindowsClipboardFiles();
+      if (files.length > 0) {
+        this.lastSyncedClipboardKey = `files:${mode}:init:${files.join('|')}`;
+      } else {
+        const img = this.getElectronClipboard().readImage();
+        if (img && !img.isEmpty()) {
+          const hash = crypto.createHash('sha1').update(img.toPNG()).digest('hex');
+          this.lastSyncedClipboardKey = `image:${hash}`;
+        } else {
+          const t = clipboard.readText();
+          if (typeof t === 'string' && t) {
+            this.lastSyncedClipboardText = t;
+            this.lastSyncedClipboardKey = `text:${crypto.createHash('sha1').update(t).digest('hex')}`;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
     this.clipboardPollTimer = setInterval(() => {
       if (this.peers.size === 0 && this.localControls.size === 0) return;
-      if (Date.now() - this.lastRemoteClipboardTs < 800) return;
-      void Promise.resolve(clipboard.readText())
-        .then((raw) => {
-          const cur = typeof raw === 'string' ? raw : '';
-          if (!cur || cur === this.lastSyncedClipboardText) return;
-          const clipped = cur.length > 65536 ? cur.slice(0, 65536) : cur;
-          this.lastSyncedClipboardText = clipped;
-          const payload = {
-            type: 'clipboard_sync',
-            text: clipped,
-            origin: 'windows-host',
-            ts: Date.now(),
-          };
-          if (this.peers.size > 0) this.broadcastToPeers(payload);
-          if (this.localControls.size > 0) this.sendToLocal(payload);
-        })
-        .catch(() => {});
-    }, 450);
+      if (Date.now() - this.lastRemoteClipboardTs < 1000) return;
+      void this.pushCurrentClipboardToPeer(undefined, false);
+    }, 500);
   }
 
   private schedulePeerImeFocusCheck(
@@ -2954,6 +3322,11 @@ export class DuoHubServer {
             return;
           }
 
+          if (type === 'apply_remote_clipboard') {
+            void this.applyRemoteClipboardPayload(msg, undefined);
+            return;
+          }
+
           if (type === 'music_sync_play') {
             if (Array.from(this.localControls).some((c) => c.readyState === WebSocket.OPEN)) {
               this.sendToLocal({
@@ -3778,10 +4151,7 @@ export class DuoHubServer {
       }
 
       case 'clipboard_sync': {
-        const text = typeof msg.text === 'string' ? msg.text : '';
-        if (text) {
-          this.applyRemoteClipboardText(text, peer.info.peerId);
-        }
+        void this.applyRemoteClipboardPayload(msg, peer);
         return;
       }
 
@@ -5532,6 +5902,25 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
         res.end('Unable to stream from Android peer');
       });
       proxyReq.end();
+      return;
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/clipboard/file/')) {
+      const token = decodeURIComponent(pathname.slice('/api/clipboard/file/'.length));
+      const item = this.clipboardHostedFiles.get(token);
+      if (!item || !fs.existsSync(item.filePath)) {
+        res.writeHead(404);
+        res.end('Clipboard item not found');
+        return;
+      }
+      const stat = fs.statSync(item.filePath);
+      res.writeHead(200, {
+        'Content-Type': item.mime || 'application/octet-stream',
+        'Content-Length': stat.size,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(item.name)}`,
+        'Access-Control-Allow-Origin': '*',
+      });
+      fs.createReadStream(item.filePath).pipe(res);
       return;
     }
 

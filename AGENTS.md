@@ -7,6 +7,10 @@ description: Tự động đẩy mã nguồn và bản dựng mới của DUO l�
 ## 0. Tự động sửa lỗi phát hiện được (không cần hỏi lại)
 - Khi kiểm tra log, chạy test, hoặc kiểm thử thực địa phát hiện lỗi rõ ràng (bug logic, crash, lệch đồng bộ, lỗi UI/tương phản), **chủ động vá ngay**, chạy lại unit test + build để xác nhận, cài đặt lên thiết bị nếu đang kết nối ADB, rồi báo cáo ngắn gọn kết quả đã sửa.
 
+## 0.5. KHÓA MÃ NGUỒN — Android điều khiển Windows trong mạng nội bộ (LAN) [TUYỆT ĐỐI KHÔNG ĐỘNG TỚI]
+- Tính năng **DUO dùng Android điều khiển thiết bị Windows trong mạng nội bộ (LAN)** đã ổn định và chạy rất tốt.
+- **NGHIÊM CẤM** tự ý chỉnh sửa, refactor hoặc thay đổi bất kỳ luồng điều khiển Android → Windows qua LAN nào (bao gồm xử lý chạm/chuột/trackpad/bàn phím/giải mã video cho `remoteOs == "windows"` trong `DisplayScreen.kt`, `WindowsTrackpadMapper.kt`, `DuoClient.kt` (`sendMouse*`, `sendKeyToWindows`, `sendTextToWindows`, `sendWinShortcut`, `startControlWindows`), `win32Input.ts`, và nhánh tiêm chuột/phím từ Android sang Windows trong `hubServer.ts`), **TRỪ KHI người dùng yêu cầu trực tiếp nhắc đích danh tính năng này**.
+
 ## 1. Commit sạch & tự động Push nhánh hiện tại lên `origin` (`doanlongarx/duo-remote`):
    - Kiểm tra `git status` — tuyệt đối không commit thư mục build artifact (`windows-app/release*/`, `*.exe`, `android-app/app/build/`, `core-bonding/dist/`).
    - Commit trên nhánh đang làm việc với thông điệp rõ ràng.

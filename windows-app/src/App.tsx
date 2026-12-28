@@ -49,7 +49,7 @@ import { MusicView } from './components/MusicView';
 import { MinimalAccountModal, SuperDeviceView } from './components/SuperDeviceView';
 import { buildWindowsSuperDevices, SuperDeviceNode } from './utils/superDeviceEngine';
 import { CustomKeyBinding, KvmKeymapGuide } from './components/KvmKeymapGuide';
-import { NetworkSpeedModal } from './components/NetworkSpeedModal';
+import { NetworkSpeedModal, speedColorForScore } from './components/NetworkSpeedModal';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { ProjectDrawer } from './components/ProjectDrawer';
 import { SendInstallerModal } from './components/SendInstallerModal';
@@ -319,6 +319,40 @@ export const App: React.FC = () => {
     });
   }, []);
   const [networkSpeedOpen, setNetworkSpeedOpen] = useState<boolean>(false);
+  const [logoSpeedToast, setLogoSpeedToast] = useState<{
+    visible: boolean;
+    testing: boolean;
+    snapshot: NetworkSpeedSnapshot | null;
+  }>({ visible: false, testing: false, snapshot: null });
+  const logoSpeedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (logoSpeedTimerRef.current !== null) window.clearTimeout(logoSpeedTimerRef.current);
+    };
+  }, []);
+
+  const handleLogoSpeedTest = useCallback(async () => {
+    if (logoSpeedTimerRef.current !== null) {
+      window.clearTimeout(logoSpeedTimerRef.current);
+      logoSpeedTimerRef.current = null;
+    }
+    setLogoSpeedToast({ visible: true, testing: true, snapshot: null });
+    try {
+      const snap = (await window.duo?.runNetworkSpeedTest?.()) as NetworkSpeedSnapshot | undefined;
+      if (snap) {
+        setNetworkSpeed(snap);
+        setLogoSpeedToast({ visible: true, testing: false, snapshot: snap });
+      } else {
+        setLogoSpeedToast((prev) => ({ ...prev, visible: true, testing: false }));
+      }
+    } catch {
+      setLogoSpeedToast((prev) => ({ ...prev, visible: true, testing: false }));
+    }
+    logoSpeedTimerRef.current = window.setTimeout(() => {
+      setLogoSpeedToast((prev) => ({ ...prev, visible: false }));
+    }, 2000);
+  }, []);
   const [networkSpeed, setNetworkSpeed] = useState<NetworkSpeedSnapshot>({
     downloadMbps: 0,
     uploadMbps: 0,
@@ -1674,6 +1708,10 @@ export const App: React.FC = () => {
       },
       onControlMessage: (msg) => {
         const type = String(msg.type || '');
+        if (type === 'clipboard_sync') {
+          sendControl({ ...msg, type: 'apply_remote_clipboard' });
+          return;
+        }
         if (type === 'mode_loading') {
           if (msg.active) {
             triggerSecondaryIntroOverlay({
@@ -1937,11 +1975,10 @@ export const App: React.FC = () => {
               break;
 
             case 'clipboard_sync': {
-              const clipText = typeof msg.text === 'string' ? msg.text : '';
-              if (clipText && remotePcClientRef.current?.getSession()?.connected) {
+              if (remotePcClientRef.current?.getSession()?.connected) {
                 remotePcClientRef.current.send({
+                  ...msg,
                   type: 'clipboard_sync',
-                  text: clipText,
                   origin: 'windows-client',
                   ts: Date.now(),
                 });
@@ -4942,6 +4979,7 @@ export const App: React.FC = () => {
         }}
         networkSpeed={networkSpeed}
         onOpenNetworkSpeed={() => setNetworkSpeedOpen(true)}
+        onLogoSpeedTest={() => void handleLogoSpeedTest()}
         battery={hostBattery}
         screenOffActive={screenOffOverlay}
         onToggleScreenOff={() => setScreenOffOverlay((v) => !v)}
@@ -5013,6 +5051,72 @@ export const App: React.FC = () => {
           }}
         />
       )}
+
+      {logoSpeedToast.visible && (() => {
+        const snap = logoSpeedToast.snapshot || networkSpeed;
+        const accent = speedColorForScore(snap.score);
+        const signalLine =
+          snap.rssiDbm !== null && snap.rssiDbm !== undefined
+            ? (() => {
+                const pct = Math.max(0, Math.min(100, Math.round((snap.rssiDbm + 100) * 2)));
+                const strength = snap.rssiDbm >= -55 ? 'Rất mạnh' : snap.rssiDbm >= -67 ? 'Mạnh' : snap.rssiDbm >= -78 ? 'Khá' : 'Yếu';
+                return `${snap.linkType} · ${snap.rssiDbm} dBm (${pct}% · ${strength})`;
+              })()
+            : snap.linkType;
+        return (
+          <div
+            style={{
+              position: 'fixed',
+              top: 52,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 145,
+              pointerEvents: 'none',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 10,
+              padding: '9px 16px',
+              borderRadius: 18,
+              background: 'var(--bg-surface)',
+              border: `1.4px solid ${logoSpeedToast.testing ? 'var(--accent)' : accent}`,
+              boxShadow: '0 14px 36px rgba(0, 0, 0, 0.24)',
+              maxWidth: '92vw',
+            }}
+          >
+            {logoSpeedToast.testing ? (
+              <>
+                <Loader2 size={15} className="duo-spin" color="var(--accent)" />
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                  Đang đo tốc độ & cường độ mạng...
+                </span>
+              </>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      padding: '2px 9px',
+                      borderRadius: 999,
+                      background: accent,
+                      color: '#FFFFFF',
+                      fontSize: 11,
+                      fontWeight: 800,
+                    }}
+                  >
+                    {snap.ratingLabel}
+                  </span>
+                  <span style={{ fontSize: 12, fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--ink-primary)' }}>
+                    ↓ {snap.downloadMbps.toFixed(1)} Mbps · ↑ {snap.uploadMbps.toFixed(1)} Mbps · {snap.pingMs} ms
+                  </span>
+                </div>
+                <div style={{ fontSize: 10.5, color: 'var(--ink-secondary)', fontWeight: 500 }}>
+                  {signalLine}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {installerToast && (
         <div

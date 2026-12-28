@@ -160,6 +160,7 @@ fun SuperDeviceScreen(
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var nearCenter by remember { mutableStateOf(false) }
+    var pullingAwayKey by remember { mutableStateOf<String?>(null) }
     var hubPulseEpoch by remember { mutableIntStateOf(0) }
 
     val hubRipple = remember { Animatable(0f) }
@@ -477,6 +478,7 @@ fun SuperDeviceScreen(
             key(node.key) {
             val docked = node.connected
             val isDragging = draggingKey == node.key
+            val isPullingAway = pullingAwayKey == node.key
             val isConnecting = connectingKey == node.key
 
             // Radial burst outward from Host center orb (cx, cy) -> orbital position
@@ -532,31 +534,39 @@ fun SuperDeviceScreen(
                         alpha = p.coerceIn(0f, 1f)
                     }
                     .width(116.dp)
-                    .pointerInput(node.key, targetX, targetY) {
+                    .pointerInput(node.key, targetX, targetY, docked) {
+                        val detachThresholdPx = dockedOrbitPx + orbRadiusPx * 1.45f
                         detectDragGestures(
                             onDragStart = {
                                 draggingKey = node.key
                                 dragOffsetX = 0f
                                 dragOffsetY = 0f
                                 nearCenter = false
+                                pullingAwayKey = null
                             },
                             onDragCancel = {
                                 draggingKey = null
                                 dragOffsetX = 0f
                                 dragOffsetY = 0f
                                 nearCenter = false
+                                pullingAwayKey = null
                             },
                             onDragEnd = {
                                 val dist = hypot(
                                     (targetX + dragOffsetX - cx).toDouble(),
                                     (targetY + dragOffsetY - cy).toDouble()
                                 ).toFloat()
-                                val snapped = dist <= centerRadiusPx + orbRadiusPx * 1.05f
+                                val pulledAway = docked && dist >= detachThresholdPx
+                                val snapped = !docked && dist <= centerRadiusPx + orbRadiusPx * 1.05f
                                 draggingKey = null
                                 dragOffsetX = 0f
                                 dragOffsetY = 0f
                                 nearCenter = false
-                                if (snapped) {
+                                pullingAwayKey = null
+                                if (pulledAway) {
+                                    actionSheetKey = null
+                                    onDisconnectDevice(node)
+                                } else if (snapped) {
                                     actionSheetKey = null
                                     onSmartConnect(node)
                                 }
@@ -569,7 +579,13 @@ fun SuperDeviceScreen(
                                     (targetX + dragOffsetX - cx).toDouble(),
                                     (targetY + dragOffsetY - cy).toDouble()
                                 ).toFloat()
-                                nearCenter = dist <= centerRadiusPx + orbRadiusPx * 1.0f
+                                if (docked) {
+                                    pullingAwayKey = if (dist >= detachThresholdPx) node.key else null
+                                    nearCenter = false
+                                } else {
+                                    pullingAwayKey = null
+                                    nearCenter = dist <= centerRadiusPx + orbRadiusPx * 1.0f
+                                }
                             }
                         )
                     },
@@ -607,8 +623,8 @@ fun SuperDeviceScreen(
                                 }
                             )
                             .border(
-                                width = if (docked) 2.dp else 1.dp,
-                                color = if (docked) DuoColors.Canvas else DuoColors.Hairline,
+                                width = if (isPullingAway) 2.5.dp else if (docked) 2.dp else 1.dp,
+                                color = if (isPullingAway) Color(0xFFEF4444) else if (docked) DuoColors.Canvas else DuoColors.Hairline,
                                 shape = CircleShape
                             )
                             .duoInteractiveHoldable(
@@ -790,6 +806,30 @@ fun SuperDeviceScreen(
             contentAlignment = Alignment.Center
         ) {
             when {
+                pullingAwayKey != null -> {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f), CircleShape)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.PowerSettingsNew,
+                            contentDescription = null,
+                            tint = Color(0xFFEF4444),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Thả ra để ngắt kết nối khỏi Host",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFEF4444)
+                        )
+                    }
+                }
                 !internetError.isNullOrBlank() -> {
                     Text(
                         text = internetError,

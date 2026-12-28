@@ -27,6 +27,7 @@ import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -90,7 +91,7 @@ class AndroidPeerHubServer(
     private val onBecomeClientForHost: (hostIp: String, hostPort: Int, hostName: String, hostOs: String) -> Unit = { _, _, _, _ -> },
     private val onSecondOnlyConfirmNeeded: (clientName: String) -> Unit = {},
     private val onHostDisconnectExitRequested: () -> Unit = {},
-    private val onRemoteClipboardReceived: (text: String) -> Unit = {}
+    private val onRemoteClipboardReceived: (payload: JSONObject, fromIp: String) -> Unit = { _, _ -> }
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
@@ -228,6 +229,55 @@ class AndroidPeerHubServer(
     private val controlClients = CopyOnWriteArrayList<WsClient>()
     private val videoClients = CopyOnWriteArrayList<WsClient>()
     private val audioClients = CopyOnWriteArrayList<WsClient>()
+    private val clipboardHostedFiles = ConcurrentHashMap<String, Triple<File, String, String>>()
+    @Volatile
+    private var lastUnboundA11yNotifyMs = 0L
+    @Volatile
+    private var remoteCursorNx = 0.5f
+    @Volatile
+    private var remoteCursorNy = 0.5f
+
+    fun registerClipboardFile(file: File, name: String, mime: String): String {
+        val token = UUID.randomUUID().toString().replace("-", "").take(16)
+        if (clipboardHostedFiles.size > 40) {
+            clipboardHostedFiles.keys.firstOrNull()?.let { clipboardHostedFiles.remove(it) }
+        }
+        clipboardHostedFiles[token] = Triple(file, name, mime)
+        return "/api/clipboard/file/$token"
+    }
+
+    private fun resolveAccessibilityForInput(client: WsClient): DuoAccessibilityService? {
+        val svc = DuoAccessibilityService.instance
+        if (svc != null) return svc
+        val rebinding = DuoAccessibilityService.attemptSelfHealRebind(context)
+        val now = System.currentTimeMillis()
+        if (now - lastUnboundA11yNotifyMs > 8_000L) {
+            lastUnboundA11yNotifyMs = now
+            val settingsOn = DuoAccessibilityService.isEnabledInOsSettings(context)
+            client.sendText(
+                JSONObject()
+                    .put("type", "accessibility_status")
+                    .put("enabled", false)
+                    .put("settingsEnabled", settingsOn)
+                    .put("rebinding", rebinding)
+                    .put("deviceName", Build.MODEL ?: "Android")
+                    .toString()
+            )
+            if (!rebinding) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    runCatching {
+                        val msg = if (settingsOn) {
+                            "Trợ năng DUO đang bị treo trên Android — hãy tắt rồi bật lại Trợ năng DUO để điều khiển"
+                        } else {
+                            "Hãy bật Trợ năng DUO để cho phép điều khiển cảm ứng từ xa"
+                        }
+                        android.widget.Toast.makeText(context.applicationContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        return null
+    }
 
     @Volatile
     private var running = false
@@ -387,20 +437,32 @@ class AndroidPeerHubServer(
         }
     }
 
+    fun broadcastClipboardPayload(payload: JSONObject, excludePeerId: String? = null) {
+        if (controlClients.isEmpty()) return
+        val copy = JSONObject(payload.toString())
+        copy.put("type", "clipboard_sync")
+        if (!copy.has("origin") || copy.optString("origin").isBlank()) {
+            copy.put("origin", peerIdProvider())
+        }
+        if (!copy.has("ts")) copy.put("ts", System.currentTimeMillis())
+        val raw = copy.toString()
+        controlClients.forEach { c ->
+            if (excludePeerId == null || c.peerId != excludePeerId) {
+                c.sendText(raw)
+            }
+        }
+    }
+
     fun broadcastClipboardToClients(text: String, excludePeerId: String? = null) {
         if (text.isEmpty() || controlClients.isEmpty()) return
-        val clipped = if (text.length > 65536) text.substring(0, 65536) else text
+        val clipped = if (text.length > 524288) text.substring(0, 524288) else text
         val payload = JSONObject()
             .put("type", "clipboard_sync")
+            .put("kind", "text")
             .put("text", clipped)
             .put("origin", peerIdProvider())
             .put("ts", System.currentTimeMillis())
-            .toString()
-        controlClients.forEach { c ->
-            if (excludePeerId == null || c.peerId != excludePeerId) {
-                c.sendText(payload)
-            }
-        }
+        broadcastClipboardPayload(payload, excludePeerId)
     }
 
     private fun resolveMirrorDimensions(mode: String, sw: Int, sh: Int, reqW: Int, reqH: Int): Pair<Int, Int> {
@@ -1029,6 +1091,9 @@ class AndroidPeerHubServer(
                 val rw = json.optInt("screenWidth", 1920).coerceAtLeast(320)
                 val rh = json.optInt("screenHeight", 1080).coerceAtLeast(240)
                 val sess = multiDisplayManager.registerClient(client.peerId, client.peerName, client.platform, rw, rh)
+                if (DuoAccessibilityService.instance == null) {
+                    DuoAccessibilityService.attemptSelfHealRebind(context)
+                }
                 sendHelloToPeer(client, sess.displayIndex)
                 broadcastDisplayLayout()
                 onPeerStatusChanged(true, client.peerName)
@@ -1062,9 +1127,7 @@ class AndroidPeerHubServer(
                 val nx = json.optDouble("x", 0.5).toFloat()
                 val ny = json.optDouble("y", 0.5).toFloat()
                 if (!multiDisplayManager.dispatchPointerToExtendedClient(client.peerId, act, nx, ny)) {
-                    val svc = DuoAccessibilityService.instance
-                    if (svc != null) svc.handleTouch(act, nx, ny)
-                    else DuoAccessibilityService.attemptSelfHealRebind(context)
+                    resolveAccessibilityForInput(client)?.handleTouch(act, nx, ny)
                 }
             }
             "touch_multi" -> {
@@ -1073,7 +1136,7 @@ class AndroidPeerHubServer(
                 val y0 = json.optDouble("y0", 0.5).toFloat()
                 val x1 = json.optDouble("x1", 0.6).toFloat()
                 val y1 = json.optDouble("y1", 0.5).toFloat()
-                DuoAccessibilityService.instance?.handleMultiTouch(act, x0, y0, x1, y1)
+                resolveAccessibilityForInput(client)?.handleMultiTouch(act, x0, y0, x1, y1)
             }
             "query_ime_state" -> {
                 DuoAccessibilityService.instance?.queryEditableFocusNow()
@@ -1081,8 +1144,9 @@ class AndroidPeerHubServer(
             "mouse_button" -> {
                 val btn = json.optString("button", "left")
                 val act = json.optString("action", "click")
-                val nx = json.optDouble("x", 0.5).toFloat()
-                val ny = json.optDouble("y", 0.5).toFloat()
+                val hasCoords = json.has("x") && json.has("y")
+                val nx = if (hasCoords) json.optDouble("x", 0.5).toFloat() else remoteCursorNx
+                val ny = if (hasCoords) json.optDouble("y", 0.5).toFloat() else remoteCursorNy
                 val isExt = multiDisplayManager.getSession(client.peerId)?.mode == "extend"
                 if (isExt) {
                     when (act) {
@@ -1095,52 +1159,59 @@ class AndroidPeerHubServer(
                     }
                 } else if (btn == "right") {
                     if (act == "click" || act == "up") {
-                        DuoAccessibilityService.instance?.handleSystemAction("back")
+                        resolveAccessibilityForInput(client)?.handleSystemAction("back")
                     }
                 } else {
+                    val svc = resolveAccessibilityForInput(client)
                     when (act) {
-                        "down" -> DuoAccessibilityService.instance?.handleTouch("down", nx, ny)
-                        "up" -> DuoAccessibilityService.instance?.handleTouch("up", nx, ny)
+                        "down" -> svc?.handleTouch("down", nx, ny)
+                        "up" -> svc?.handleTouch("up", nx, ny)
                         "click", "dblclick" -> {
-                            DuoAccessibilityService.instance?.handleTouch("down", nx, ny)
-                            DuoAccessibilityService.instance?.handleTouch("up", nx, ny)
+                            svc?.handleTouch("down", nx, ny)
+                            svc?.handleTouch("up", nx, ny)
                         }
                     }
                 }
             }
             "mouse_move" -> {
-                if (!json.optBoolean("relative", false)) {
+                if (json.optBoolean("relative", false)) {
+                    val (sw, sh) = resolutionProvider()
+                    val dx = json.optDouble("dx", 0.0).toFloat()
+                    val dy = json.optDouble("dy", 0.0).toFloat()
+                    remoteCursorNx = (remoteCursorNx + dx / sw.coerceAtLeast(320)).coerceIn(0f, 1f)
+                    remoteCursorNy = (remoteCursorNy + dy / sh.coerceAtLeast(240)).coerceIn(0f, 1f)
+                    resolveAccessibilityForInput(client)?.updateKvmCursor(true, remoteCursorNx, remoteCursorNy, 1f, "crosshair")
+                } else {
                     val nx = json.optDouble("x", 0.5).toFloat()
                     val ny = json.optDouble("y", 0.5).toFloat()
+                    remoteCursorNx = nx.coerceIn(0f, 1f)
+                    remoteCursorNy = ny.coerceIn(0f, 1f)
                     if (!multiDisplayManager.dispatchPointerToExtendedClient(client.peerId, "move", nx, ny)) {
-                        DuoAccessibilityService.instance?.handleTouch("move", nx, ny)
+                        resolveAccessibilityForInput(client)?.handleTouch("move", nx, ny)
                     }
                 }
             }
             "mouse_scroll" -> {
-                DuoAccessibilityService.instance?.handleScroll(
+                resolveAccessibilityForInput(client)?.handleScroll(
                     json.optDouble("dx", 0.0).toFloat(),
                     json.optDouble("dy", 0.0).toFloat(),
                     json.optDouble("x", 0.5).toFloat(),
                     json.optDouble("y", 0.5).toFloat()
                 )
             }
-            "android_action" -> DuoAccessibilityService.instance?.handleSystemAction(json.optString("action"))
+            "android_action" -> resolveAccessibilityForInput(client)?.handleSystemAction(json.optString("action"))
             "clipboard_sync" -> {
-                val clip = json.optString("text", "")
-                if (clip.isNotEmpty()) {
-                    onRemoteClipboardReceived(clip)
-                    broadcastClipboardToClients(clip, excludePeerId = client.peerId)
-                }
+                onRemoteClipboardReceived(json, client.remoteIp)
+                broadcastClipboardPayload(json, excludePeerId = client.peerId)
             }
-            "key" -> DuoAccessibilityService.instance?.handleSpecialKey(
+            "key" -> resolveAccessibilityForInput(client)?.handleSpecialKey(
                 json.optString("key"),
                 json.optString("text", "").takeIf { it.isNotEmpty() }
             )
             "text" -> {
                 val txt = json.optString("text")
                 if (!multiDisplayManager.dispatchTextToExtendedClient(client.peerId, txt)) {
-                    DuoAccessibilityService.instance?.handleTextInput(txt)
+                    resolveAccessibilityForInput(client)?.handleTextInput(txt)
                 }
             }
             "text_delta" -> {
@@ -1149,7 +1220,7 @@ class AndroidPeerHubServer(
                 if (del == 0 && multiDisplayManager.dispatchTextToExtendedClient(client.peerId, txt)) {
                     // handled on extended VirtualDisplay
                 } else {
-                    DuoAccessibilityService.instance?.handleTextDelta(del, txt)
+                    resolveAccessibilityForInput(client)?.handleTextDelta(del, txt)
                 }
             }
             "request_keyframe" -> {
@@ -1640,6 +1711,34 @@ class AndroidPeerHubServer(
                         JSONObject().put("ok", true).put("targetIp", targetIp).put("targetPort", targetPort).toString().toByteArray(Charsets.UTF_8)
                     )
                 }
+                return
+            }
+
+            if (method == "GET" && path.startsWith("/api/clipboard/file/")) {
+                val token = URLDecoder.decode(path.removePrefix("/api/clipboard/file/"), "UTF-8")
+                val entry = clipboardHostedFiles[token]
+                if (entry == null || !entry.first.exists()) {
+                    writeJsonResponse(out, 404, """{"ok":false,"error":"Clipboard file not found"}""".toByteArray(Charsets.UTF_8))
+                    return
+                }
+                val (file, name, mime) = entry
+                val len = file.length()
+                val header = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: $mime\r\n" +
+                    "Content-Length: $len\r\n" +
+                    "Content-Disposition: attachment; filename=\"${name.replace("\"", "_")}\"\r\n" +
+                    "Access-Control-Allow-Origin: *\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(header.toByteArray(Charsets.ISO_8859_1))
+                file.inputStream().use { fis ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = fis.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+                out.flush()
                 return
             }
 

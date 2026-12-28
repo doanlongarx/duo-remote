@@ -309,10 +309,7 @@ export class RemoteHostClient {
         return;
 
       case 'clipboard_sync': {
-        const text = typeof msg.text === 'string' ? msg.text : '';
-        if (text) {
-          void window.duo?.writeClipboardText?.(text);
-        }
+        this.callbacks.onControlMessage?.(msg);
         return;
       }
 

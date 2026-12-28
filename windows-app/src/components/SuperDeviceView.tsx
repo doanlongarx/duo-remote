@@ -84,9 +84,10 @@ interface SuperDeviceOrbItemProps {
   docked: boolean;
   size: number;
   isDragging: boolean;
+  isPullingAway?: boolean;
   isConnecting: boolean;
   dragDelta: { x: number; y: number };
-  onPointerDown: (e: React.PointerEvent<HTMLDivElement>, node: SuperDeviceNode, baseX: number, baseY: number) => void;
+  onPointerDown: (e: React.PointerEvent<HTMLDivElement>, node: SuperDeviceNode, baseX: number, baseY: number, docked: boolean) => void;
   onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => void;
   onPointerUp: (e: React.PointerEvent<HTMLDivElement>, node: SuperDeviceNode) => void;
   onPointerCancel: () => void;
@@ -103,6 +104,7 @@ const SuperDeviceOrbItem: React.FC<SuperDeviceOrbItemProps> = ({
   docked,
   size,
   isDragging,
+  isPullingAway = false,
   isConnecting,
   dragDelta,
   onPointerDown,
@@ -152,7 +154,7 @@ const SuperDeviceOrbItem: React.FC<SuperDeviceOrbItemProps> = ({
         zIndex: isDragging ? 40 : docked ? 22 : 15,
         transitionDelay: isDragging ? '0ms' : `${staggerMs}ms`,
       }}
-      onPointerDown={(e) => onPointerDown(e, node, x, y)}
+      onPointerDown={(e) => onPointerDown(e, node, x, y, docked)}
       onPointerMove={onPointerMove}
       onPointerUp={(e) => onPointerUp(e, node)}
       onPointerCancel={onPointerCancel}
@@ -171,8 +173,18 @@ const SuperDeviceOrbItem: React.FC<SuperDeviceOrbItemProps> = ({
       >
         <div
           className={`duo-super-orb ${docked ? 'is-docked' : ''} ${!node.online ? 'is-standby' : ''}`}
-          style={{ width: size, height: size }}
-          title={`${node.name} · Nhấn hoặc kéo vào tâm để điều khiển · Chuột phải để chọn tác vụ`}
+          style={{
+            width: size,
+            height: size,
+            borderColor: isPullingAway ? '#EF4444' : undefined,
+            boxShadow: isPullingAway ? '0 0 0 5px rgba(239, 68, 68, 0.25), 0 10px 26px rgba(239, 68, 68, 0.35)' : undefined,
+            opacity: isPullingAway ? 0.88 : undefined,
+          }}
+          title={
+            docked
+              ? `${node.name} · Nhấn để mở · Kéo ra xa Host để ngắt kết nối · Chuột phải chọn tác vụ`
+              : `${node.name} · Nhấn hoặc kéo vào tâm để điều khiển · Chuột phải để chọn tác vụ`
+          }
         >
           {isConnecting ? (
             <Loader2
@@ -230,6 +242,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dragDelta, setDragDelta] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [nearCenter, setNearCenter] = useState(false);
+  const [pullingAwayKey, setPullingAwayKey] = useState<string | null>(null);
 
   const longPressTimerRef = useRef<number | null>(null);
   const dragOriginRef = useRef<{
@@ -238,6 +251,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
     startY: number;
     baseX: number;
     baseY: number;
+    wasDocked: boolean;
     moved: boolean;
     longPressed: boolean;
   } | null>(null);
@@ -356,7 +370,8 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
     e: React.PointerEvent<HTMLDivElement>,
     node: SuperDeviceNode,
     baseX: number,
-    baseY: number
+    baseY: number,
+    wasDocked: boolean
   ) => {
     if (e.button === 2) return; // right-click handled by onContextMenu
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -367,12 +382,14 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
       startY: e.clientY,
       baseX,
       baseY,
+      wasDocked,
       moved: false,
       longPressed: false,
     };
     setDraggingKey(node.key);
     setDragDelta({ x: 0, y: 0 });
     setNearCenter(false);
+    setPullingAwayKey(null);
     longPressTimerRef.current = window.setTimeout(() => {
       const cur = dragOriginRef.current;
       if (!cur || cur.key !== node.key || cur.moved) return;
@@ -380,6 +397,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
       setDraggingKey(null);
       setDragDelta({ x: 0, y: 0 });
       setNearCenter(false);
+      setPullingAwayKey(null);
       openManageDialog(node);
     }, 480);
   };
@@ -395,7 +413,14 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
     }
     setDragDelta({ x: dx, y: dy });
     const distToCenter = Math.hypot(orig.baseX + dx - cx, orig.baseY + dy - cy);
-    setNearCenter(distToCenter <= centerRadius + orbRadius * 0.85);
+    if (orig.wasDocked) {
+      const detachThreshold = dockedOrbitR + orbRadius * 1.45;
+      setPullingAwayKey(distToCenter >= detachThreshold ? orig.key : null);
+      setNearCenter(false);
+    } else {
+      setPullingAwayKey(null);
+      setNearCenter(distToCenter <= centerRadius + orbRadius * 0.85);
+    }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>, node: SuperDeviceNode) => {
@@ -411,15 +436,21 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
     const dx = e.clientX - orig.startX;
     const dy = e.clientY - orig.startY;
     const distToCenter = Math.hypot(orig.baseX + dx - cx, orig.baseY + dy - cy);
-    const snapped = !wasLongPress && orig.moved && distToCenter <= centerRadius + orbRadius * 0.95;
+    const detachThreshold = dockedOrbitR + orbRadius * 1.45;
+    const pulledAwayToDisconnect = !wasLongPress && orig.wasDocked && orig.moved && distToCenter >= detachThreshold;
+    const snapped = !wasLongPress && !orig.wasDocked && orig.moved && distToCenter <= centerRadius + orbRadius * 0.95;
     const wasTap = !wasLongPress && !orig.moved;
 
     dragOriginRef.current = null;
     setDraggingKey(null);
     setDragDelta({ x: 0, y: 0 });
     setNearCenter(false);
+    setPullingAwayKey(null);
 
-    if (snapped || wasTap) {
+    if (pulledAwayToDisconnect) {
+      setSelectedMenuNode(null);
+      onDisconnectDevice(node);
+    } else if (snapped || wasTap) {
       setSelectedMenuNode(null);
       onSmartConnect(node);
     }
@@ -565,6 +596,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
             docked={docked}
             size={docked ? Math.round(orbRadius * 1.72) : orbRadius * 2}
             isDragging={draggingKey === node.key}
+            isPullingAway={pullingAwayKey === node.key}
             isConnecting={connectingKey === node.key}
             dragDelta={dragDelta}
             onPointerDown={handlePointerDown}
@@ -576,6 +608,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
               setDraggingKey(null);
               setDragDelta({ x: 0, y: 0 });
               setNearCenter(false);
+              setPullingAwayKey(null);
             }}
             onContextMenu={(e, targetNode) => {
               e.preventDefault();
@@ -889,7 +922,12 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
 
       {/* Quiet bottom status / single-line Gmail/Phone sign-in prompt */}
       <div className="duo-super-footer">
-        {statusHint ? (
+        {pullingAwayKey ? (
+          <div className="duo-super-status-pill" style={{ borderColor: 'rgba(239, 68, 68, 0.55)', color: '#EF4444' }}>
+            <Power size={13} color="#EF4444" />
+            <span>Thả ra để ngắt kết nối thiết bị khỏi Host</span>
+          </div>
+        ) : statusHint ? (
           <div className="duo-super-status-pill">
             <Loader2 size={13} className="duo-spin" color="var(--accent)" />
             <span>{statusHint}</span>

@@ -94,6 +94,7 @@ fun DuoMinimalTopBar(
     hasBattery: Boolean = false,
     batteryPct: Int = 100,
     batteryCharging: Boolean = false,
+    onLogoSpeedTest: () -> Unit = {},
     onOpenAccount: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -122,14 +123,23 @@ fun DuoMinimalTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            DuoLogoMark(isHost = isHost)
-            Text(
-                text = "DUO",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 2.4.sp,
-                color = DuoColors.InkPrimary
-            )
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .duoInteractive(CircleShape) { onLogoSpeedTest() }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                DuoLogoMark(isHost = isHost)
+                Text(
+                    text = "DUO",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 2.4.sp,
+                    color = DuoColors.InkPrimary
+                )
+            }
             // Subtle muted light-grey version + tiny vertically stacked clock & battery % right next to it
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -237,6 +247,90 @@ fun DuoMinimalTopBar(
                     contentDescription = "Cài đặt",
                     tint = if (updateAvailable) DuoColors.OnAccent else DuoColors.InkPrimary,
                     modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun DuoLogoSpeedToastCard(
+    visible: Boolean,
+    testing: Boolean,
+    snapshot: NetworkSpeedSnapshot,
+    modifier: Modifier = Modifier
+) {
+    if (!visible) return
+    val accent = speedColorForScore(snapshot.score)
+    val signalText = snapshot.rssiDbm?.let { dbm ->
+        val pct = ((dbm + 100) * 2).coerceIn(0, 100)
+        val strength = when {
+            dbm >= -55 -> "Rất mạnh"
+            dbm >= -67 -> "Mạnh"
+            dbm >= -78 -> "Khá"
+            else -> "Yếu"
+        }
+        "${snapshot.linkType} · ${dbm}dBm ($pct% · $strength)"
+    } ?: snapshot.linkType
+
+    Row(
+        modifier = modifier
+            .padding(top = 52.dp, start = 14.dp, end = 14.dp)
+            .widthIn(max = 460.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+            .background(DuoColors.Surface)
+            .border(1.2.dp, if (testing) DuoColors.Accent else accent, androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (testing) {
+            androidx.compose.material3.CircularProgressIndicator(
+                color = DuoColors.Accent,
+                strokeWidth = 2.2.dp,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = "Đang đo tốc độ & cường độ mạng...",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = DuoColors.InkPrimary
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(accent)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = snapshot.ratingLabel,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                    }
+                    Text(
+                        text = "↓ ${String.format(java.util.Locale.US, "%.1f", snapshot.downloadMbps)} Mbps · ↑ ${String.format(java.util.Locale.US, "%.1f", snapshot.uploadMbps)} Mbps · ${snapshot.pingMs}ms",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = signalText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = DuoColors.InkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -481,6 +575,7 @@ fun DuoAdvancedTopBar(
     batteryCharging: Boolean,
     onOpenProject: () -> Unit,
     onOpenSpeed: () -> Unit,
+    onLogoSpeedTest: () -> Unit = onOpenSpeed,
     onToggleScreenOff: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSendInstaller: () -> Unit,
@@ -505,16 +600,25 @@ fun DuoAdvancedTopBar(
                 state.actingAsAudioSyncHost ||
                 hostClients.isNotEmpty() ||
                 isLocalMusicHost
-            DuoLogoMark(isHost = isDeviceHost)
-            Text(
-                text = "DUO",
-                fontSize = if (isPortrait) 13.sp else 14.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = if (isPortrait) 1.6.sp else 2.6.sp,
-                maxLines = 1,
-                softWrap = false,
-                color = DuoColors.InkPrimary
-            )
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .duoInteractive(CircleShape) { onLogoSpeedTest() }
+                    .padding(horizontal = 3.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isPortrait) 5.dp else 7.dp)
+            ) {
+                DuoLogoMark(isHost = isDeviceHost)
+                Text(
+                    text = "DUO",
+                    fontSize = if (isPortrait) 13.sp else 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = if (isPortrait) 1.6.sp else 2.6.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    color = DuoColors.InkPrimary
+                )
+            }
             val isHotspotIp: (String) -> Boolean = { ip ->
                 val clean = ip.trim()
                 clean.startsWith("192.168.137.") ||

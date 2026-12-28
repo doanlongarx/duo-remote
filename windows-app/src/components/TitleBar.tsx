@@ -48,6 +48,7 @@ interface TitleBarProps {
   accountSync?: AccountSyncSnapshot | null;
   onOpenAccountModal?: () => void;
   hasActiveControlSession?: boolean;
+  onLogoSpeedTest?: () => void;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -78,6 +79,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   accountSync = null,
   onOpenAccountModal,
   hasActiveControlSession = false,
+  onLogoSpeedTest,
 }) => {
   const [winSize, setWinSize] = useState<{ w: number; h: number }>(() =>
     typeof window !== 'undefined' ? { w: window.innerWidth, h: window.innerHeight } : { w: 1280, h: 800 }
@@ -251,14 +253,32 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     return (
       <header className="duo-titlebar" style={{ borderBottomColor: 'transparent', background: 'transparent' }}>
         <div className="duo-brand">
-          <div className={`duo-logo-mark${isHost ? ' is-host' : ''}`} aria-hidden="true">
-            <span className="dot-dark" />
-            <span
-              className="dot-light"
-              style={isHost ? { background: 'var(--accent)', borderColor: 'var(--accent)' } : undefined}
-            />
-          </div>
-          <span className="duo-wordmark">DUO</span>
+          <button
+            type="button"
+            onClick={() => onLogoSpeedTest?.()}
+            title="Ấn vào logo DUO để đo tốc độ & cường độ mạng (tự ẩn sau 2 giây)"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              background: 'transparent',
+              border: 'none',
+              padding: '2px 4px',
+              margin: '-2px -4px',
+              borderRadius: 999,
+              cursor: 'pointer',
+              color: 'inherit',
+            }}
+          >
+            <div className={`duo-logo-mark${isHost ? ' is-host' : ''}`} aria-hidden="true">
+              <span className="dot-dark" />
+              <span
+                className="dot-light"
+                style={isHost ? { background: 'var(--accent)', borderColor: 'var(--accent)' } : undefined}
+              />
+            </div>
+            <span className="duo-wordmark">DUO</span>
+          </button>
           <div
             style={{
               display: 'inline-flex',
@@ -389,14 +409,32 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header className="duo-titlebar">
       <div className="duo-brand">
-        <div className={`duo-logo-mark${isHost ? ' is-host' : ''}`} aria-hidden="true" title={isHost ? 'Thiết bị này đang là Host' : 'Thiết bị phụ (Client)'}>
-          <span className="dot-dark" />
-          <span
-            className="dot-light"
-            style={isHost ? { background: 'var(--accent)', borderColor: 'var(--accent)' } : undefined}
-          />
-        </div>
-        <span className="duo-wordmark">DUO</span>
+        <button
+          type="button"
+          onClick={() => onLogoSpeedTest?.()}
+          title="Ấn vào logo DUO để đo tốc độ & cường độ mạng (tự ẩn sau 2 giây)"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            background: 'transparent',
+            border: 'none',
+            padding: '2px 4px',
+            margin: '-2px -4px',
+            borderRadius: 999,
+            cursor: 'pointer',
+            color: 'inherit',
+          }}
+        >
+          <div className={`duo-logo-mark${isHost ? ' is-host' : ''}`} aria-hidden="true" title={isHost ? 'Thiết bị này đang là Host' : 'Thiết bị phụ (Client)'}>
+            <span className="dot-dark" />
+            <span
+              className="dot-light"
+              style={isHost ? { background: 'var(--accent)', borderColor: 'var(--accent)' } : undefined}
+            />
+          </div>
+          <span className="duo-wordmark">DUO</span>
+        </button>
         {stackStatusUnderVersion ? (
           <div
             style={{

@@ -1522,8 +1522,8 @@ class DuoClient(private val context: Context) {
         onHostDisconnectExitRequested = {
             performHostDisconnectExit()
         },
-        onRemoteClipboardReceived = { clipText ->
-            applyIncomingClipboard(clipText)
+        onRemoteClipboardReceived = { payload, fromIp ->
+            applyIncomingClipboardPayload(payload, fromIp)
         }
     )
 
@@ -2340,19 +2340,50 @@ class DuoClient(private val context: Context) {
             pushClipboardTextToPeers(clipText)
         }
         registerClipboardSyncListener()
+        // Proactively revive any stuck Android 9 Accessibility binding (CR FGSA DEAD) right at startup
+        DuoAccessibilityService.attemptSelfHealRebind(context)
     }
 
     @Volatile
     private var lastSyncedClipboardText: String = ""
 
     @Volatile
+    private var lastSyncedClipboardKey: String = ""
+
+    @Volatile
     private var lastRemoteClipboardAppliedMs: Long = 0L
+
+    private fun getClipboardCacheDir(): File {
+        val dir = File(context.cacheDir, "duo_clipboard")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun guessMimeFromName(name: String): String {
+        return when (name.substringAfterLast('.', "").lowercase()) {
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "apk" -> "application/vnd.android.package-archive"
+            "pdf" -> "application/pdf"
+            "mp4" -> "video/mp4"
+            "mp3" -> "audio/mpeg"
+            "zip" -> "application/zip"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun sha1Hex(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
 
     private fun registerClipboardSyncListener() {
         runCatching {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
             cm.addPrimaryClipChangedListener {
-                if (System.currentTimeMillis() - lastRemoteClipboardAppliedMs < 900L) return@addPrimaryClipChangedListener
+                if (System.currentTimeMillis() - lastRemoteClipboardAppliedMs < 1100L) return@addPrimaryClipChangedListener
                 syncHostClipboardNow(force = false)
             }
         }
@@ -2362,16 +2393,18 @@ class DuoClient(private val context: Context) {
         return runCatching {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
             cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-        }.getOrNull()?.take(65536).orEmpty()
+        }.getOrNull()?.take(524288).orEmpty()
     }
 
     fun applyIncomingClipboard(text: String) {
         if (text.isEmpty()) return
-        val clipped = if (text.length > 65536) text.substring(0, 65536) else text
-        if (clipped == lastSyncedClipboardText && System.currentTimeMillis() - lastRemoteClipboardAppliedMs < 1200L) {
+        val clipped = if (text.length > 524288) text.substring(0, 524288) else text
+        val key = "text:${sha1Hex(clipped.toByteArray(Charsets.UTF_8))}"
+        if (key == lastSyncedClipboardKey && System.currentTimeMillis() - lastRemoteClipboardAppliedMs < 1200L) {
             return
         }
         lastSyncedClipboardText = clipped
+        lastSyncedClipboardKey = key
         lastRemoteClipboardAppliedMs = System.currentTimeMillis()
         scope.launch(Dispatchers.Main) {
             runCatching {
@@ -2382,24 +2415,331 @@ class DuoClient(private val context: Context) {
         }
     }
 
+    fun applyIncomingClipboardPayload(json: JSONObject, fallbackSourceIp: String = "") {
+        val origin = json.optString("origin", "")
+        if (origin.isNotBlank() && origin == stablePeerId) return
+        val kind = json.optString(
+            "kind",
+            when {
+                json.optString("dataBase64", "").isNotEmpty() -> "image"
+                (json.optJSONArray("items")?.length() ?: 0) > 0 -> "files"
+                else -> "text"
+            }
+        )
+        val clipId = json.optString("clipId", "")
+        if (clipId.isNotBlank() && clipId == lastSyncedClipboardKey && System.currentTimeMillis() - lastRemoteClipboardAppliedMs < 1500L) {
+            return
+        }
+
+        if (kind == "text") {
+            val text = json.optString("text", "")
+            if (text.isNotEmpty()) {
+                applyIncomingClipboard(text)
+                if (_hostClients.value.isNotEmpty()) peerHubServer.broadcastClipboardPayload(json)
+            }
+            return
+        }
+
+        fun resolveDownloadUrl(downloadPath: String, sourceBase: String): String {
+            if (downloadPath.startsWith("http://") || downloadPath.startsWith("https://")) return downloadPath
+            val base = when {
+                sourceBase.startsWith("http") -> sourceBase.trimEnd('/')
+                _state.value.httpBaseUrl.startsWith("http") -> _state.value.httpBaseUrl.trimEnd('/')
+                fallbackSourceIp.isNotBlank() -> "http://$fallbackSourceIp:${DuoProtocol.ANDROID_HUB_PORT}"
+                else -> ""
+            }
+            if (base.isBlank()) return ""
+            return "$base${if (downloadPath.startsWith("/")) "" else "/"}$downloadPath"
+        }
+
+        scope.launch(Dispatchers.IO) {
+            if (kind == "image") {
+                val b64 = json.optString("dataBase64", "")
+                val rawBytes: ByteArray? = if (b64.isNotEmpty()) {
+                    runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }.getOrNull()
+                } else {
+                    val url = resolveDownloadUrl(json.optString("downloadPath", ""), json.optString("sourceHttpBase", ""))
+                    if (url.isNotBlank()) {
+                        runCatching {
+                            fileHttp.newCall(Request.Builder().url(url).get().build()).execute().use { r ->
+                                if (r.isSuccessful) r.body?.bytes() else null
+                            }
+                        }.getOrNull()
+                    } else null
+                }
+                if (rawBytes == null || rawBytes.isEmpty()) return@launch
+                val key = clipId.ifBlank { "image:${sha1Hex(rawBytes)}" }
+                if (key == lastSyncedClipboardKey && System.currentTimeMillis() - lastRemoteClipboardAppliedMs < 1500L) return@launch
+                lastSyncedClipboardKey = key
+                lastRemoteClipboardAppliedMs = System.currentTimeMillis()
+
+                val safeName = json.optString("fileName", "duo-clip-${System.currentTimeMillis()}.png")
+                    .replace(Regex("""[<>:"/\\|?*]"""), "_")
+                val outFile = File(getClipboardCacheDir(), safeName)
+                outFile.writeBytes(rawBytes)
+                val uri = runCatching {
+                    androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                }.getOrNull() ?: return@launch
+                withContext(Dispatchers.Main) {
+                    runCatching {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        cm?.setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, "duo_image", uri))
+                    }
+                }
+                if (_hostClients.value.isNotEmpty()) {
+                    val hostedPath = peerHubServer.registerClipboardFile(outFile, safeName, json.optString("mime", "image/png"))
+                    val relay = JSONObject(json.toString())
+                    relay.put("sourceHttpBase", "http://${DuoInstallerPush.getLocalIpv4()}:${DuoProtocol.ANDROID_HUB_PORT}")
+                    relay.put("downloadPath", hostedPath)
+                    peerHubServer.broadcastClipboardPayload(relay)
+                }
+                DuoLogger.info("control", "Universal Clipboard received image (${rawBytes.size / 1024} KB)")
+                return@launch
+            }
+
+            if (kind == "files") {
+                val arr = json.optJSONArray("items") ?: return@launch
+                val srcBase = json.optString("sourceHttpBase", "")
+                val uris = mutableListOf<android.net.Uri>()
+                val names = mutableListOf<String>()
+                val relayItems = JSONArray()
+                val stageDir = getClipboardCacheDir()
+                val downloadsClipDir = File(
+                    android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                    "DUO/Clipboard"
+                ).apply { runCatching { mkdirs() } }
+
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val rawName = item.optString("name", "clip-${System.currentTimeMillis()}")
+                        .replace(Regex("""[<>:"/\\|?*]"""), "_")
+                    val dlPath = item.optString("downloadPath", "")
+                    val url = if (dlPath.isNotBlank()) resolveDownloadUrl(dlPath, srcBase) else ""
+                    if (url.isBlank()) continue
+                    val outFile = File(stageDir, rawName)
+                    val ok = runCatching {
+                        fileHttp.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use false
+                            resp.body?.byteStream()?.use { ins ->
+                                outFile.outputStream().use { outs -> ins.copyTo(outs, 65536) }
+                            } ?: return@use false
+                            true
+                        }
+                    }.getOrDefault(false)
+                    if (ok && outFile.exists()) {
+                        runCatching { outFile.copyTo(File(downloadsClipDir, rawName), overwrite = true) }
+                        val uri = runCatching {
+                            androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                        }.getOrNull()
+                        if (uri != null) {
+                            uris.add(uri)
+                            names.add(rawName)
+                        }
+                        val mime = item.optString("mime", guessMimeFromName(rawName))
+                        val hostedPath = peerHubServer.registerClipboardFile(outFile, rawName, mime)
+                        relayItems.put(
+                            JSONObject()
+                                .put("name", rawName)
+                                .put("size", outFile.length())
+                                .put("mime", mime)
+                                .put("downloadPath", hostedPath)
+                        )
+                    }
+                }
+                if (uris.isEmpty()) return@launch
+                val key = clipId.ifBlank { "files:${names.joinToString("|")}" }
+                lastSyncedClipboardKey = key
+                lastRemoteClipboardAppliedMs = System.currentTimeMillis()
+                withContext(Dispatchers.Main) {
+                    runCatching {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        val clip = android.content.ClipData.newUri(context.contentResolver, "duo_files", uris.first())
+                        for (idx in 1 until uris.size) {
+                            clip.addItem(android.content.ClipData.Item(uris[idx]))
+                        }
+                        cm?.setPrimaryClip(clip)
+                    }
+                    val label = if (names.size == 1) names.first() else "${names.size} tệp"
+                    showFileReceivedToast("Clipboard: $label")
+                }
+                if (_hostClients.value.isNotEmpty() && relayItems.length() > 0) {
+                    peerHubServer.broadcastClipboardPayload(
+                        JSONObject()
+                            .put("type", "clipboard_sync")
+                            .put("kind", "files")
+                            .put("mode", json.optString("mode", "copy"))
+                            .put("clipId", key)
+                            .put("origin", origin.ifBlank { stablePeerId })
+                            .put("sourceHttpBase", "http://${DuoInstallerPush.getLocalIpv4()}:${DuoProtocol.ANDROID_HUB_PORT}")
+                            .put("items", relayItems)
+                            .put("ts", System.currentTimeMillis())
+                    )
+                }
+            }
+        }
+    }
+
+    private fun pushClipboardPayloadToPeers(payload: JSONObject) {
+        if (_state.value.connected) {
+            sendControl(payload)
+        }
+        peerHubServer.broadcastClipboardPayload(payload)
+    }
+
     private fun pushClipboardTextToPeers(text: String, force: Boolean = false) {
         if (text.isEmpty()) return
-        val clipped = if (text.length > 65536) text.substring(0, 65536) else text
-        if (!force && clipped == lastSyncedClipboardText) return
+        val clipped = if (text.length > 524288) text.substring(0, 524288) else text
+        val key = "text:${sha1Hex(clipped.toByteArray(Charsets.UTF_8))}"
+        if (!force && key == lastSyncedClipboardKey) return
         lastSyncedClipboardText = clipped
-        if (_state.value.connected) {
-            sendControl(
-                JSONObject()
-                    .put("type", "clipboard_sync")
-                    .put("text", clipped)
-                    .put("origin", stablePeerId)
-                    .put("ts", System.currentTimeMillis())
-            )
+        lastSyncedClipboardKey = key
+        val payload = JSONObject()
+            .put("type", "clipboard_sync")
+            .put("kind", "text")
+            .put("clipId", key)
+            .put("text", clipped)
+            .put("origin", stablePeerId)
+            .put("ts", System.currentTimeMillis())
+        pushClipboardPayloadToPeers(payload)
+    }
+
+    fun copyInstalledAppToClipboard(packageName: String, appLabel: String) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val ai = context.packageManager.getApplicationInfo(packageName, 0)
+                val srcApk = File(ai.sourceDir)
+                if (!srcApk.exists()) return@launch
+                val safeName = "${appLabel.ifBlank { packageName }.replace(Regex("""[<>:"/\\|?*]"""), "_")}.apk"
+                val staged = File(getClipboardCacheDir(), safeName)
+                srcApk.copyTo(staged, overwrite = true)
+                val mime = "application/vnd.android.package-archive"
+                val dlPath = peerHubServer.registerClipboardFile(staged, safeName, mime)
+                val key = "files:copy:apk:$packageName:${staged.length()}"
+                lastSyncedClipboardKey = key
+                lastRemoteClipboardAppliedMs = System.currentTimeMillis()
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", staged)
+                withContext(Dispatchers.Main) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, "duo_app", uri))
+                    showFileReceivedToast("Đã copy ứng dụng $safeName")
+                }
+                val item = JSONObject()
+                    .put("name", safeName)
+                    .put("size", staged.length())
+                    .put("mime", mime)
+                    .put("isApp", true)
+                    .put("packageName", packageName)
+                    .put("downloadPath", dlPath)
+                pushClipboardPayloadToPeers(
+                    JSONObject()
+                        .put("type", "clipboard_sync")
+                        .put("kind", "files")
+                        .put("mode", "copy")
+                        .put("clipId", key)
+                        .put("origin", stablePeerId)
+                        .put("sourceHttpBase", "http://${DuoInstallerPush.getLocalIpv4()}:${DuoProtocol.ANDROID_HUB_PORT}")
+                        .put("items", JSONArray().put(item))
+                        .put("ts", System.currentTimeMillis())
+                )
+            }
         }
-        peerHubServer.broadcastClipboardToClients(clipped)
     }
 
     fun syncHostClipboardNow(force: Boolean = false) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return
+        if (clip.itemCount <= 0) return
+
+        // Priority 1: Copied Image / File / App URIs (content:// or file://)
+        val uriList = mutableListOf<android.net.Uri>()
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i)?.uri?.let { uriList.add(it) }
+        }
+        if (uriList.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                val lanBase = "http://${DuoInstallerPush.getLocalIpv4()}:${DuoProtocol.ANDROID_HUB_PORT}"
+                val stageDir = getClipboardCacheDir()
+                val itemsArr = JSONArray()
+                var singleImgFile: File? = null
+                var singleImgMime = "image/png"
+                var singleImgName = "duo-clip.png"
+                val sigs = mutableListOf<String>()
+
+                for (uri in uriList.take(15)) {
+                    runCatching {
+                        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                        val queriedName = runCatching {
+                            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                if (c.moveToFirst()) c.getString(0) else null
+                            }
+                        }.getOrNull()
+                        val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
+                        val safeName = (queriedName?.takeIf { it.isNotBlank() } ?: "duo-clip-${System.currentTimeMillis()}.$ext")
+                            .replace(Regex("""[<>:"/\\|?*]"""), "_")
+                        val staged = File(stageDir, safeName)
+                        context.contentResolver.openInputStream(uri)?.use { ins ->
+                            staged.outputStream().use { outs -> ins.copyTo(outs, 65536) }
+                        } ?: return@runCatching
+                        if (!staged.exists() || staged.length() <= 0L) return@runCatching
+                        val dlPath = peerHubServer.registerClipboardFile(staged, safeName, mime)
+                        sigs.add("$safeName:${staged.length()}")
+                        itemsArr.put(
+                            JSONObject()
+                                .put("name", safeName)
+                                .put("size", staged.length())
+                                .put("mime", mime)
+                                .put("downloadPath", dlPath)
+                        )
+                        if (uriList.size == 1 && mime.startsWith("image/")) {
+                            singleImgFile = staged
+                            singleImgMime = mime
+                            singleImgName = safeName
+                        }
+                    }
+                }
+                if (itemsArr.length() == 0) return@launch
+                val imgF = singleImgFile
+                if (imgF != null && imgF.length() <= 1_400_000L) {
+                    val bytes = imgF.readBytes()
+                    val key = "image:${sha1Hex(bytes)}"
+                    if (!force && key == lastSyncedClipboardKey) return@launch
+                    lastSyncedClipboardKey = key
+                    val firstItem = itemsArr.getJSONObject(0)
+                    pushClipboardPayloadToPeers(
+                        JSONObject()
+                            .put("type", "clipboard_sync")
+                            .put("kind", "image")
+                            .put("clipId", key)
+                            .put("fileName", singleImgName)
+                            .put("mime", singleImgMime)
+                            .put("size", bytes.size)
+                            .put("dataBase64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                            .put("sourceHttpBase", lanBase)
+                            .put("downloadPath", firstItem.optString("downloadPath", ""))
+                            .put("origin", stablePeerId)
+                            .put("ts", System.currentTimeMillis())
+                    )
+                } else {
+                    val key = "files:copy:${sigs.joinToString(",")}"
+                    if (!force && key == lastSyncedClipboardKey) return@launch
+                    lastSyncedClipboardKey = key
+                    pushClipboardPayloadToPeers(
+                        JSONObject()
+                            .put("type", "clipboard_sync")
+                            .put("kind", "files")
+                            .put("mode", "copy")
+                            .put("clipId", key)
+                            .put("origin", stablePeerId)
+                            .put("sourceHttpBase", lanBase)
+                            .put("items", itemsArr)
+                            .put("ts", System.currentTimeMillis())
+                    )
+                }
+            }
+            return
+        }
+
+        // Priority 2: Plain Text
         val text = readLocalClipboardText()
         if (text.isNotEmpty()) {
             pushClipboardTextToPeers(text, force = force)
@@ -3673,7 +4013,9 @@ class DuoClient(private val context: Context) {
         val ctrlPeerId = _state.value.activeHostControlPeerId
         if (ctrlPeerId != null) {
             if (type == "mouse_move" || type == "mouse_button" || type == "mouse_scroll" ||
-                type == "key" || type == "text" || type == "touch" ||
+                type == "key" || type == "text" || type == "text_delta" ||
+                type == "touch" || type == "touch_multi" || type == "query_ime_state" ||
+                type == "clipboard_sync" || type == "stream_config" ||
                 type == "android_action" || type == "win_shortcut" ||
                 type == "request_keyframe" || type == "rotate_screen"
             ) {
@@ -6428,10 +6770,7 @@ class DuoClient(private val context: Context) {
                 }
             }
             "clipboard_sync" -> {
-                val clip = json.optString("text", "")
-                if (clip.isNotEmpty()) {
-                    applyIncomingClipboard(clip)
-                }
+                applyIncomingClipboardPayload(json, _state.value.hostIp)
             }
             "remote_ime_state" -> {
                 _remoteImeSignal.value = RemoteImeSignal(

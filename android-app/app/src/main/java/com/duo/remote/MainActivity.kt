@@ -869,6 +869,10 @@ private fun DuoAndroidApp(
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showSendInstallerDialog by remember { mutableStateOf(false) }
     var showMinimalAccountDialog by remember { mutableStateOf(false) }
+    var logoSpeedVisible by remember { mutableStateOf(false) }
+    var logoSpeedTesting by remember { mutableStateOf(false) }
+    var logoSpeedJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val logoSpeedScope = rememberCoroutineScope()
     val isMinimalMode = hostActions.uiModePref == "minimal"
     var settingsTab by rememberSaveable { mutableIntStateOf(4) } // 4: Giao diện, 0: Quyền, 1: Cập nhật, 2: Nhật ký, 3: Ngôn ngữ, 5: Chuột KVM
     val accountSyncSnap by client.accountSyncState.collectAsState()
@@ -1008,6 +1012,19 @@ private fun DuoAndroidApp(
         label = "mainScreenIntroFocusScale"
     )
 
+    val triggerLogoSpeedTest: () -> Unit = {
+        logoSpeedJob?.cancel()
+        logoSpeedVisible = true
+        logoSpeedTesting = true
+        logoSpeedJob = logoSpeedScope.launch {
+            val snap = runCatching { NetworkSpeedMonitor.runFullTest(appCtx) }.getOrNull()
+            if (snap != null) speedSnapshot = snap
+            logoSpeedTesting = false
+            kotlinx.coroutines.delay(2000L)
+            logoSpeedVisible = false
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -1036,6 +1053,7 @@ private fun DuoAndroidApp(
                         hasBattery = hasBattery,
                         batteryPct = batteryPct,
                         batteryCharging = batteryCharging,
+                        onLogoSpeedTest = triggerLogoSpeedTest,
                         onOpenAccount = { showMinimalAccountDialog = true },
                         onOpenSettings = {
                             settingsTab = 4
@@ -1068,6 +1086,7 @@ private fun DuoAndroidApp(
                             showProjectDialog = true
                         },
                         onOpenSpeed = { showSpeedDialog = true },
+                        onLogoSpeedTest = triggerLogoSpeedTest,
                         onToggleScreenOff = { hostActions.onToggleScreenOffMode(!hostActions.screenOffMode) },
                         onOpenSettings = { showSettingsDialog = true },
                         onOpenSendInstaller = { showSendInstallerDialog = true },
@@ -1204,6 +1223,13 @@ private fun DuoAndroidApp(
                 }
             }
         }
+
+        com.duo.remote.ui.DuoLogoSpeedToastCard(
+            visible = logoSpeedVisible,
+            testing = logoSpeedTesting,
+            snapshot = speedSnapshot,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
 
         DuoAppModalsHost(
             client = client,

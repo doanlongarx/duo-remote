@@ -257,14 +257,67 @@ class DuoAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * Ensures our AccessibilityService component is enabled in PackageManager without EVER disabling it.
-         * CRITICAL: Calling `COMPONENT_ENABLED_STATE_DISABLED` on an AccessibilityService causes Android 10+
-         * & Huawei HarmonyOS to immediately revoke it from `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`!
+         * Revives a stuck AccessibilityService binding (e.g. Android 9 `CR FGSA DEAD` after an APK update)
+         * WITHOUT EVER disabling the component in PackageManager!
+         * - When `WRITE_SECURE_SETTINGS` is granted (persists forever across updates), cycles ONLY our
+         *   component string inside `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` for 220ms so Android's
+         *   AccessibilityManagerService immediately drops the DEAD record and binds a live instance.
          */
         fun attemptSelfHealRebind(context: Context): Boolean {
-            ensureComponentEnabled(context)
-            refreshSettingsEnabledState(context)
-            return false
+            val appCtx = context.applicationContext
+            ensureComponentEnabled(appCtx)
+            refreshSettingsEnabledState(appCtx)
+            if (instance != null) return true
+            if (!isEnabledInOsSettings(appCtx)) return false
+            val now = System.currentTimeMillis()
+            if (now - lastSelfHealMs < 8_000L) return false
+            val hasSecurePerm = appCtx.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!hasSecurePerm) return false
+            lastSelfHealMs = now
+
+            Thread({
+                runCatching {
+                    val cr = appCtx.contentResolver
+                    val fullList = Settings.Secure.getString(
+                        cr,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                    ).orEmpty()
+                    val pkgPrefix = "${appCtx.packageName.lowercase(java.util.Locale.ROOT)}/"
+                    val canonicalSelf = "${appCtx.packageName}/${DuoAccessibilityService::class.java.name}"
+                    val entries = fullList.split(':').map { it.trim() }.filter { it.isNotEmpty() }
+                    val withoutSelf = entries.filterNot {
+                        val lower = it.lowercase(java.util.Locale.ROOT)
+                        lower.startsWith(pkgPrefix) && lower.contains("duoaccessibilityservice")
+                    }
+                    val restoredEntries = if (entries.any {
+                            val lower = it.lowercase(java.util.Locale.ROOT)
+                            lower.startsWith(pkgPrefix) && lower.contains("duoaccessibilityservice")
+                        }
+                    ) entries else (withoutSelf + canonicalSelf)
+
+                    Log.i(TAG, "Self-healing stuck AccessibilityService binding via WRITE_SECURE_SETTINGS...")
+                    Settings.Secure.putString(
+                        cr,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        withoutSelf.joinToString(":")
+                    )
+                    Thread.sleep(240L)
+                    Settings.Secure.putString(
+                        cr,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        restoredEntries.joinToString(":")
+                    )
+                    Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+                    refreshSettingsEnabledState(appCtx)
+                }.onFailure { err ->
+                    Log.w(TAG, "WRITE_SECURE_SETTINGS self-heal failed: ${err.message}")
+                }
+            }, "duo-a11y-rebind").apply {
+                isDaemon = true
+                start()
+            }
+            return true
         }
     }
 
