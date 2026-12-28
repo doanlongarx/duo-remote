@@ -5573,6 +5573,17 @@ export const App: React.FC = () => {
                 sourceWinMuted={sourceWinMuted}
                 peerVolumes={peerVolumes}
                 liveBridgeDirection={liveBridgeDirection}
+                spatialDevices={spatialDevices}
+                spatialConfig={spatialConfig}
+                spatialCalibrationState={spatialCalState}
+                onChangeSpatialConfig={handleChangeSpatialConfig}
+                onResetSpatialLayout={handleResetSpatialLayout}
+                onRunSpatialCalibration={() => void handleRunSpatialCalibration('calibrate')}
+                onRunSpatialVerification={() => void handleRunSpatialCalibration('distance')}
+                onAddMusicFiles={async () => {
+                  const res = await window.duo?.addMusicFiles();
+                  if (res) setWindowsTracks(res.tracks);
+                }}
                 onPlayTrack={(tr) => void playTrack(tr)}
                 onTogglePlay={togglePlay}
                 onNext={() => skipTrack(1)}
