@@ -935,12 +935,15 @@ function registerIpcHandlers(): void {
   ipcMain.handle('duo:stepSystemVolume', (_ev, action: 'up' | 'down' | 'mute') => stepWindowsMasterVolume(action));
   ipcMain.handle('duo:startNativeAudioCapture', async () => {
     if (!nativeLoopbackCapture) nativeLoopbackCapture = new WasapiProcessLoopbackCapture();
-    return nativeLoopbackCapture.start(
-      (pkt) => hubServer?.broadcastAudioBinary(pkt),
+    const res = await nativeLoopbackCapture.start(
+      (pkt) => hubServer?.broadcastAudioBinary(pkt, 'native'),
       (peak) => hubServer?.emitLocalAudioLevel(peak)
     );
+    hubServer?.setNativeLoopbackActive(Boolean(res?.ok));
+    return res;
   });
   ipcMain.handle('duo:stopNativeAudioCapture', () => {
+    hubServer?.setNativeLoopbackActive(false);
     nativeLoopbackCapture?.stop();
     hubServer?.emitLocalAudioLevel(0);
     return { ok: true };

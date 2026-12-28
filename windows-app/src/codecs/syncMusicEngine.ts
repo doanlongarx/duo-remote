@@ -9,6 +9,7 @@ export interface SyncMusicTelemetry {
   phaseErrorUs: number;
   skewPpm: number;
   dacLatencyMs: number;
+  audioLevel?: number;
 }
 
 const SYNC_WORKLET_CODE = `
@@ -51,7 +52,10 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
     this.spatialDelayUs = 0;
     this.bypassLimiter = false;
     this.fadeSamples = 0;
+    this.fadeTotal = 64;
     this.fadeOutActive = false;
+    this.wasChunkMissing = false;
+    this.peakLevel = 0;
     this.lastOutL = 0;
     this.lastOutR = 0;
 
@@ -109,6 +113,8 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
         this.skewPpm = 0;
         this.fadeOutActive = false;
         this.fadeSamples = 96;
+        this.fadeTotal = 96;
+        this.wasChunkMissing = false;
         this.active = Boolean(m.playLocal);
         this.playing = Boolean(m.playLocal);
         return;
@@ -123,6 +129,8 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
         this.integralErr = 0.0;
         this.fadeOutActive = false;
         this.fadeSamples = 64;
+        this.fadeTotal = 64;
+        this.wasChunkMissing = false;
         this.active = Boolean(m.playLocal);
         this.playing = Boolean(m.playLocal);
         return;
@@ -134,6 +142,7 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
         else {
           this.cursorInitialized = false;
           this.fadeSamples = 64;
+          this.fadeTotal = 64;
         }
         return;
       }
@@ -147,23 +156,29 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
     };
   }
 
-  sampleAt(isLeft, idx) {
+  hasSample(idx) {
+    if (idx < 0 || idx >= this.totalFrames) return false;
+    const cIdx = (idx / this.chunkFrames) | 0;
+    return this.chunksL.has(cIdx);
+  }
+
+  sampleAt(isLeft, idx, fallbackVal = 0.0) {
     if (idx < 0 || idx >= this.totalFrames) return 0.0;
     const cIdx = (idx / this.chunkFrames) | 0;
     const map = isLeft ? this.chunksL : this.chunksR;
     const arr = map.get(cIdx);
-    if (!arr) return 0.0;
+    if (!arr) return fallbackVal;
     const off = idx - cIdx * this.chunkFrames;
-    return off >= 0 && off < arr.length ? arr[off] : 0.0;
+    return off >= 0 && off < arr.length ? arr[off] : fallbackVal;
   }
 
   hermite(isLeft, pos) {
     const i1 = Math.floor(pos);
     const t = pos - i1;
-    const y0 = this.sampleAt(isLeft, i1 - 1);
-    const y1 = this.sampleAt(isLeft, i1);
-    const y2 = this.sampleAt(isLeft, i1 + 1);
-    const y3 = this.sampleAt(isLeft, i1 + 2);
+    const y1 = this.sampleAt(isLeft, i1, 0.0);
+    const y0 = this.sampleAt(isLeft, i1 - 1, y1);
+    const y2 = this.sampleAt(isLeft, i1 + 1, y1);
+    const y3 = this.sampleAt(isLeft, i1 + 2, y2);
     const c0 = y1;
     const c1 = 0.5 * (y2 - y0);
     const c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
@@ -238,6 +253,7 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
         this.integralErr = 0.0;
         this.resampleRatio = 1.0;
         this.fadeSamples = 64;
+        this.fadeTotal = 64;
       } else {
         const errFrames = desiredFrame - this.readCursor;
         this.phaseErrorUs = Math.round((errFrames * 1000000.0) / this.sampleRate);
@@ -246,12 +262,18 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
           this.readCursor = desiredFrame;
           this.integralErr = 0.0;
           this.resampleRatio = 1.0;
-          this.fadeSamples = 48;
+          this.fadeSamples = 64;
+          this.fadeTotal = 64;
+        } else if (Math.abs(errFrames) <= 24) {
+          // Smooth ±0.5ms deadband prevents WASAPI timestamp micro-jitter from causing audible pitch grain
+          this.resampleRatio = this.resampleRatio * 0.92 + 1.0 * 0.08;
+          this.skewPpm = Math.round((this.resampleRatio - 1.0) * 1000000.0);
         } else {
           const dtSec = n / this.sampleRate;
           this.integralErr = Math.max(-60, Math.min(60, this.integralErr + errFrames * dtSec));
-          const adj = 0.00010 * errFrames + 0.000012 * this.integralErr;
-          this.resampleRatio = Math.max(0.9985, Math.min(1.0015, 1.0 + adj));
+          const adj = 0.00008 * errFrames + 0.000010 * this.integralErr;
+          const targetRatio = Math.max(0.9985, Math.min(1.0015, 1.0 + adj));
+          this.resampleRatio = this.resampleRatio * 0.90 + targetRatio * 0.10;
           this.skewPpm = Math.round((this.resampleRatio - 1.0) * 1000000.0);
         }
       }
@@ -267,10 +289,25 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
         ended = true;
         continue;
       }
+      const curIdx = Math.floor(this.readCursor);
+      if (!this.hasSample(curIdx)) {
+        this.wasChunkMissing = true;
+        this.lastOutL *= 0.88;
+        this.lastOutR *= 0.88;
+        outL[i] = this.lastOutL * this.curGain * this.curSpatialGain;
+        if (outR) outR[i] = this.lastOutR * this.curGain * this.curSpatialGain;
+        this.readCursor += this.resampleRatio;
+        continue;
+      }
+      if (this.wasChunkMissing) {
+        this.wasChunkMissing = false;
+        this.fadeSamples = 64;
+        this.fadeTotal = 64;
+      }
       let l = this.hermite(true, this.readCursor);
       let r = this.hermite(false, this.readCursor);
       if (this.fadeSamples > 0) {
-        const a = 1.0 - this.fadeSamples / 64.0;
+        const a = Math.max(0, Math.min(1, 1.0 - this.fadeSamples / Math.max(1, this.fadeTotal)));
         l *= a;
         r *= a;
         this.fadeSamples--;
@@ -288,19 +325,24 @@ class DuoSyncMusicProcessor extends AudioWorkletProcessor {
         const axR = Math.abs(oR);
         if (axR > th) oR = (oR < 0 ? -1 : 1) * (th + room * Math.tanh((axR - th) / room));
       }
+      const amp = Math.max(Math.abs(oL), Math.abs(oR));
+      if (amp > this.peakLevel) this.peakLevel = amp;
       outL[i] = oL;
       if (outR) outR[i] = oR;
       this.readCursor += this.resampleRatio;
     }
 
     this.tickCount++;
-    if (this.tickCount % 45 === 0 || ended) {
+    if (this.tickCount % 16 === 0 || ended) {
+      const lvl = Math.min(1, this.peakLevel);
+      this.peakLevel *= 0.55;
       this.port.postMessage({
         type: 'stats',
         trackGen: this.trackGen,
         cursor: this.readCursor,
         phaseErrorUs: this.phaseErrorUs,
         skewPpm: this.skewPpm,
+        audioLevel: lvl,
         ended,
       });
     }
@@ -348,6 +390,7 @@ export class SyncMusicEngine {
   private lastPhaseErrorUs = 0;
   private lastSkewPpm = 0;
   private lastDacLatencyMs = 0;
+  private lastAudioLevel = 0;
   private smoothAnchorOffsetUs: number | null = null;
 
   private fetchAbort: AbortController | null = null;
@@ -418,9 +461,11 @@ export class SyncMusicEngine {
         this.currentCursorFrame = d.cursor || 0;
         this.lastPhaseErrorUs = d.phaseErrorUs || 0;
         this.lastSkewPpm = d.skewPpm || 0;
+        if (typeof d.audioLevel === 'number') this.lastAudioLevel = d.audioLevel;
         this.emitTelemetry();
         if (d.ended && this.isPlaying) {
           this.isPlaying = false;
+          this.lastAudioLevel = 0;
           this.clearTimers();
           this.activeOpts?.onEnded();
         }
@@ -499,6 +544,7 @@ export class SyncMusicEngine {
       phaseErrorUs: this.lastPhaseErrorUs,
       skewPpm: this.lastSkewPpm,
       dacLatencyMs: this.lastDacLatencyMs,
+      audioLevel: this.isPlaying ? this.lastAudioLevel : 0,
     });
   }
 
@@ -767,20 +813,20 @@ export class SyncMusicEngine {
   public async allSyncResync(opts: {
     onBurstPtp: () => void;
     onPushSpatial: () => void;
-  }): Promise<boolean> {
+  }): Promise<{ ok: boolean; resyncedAtSec: number }> {
     this.calibratePerfClock();
     opts.onBurstPtp();
     this.pushClockSample();
     opts.onPushSpatial();
-    await new Promise((r) => setTimeout(r, 280));
+    await new Promise((r) => setTimeout(r, 240));
     this.calibratePerfClock();
     this.pushClockSample();
-    if (!this.activeOpts || !this.decodedL) return false;
+    if (!this.activeOpts || !this.decodedL) return { ok: false, resyncedAtSec: 0 };
     const targetFrame = Math.min(this.totalFrames, Math.max(0, Math.round(this.currentCursorFrame)));
     if (this.isPlaying) {
       this.rescheduleFromFrame(targetFrame, true, true);
     }
-    return true;
+    return { ok: true, resyncedAtSec: targetFrame / Math.max(1, this.sampleRate) };
   }
 
   public setVolume(v: number): void {

@@ -97,6 +97,12 @@ public static class DuoWasapiProcessLoopback {
         int GetNextPacketSize(out uint pNumFramesInNextPacket);
     }
 
+    [DllImport("winmm.dll", ExactSpelling = true)]
+    static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll", ExactSpelling = true)]
+    static extern uint timeEndPeriod(uint uPeriod);
+
     [DllImport("Mmdevapi.dll", ExactSpelling = true, PreserveSig = false)]
     static extern void ActivateAudioInterfaceAsync(
         [MarshalAs(UnmanagedType.LPWStr)] string path,
@@ -169,7 +175,8 @@ public static class DuoWasapiProcessLoopback {
                     cbSize = 0
                 };
                 // AUDCLNT_STREAMFLAGS_LOOPBACK (0x20000) | AUTOCONVERTPCM (0x80000000) | SRC_DEFAULT_QUALITY (0x08000000)
-                int hrInit = ac.Initialize(0, 0x88020000u, 200000, 0, ref wf, IntPtr.Zero);
+                // Use generous 100ms buffer (1,000,000 * 100ns) + 1ms multimedia timer so Windows never drops frames!
+                int hrInit = ac.Initialize(0, 0x88020000u, 1000000, 0, ref wf, IntPtr.Zero);
                 if (hrInit != 0) {
                     Console.Error.WriteLine("ERR:INIT_0x" + hrInit.ToString("X8"));
                     Console.Error.Flush();
@@ -195,9 +202,10 @@ public static class DuoWasapiProcessLoopback {
                 Console.Error.Flush();
 
                 Stream stdout = Console.OpenStandardOutput();
-                byte[] copyBuf = new byte[19200];
+                byte[] copyBuf = new byte[38400];
                 byte[] zeroBuf = new byte[3840];
-
+                timeBeginPeriod(1);
+                try {
                 while (running) {
                     uint pkt;
                     bool gotAny = false;
@@ -233,8 +241,11 @@ public static class DuoWasapiProcessLoopback {
                     if (gotAny) {
                         stdout.Flush();
                     } else {
-                        Thread.Sleep(5);
+                        Thread.Sleep(2);
                     }
+                }
+                } finally {
+                    timeEndPeriod(1);
                 }
                 try { ac.Stop(); } catch {}
             } catch (Exception ex) {
@@ -269,6 +280,8 @@ export function packDuoaAudioPacket(pcmBytes: Buffer, timestampUs: number, winTo
 export class WasapiProcessLoopbackCapture {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private active = false;
+  private captureGen = 0;
+  private startingPromise: Promise<{ ok: boolean; error?: string }> | null = null;
   private accum: Buffer = Buffer.alloc(0);
   private lastSoundMs = 0;
   private lastLevelEmitMs = 0;
@@ -284,16 +297,25 @@ export class WasapiProcessLoopbackCapture {
     if (process.platform !== 'win32') {
       return { ok: false, error: 'Only supported on Windows 10/11' };
     }
-    this.stop();
+    // Single-instance guard: NEVER spawn duplicate PowerShell WASAPI captures when already active or starting!
+    if (this.active && this.proc && !this.proc.killed) {
+      return { ok: true };
+    }
+    if (this.startingPromise) {
+      return this.startingPromise;
+    }
 
+    this.stop();
+    const myGen = ++this.captureGen;
     const encoded = Buffer.from(PROCESS_LOOPBACK_PS_SCRIPT, 'utf16le').toString('base64');
     const excludePid = process.pid >>> 0;
 
-    return new Promise((resolve) => {
+    const p = new Promise<{ ok: boolean; error?: string }>((resolve) => {
       let settled = false;
       const finish = (res: { ok: boolean; error?: string }) => {
         if (!settled) {
           settled = true;
+          if (this.startingPromise === p) this.startingPromise = null;
           resolve(res);
         }
       };
@@ -323,6 +345,7 @@ export class WasapiProcessLoopbackCapture {
       }, 9000);
 
       child.stderr.on('data', (chunk: Buffer) => {
+        if (myGen !== this.captureGen || this.proc !== child) return;
         errBuf += chunk.toString('utf8');
         const lines = errBuf.split(/\r?\n/);
         errBuf = lines.pop() || '';
@@ -347,7 +370,7 @@ export class WasapiProcessLoopbackCapture {
       });
 
       child.stdout.on('data', (chunk: Buffer) => {
-        if (!this.active || this.proc !== child) return;
+        if (!this.active || myGen !== this.captureGen || this.proc !== child) return;
         this.accum = this.accum.length > 0 ? Buffer.concat([this.accum, chunk]) : chunk;
         let offset = 0;
         while (this.accum.length - offset >= CHUNK_BYTES) {
@@ -362,15 +385,15 @@ export class WasapiProcessLoopbackCapture {
           }
           const peak = Math.min(1, maxAbs / 32768);
           const nowMs = Date.now();
-          if (nowMs - this.lastLevelEmitMs >= 80) {
+          if (nowMs - this.lastLevelEmitMs >= 55) {
             this.lastLevelEmitMs = nowMs;
             onLevel?.(peak);
           }
 
-          if (peak > 0.00015) {
+          if (peak > 0.00012) {
             this.lastSoundMs = nowMs;
-          } else if (nowMs - this.lastSoundMs > 1200) {
-            // Skip pure silence after 1.2s hang-time so idle streams don't waste Wi-Fi bandwidth
+          } else if (nowMs - this.lastSoundMs > 8000) {
+            // Generous 8s hang-time keeps Android AudioFlinger smooth across quiet passages & song gaps!
             continue;
           }
 
@@ -393,15 +416,22 @@ export class WasapiProcessLoopbackCapture {
         }
       });
     });
+
+    this.startingPromise = p;
+    return p;
   }
 
   public stop(): void {
+    this.captureGen++;
+    this.startingPromise = null;
     const child = this.proc;
     this.proc = null;
     this.active = false;
     this.accum = Buffer.alloc(0);
     if (child) {
       try {
+        child.stdout.removeAllListeners('data');
+        child.stderr.removeAllListeners('data');
         child.stdin.write('STOP\n');
         child.stdin.end();
       } catch {
@@ -413,7 +443,7 @@ export class WasapiProcessLoopbackCapture {
         } catch {
           // ignore
         }
-      }, 600);
+      }, 150);
     }
   }
 }

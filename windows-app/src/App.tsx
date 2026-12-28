@@ -77,6 +77,7 @@ import {
   BondingPairPrompt,
   BondingPairQrSnapshot,
   KvmMouseSettings,
+  LiveAudioDirection,
   DiscoveredAndroidDevice,
   DisplayNode,
   DisplaySource,
@@ -666,7 +667,10 @@ export const App: React.FC = () => {
   }, [showKeymapAutoToast]);
   const [outputTarget, setOutputTarget] = useState<AudioOutputTarget>('both');
   const [qualityMode, setQualityMode] = useState<AudioQualityMode>('bit_perfect');
-  const [liveBridgeDirection, setLiveBridgeDirection] = useState<'off' | 'win_to_android' | 'android_to_win'>('off');
+  const [liveBridgeDirection, setLiveBridgeDirection] = useState<LiveAudioDirection>('off');
+  const liveBridgeDirectionRef = useRef<LiveAudioDirection>('off');
+  const liveCaptureOpGenRef = useRef(0);
+  const liveWinCaptureActiveRef = useRef(false);
   const [audioLevel, setAudioLevel] = useState(0);
 
   const controlWsRef = useRef<WebSocket | null>(null);
@@ -2101,23 +2105,52 @@ export const App: React.FC = () => {
 
             case 'audio_bridge_start':
               if (msg.direction === 'win_to_android') {
+                // Idempotent single-instance guard: ignore redundant peer requests when capture is already live!
+                if (liveWinCaptureActiveRef.current && liveBridgeDirectionRef.current === 'win_to_android') {
+                  break;
+                }
+                const myOp = ++liveCaptureOpGenRef.current;
+                syncMusicEngineRef.current?.pause();
+                if (audioElRef.current) audioElRef.current.pause();
+                setIsPlaying(false);
+                liveBridgeDirectionRef.current = 'win_to_android';
                 setLiveBridgeDirection('win_to_android');
                 void (async () => {
                   const nat = await window.duo?.startNativeAudioCapture?.().catch(() => ({ ok: false }));
+                  if (myOp !== liveCaptureOpGenRef.current) {
+                    if (nat?.ok) void window.duo?.stopNativeAudioCapture?.();
+                    return;
+                  }
                   if (!nat?.ok) {
                     await audioBridgeRef.current?.startCapture(sendAudioBinary, setAudioLevel);
+                    if (myOp !== liveCaptureOpGenRef.current) {
+                      audioBridgeRef.current?.stopCapture();
+                      return;
+                    }
                   }
+                  liveWinCaptureActiveRef.current = true;
                 })();
               } else if (msg.direction === 'android_to_win') {
+                liveCaptureOpGenRef.current++;
+                liveWinCaptureActiveRef.current = false;
+                void window.duo?.stopNativeAudioCapture?.();
+                audioBridgeRef.current?.stopCapture();
+                syncMusicEngineRef.current?.pause();
+                if (audioElRef.current) audioElRef.current.pause();
+                setIsPlaying(false);
+                liveBridgeDirectionRef.current = 'android_to_win';
                 setLiveBridgeDirection('android_to_win');
                 void audioBridgeRef.current?.ensurePlaybackReady();
               }
               break;
 
             case 'audio_bridge_stop':
+              liveCaptureOpGenRef.current++;
+              liveWinCaptureActiveRef.current = false;
               void window.duo?.stopNativeAudioCapture?.();
               audioBridgeRef.current?.stopCapture();
               audioBridgeRef.current?.stopPlayback();
+              liveBridgeDirectionRef.current = 'off';
               setLiveBridgeDirection('off');
               setAudioLevel(0);
               break;
@@ -2706,6 +2739,19 @@ export const App: React.FC = () => {
 
   const playTrack = useCallback(
     async (track: MusicTrack, targetOverride?: AudioOutputTarget) => {
+      // Strict mutual exclusion: immediately stop any active All-Apps live capture before starting Library playback!
+      liveCaptureOpGenRef.current++;
+      if (liveWinCaptureActiveRef.current || liveBridgeDirectionRef.current !== 'off') {
+        liveWinCaptureActiveRef.current = false;
+        void window.duo?.stopNativeAudioCapture?.();
+        audioBridgeRef.current?.stopCapture();
+        audioBridgeRef.current?.stopPlayback();
+        liveBridgeDirectionRef.current = 'off';
+        setLiveBridgeDirection('off');
+        setAudioLevel(0);
+        sendControl({ type: 'audio_bridge_stop', broadcast: true });
+      }
+
       const target = targetOverride || outputTargetRef.current;
       setCurrentTrack(track);
       setPositionSec(0);
@@ -2740,7 +2786,7 @@ export const App: React.FC = () => {
         artist: track.artist,
         source: track.source,
         ext: track.ext,
-        formatBadge: track.formatBadge,
+        formatBadge: track.formatBadge || track.ext.replace(/^\./, '').toUpperCase(),
         startPositionMs: 0,
         playLocal,
         broadcastRemote,
@@ -2750,6 +2796,7 @@ export const App: React.FC = () => {
         onProgress: (tel) => {
           setPositionSec(tel.positionSec);
           if (tel.durationSec > 0) setDurationSec(tel.durationSec);
+          setAudioLevel(tel.playing ? (tel.audioLevel ?? 0) : 0);
           setMusicSyncTelemetry(tel);
         },
         onEnded: () => skipTrackRef.current(1),
@@ -2818,10 +2865,25 @@ export const App: React.FC = () => {
     if (!currentTrack) return;
     const next = !isPlaying;
     setIsPlaying(next);
+    if (!next) setAudioLevel(0);
     const sse = syncMusicEngineRef.current;
     if (sse && sse.hasLoadedTrack(currentTrack.id)) {
-      if (next) sse.resume();
-      else sse.pause();
+      if (next) {
+        // Strict mutual exclusion on resume + automatic All Sync across all speakers!
+        if (liveWinCaptureActiveRef.current || liveBridgeDirectionRef.current !== 'off') {
+          liveCaptureOpGenRef.current++;
+          liveWinCaptureActiveRef.current = false;
+          void window.duo?.stopNativeAudioCapture?.();
+          audioBridgeRef.current?.stopCapture();
+          liveBridgeDirectionRef.current = 'off';
+          setLiveBridgeDirection('off');
+          sendControl({ type: 'audio_bridge_stop', broadcast: true });
+        }
+        sse.resume();
+        void handleAllSyncMusicRef.current?.();
+      } else {
+        sse.pause();
+      }
       return;
     }
     const el = audioElRef.current;
@@ -2849,6 +2911,7 @@ export const App: React.FC = () => {
               startPosMs: resumeMs,
               startServerMs: startAtServerMs,
             };
+            void handleAllSyncMusicRef.current?.();
           });
       } else {
         sendControl({ type: 'music_control', action: 'pause', broadcast: true });
@@ -3020,29 +3083,50 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleToggleLiveBridge = async (dir: 'win_to_android' | 'android_to_win') => {
-    if (liveBridgeDirection === dir) {
+  const handleToggleLiveBridge = async (dir: LiveAudioDirection) => {
+    if (dir === 'off' || liveBridgeDirectionRef.current === dir) {
+      liveCaptureOpGenRef.current++;
+      liveWinCaptureActiveRef.current = false;
       void window.duo?.stopNativeAudioCapture?.();
       audioBridgeRef.current?.stopCapture();
-      if (dir === 'android_to_win') {
-        audioBridgeRef.current?.stopPlayback();
-      }
+      audioBridgeRef.current?.stopPlayback();
       sendControl({ type: 'audio_bridge_stop', broadcast: true });
+      liveBridgeDirectionRef.current = 'off';
       setLiveBridgeDirection('off');
       setAudioLevel(0);
       return;
     }
 
+    // Strict mutual exclusion: pause Library music before engaging Live All-Apps Audio Bridge!
+    syncMusicEngineRef.current?.pause();
+    if (audioElRef.current) audioElRef.current.pause();
+    setIsPlaying(false);
+
+    const myOp = ++liveCaptureOpGenRef.current;
+    liveWinCaptureActiveRef.current = false;
     void window.duo?.stopNativeAudioCapture?.();
     audioBridgeRef.current?.stopCapture();
+    audioBridgeRef.current?.stopPlayback();
+
     if (dir === 'win_to_android') {
       try {
+        liveBridgeDirectionRef.current = 'win_to_android';
+        setLiveBridgeDirection('win_to_android');
         // Prefer Windows Pre-Master-Volume WASAPI Process Loopback so muting/lowering Host PC volume
         // NEVER silences or drags down the volume of connected Android/PC devices!
         const nat = await window.duo?.startNativeAudioCapture?.().catch(() => ({ ok: false }));
+        if (myOp !== liveCaptureOpGenRef.current) {
+          if (nat?.ok) void window.duo?.stopNativeAudioCapture?.();
+          return;
+        }
         if (!nat?.ok) {
           await audioBridgeRef.current?.startCapture(sendAudioBinary, setAudioLevel);
+          if (myOp !== liveCaptureOpGenRef.current) {
+            audioBridgeRef.current?.stopCapture();
+            return;
+          }
         }
+        liveWinCaptureActiveRef.current = true;
         sendControl({
           type: 'audio_bridge_start',
           direction: 'win_to_android',
@@ -3051,12 +3135,19 @@ export const App: React.FC = () => {
           broadcast: true,
         });
         applySpatialConfigToEngine(spatialConfig, { delayImmediate: true, persist: false });
-        setLiveBridgeDirection('win_to_android');
+        sendControl({ type: 'ptp_burst_sync', broadcast: true });
       } catch (err) {
         console.error('[DUO] Failed to start Windows audio bridge:', err);
+        if (myOp === liveCaptureOpGenRef.current) {
+          liveWinCaptureActiveRef.current = false;
+          liveBridgeDirectionRef.current = 'off';
+          setLiveBridgeDirection('off');
+        }
       }
     } else {
       await audioBridgeRef.current?.ensurePlaybackReady();
+      if (myOp !== liveCaptureOpGenRef.current) return;
+      liveBridgeDirectionRef.current = 'android_to_win';
       sendControl({ type: 'audio_bridge_start', direction: 'android_to_win', sampleRate: 48000, channels: 2 });
       setLiveBridgeDirection('android_to_win');
     }
@@ -3912,21 +4003,23 @@ export const App: React.FC = () => {
   }, []);
 
   const handleRunSpatialCalibration = useCallback(
-    async (mode: 'calibrate' | 'distance' | 'verify') => {
-      if (spatialDevices.length === 0) return;
+    async (mode: 'calibrate' | 'distance' | 'verify', opts?: { forceMeasureDistance?: boolean }) => {
+      if (spatialDevices.length === 0 || spatialCalRunningRef.current) return;
       // CRITICAL: Ensure SyncMusicEngine exists BEFORE opening the mic so anchorHostUs
       // and every scheduled tTriggerHostUs share ONE identical monotonic clock epoch!
       if (!syncMusicEngineRef.current) {
         syncMusicEngineRef.current = new SyncMusicEngine();
       }
       const wasPlaying = isPlaying;
+      const shouldMeasureDistance =
+        mode === 'distance' || (mode === 'calibrate' && (Boolean(opts?.forceMeasureDistance) || spatialConfig.measureDistanceBySound));
       spatialCalRunningRef.current = true;
       setSpatialCalState((prev) => ({
         ...prev,
         running: true,
         mode,
         progressText:
-          mode === 'distance' || (mode === 'calibrate' && spatialConfig.measureDistanceBySound)
+          shouldMeasureDistance
             ? 'Đang khởi tạo đo khoảng cách sóng âm (15.5–20.5 kHz)...'
             : 'Đang chuẩn bị phiên đo micro liên tục...',
         errorText: '',
@@ -3969,7 +4062,7 @@ export const App: React.FC = () => {
       let workingConfig: SpatialAudioConfig = spatialConfig;
       const rangedById = new Map<string, AggregatedRangingResult>();
 
-      if (mode === 'distance' || (mode === 'calibrate' && spatialConfig.measureDistanceBySound)) {
+      if (shouldMeasureDistance) {
         const secondaryPeers = spatialDevices.filter((d) => !d.isHost);
         if (secondaryPeers.length > 0) {
           if (wasPlaying) syncMusicEngineRef.current?.pause();
@@ -4473,7 +4566,7 @@ export const App: React.FC = () => {
 
       const rangedOkCount = Array.from(rangedById.values()).filter((x) => x.ok).length;
       const rangedSummarySuffix =
-        mode === 'calibrate' && spatialConfig.measureDistanceBySound && rangedById.size > 0
+        mode === 'calibrate' && shouldMeasureDistance && rangedById.size > 0
           ? ` · Đo sóng âm ${rangedOkCount}/${rangedById.size} loa`
           : '';
 
@@ -4518,13 +4611,10 @@ export const App: React.FC = () => {
           await window.duo?.syncPlayMusic?.({
             trackId: currentTrack.id,
             source: currentTrack.source,
-            title: currentTrack.title,
-            artist: currentTrack.artist,
-            posMs,
-            streamBase: currentTrack.streamUrl,
-            sampleRateHz: currentTrack.sampleRateHz,
-            bitDepth: currentTrack.bitDepth,
-            formatBadge: currentTrack.formatBadge,
+            streamPath: currentTrack.streamPath,
+            positionMs: posMs,
+            qualityMode,
+            volume,
           });
         }
         setAllSyncStatus('Đã căn lại độ trễ đồng bộ trên toàn bộ thiết bị');
@@ -4535,7 +4625,21 @@ export const App: React.FC = () => {
       setAllSyncing(false);
       allSyncTimerRef.current = window.setTimeout(() => setAllSyncStatus(''), 4500);
     }
-  }, [allSyncing, applySpatialConfigToEngine, currentTrack, isPlaying, positionSec, sendControl, spatialConfig]);
+  }, [allSyncing, applySpatialConfigToEngine, currentTrack, isPlaying, positionSec, qualityMode, sendControl, spatialConfig, volume]);
+
+  const handleHeadphonesFullSync = useCallback(async () => {
+    if (spatialCalRunningRef.current || allSyncing) return;
+    const prevLiveDir = liveBridgeDirectionRef.current;
+    if (prevLiveDir !== 'off') {
+      await handleToggleLiveBridge('off');
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    await handleRunSpatialCalibration('calibrate', { forceMeasureDistance: true });
+    if (prevLiveDir === 'win_to_android') {
+      await handleToggleLiveBridge('win_to_android');
+    }
+    await handleAllSyncMusicRef.current?.();
+  }, [allSyncing, handleRunSpatialCalibration]);
 
   useEffect(() => {
     handleAllSyncMusicRef.current = handleAllSyncMusic;
@@ -5569,6 +5673,11 @@ export const App: React.FC = () => {
                 androidTracks={[...androidTracks, ...(remotePcSession?.remoteTracks || [])]}
                 currentTrack={currentTrack}
                 isPlaying={isPlaying}
+                positionSec={positionSec}
+                durationSec={durationSec}
+                audioLevel={audioLevel}
+                allSyncing={allSyncing}
+                allSyncStatus={allSyncStatus}
                 sourceWinVolume={sourceWinVolume}
                 sourceWinMuted={sourceWinMuted}
                 peerVolumes={peerVolumes}
@@ -5580,18 +5689,22 @@ export const App: React.FC = () => {
                 onResetSpatialLayout={handleResetSpatialLayout}
                 onRunSpatialCalibration={() => void handleRunSpatialCalibration('calibrate')}
                 onRunSpatialVerification={() => void handleRunSpatialCalibration('distance')}
+                onHeadphonesFullSync={() => void handleHeadphonesFullSync()}
                 onAddMusicFiles={async () => {
                   const res = await window.duo?.addMusicFiles();
                   if (res) setWindowsTracks(res.tracks);
                 }}
                 onPlayTrack={(tr) => void playTrack(tr)}
                 onTogglePlay={togglePlay}
+                onSeek={handleSeek}
                 onNext={() => skipTrack(1)}
                 onPrev={() => skipTrack(-1)}
                 onSetSourceWinVolume={handleSetSourceWinVolume}
                 onToggleSourceWinMute={handleToggleSourceWinMute}
                 onSetPeerVolume={handleSetPeerVolume}
                 onTogglePeerMute={handleTogglePeerMute}
+                onSetAllVolumes={handleSetAllVolumes}
+                onToggleAllMute={handleToggleAllMute}
                 onTogglePeerAudioSync={(pid, en) => void window.duo.setPeerAudioSync(pid, en)}
                 onToggleLiveBridge={(d) => void handleToggleLiveBridge(d)}
               />

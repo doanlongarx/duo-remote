@@ -44,6 +44,7 @@ import {
 } from '../audio/spatialAudioEngine';
 import { LiveAudioDirection, MusicTrack, PeerInfo, SpatialAudioConfig, SpatialSpeakerConfig } from '../types';
 import { classifyDeviceFormFactor } from '../utils/superDeviceEngine';
+import { PeerVolumeMap } from './DeviceVolumePanel';
 import { SpatialCalibrationUiState, SpatialSpeakerDevice } from './SpatialSpeakerArrangement';
 
 interface MinimalAudioViewProps {
@@ -53,9 +54,14 @@ interface MinimalAudioViewProps {
   androidTracks: MusicTrack[];
   currentTrack: MusicTrack | null;
   isPlaying: boolean;
+  positionSec: number;
+  durationSec: number;
+  audioLevel: number;
+  allSyncing?: boolean;
+  allSyncStatus?: string;
   sourceWinVolume: number;
   sourceWinMuted: boolean;
-  peerVolumes: Record<string, { volume: number; muted: boolean }>;
+  peerVolumes: PeerVolumeMap;
   liveBridgeDirection: LiveAudioDirection;
   spatialDevices: SpatialSpeakerDevice[];
   spatialConfig: SpatialAudioConfig;
@@ -64,20 +70,50 @@ interface MinimalAudioViewProps {
   onResetSpatialLayout: () => void;
   onRunSpatialCalibration?: () => void;
   onRunSpatialVerification?: () => void;
+  onHeadphonesFullSync?: () => void;
   onAddMusicFiles?: () => void;
   onPlayTrack: (track: MusicTrack) => void;
   onTogglePlay: () => void;
+  onSeek: (sec: number) => void;
   onNext: () => void;
   onPrev: () => void;
   onSetSourceWinVolume: (vol: number) => void;
   onToggleSourceWinMute: () => void;
   onSetPeerVolume: (peerId: string, vol: number) => void;
   onTogglePeerMute: (peerId: string) => void;
+  onSetAllVolumes: (vol: number) => void;
+  onToggleAllMute: (muted: boolean) => void;
   onTogglePeerAudioSync: (peerId: string, enabled: boolean) => void;
   onToggleLiveBridge: (dir: LiveAudioDirection) => void;
 }
 
 const BASE_CELL_PX = 42;
+const WAVE_BAR_COUNT = 44;
+
+function formatClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+  const total = Math.floor(sec);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+function buildTrackWaveBars(seedStr: string, count: number): number[] {
+  let h = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const bars: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const t = i / Math.max(1, count - 1);
+    const x = Math.sin((h % 97) * 0.13 + i * 0.62) * 0.32 + Math.cos(i * 1.19 + (h & 31) * 0.2) * 0.24;
+    const envelope = 0.68 + 0.32 * Math.sin(t * Math.PI);
+    const val = clamp((0.46 + x) * envelope, 0.18, 0.96);
+    bars.push(val);
+  }
+  return bars;
+}
 
 export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
   hostName,
@@ -86,6 +122,11 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
   androidTracks,
   currentTrack,
   isPlaying,
+  positionSec,
+  durationSec,
+  audioLevel,
+  allSyncing = false,
+  allSyncStatus = '',
   sourceWinVolume,
   sourceWinMuted,
   peerVolumes,
@@ -97,25 +138,33 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
   onResetSpatialLayout,
   onRunSpatialCalibration,
   onRunSpatialVerification,
+  onHeadphonesFullSync,
   onAddMusicFiles,
   onPlayTrack,
   onTogglePlay,
+  onSeek,
   onNext,
   onPrev,
   onSetSourceWinVolume,
   onToggleSourceWinMute,
   onSetPeerVolume,
   onTogglePeerMute,
+  onSetAllVolumes,
+  onToggleAllMute,
   onTogglePeerAudioSync,
   onToggleLiveBridge,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const waveBarRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 960, height: 560 });
   const [zoom, setZoom] = useState(1.0);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [selectedSpeakerId, setSelectedSpeakerId] = useState<string | null>(null);
+  const [masterVolumeOpen, setMasterVolumeOpen] = useState(false);
   const [tracksOpen, setTracksOpen] = useState(false);
   const [dismissedCalText, setDismissedCalText] = useState('');
+  const [scrubRatio, setScrubRatio] = useState<number | null>(null);
+  const [waveTick, setWaveTick] = useState(0);
   const dragMetaRef = useRef<{ id: string; startX: number; startY: number; moved: boolean } | null>(null);
   const autoFittedRef = useRef(false);
 
@@ -123,6 +172,32 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
   const isLiveAppMode = liveBridgeDirection !== 'off';
   const activeSpeakers = peers.filter((p) => p.audioSyncEnabled !== false);
   const isAudioLive = isPlaying || isLiveAppMode;
+  const isBusyCalOrSync = Boolean(spatialCalibrationState?.running || allSyncing);
+
+  const baseWaveBars = useMemo(
+    () => buildTrackWaveBars(currentTrack?.id || currentTrack?.title || 'duo-spatial-audio', WAVE_BAR_COUNT),
+    [currentTrack?.id, currentTrack?.title]
+  );
+
+  useEffect(() => {
+    if (!isAudioLive) return;
+    const id = window.setInterval(() => setWaveTick((t) => (t + 1) % 3600), 90);
+    return () => window.clearInterval(id);
+  }, [isAudioLive]);
+
+  const masterVolSummary = useMemo(() => {
+    const levels: number[] = [sourceWinMuted ? 0 : sourceWinVolume];
+    let allMuted = sourceWinMuted;
+    for (const p of peers) {
+      const pv = peerVolumes[p.peerId];
+      const muted = pv ? pv.muted : Boolean(p.volumeMuted);
+      const lvl = pv ? pv.level : (p.volumeLevel ?? 80);
+      levels.push(muted ? 0 : lvl);
+      if (!muted) allMuted = false;
+    }
+    const avg = Math.round(levels.reduce((a, b) => a + b, 0) / Math.max(1, levels.length));
+    return { level: avg, allMuted };
+  }, [peers, peerVolumes, sourceWinMuted, sourceWinVolume]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -287,6 +362,7 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
       if (isHost) {
         triggerPlayPause();
       } else {
+        setMasterVolumeOpen(false);
         setSelectedSpeakerId((cur) => (cur === deviceId ? null : deviceId));
       }
     }
@@ -335,16 +411,35 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
 
   const calText =
     spatialCalibrationState?.running
-      ? spatialCalibrationState.progressText || 'Đang đo sóng âm...'
-      : spatialCalibrationState?.errorText || spatialCalibrationState?.progressText || '';
-  const showCalPill = Boolean(calText && (spatialCalibrationState?.running || calText !== dismissedCalText));
+      ? spatialCalibrationState.progressText || 'Đang đo khoảng cách & cân bằng loa...'
+      : allSyncing
+        ? allSyncStatus || 'Đang đồng bộ âm thanh All Sync...'
+        : allSyncStatus || spatialCalibrationState?.errorText || spatialCalibrationState?.progressText || '';
+  const showCalPill = Boolean(calText && (isBusyCalOrSync || calText !== dismissedCalText));
+
+  const effectiveDurationSec = durationSec > 0 ? durationSec : Math.max(0, (currentTrack?.durationMs || 0) / 1000);
+  const playRatio =
+    scrubRatio !== null
+      ? scrubRatio
+      : effectiveDurationSec > 0
+        ? clamp(positionSec / effectiveDurationSec, 0, 1)
+        : 0;
+
+  const ratioFromClientX = (clientX: number): number => {
+    const rect = waveBarRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 1) return 0;
+    return clamp((clientX - rect.left) / rect.width, 0, 1);
+  };
 
   return (
     <div
       ref={stageRef}
       className="duo-super-stage"
       onWheel={handleWheelZoom}
-      onClick={() => setSelectedSpeakerId(null)}
+      onClick={() => {
+        setSelectedSpeakerId(null);
+        setMasterVolumeOpen(false);
+      }}
       style={{
         position: 'relative',
         width: '100%',
@@ -457,41 +552,57 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
         </>
       )}
 
-      {/* 3. Fixed Listener Sweet-Spot Marker at (0, 0) */}
-      <div
-        title="Vị trí người nghe (0, 0) · Mũi tên hướng thẳng phía trước"
+      {/* 3. Interactive Listener Sweet-Spot Marker at (0, 0) — Click to Measure Distance + Mic Balance + All Sync */}
+      <button
+        type="button"
+        disabled={isBusyCalOrSync}
+        onClick={(e) => {
+          e.stopPropagation();
+          onHeadphonesFullSync?.();
+        }}
+        title="Nhấn vào tai nghe để tự đo khoảng cách loa, cân bằng loa & đồng bộ âm thanh All Sync"
         style={{
           position: 'absolute',
           left: listenerPx.px,
           top: listenerPx.py,
           transform: 'translate(-50%, -50%)',
-          width: 40,
-          height: 40,
+          width: 44,
+          height: 44,
           borderRadius: '50%',
-          background: '#131317',
+          background: isBusyCalOrSync ? 'var(--accent)' : '#131317',
           color: '#FFFFFF',
-          border: '1.5px solid rgba(217, 93, 36, 0.85)',
+          border: isBusyCalOrSync
+            ? '2px solid rgba(255,255,255,0.65)'
+            : '1.8px solid rgba(217, 93, 36, 0.92)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          boxShadow: '0 6px 18px rgba(0,0,0,0.22)',
-          zIndex: 6,
-          pointerEvents: 'none',
+          boxShadow: isBusyCalOrSync
+            ? '0 0 0 8px rgba(217, 93, 36, 0.22), 0 8px 24px rgba(217, 93, 36, 0.45)'
+            : '0 6px 20px rgba(0,0,0,0.28)',
+          zIndex: 16,
+          cursor: isBusyCalOrSync ? 'wait' : 'pointer',
+          padding: 0,
         }}
       >
         <div
           style={{
             position: 'absolute',
-            top: -7,
+            top: -8,
             width: 0,
             height: 0,
             borderLeft: '5px solid transparent',
             borderRight: '5px solid transparent',
             borderBottom: '7px solid #D95D24',
+            pointerEvents: 'none',
           }}
         />
-        <Headphones size={16} color="#FFFFFF" />
-      </div>
+        {isBusyCalOrSync ? (
+          <Loader2 size={18} color="#FFFFFF" className="duo-spin" />
+        ) : (
+          <Headphones size={18} color="#FFFFFF" />
+        )}
+      </button>
 
       {/* 4. Stationary Draggable 2D Speaker Orbs (ZERO floating/bobbing animation!) */}
       {resolvedSpeakers.map(({ device, cfg }) => {
@@ -504,7 +615,7 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
         const isSelected = selectedSpeakerId === device.deviceId;
         const peerObj = !device.isHost ? peers.find((x) => x.peerId === device.deviceId) : undefined;
         const spActive = device.isHost ? !sourceWinMuted : peerObj?.audioSyncEnabled !== false;
-        const pv = peerObj ? peerVolumes[peerObj.peerId] || { volume: 100, muted: false } : null;
+        const pv = peerObj ? peerVolumes[peerObj.peerId] || { level: peerObj.volumeLevel ?? 80, muted: Boolean(peerObj.volumeMuted) } : null;
         const orbSize = device.isHost ? 68 : 54;
 
         return (
@@ -667,27 +778,33 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
           {onRunSpatialVerification && (
             <button
               type="button"
-              className="win-btn"
-              disabled={Boolean(spatialCalibrationState?.running)}
+              disabled={isBusyCalOrSync}
               onClick={onRunSpatialVerification}
-              title="Đo khoảng cách & hướng loa bằng sóng âm"
+              title="Đo vị trí & khoảng cách loa bằng sóng âm"
               style={{
-                width: 32,
                 height: 32,
-                borderRadius: '50%',
+                padding: '0 12px',
+                borderRadius: 999,
                 background: 'var(--bg-surface)',
                 border: `1px solid ${spatialCalibrationState?.running ? 'var(--accent)' : 'var(--border-hairline)'}`,
                 color: 'var(--accent)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 11.5,
+                fontWeight: 700,
+                cursor: isBusyCalOrSync ? 'wait' : 'pointer',
               }}
             >
-              {spatialCalibrationState?.running ? <Loader2 size={14} className="duo-spin" /> : <Ruler size={14} />}
+              {spatialCalibrationState?.running ? <Loader2 size={13} className="duo-spin" /> : <Ruler size={13} />}
+              <span>{spatialCalibrationState?.running ? 'Đang đo...' : 'Đo vị trí loa'}</span>
             </button>
           )}
           {onRunSpatialCalibration && (
             <button
               type="button"
               className="win-btn"
-              disabled={Boolean(spatialCalibrationState?.running)}
+              disabled={isBusyCalOrSync}
               onClick={onRunSpatialCalibration}
               title="Đo & cân bằng âm lượng / độ trễ bằng micro Host"
               style={{
@@ -819,7 +936,7 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
           }}
         >
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{calText}</span>
-          {!spatialCalibrationState?.running && (
+          {!isBusyCalOrSync && (
             <button
               type="button"
               className="win-btn"
@@ -832,13 +949,68 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
         </div>
       )}
 
-      {/* 6. Selected Speaker Quick Control Pill (Distance, Trim, Independent Volume & On/Off) */}
+      {/* 6a. Overall Master Volume Pill (opened by Speaker button on bottom dock) */}
+      {masterVolumeOpen && !selectedEntry && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            bottom: 102,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            width: 460,
+            maxWidth: '92vw',
+            padding: '10px 15px',
+            borderRadius: 18,
+            background: 'var(--bg-surface)',
+            border: '1px solid rgba(217, 93, 36, 0.48)',
+            boxShadow: '0 14px 36px rgba(0,0,0,0.22)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            zIndex: 22,
+          }}
+        >
+          <button
+            type="button"
+            className="win-btn"
+            onClick={() => onToggleAllMute(!masterVolSummary.allMuted)}
+            title={masterVolSummary.allMuted ? 'Bật tiếng tất cả loa' : 'Tắt tiếng tất cả loa'}
+          >
+            {masterVolSummary.allMuted || masterVolSummary.level === 0 ? (
+              <VolumeX size={16} color="var(--accent)" />
+            ) : (
+              <Volume2 size={16} color="var(--accent)" />
+            )}
+          </button>
+          <div style={{ minWidth: 112 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-primary)' }}>Âm lượng tổng thể</div>
+            <div style={{ fontSize: 10, color: 'var(--ink-muted)' }}>{resolvedSpeakers.length} thiết bị đồng bộ</div>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={masterVolSummary.level}
+            onChange={(e) => onSetAllVolumes(Number(e.target.value))}
+            style={{ flex: 1, accentColor: '#D95D24' }}
+          />
+          <span style={{ fontSize: 11.5, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--accent)', minWidth: 34, textAlign: 'right' }}>
+            {masterVolSummary.level}%
+          </span>
+          <button type="button" className="win-btn" style={{ width: 22, height: 22 }} onClick={() => setMasterVolumeOpen(false)}>
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
+      {/* 6b. Selected Speaker Quick Control Pill (Distance, Trim, Independent Volume & On/Off) */}
       {selectedEntry && (
         <div
           onClick={(e) => e.stopPropagation()}
           style={{
             position: 'absolute',
-            bottom: 78,
+            bottom: 102,
             left: '50%',
             transform: 'translateX(-50%)',
             width: 520,
@@ -869,7 +1041,7 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
             {selectedPeer ? (
               <>
                 <button type="button" className="win-btn" onClick={() => onTogglePeerMute(selectedPeer.peerId)}>
-                  {(peerVolumes[selectedPeer.peerId]?.muted ?? false) ? (
+                  {(peerVolumes[selectedPeer.peerId]?.muted ?? Boolean(selectedPeer.volumeMuted)) ? (
                     <VolumeX size={14} color="var(--accent)" />
                   ) : (
                     <Volume2 size={14} color="var(--accent)" />
@@ -879,12 +1051,12 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
                   type="range"
                   min={0}
                   max={100}
-                  value={peerVolumes[selectedPeer.peerId]?.volume ?? 100}
+                  value={peerVolumes[selectedPeer.peerId]?.level ?? selectedPeer.volumeLevel ?? 80}
                   onChange={(e) => onSetPeerVolume(selectedPeer.peerId, Number(e.target.value))}
                   style={{ flex: 1, accentColor: '#D95D24' }}
                 />
                 <span style={{ fontSize: 10.5, fontWeight: 700, minWidth: 28, color: 'var(--ink-secondary)' }}>
-                  {peerVolumes[selectedPeer.peerId]?.volume ?? 100}%
+                  {peerVolumes[selectedPeer.peerId]?.level ?? selectedPeer.volumeLevel ?? 80}%
                 </span>
               </>
             ) : (
@@ -1003,89 +1175,183 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
         </div>
       )}
 
-      {/* 7. Minimalist Floating Bottom Now-Playing Dock */}
+      {/* 7. Minimalist Floating Bottom Now-Playing Dock with Integrated Sound-Wave Seek Bar & Overall Master Volume */}
       <div
         style={{
           position: 'absolute',
-          bottom: 16,
+          bottom: 14,
           left: '50%',
           transform: 'translateX(-50%)',
-          width: 480,
-          maxWidth: '92vw',
-          padding: '8px 14px',
-          borderRadius: 999,
+          width: 540,
+          maxWidth: '94vw',
+          padding: '8px 14px 9px',
+          borderRadius: 24,
           background: 'var(--bg-surface)',
           border: '1px solid var(--border-hairline)',
-          boxShadow: '0 12px 32px rgba(0,0,0,0.18)',
+          boxShadow: '0 12px 32px rgba(0,0,0,0.2)',
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
+          flexDirection: 'column',
+          gap: 6,
           zIndex: 20,
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-          <button
-            type="button"
-            className="win-btn"
-            style={{ border: '1px solid var(--border-hairline)', borderRadius: '50%' }}
-            onClick={() => setTracksOpen(true)}
-            title="Chọn bài nhạc"
-          >
-            <ListMusic size={15} color="var(--accent)" />
-          </button>
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {isLiveAppMode ? 'Đang truyền âm thanh mọi ứng dụng' : currentTrack?.title || `${allTracks.length} bài nhạc`}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+            <button
+              type="button"
+              className="win-btn"
+              style={{ border: '1px solid var(--border-hairline)', borderRadius: '50%' }}
+              onClick={() => setTracksOpen(true)}
+              title="Chọn bài nhạc"
+            >
+              <ListMusic size={15} color="var(--accent)" />
+            </button>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {isLiveAppMode ? 'Đang truyền âm thanh mọi ứng dụng' : currentTrack?.title || `${allTracks.length} bài nhạc`}
+              </div>
+              <div style={{ fontSize: 10.5, color: 'var(--ink-muted)', fontFamily: !isLiveAppMode && effectiveDurationSec > 0 ? 'var(--font-mono)' : undefined }}>
+                {isLiveAppMode
+                  ? `${resolvedSpeakers.length} loa 2D · Sóng âm trực tiếp`
+                  : effectiveDurationSec > 0
+                    ? `${formatClock(playRatio * effectiveDurationSec)} / ${formatClock(effectiveDurationSec)} · ${resolvedSpeakers.length} loa 2D`
+                    : `${resolvedSpeakers.length} loa 2D · Kéo loa để bố trí vị trí`}
+              </div>
             </div>
-            <div style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
-              {resolvedSpeakers.length} loa 2D · Kéo loa để bố trí vị trí
-            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <button type="button" className="win-btn" onClick={onPrev} title="Bài trước">
+              <SkipBack size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={triggerPlayPause}
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: '50%',
+                border: 'none',
+                background: 'var(--accent)',
+                color: '#FFFFFF',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+              title={isAudioLive ? 'Tạm dừng' : 'Phát nhạc & All Sync'}
+            >
+              {isAudioLive ? <Pause size={16} /> : <Play size={16} style={{ marginLeft: 2 }} />}
+            </button>
+            <button type="button" className="win-btn" onClick={onNext} title="Bài tiếp">
+              <SkipForward size={15} />
+            </button>
+            <button
+              type="button"
+              className="win-btn"
+              style={{
+                color: masterVolumeOpen ? 'var(--accent)' : 'var(--ink-secondary)',
+                background: masterVolumeOpen ? 'rgba(217, 93, 36, 0.14)' : undefined,
+                borderRadius: '50%',
+              }}
+              onClick={() => {
+                setSelectedSpeakerId(null);
+                setMasterVolumeOpen((v) => !v);
+              }}
+              title={`Âm lượng tổng thể (${masterVolSummary.level}%)`}
+            >
+              {masterVolSummary.allMuted || masterVolSummary.level === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+            </button>
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <button type="button" className="win-btn" onClick={onPrev} title="Bài trước">
-            <SkipBack size={15} />
-          </button>
-          <button
-            type="button"
-            onClick={triggerPlayPause}
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: '50%',
-              border: 'none',
-              background: 'var(--accent)',
-              color: '#FFFFFF',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-            }}
-            title={isAudioLive ? 'Tạm dừng' : 'Phát nhạc'}
-          >
-            {isPlaying ? <Pause size={16} /> : <Play size={16} style={{ marginLeft: 2 }} />}
-          </button>
-          <button type="button" className="win-btn" onClick={onNext} title="Bài tiếp">
-            <SkipForward size={15} />
-          </button>
-          <button
-            type="button"
-            className="win-btn"
-            style={{
-              color: selectedEntry?.device.isHost ? 'var(--accent)' : 'var(--ink-secondary)',
-            }}
-            onClick={() =>
-              setSelectedSpeakerId((cur) =>
-                cur === (hostEntry?.device.deviceId || 'windows-host') ? null : hostEntry?.device.deviceId || 'windows-host'
-              )
+        {/* Integrated Sound-Wave Seek Bar */}
+        <div
+          ref={waveBarRef}
+          role="slider"
+          aria-label="Thanh tua kết hợp sóng âm"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(effectiveDurationSec)}
+          aria-valuenow={Math.round(playRatio * effectiveDurationSec)}
+          onPointerDown={(ev) => {
+            if (isLiveAppMode || effectiveDurationSec <= 0) return;
+            ev.stopPropagation();
+            (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+            setScrubRatio(ratioFromClientX(ev.clientX));
+          }}
+          onPointerMove={(ev) => {
+            if (scrubRatio === null) return;
+            setScrubRatio(ratioFromClientX(ev.clientX));
+          }}
+          onPointerUp={(ev) => {
+            if (scrubRatio === null) return;
+            const r = ratioFromClientX(ev.clientX);
+            setScrubRatio(null);
+            try {
+              (ev.currentTarget as HTMLElement).releasePointerCapture(ev.pointerId);
+            } catch {
+              // ignore
             }
-            title="Âm lượng & khoảng cách loa Host"
-          >
-            {sourceWinMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-          </button>
+            if (effectiveDurationSec > 0) onSeek(r * effectiveDurationSec);
+          }}
+          onPointerCancel={() => setScrubRatio(null)}
+          style={{
+            height: 22,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 2.5,
+            padding: '0 2px',
+            cursor: isLiveAppMode || effectiveDurationSec <= 0 ? 'default' : 'pointer',
+            touchAction: 'none',
+          }}
+        >
+          {baseWaveBars.map((baseH, idx) => {
+            const barPos = (idx + 0.5) / WAVE_BAR_COUNT;
+            const played = isLiveAppMode ? true : barPos <= playRatio;
+            const distHead = Math.abs(barPos - playRatio);
+            const liveAmp = clamp(audioLevel * 2.1, 0, 1);
+            const livePulse = isLiveAppMode
+              ? clamp(
+                  0.18 +
+                    liveAmp *
+                      (0.35 + 0.65 * Math.abs(Math.sin(waveTick * 0.24 + idx * 0.42))) *
+                      (0.65 + 0.35 * Math.sin((idx / WAVE_BAR_COUNT) * Math.PI)),
+                  0.14,
+                  1
+                )
+              : isPlaying
+                ? clamp(
+                    baseH *
+                      (0.76 +
+                        liveAmp * 0.42 * (distHead < 0.14 ? 1.0 : 0.45) *
+                          (0.6 + 0.4 * Math.sin(waveTick * 0.28 + idx * 0.55))),
+                    0.18,
+                    1
+                  )
+                : baseH * 0.8;
+            const isPlayhead = !isLiveAppMode && effectiveDurationSec > 0 && distHead < 0.5 / WAVE_BAR_COUNT;
+            return (
+              <div
+                key={idx}
+                style={{
+                  flex: 1,
+                  height: `${Math.round(livePulse * 100)}%`,
+                  minHeight: 3,
+                  borderRadius: 999,
+                  background: isPlayhead
+                    ? '#FF8A4C'
+                    : played
+                      ? isLiveAppMode
+                        ? `rgba(217, 93, 36, ${0.42 + livePulse * 0.58})`
+                        : 'var(--accent)'
+                      : 'var(--border-hairline)',
+                  opacity: played ? 1 : 0.72,
+                  transition: scrubRatio !== null ? 'none' : 'height 85ms linear',
+                }}
+              />
+            );
+          })}
         </div>
       </div>
 

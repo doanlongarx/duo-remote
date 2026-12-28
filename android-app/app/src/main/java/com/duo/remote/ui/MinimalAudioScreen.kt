@@ -11,6 +11,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -75,7 +77,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -113,9 +117,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Minimalist 2D Spatial Audio Stage for DUO Android Minimalist Mode:
@@ -305,15 +312,25 @@ fun MinimalAudioScreen(
 
     fun runMinimalCalibration(mode: String) {
         if (calRunning || spatialDevices.isEmpty()) return
+        val wasPlaying = state.musicPlaying
         calRunning = true
-        calBannerText = if (mode == "distance") "Đang đo khoảng cách sóng âm..." else "Đang đo & cân bằng loa..."
+        calBannerText = when (mode) {
+            "distance" -> "Đang đo vị trí & khoảng cách loa..."
+            "full_sync" -> "Đang đo khoảng cách, cân bằng loa & All Sync..."
+            else -> "Đang đo & cân bằng loa..."
+        }
         scope.launch {
             try {
                 var workingCfg = spatialConfig
                 val secondaryPeers = spatialDevices.filter { it.deviceId != "local-android" }
-                if (mode == "distance" || workingCfg.measureDistanceBySound) {
+                val shouldMeasureDistance = mode == "distance" || mode == "full_sync" || workingCfg.measureDistanceBySound
+                if (shouldMeasureDistance) {
                     if (secondaryPeers.isEmpty()) {
-                        calBannerText = "Chưa có loa phụ nào đang kết nối."
+                        if (mode == "full_sync") {
+                            calBannerText = client.triggerAllSync()
+                        } else {
+                            calBannerText = "Chưa có loa phụ nào đang kết nối."
+                        }
                         return@launch
                     }
                     if (state.musicPlaying) client.toggleMusicPlayPause()
@@ -357,11 +374,13 @@ fun MinimalAudioScreen(
                         }
                         val okCnt = rangeRun.results.count { it.ok }
                         if (mode == "distance") {
-                            calBannerText = "Đã đo xong khoảng cách $okCnt/${secondaryPeers.size} loa"
+                            calBannerText = "Đã đo xong vị trí $okCnt/${secondaryPeers.size} loa"
+                            if (wasPlaying && !state.musicPlaying) client.toggleMusicPlayPause()
                             return@launch
                         }
                     } else if (mode == "distance") {
                         calBannerText = rangeRun.error ?: "Đo khoảng cách thất bại"
+                        if (wasPlaying && !state.musicPlaying) client.toggleMusicPlayPause()
                         return@launch
                     }
                 }
@@ -426,7 +445,13 @@ fun MinimalAudioScreen(
                     restoreAfter = { applySpatialConfig(workingCfg, delayImmediate = true) }
                 )
                 if (!res.ok) {
-                    calBannerText = res.error ?: "Cân bằng micro thất bại"
+                    if (mode == "full_sync") {
+                        if (wasPlaying && !state.musicPlaying) client.toggleMusicPlayPause()
+                        val syncMsg = client.triggerAllSync { applySpatialConfig(workingCfg, delayImmediate = true) }
+                        calBannerText = "${res.error ?: "Cân bằng micro thất bại"} · $syncMsg"
+                    } else {
+                        calBannerText = res.error ?: "Cân bằng micro thất bại"
+                    }
                 } else {
                     val updatedMap = workingCfg.speakers.toMutableMap()
                     var uIdx = 0
@@ -452,7 +477,13 @@ fun MinimalAudioScreen(
                     workingCfg = workingCfg.copy(speakers = updatedMap)
                     applySpatialConfig(workingCfg, delayImmediate = true)
                     val stableCount = res.results.count { it.stable }
-                    calBannerText = "Đã cân bằng $stableCount/${spatialDevices.size} loa"
+                    if (wasPlaying && !state.musicPlaying) client.toggleMusicPlayPause()
+                    if (mode == "full_sync") {
+                        client.triggerAllSync { applySpatialConfig(workingCfg, delayImmediate = true) }
+                        calBannerText = "Đã đo khoảng cách, cân bằng $stableCount/${spatialDevices.size} loa & All Sync"
+                    } else {
+                        calBannerText = "Đã cân bằng $stableCount/${spatialDevices.size} loa"
+                    }
                 }
             } finally {
                 calRunning = false
@@ -597,16 +628,16 @@ fun MinimalAudioScreen(
             }
         }
 
-        // 2. Fixed Minimalist Listener Sweet-Spot Marker at (0, 0)
+        // 2. Interactive Listener Sweet-Spot Headphones Button at (0, 0) — Tap to Measure Distance + Mic Balance + All Sync!
         Box(
             modifier = Modifier
                 .offset {
                     IntOffset(
-                        listenerX.roundToInt() - with(density) { 19.dp.roundToPx() },
-                        listenerY.roundToInt() - with(density) { 19.dp.roundToPx() }
+                        listenerX.roundToInt() - with(density) { 21.dp.roundToPx() },
+                        listenerY.roundToInt() - with(density) { 21.dp.roundToPx() }
                     )
                 }
-                .size(38.dp),
+                .size(42.dp),
             contentAlignment = Alignment.Center
         ) {
             // Subtle front-facing direction triangle (+Y)
@@ -621,18 +652,30 @@ fun MinimalAudioScreen(
             }
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(38.dp)
+                    .shadow(if (calRunning) 12.dp else 6.dp, CircleShape, ambientColor = accentColor, spotColor = accentColor)
                     .clip(CircleShape)
-                    .background(if (isDark) Color(0xFF151519) else Color(0xFF18181B))
-                    .border(1.4.dp, accentColor.copy(alpha = 0.85f), CircleShape),
+                    .background(if (calRunning) accentColor else if (isDark) Color(0xFF151519) else Color(0xFF18181B))
+                    .border(
+                        width = if (calRunning) 2.dp else 1.6.dp,
+                        color = if (calRunning) Color.White.copy(alpha = 0.7f) else accentColor.copy(alpha = 0.9f),
+                        shape = CircleShape
+                    )
+                    .duoInteractive(CircleShape, focusColor = Color.White) {
+                        runMinimalCalibration("full_sync")
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    Icons.Rounded.Headphones,
-                    contentDescription = "Vị trí người nghe",
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
+                if (calRunning) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                } else {
+                    Icon(
+                        Icons.Rounded.Headphones,
+                        contentDescription = "Đo khoảng cách, cân bằng loa và All Sync",
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
             }
         }
 
@@ -794,10 +837,11 @@ fun MinimalAudioScreen(
             }
         }
 
-        // 4. Ultra-clean Top Floating Bar (Mode switch + Acoustic Distance / Mic Calibrate + Fit / Reset)
+        // 4. Ultra-clean Top Floating Bar (Mode switch + Explicit "Đo vị trí loa" / Mic Calibrate + Fit / Reset)
         MinimalSpatialTopBar(
             isLiveAppMode = isLiveAppMode,
             calRunning = calRunning,
+            isCompactWidth = maxWidth < 470.dp,
             calBannerText = calBannerText,
             onSelectMode = { appMode ->
                 if (appMode && !isLiveAppMode) {
@@ -856,27 +900,38 @@ fun MinimalAudioScreen(
                     onClose = { selectedSpeakerId = null }
                 )
             } else if (showVolumeControl) {
+                val masterPct = if (state.sourceVolumeMuted) 0 else state.localSystemVolumePct.coerceIn(0, 100)
                 MinimalAudioVolumePill(
-                    volume = state.musicVolume,
-                    onVolumeChange = { v ->
-                        client.setMusicVolume(v)
-                        client.setLocalSystemVolume((v * 100f).roundToInt())
-                    }
+                    volumePct = masterPct,
+                    muted = state.sourceVolumeMuted || masterPct == 0,
+                    deviceCount = resolvedSpeakers.size,
+                    onToggleMute = { client.toggleAllSpeakersMute(!(state.sourceVolumeMuted || masterPct == 0)) },
+                    onVolumeChange = { pct -> client.setAllSpeakersVolume(pct) },
+                    onClose = { showVolumeControl = false }
                 )
             }
 
+            val effDurMs = state.musicDurationMs.takeIf { it > 0 }
+                ?: (state.currentTrack?.durationMs?.toInt() ?: 0)
             MinimalSpatialBottomDock(
                 isLiveAppMode = isLiveAppMode,
                 isPlaying = state.musicPlaying,
+                trackSeed = state.currentTrack?.id ?: state.currentTrack?.title ?: "duo-audio",
                 trackTitle = state.currentTrack?.title,
                 trackCount = allTracks.size,
                 speakerCount = resolvedSpeakers.size,
-                volumePct = (state.musicVolume * 100f).roundToInt().coerceIn(0, 100),
+                positionMs = state.musicPositionMs,
+                durationMs = effDurMs,
+                audioLevel = state.musicAudioLevel,
+                wavePhase = wavePhase,
+                masterVolumePct = if (state.sourceVolumeMuted) 0 else state.localSystemVolumePct.coerceIn(0, 100),
+                masterMuted = state.sourceVolumeMuted || state.localSystemVolumePct == 0,
                 volumeOpen = showVolumeControl,
                 onOpenTracks = { showTrackSheet = true },
                 onPrev = { client.skipTrack(-1) },
                 onPlayPause = { triggerPlayPause() },
                 onNext = { client.skipTrack(1) },
+                onSeekMs = { targetMs -> client.seekMusic(targetMs) },
                 onToggleVolume = {
                     selectedSpeakerId = null
                     showVolumeControl = !showVolumeControl
@@ -902,6 +957,7 @@ fun MinimalAudioScreen(
 private fun MinimalSpatialTopBar(
     isLiveAppMode: Boolean,
     calRunning: Boolean,
+    isCompactWidth: Boolean,
     calBannerText: String,
     onSelectMode: (Boolean) -> Unit,
     onMeasureDistance: () -> Unit,
@@ -920,30 +976,34 @@ private fun MinimalSpatialTopBar(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Left: Acoustic Distance + Mic Balance compact icon pills
+        val measureGroup: @Composable () -> Unit = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(30.dp)
+                        .height(30.dp)
                         .clip(CircleShape)
                         .background(DuoColors.Surface)
                         .border(1.dp, if (calRunning) DuoColors.Accent else DuoColors.Hairline, CircleShape)
-                        .duoInteractive(CircleShape) { onMeasureDistance() },
-                    contentAlignment = Alignment.Center
+                        .duoInteractive(CircleShape) { onMeasureDistance() }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     if (calRunning) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = DuoColors.Accent)
+                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = DuoColors.Accent)
                     } else {
-                        Icon(Icons.Rounded.Straighten, contentDescription = "Đo khoảng cách sóng âm", tint = DuoColors.Accent, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Straighten, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
                     }
+                    Text(
+                        text = if (calRunning) "Đang đo..." else "Đo vị trí loa",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.Accent,
+                        maxLines = 1
+                    )
                 }
                 Box(
                     modifier = Modifier
@@ -954,11 +1014,12 @@ private fun MinimalSpatialTopBar(
                         .duoInteractive(CircleShape) { onCalibrateMic() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Mic, contentDescription = "Cân bằng bằng micro", tint = DuoColors.InkPrimary, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Rounded.Mic, contentDescription = "Cân bằng bằng micro", tint = DuoColors.InkPrimary, modifier = Modifier.size(14.dp))
                 }
             }
+        }
 
-            // Center: Thư viện | Mọi ứng dụng pill
+        val modeSwitchGroup: @Composable () -> Unit = {
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
@@ -988,8 +1049,9 @@ private fun MinimalSpatialTopBar(
                     }
                 }
             }
+        }
 
-            // Right: Subtle 2D Zoom / Fit / Reset micro-buttons
+        val zoomGroup: @Composable () -> Unit = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1038,6 +1100,34 @@ private fun MinimalSpatialTopBar(
                 ) {
                     Icon(Icons.Rounded.RestartAlt, contentDescription = "Đặt lại 2D", tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
                 }
+            }
+        }
+
+        if (isCompactWidth) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                modeSwitchGroup()
+                zoomGroup()
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                measureGroup()
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                measureGroup()
+                modeSwitchGroup()
+                zoomGroup()
             }
         }
 
@@ -1179,29 +1269,44 @@ private fun MinimalSpatialSelectedSpeakerBar(
 
 @Composable
 private fun MinimalAudioVolumePill(
-    volume: Float,
-    onVolumeChange: (Float) -> Unit
+    volumePct: Int,
+    muted: Boolean,
+    deviceCount: Int,
+    onToggleMute: () -> Unit,
+    onVolumeChange: (Int) -> Unit,
+    onClose: () -> Unit
 ) {
-    val volPct = (volume * 100f).roundToInt().coerceIn(0, 100)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(DuoColors.Surface)
-            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(18.dp))
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .border(1.dp, DuoColors.Accent.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(
-            if (volPct <= 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-            contentDescription = null,
-            tint = DuoColors.Accent,
-            modifier = Modifier.size(16.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .duoInteractive(CircleShape) { onToggleMute() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (muted || volumePct <= 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = "Tắt/bật tiếng tổng thể",
+                tint = DuoColors.Accent,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Column(modifier = Modifier.widthIn(min = 86.dp)) {
+            Text("Âm lượng tổng thể", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkPrimary, maxLines = 1)
+            Text("$deviceCount thiết bị", fontSize = 9.5.sp, color = DuoColors.InkMuted, maxLines = 1)
+        }
         Slider(
-            value = volume.coerceIn(0f, 1f),
-            onValueChange = onVolumeChange,
+            value = (volumePct.coerceIn(0, 100) / 100f),
+            onValueChange = { v -> onVolumeChange((v * 100f).roundToInt().coerceIn(0, 100)) },
             valueRange = 0f..1f,
             modifier = Modifier.weight(1f),
             colors = SliderDefaults.colors(
@@ -1210,7 +1315,125 @@ private fun MinimalAudioVolumePill(
                 inactiveTrackColor = DuoColors.Hairline
             )
         )
-        Text("$volPct%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.InkSecondary)
+        Text("$volumePct%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .duoInteractive(CircleShape) { onClose() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Close, contentDescription = "Đóng", tint = DuoColors.InkMuted, modifier = Modifier.size(13.dp))
+        }
+    }
+}
+
+private fun formatMinimalClock(ms: Int): String {
+    if (ms <= 0) return "0:00"
+    val totalSec = ms / 1000
+    val m = totalSec / 60
+    val s = totalSec % 60
+    return "$m:${if (s < 10) "0" else ""}$s"
+}
+
+@Composable
+private fun MinimalSoundWaveSeekBar(
+    trackSeed: String,
+    isLiveAppMode: Boolean,
+    isPlaying: Boolean,
+    progressRatio: Float,
+    audioLevel: Float,
+    wavePhase: Float,
+    durationMs: Int,
+    onSeekRatio: (Float) -> Unit
+) {
+    val barCount = 38
+    val baseBars = remember(trackSeed) {
+        var h = 2166136261L
+        for (ch in trackSeed) {
+            h = (h xor ch.code.toLong()) * 16777619L
+        }
+        FloatArray(barCount) { idx ->
+            val t = idx.toFloat() / (barCount - 1).coerceAtLeast(1)
+            val s = sin(((h % 97).toDouble()) * 0.13 + idx * 0.62) * 0.32 + cos(idx * 1.19 + (h and 31L) * 0.2) * 0.24
+            val env = 0.68 + 0.32 * sin(t * PI)
+            ((0.46 + s) * env).toFloat().coerceIn(0.18f, 0.96f)
+        }
+    }
+    var dragRatio by remember { mutableStateOf<Float?>(null) }
+    val displayRatio = (dragRatio ?: progressRatio).coerceIn(0f, 1f)
+    val accentColor = DuoColors.Accent
+    val idleColor = DuoColors.Hairline
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .pointerInput(isLiveAppMode, durationMs) {
+                if (isLiveAppMode || durationMs <= 0) return@pointerInput
+                detectTapGestures { offset ->
+                    val r = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    onSeekRatio(r)
+                }
+            }
+            .pointerInput(isLiveAppMode, durationMs) {
+                if (isLiveAppMode || durationMs <= 0) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragRatio = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        dragRatio = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    },
+                    onDragEnd = {
+                        dragRatio?.let { onSeekRatio(it) }
+                        dragRatio = null
+                    },
+                    onDragCancel = { dragRatio = null }
+                )
+            }
+    ) {
+        val gap = 3.dp.toPx()
+        val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(2f)
+        val liveAmp = (audioLevel * 2.1f).coerceIn(0f, 1f)
+        val angleBase = wavePhase * 2f * PI.toFloat()
+
+        for (i in 0 until barCount) {
+            val barPos = (i + 0.5f) / barCount.toFloat()
+            val played = isLiveAppMode || barPos <= displayRatio
+            val distHead = abs(barPos - displayRatio)
+            val normH = when {
+                isLiveAppMode -> (
+                    0.18f + liveAmp *
+                        (0.35f + 0.65f * abs(sin(angleBase * 2f + i * 0.42f))) *
+                        (0.65f + 0.35f * sin((i.toFloat() / barCount) * PI.toFloat()))
+                    ).coerceIn(0.14f, 1f)
+                isPlaying -> (
+                    baseBars[i] * (
+                        0.76f + liveAmp * 0.42f * (if (distHead < 0.14f) 1f else 0.45f) *
+                            (0.6f + 0.4f * sin(angleBase * 2.5f + i * 0.55f))
+                        )
+                    ).coerceIn(0.18f, 1f)
+                else -> (baseBars[i] * 0.8f).coerceIn(0.16f, 0.9f)
+            }
+            val barH = (size.height * normH).coerceAtLeast(3.dp.toPx())
+            val x = i * (barW + gap)
+            val y = (size.height - barH) / 2f
+            val isPlayhead = !isLiveAppMode && durationMs > 0 && distHead < 0.5f / barCount
+            val col = when {
+                isPlayhead -> Color(0xFFFF8A4C)
+                played && isLiveAppMode -> accentColor.copy(alpha = (0.42f + normH * 0.58f).coerceIn(0.35f, 1f))
+                played -> accentColor
+                else -> idleColor.copy(alpha = 0.72f)
+            }
+            drawRoundRect(
+                color = col,
+                topLeft = Offset(x, y),
+                size = Size(barW, barH),
+                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+            )
+        }
     }
 }
 
@@ -1218,119 +1441,152 @@ private fun MinimalAudioVolumePill(
 private fun MinimalSpatialBottomDock(
     isLiveAppMode: Boolean,
     isPlaying: Boolean,
+    trackSeed: String,
     trackTitle: String?,
     trackCount: Int,
     speakerCount: Int,
-    volumePct: Int,
+    positionMs: Int,
+    durationMs: Int,
+    audioLevel: Float,
+    wavePhase: Float,
+    masterVolumePct: Int,
+    masterMuted: Boolean,
     volumeOpen: Boolean,
     onOpenTracks: () -> Unit,
     onPrev: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
+    onSeekMs: (Int) -> Unit,
     onToggleVolume: () -> Unit
 ) {
-    Row(
+    val isLiveOrPlaying = isPlaying || isLiveAppMode
+    val progressRatio = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(24.dp))
             .background(DuoColors.Surface)
-            .border(1.dp, DuoColors.Hairline, CircleShape)
+            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(24.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(DuoColors.Canvas)
-                    .border(1.dp, DuoColors.Hairline, CircleShape)
-                    .duoInteractive(CircleShape) { onOpenTracks() },
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Danh sách nhạc", tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) { onOpenTracks() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Danh sách nhạc", tint = DuoColors.Accent, modifier = Modifier.size(16.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            isLiveAppMode -> "Phát nền mọi ứng dụng"
+                            !trackTitle.isNullOrBlank() -> trackTitle
+                            trackCount > 0 -> "$trackCount bài nhạc sẵn sàng"
+                            else -> "Kéo loa để bố trí 2D"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DuoColors.InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when {
+                            isLiveAppMode -> "$speakerCount loa 2D · Sóng âm trực tiếp"
+                            durationMs > 0 -> "${formatMinimalClock(positionMs)} / ${formatMinimalClock(durationMs)} · $speakerCount loa 2D"
+                            else -> "$speakerCount loa 2D · Tổng $masterVolumePct%"
+                        },
+                        fontSize = 10.sp,
+                        color = DuoColors.InkMuted,
+                        maxLines = 1
+                    )
+                }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = when {
-                        isLiveAppMode -> "Phát nền mọi ứng dụng"
-                        !trackTitle.isNullOrBlank() -> trackTitle
-                        trackCount > 0 -> "$trackCount bài nhạc sẵn sàng"
-                        else -> "Kéo loa để bố trí 2D"
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = DuoColors.InkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "$speakerCount loa 2D · Âm lượng $volumePct%",
-                    fontSize = 10.sp,
-                    color = DuoColors.InkMuted,
-                    maxLines = 1
-                )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .duoInteractive(CircleShape) { onPrev() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.SkipPrevious, contentDescription = "Bài trước", tint = DuoColors.InkPrimary, modifier = Modifier.size(18.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(DuoColors.Accent)
+                        .duoInteractive(CircleShape, focusColor = Color.White) { onPlayPause() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (isLiveOrPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Phát / Tạm dừng",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .duoInteractive(CircleShape) { onNext() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.SkipNext, contentDescription = "Bài tiếp", tint = DuoColors.InkPrimary, modifier = Modifier.size(18.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(if (volumeOpen) DuoColors.AccentSoft else Color.Transparent)
+                        .duoInteractive(CircleShape) { onToggleVolume() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (masterMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Âm lượng tổng thể",
+                        tint = if (volumeOpen) DuoColors.Accent else DuoColors.InkSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .duoInteractive(CircleShape) { onPrev() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.SkipPrevious, contentDescription = "Bài trước", tint = DuoColors.InkPrimary, modifier = Modifier.size(18.dp))
+        // Integrated Sound-Wave Seek Bar directly inside the bottom music dock
+        MinimalSoundWaveSeekBar(
+            trackSeed = trackSeed,
+            isLiveAppMode = isLiveAppMode,
+            isPlaying = isPlaying,
+            progressRatio = progressRatio,
+            audioLevel = audioLevel,
+            wavePhase = wavePhase,
+            durationMs = durationMs,
+            onSeekRatio = { ratio ->
+                if (durationMs > 0) onSeekMs((ratio * durationMs).roundToInt())
             }
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(DuoColors.Accent)
-                    .duoInteractive(CircleShape, focusColor = Color.White) { onPlayPause() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = "Phát / Tạm dừng",
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .duoInteractive(CircleShape) { onNext() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Bài tiếp", tint = DuoColors.InkPrimary, modifier = Modifier.size(18.dp))
-            }
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(if (volumeOpen) DuoColors.AccentSoft else Color.Transparent)
-                    .duoInteractive(CircleShape) { onToggleVolume() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = "Âm lượng",
-                    tint = if (volumeOpen) DuoColors.Accent else DuoColors.InkSecondary,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
+        )
     }
 }
 

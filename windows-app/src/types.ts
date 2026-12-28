@@ -12,6 +12,7 @@ export interface DuoLogEntry {
 
 export type AuthChannel = 'email' | 'phone' | 'telegram' | 'zalo';
 export type StreamDirection = 'android_to_win' | 'win_to_android';
+export type LiveAudioDirection = 'off' | 'win_to_android' | 'android_to_win';
 export type ProjectMode = 'source_only' | 'duplicate' | 'extend' | 'second_only' | 'kvm';
 
 export type KvmButtonAction =

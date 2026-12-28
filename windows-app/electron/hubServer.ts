@@ -3462,6 +3462,7 @@ export class DuoHubServer {
       }
 
       case 'source_volume': {
+        const targetOs = String(msg.target || 'windows');
         const act = String(msg.action || 'set');
         const op =
           act === 'get'
@@ -3477,6 +3478,7 @@ export class DuoHubServer {
             this.lastVolumeLogMs = now;
             duoLogger.info('audio', `Remote peer set Windows Master Volume -> ${st.level}%${st.muted ? ' (MUTED)' : ''}`, {
               from: peer.info.deviceName,
+              target: targetOs,
               ok: st.ok,
             });
           }
@@ -3490,6 +3492,13 @@ export class DuoHubServer {
           this.sendToLocal(payload);
           this.broadcastToPeers(payload, false);
         });
+        if (targetOs === 'all') {
+          for (const other of this.peers.values()) {
+            if (other.info.peerId !== peer.info.peerId) {
+              this.sendToSpecificPeer(other, msg);
+            }
+          }
+        }
         return;
       }
 
@@ -4059,21 +4068,44 @@ export class DuoHubServer {
     }
   }
 
+  private nativeLoopbackActive = false;
+  private lastSyncPcmTxMs = 0;
+
+  public setNativeLoopbackActive(active: boolean): void {
+    this.nativeLoopbackActive = active;
+  }
+
   public emitLocalAudioLevel(level: number): void {
     this.sendToLocal({ type: 'audio_level', level });
   }
 
-  public broadcastAudioBinary(data: Buffer | ArrayBuffer | Uint8Array): void {
-    this.lastLocalAudioTxMs = Date.now();
+  public broadcastAudioBinary(
+    data: Buffer | ArrayBuffer | Uint8Array,
+    source: 'native' | 'local_ws' = 'local_ws'
+  ): void {
+    const now = Date.now();
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-    const isSyncPcm = Boolean(buf.length >= 4 && buf.readUInt32BE(0) === 0x44554f53);
+    const magic = buf.length >= 4 ? buf.readUInt32BE(0) : 0;
+    const isSyncPcm = magic === 0x44554f53; // "DUOS" (Library sample-accurate stream)
+    const isLivePcm = magic === 0x44554f41; // "DUOA" (Live loopback stream)
+
+    // Strict Single-Source Audio Gate: eliminates 2x–4x interleaved packet floods & buffer overflow crackle!
+    if (isSyncPcm) {
+      this.lastSyncPcmTxMs = now;
+    } else if (isLivePcm) {
+      // Never leak live loopback packets on top of Library SampleSync music!
+      if (now - this.lastSyncPcmTxMs < 1500) return;
+      // Never allow renderer getDisplayMedia fallback to collide with active Native WASAPI Process Loopback!
+      if (source === 'local_ws' && this.nativeLoopbackActive) return;
+    }
+
+    this.lastLocalAudioTxMs = now;
     const maxBacklog = isSyncPcm ? 960_000 : 384_000;
     for (const peer of this.peers.values()) {
       if (!peer.info.audioSyncEnabled) continue;
       const target = peer.audioWs;
       if (!target || target.readyState !== WebSocket.OPEN) continue;
       if (target.bufferedAmount > maxBacklog) {
-        const now = Date.now();
         if (now - this.lastAudioDropWarnTs > 10_000) {
           this.lastAudioDropWarnTs = now;
           duoLogger.warn('audio', `Audio packet dropped for ${peer.info.deviceName} (WS backlog > ${Math.round(maxBacklog / 1024)}KB)`, {

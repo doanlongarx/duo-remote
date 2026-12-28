@@ -191,6 +191,7 @@ export class WindowsAudioBridge {
   private captureCtx: AudioContext | null = null;
   private captureStream: MediaStream | null = null;
   private captureNode: AudioWorkletNode | null = null;
+  private captureGeneration = 0;
 
   private playbackCtx: AudioContext | null = null;
   private playbackNode: AudioWorkletNode | null = null;
@@ -207,34 +208,55 @@ export class WindowsAudioBridge {
     existingAudioTrack?: MediaStreamTrack | null
   ): Promise<void> {
     this.stopCapture();
+    const gen = ++this.captureGeneration;
 
     let track = existingAudioTrack || null;
+    let ownedStream: MediaStream | null = null;
     if (!track) {
       const media = await navigator.mediaDevices.getDisplayMedia({
         video: { width: { ideal: 64 }, height: { ideal: 64 }, frameRate: { ideal: 1 } },
         audio: true,
       });
       for (const vt of media.getVideoTracks()) vt.stop();
+      if (gen !== this.captureGeneration) {
+        for (const t of media.getTracks()) t.stop();
+        return;
+      }
       track = media.getAudioTracks()[0] || null;
-      this.captureStream = media;
+      ownedStream = media;
     }
 
     if (!track) {
+      if (ownedStream) for (const t of ownedStream.getTracks()) t.stop();
       void window.duo?.addLog?.('error', 'audio', 'Windows loopback audio track unavailable');
       throw new Error('Windows loopback audio track not available');
     }
 
     const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'playback' });
-    this.captureCtx = ctx;
     const actualRate = Math.round(ctx.sampleRate || 48000);
-    void window.duo?.addLog?.('info', 'audio', `Started Windows live audio capture @ ${actualRate}Hz (20ms frames)`);
 
     const blobUrl = URL.createObjectURL(new Blob([CAPTURE_WORKLET_CODE], { type: 'application/javascript' }));
     try {
       await ctx.audioWorklet.addModule(blobUrl);
+    } catch (err) {
+      void ctx.close().catch(() => undefined);
+      if (ownedStream) for (const t of ownedStream.getTracks()) t.stop();
+      throw err;
     } finally {
       URL.revokeObjectURL(blobUrl);
     }
+
+    // CRITICAL: If another startCapture() or stopCapture() occurred during async awaits, tear down immediately
+    // so we NEVER leak concurrent duplicate AudioWorklet captures (which caused 3x–4x packet floods & crackling)!
+    if (gen !== this.captureGeneration) {
+      void ctx.close().catch(() => undefined);
+      if (ownedStream) for (const t of ownedStream.getTracks()) t.stop();
+      return;
+    }
+
+    this.captureCtx = ctx;
+    this.captureStream = ownedStream;
+    void window.duo?.addLog?.('info', 'audio', `Started Windows live audio capture @ ${actualRate}Hz (20ms frames)`);
 
     const source = ctx.createMediaStreamSource(new MediaStream([track]));
     const node = new AudioWorkletNode(ctx, 'duo-pcm-capture', { channelCount: 2 });
@@ -242,13 +264,14 @@ export class WindowsAudioBridge {
 
     let lastSoundMs = performance.now();
     node.port.onmessage = (ev) => {
+      if (gen !== this.captureGeneration || this.captureNode !== node) return;
       const { pcm, peak } = ev.data as { pcm: ArrayBuffer; peak: number };
       onLevel?.(peak);
       const now = performance.now();
-      if (peak > 0.00015) {
+      if (peak > 0.00012) {
         lastSoundMs = now;
-      } else if (now - lastSoundMs > 1200) {
-        // Skip pure digital silence frames after 1.2s hang-time so silent playback never clogs Wi-Fi WS queue
+      } else if (now - lastSoundMs > 8000) {
+        // Generous 8s hang-time prevents quiet passages from starving Android AudioFlinger into UNDERRUN pops!
         return;
       }
       const packet = packAudioFrame(new Int16Array(pcm), actualRate, 2, now * 1000, true);
@@ -261,22 +284,32 @@ export class WindowsAudioBridge {
     node.connect(silentGain);
     silentGain.connect(ctx.destination);
     await ctx.resume();
+    if (gen !== this.captureGeneration) {
+      this.stopCapture();
+    }
   }
 
   public stopCapture(): void {
-    try {
-      this.captureNode?.disconnect();
-    } catch {
-      // ignore
-    }
+    this.captureGeneration++;
+    const node = this.captureNode;
     this.captureNode = null;
-    if (this.captureCtx) {
-      void this.captureCtx.close();
-      this.captureCtx = null;
+    if (node) {
+      try {
+        node.port.onmessage = null;
+        node.disconnect();
+      } catch {
+        // ignore
+      }
     }
-    if (this.captureStream) {
-      for (const t of this.captureStream.getTracks()) t.stop();
-      this.captureStream = null;
+    const ctx = this.captureCtx;
+    this.captureCtx = null;
+    if (ctx) {
+      void ctx.close().catch(() => undefined);
+    }
+    const stream = this.captureStream;
+    this.captureStream = null;
+    if (stream) {
+      for (const t of stream.getTracks()) t.stop();
     }
   }
 

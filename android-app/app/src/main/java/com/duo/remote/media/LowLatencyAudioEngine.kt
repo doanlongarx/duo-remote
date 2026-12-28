@@ -56,6 +56,10 @@ class LowLatencyAudioEngine {
     @Volatile
     private var playbackVolume = 1.0f
 
+    @Volatile
+    var onLevel: ((Float) -> Unit)? = null
+    private var lastLevelEmitMs = 0L
+
     private val packetsRx = AtomicLong(0L)
     private val underrunCount = AtomicInteger(0)
     private val overflowCount = AtomicInteger(0)
@@ -108,11 +112,11 @@ class LowLatencyAudioEngine {
             .build()
 
         val actualTrackBufBytes = (track.bufferSizeInFrames * BYTES_PER_FRAME).coerceAtLeast(trackBufBytes)
-        val jitterMarginBytes = (((sr * BYTES_PER_FRAME * 60L) / 1000L).toInt() / 4) * 4
-        // Prime strictly above AudioTrack's internal buffer so filling AudioTrack leaves a 60ms cushion in the ring.
+        val jitterMarginBytes = (((sr * BYTES_PER_FRAME * 90L) / 1000L).toInt() / 4) * 4
+        // Prime strictly above AudioTrack's internal buffer so filling AudioTrack leaves a 90ms cushion in the ring.
         val primeBytes = actualTrackBufBytes + jitterMarginBytes
         val bytesPerSec = (sr * BYTES_PER_FRAME).coerceAtLeast(1)
-        val graceWaitMs = ((actualTrackBufBytes * 1000L) / bytesPerSec / 2L).coerceIn(20L, 45L)
+        val graceWaitMs = ((actualTrackBufBytes * 1000L) / bytesPerSec / 2L).coerceIn(25L, 45L)
 
         activeMaxQueuedBytes = maxOf(
             (((sr * BYTES_PER_FRAME * 440L) / 1000L).toInt() / 4) * 4,
@@ -157,7 +161,7 @@ class LowLatencyAudioEngine {
         playbackThread = Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val outBuf = ByteArray(chunkBytes)
-            val fadeOutBuf = ByteArray(256) // 64 stereo frames fade-out
+            val fadeOutBuf = ByteArray(1024) // 256 stereo frames (~5.3ms) silky fade-out
 
             while (playbackRunning) {
                 var toWrite = 0
@@ -214,15 +218,23 @@ class LowLatencyAudioEngine {
                 if (toWrite > 0) {
                     if (applyFadeIn) applyLinearFadeIn(outBuf, toWrite)
                     val vol = playbackVolume
-                    if (vol < 0.999f) {
-                        var i = 0
-                        while (i + 1 < toWrite) {
-                            val s = ((outBuf[i].toInt() and 0xFF) or (outBuf[i + 1].toInt() shl 8)).toShort()
-                            val scaled = (s * vol).toInt().coerceIn(-32768, 32767)
+                    var peakAbs = 0
+                    var i = 0
+                    while (i + 1 < toWrite) {
+                        val s = ((outBuf[i].toInt() and 0xFF) or (outBuf[i + 1].toInt() shl 8)).toShort()
+                        val scaled = if (vol < 0.999f) (s * vol).toInt().coerceIn(-32768, 32767) else s.toInt()
+                        if (vol < 0.999f) {
                             outBuf[i] = (scaled and 0xFF).toByte()
                             outBuf[i + 1] = ((scaled ushr 8) and 0xFF).toByte()
-                            i += 2
                         }
+                        val a = kotlin.math.abs(scaled)
+                        if (a > peakAbs) peakAbs = a
+                        i += 2
+                    }
+                    val nowLvlMs = System.currentTimeMillis()
+                    if (nowLvlMs - lastLevelEmitMs >= 45L) {
+                        lastLevelEmitMs = nowLvlMs
+                        onLevel?.invoke((peakAbs / 32768f).coerceIn(0f, 1f))
                     }
                     // Remember last stereo sample for click-free fade-out if next tick underruns
                     lastSampleL = readShortLE(outBuf, toWrite - 4)
@@ -234,6 +246,7 @@ class LowLatencyAudioEngine {
                     buildFadeOutRamp(fadeOutBuf, lastSampleL, lastSampleR)
                     lastSampleL = 0
                     lastSampleR = 0
+                    onLevel?.invoke(0f)
                     runCatching {
                         active.write(fadeOutBuf, 0, fadeOutBuf.size, AudioTrack.WRITE_BLOCKING)
                     }
@@ -338,7 +351,7 @@ class LowLatencyAudioEngine {
     }
 
     private fun applyLinearFadeIn(buf: ByteArray, len: Int) {
-        val frames = minOf(64, len / 4)
+        val frames = minOf(128, len / 4)
         for (f in 0 until frames) {
             val gain = f.toFloat() / frames.toFloat()
             val off = f * 4
@@ -387,6 +400,7 @@ class LowLatencyAudioEngine {
         runCatching { audioTrack?.flush() }
         runCatching { audioTrack?.release() }
         audioTrack = null
+        onLevel?.invoke(0f)
     }
 
     @SuppressLint("MissingPermission")
@@ -436,6 +450,19 @@ class LowLatencyAudioEngine {
                 while (capturing) {
                     val read = record.read(buf, 0, buf.size)
                     if (read > 0) {
+                        var peakAbs = 0
+                        var k = 0
+                        while (k + 1 < read) {
+                            val s = ((buf[k].toInt() and 0xFF) or (buf[k + 1].toInt() shl 8)).toShort().toInt()
+                            val a = kotlin.math.abs(s)
+                            if (a > peakAbs) peakAbs = a
+                            k += 2
+                        }
+                        val nowLvlMs = System.currentTimeMillis()
+                        if (nowLvlMs - lastLevelEmitMs >= 45L) {
+                            lastLevelEmitMs = nowLvlMs
+                            onLevel?.invoke((peakAbs / 32768f).coerceIn(0f, 1f))
+                        }
                         val packet = DuoProtocol.packAudioFrame(
                             pcmBytes = buf,
                             length = read,
@@ -467,6 +494,7 @@ class LowLatencyAudioEngine {
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null
+        onLevel?.invoke(0f)
     }
 
     fun release() {

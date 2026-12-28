@@ -20,7 +20,8 @@ data class SampleSyncStats(
     val skewPpm: Int = 0,
     val dacLatencyMs: Int = 0,
     val positionMs: Int = 0,
-    val timestampLocked: Boolean = false
+    val timestampLocked: Boolean = false,
+    val audioLevel: Float = 0f
 )
 
 /**
@@ -40,7 +41,7 @@ class SampleAccurateAudioEngine(
         const val DEFAULT_SR = 48000
         private const val RING_SECONDS = 5
         private const val MAX_FRAMES = DEFAULT_SR * RING_SECONDS // 240,000 stereo frames
-        private const val BLOCK_FRAMES = 240 // 5ms hardware write cadence
+        private const val BLOCK_FRAMES = 480 // 10ms hardware write cadence (eliminates AudioFlinger UNDERRUN crackle)
     }
 
     private val lock = Object()
@@ -106,29 +107,32 @@ class SampleAccurateAudioEngine(
         frameIndex: Long,
         pcmBytes: ByteArray
     ) {
-        val frames = pcmBytes.size / (2 * channels.coerceIn(1, 2))
-        if (frames <= 0) return
+        val ch = channels.coerceIn(1, 2)
+        val frames = pcmBytes.size / (2 * ch)
+        if (frames <= 0 || trackGen != activeGen) return
+        // Decode PCM16 -> Float32 OUTSIDE lock so audio render thread never stalls waiting on network decoding
         val bb = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val tmpL = FloatArray(frames)
+        val tmpR = if (ch == 1) tmpL else FloatArray(frames)
+        if (ch == 1) {
+            for (i in 0 until frames) {
+                tmpL[i] = bb.short / 32768f
+            }
+        } else {
+            for (i in 0 until frames) {
+                tmpL[i] = bb.short / 32768f
+                tmpR[i] = bb.short / 32768f
+            }
+        }
         synchronized(lock) {
             if (trackGen != activeGen) return
             if (sr != sampleRate && sr > 0) sampleRate = sr
-            if (channels == 1) {
-                for (i in 0 until frames) {
-                    val f = frameIndex + i
-                    val slot = (f % MAX_FRAMES).toInt()
-                    val v = bb.short / 32768f
-                    ringL[slot] = v
-                    ringR[slot] = v
-                    ringStamp[slot] = f
-                }
-            } else {
-                for (i in 0 until frames) {
-                    val f = frameIndex + i
-                    val slot = (f % MAX_FRAMES).toInt()
-                    ringL[slot] = bb.short / 32768f
-                    ringR[slot] = bb.short / 32768f
-                    ringStamp[slot] = f
-                }
+            for (i in 0 until frames) {
+                val f = frameIndex + i
+                val slot = (f % MAX_FRAMES).toInt()
+                ringL[slot] = tmpL[i]
+                ringR[slot] = tmpR[i]
+                ringStamp[slot] = f
             }
             val endFrame = frameIndex + frames - 1L
             if (endFrame > highestWrittenFrame) highestWrittenFrame = endFrame
@@ -228,8 +232,9 @@ class SampleAccurateAudioEngine(
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(BLOCK_FRAMES * 4 * 4)
-        // Compact HAL buffer (~60ms or device minBuf) keeps AudioTimestamp tight and predictable
-        val desiredBuf = ((sr * 4 * 60L) / 1000L).toInt()
+        // 100ms HAL buffer + PERFORMANCE_MODE_NONE eliminates AudioFlinger UNDERRUN crackles on
+        // Android 9 / Xiaomi / MediaTek TV while AudioTimestamp still delivers microsecond DAC phase!
+        val desiredBuf = ((sr * 4 * 100L) / 1000L).toInt()
         val bufBytes = maxOf(minBuf, (desiredBuf / 4) * 4)
 
         val builder = AudioTrack.Builder()
@@ -250,7 +255,7 @@ class SampleAccurateAudioEngine(
             .setBufferSizeInBytes(bufBytes)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
         }
 
         val track = builder.build()
@@ -298,6 +303,9 @@ class SampleAccurateAudioEngine(
             var integralErr = 0.0
             var ratio = 1.0
             var fadeInRem = 0
+            var fadeInTotal = 64
+            var wasFrameMissing = false
+            var blockPeak = 0f
             var lastPhaseErrUs = 0L
             var lastSkewPpm = 0
             var lastDacLatencyMs = totalGetLatencyMs
@@ -399,7 +407,9 @@ class SampleAccurateAudioEngine(
                     cursorInit = false
                     integralErr = 0.0
                     ratio = 1.0
-                    fadeInRem = 64
+                    fadeInRem = 96
+                    fadeInTotal = 96
+                    wasFrameMissing = false
                     lastPhaseErrUs = 0L
                 }
 
@@ -409,6 +419,7 @@ class SampleAccurateAudioEngine(
                 val effectiveOriginUs = snapOriginUs + if (isSweep) 0L else spatialDelayUs
 
                 if (!snapPlaying || snapGen <= 0 || blockEndHostUs <= effectiveOriginUs) {
+                    blockPeak = 0f
                     // Silent warm keep-alive (smooth exponential decay prevents clicks on pause)
                     for (i in 0 until BLOCK_FRAMES) {
                         lastL *= 0.88f
@@ -421,7 +432,7 @@ class SampleAccurateAudioEngine(
                 } else {
                     var startOut = 0
                     if (nextOutHostUs < effectiveOriginUs) {
-                        // Sub-sample alignment onto exact Beat-1 inside this 5ms block
+                        // Sub-sample alignment onto exact Beat-1 inside this block
                         val waitUs = (effectiveOriginUs - nextOutHostUs).toDouble()
                         val waitFrames = (waitUs * sr.toDouble()) / 1_000_000.0
                         val pad = floor(waitFrames).toInt().coerceIn(0, BLOCK_FRAMES)
@@ -434,7 +445,8 @@ class SampleAccurateAudioEngine(
                         cursorInit = true
                         integralErr = 0.0
                         ratio = 1.0
-                        fadeInRem = 48
+                        fadeInRem = 64
+                        fadeInTotal = 64
                         startOut = pad
                     } else {
                         val desiredFrame =
@@ -445,7 +457,8 @@ class SampleAccurateAudioEngine(
                             cursorInit = true
                             integralErr = 0.0
                             ratio = 1.0
-                            fadeInRem = 48
+                            fadeInRem = 64
+                            fadeInTotal = 64
                         } else {
                             val errFrames = desiredFrame - readCursor
                             lastPhaseErrUs = ((errFrames * 1_000_000.0) / sr.toDouble()).toLong()
@@ -454,17 +467,21 @@ class SampleAccurateAudioEngine(
                                 readCursor = desiredFrame
                                 integralErr = 0.0
                                 ratio = 1.0
-                                fadeInRem = 48
+                                fadeInRem = 96
+                                fadeInTotal = 96
                                 DuoLogger.info(
                                     "audio",
                                     "DAC phase locked (${lastPhaseErrUs}us -> 0us)",
                                     "dacLat=${lastDacLatencyMs}ms ts=$hasLockedTimestamp ptpRtt=${ptpClock.stats.rttUs}us"
                                 )
                             } else {
+                                // ±24 frame (±0.5ms) deadband + smooth EMA prevents AudioTimestamp jitter grain
+                                val effErr = if (abs(errFrames) < 24.0) 0.0 else errFrames
                                 val dtSec = BLOCK_FRAMES.toDouble() / sr.toDouble()
-                                integralErr = (integralErr + errFrames * dtSec).coerceIn(-60.0, 60.0)
-                                val adj = 0.00010 * errFrames + 0.000010 * integralErr
-                                ratio = (1.0 + adj).coerceIn(0.9985, 1.0015)
+                                integralErr = (integralErr + effErr * dtSec).coerceIn(-60.0, 60.0)
+                                val adj = 0.00008 * effErr + 0.000008 * integralErr
+                                val targetRatio = (1.0 + adj).coerceIn(0.9985, 1.0015)
+                                ratio = ratio * 0.85 + targetRatio * 0.15
                                 lastSkewPpm = ((ratio - 1.0) * 1_000_000.0).roundToInt()
                             }
                         }
@@ -472,6 +489,7 @@ class SampleAccurateAudioEngine(
 
                     // Render [startOut .. BLOCK_FRAMES) via 4-point Cubic Hermite Resampler
                     var completedNow = false
+                    var curPeak = 0f
                     synchronized(lock) {
                         for (i in startOut until BLOCK_FRAMES) {
                             if (snapTotalFrames > 0L && readCursor >= snapTotalFrames) {
@@ -483,7 +501,8 @@ class SampleAccurateAudioEngine(
                             val i1 = floor(readCursor).toLong()
                             val slot1 = (i1 % MAX_FRAMES).toInt()
                             if (i1 < 0L || ringStamp[slot1] != i1) {
-                                // Frame not yet buffered -> fade gently to silence without advancing noise
+                                // Frame not yet buffered -> fade gently to silence & mark recovery fade-in
+                                wasFrameMissing = true
                                 lastL *= 0.85f
                                 lastR *= 0.85f
                                 outShorts[i * 2] = (lastL * 32767f).roundToInt().toShort()
@@ -491,17 +510,24 @@ class SampleAccurateAudioEngine(
                                 readCursor += ratio
                                 continue
                             }
+                            if (wasFrameMissing) {
+                                wasFrameMissing = false
+                                fadeInRem = 64
+                                fadeInTotal = 64
+                            }
                             val t = (readCursor - i1).toFloat()
                             var l = hermiteAt(true, i1, t)
                             var r = hermiteAt(false, i1, t)
                             if (fadeInRem > 0) {
-                                val a = 1f - fadeInRem / 48f
+                                val a = (1f - fadeInRem.toFloat() / fadeInTotal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                                 l *= a
                                 r *= a
                                 fadeInRem--
                             }
                             lastL = l
                             lastR = r
+                            val sampleAbs = maxOf(abs(l), abs(r))
+                            if (sampleAbs > curPeak) curPeak = sampleAbs
                             val activeGain: Double
                             val activeBypassLimiter: Boolean
                             if (isSweep) {
@@ -527,6 +553,7 @@ class SampleAccurateAudioEngine(
                             isPlaying = false
                         }
                     }
+                    blockPeak = blockPeak * 0.45f + curPeak.coerceIn(0f, 1f) * 0.55f
                     if (completedNow) {
                         onTrackCompleted()
                     }
@@ -542,7 +569,8 @@ class SampleAccurateAudioEngine(
                 }
 
                 val nowWall = System.currentTimeMillis()
-                if (nowWall - lastLoggedMs >= 400L) {
+                val statsIntervalMs = if (snapPlaying) 85L else 400L
+                if (nowWall - lastLoggedMs >= statsIntervalMs) {
                     lastLoggedMs = nowWall
                     val posMs = ((readCursor * 1000.0) / sr.toDouble()).toInt().coerceAtLeast(0)
                     onStats(
@@ -552,7 +580,8 @@ class SampleAccurateAudioEngine(
                             skewPpm = lastSkewPpm,
                             dacLatencyMs = lastDacLatencyMs,
                             positionMs = posMs,
-                            timestampLocked = hasLockedTimestamp
+                            timestampLocked = hasLockedTimestamp,
+                            audioLevel = if (snapPlaying) blockPeak.coerceIn(0f, 1f) else 0f
                         )
                     )
                 }
@@ -563,20 +592,20 @@ class SampleAccurateAudioEngine(
         }
     }
 
-    // Lock must be held by caller
-    private fun sampleOrZero(left: Boolean, idx: Long): Float {
-        if (idx < 0L) return 0f
+    // Lock must be held by caller; falls back to neighbor sample instead of 0f to prevent Hermite click spikes
+    private fun sampleOrFallback(left: Boolean, idx: Long, fallback: Float): Float {
+        if (idx < 0L) return fallback
         val slot = (idx % MAX_FRAMES).toInt()
-        if (ringStamp[slot] != idx) return 0f
+        if (ringStamp[slot] != idx) return fallback
         return if (left) ringL[slot] else ringR[slot]
     }
 
     // 4-point Cubic Hermite interpolation (lock held)
     private fun hermiteAt(left: Boolean, i1: Long, t: Float): Float {
-        val y0 = sampleOrZero(left, i1 - 1L)
-        val y1 = sampleOrZero(left, i1)
-        val y2 = sampleOrZero(left, i1 + 1L)
-        val y3 = sampleOrZero(left, i1 + 2L)
+        val y1 = sampleOrFallback(left, i1, 0f)
+        val y0 = sampleOrFallback(left, i1 - 1L, y1)
+        val y2 = sampleOrFallback(left, i1 + 1L, y1)
+        val y3 = sampleOrFallback(left, i1 + 2L, y2)
         val c0 = y1
         val c1 = 0.5f * (y2 - y0)
         val c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3

@@ -170,6 +170,7 @@ data class DuoUiState(
     val musicPlaying: Boolean = false,
     val musicPositionMs: Int = 0,
     val musicDurationMs: Int = 0,
+    val musicAudioLevel: Float = 0f,
     val musicVolume: Float = 0.85f,
     val sourceVolumeLevel: Int = 80,
     val sourceVolumeMuted: Boolean = false,
@@ -1195,7 +1196,13 @@ class DuoClient(private val context: Context) {
         }
     )
     val authManager = AuthManager(context)
-    val audioEngine = LowLatencyAudioEngine()
+    val audioEngine = LowLatencyAudioEngine().apply {
+        onLevel = { lvl ->
+            if (_state.value.liveAudioDirection != "off") {
+                _state.value = _state.value.copy(musicAudioLevel = lvl)
+            }
+        }
+    }
     val ptpClock = PtpClockEngine()
     private var lastSampleStatsSendMs = 0L
     val sampleSyncEngine: SampleAccurateAudioEngine by lazy {
@@ -1205,6 +1212,7 @@ class DuoClient(private val context: Context) {
                 val ptpStats = ptpClock.stats
                 _state.value = _state.value.copy(
                     musicPositionMs = if (stats.active) stats.positionMs else _state.value.musicPositionMs,
+                    musicAudioLevel = if (stats.active) stats.audioLevel else 0f,
                     musicSyncDriftMs = stats.phaseErrorUs / 1000L,
                     musicSyncErrorUs = stats.phaseErrorUs,
                     ptpRttUs = ptpStats.rttUs,
@@ -3920,16 +3928,21 @@ class DuoClient(private val context: Context) {
     }
 
     fun toggleLiveAudioBridge(direction: String) {
-        if (_state.value.liveAudioDirection == direction) {
+        if (direction == "off" || _state.value.liveAudioDirection == direction) {
             DuoCaptureService.instance?.stopAudioCapture()
             audioEngine.stopPlayback()
-            _state.value = _state.value.copy(liveAudioDirection = "off")
+            _state.value = _state.value.copy(liveAudioDirection = "off", musicAudioLevel = 0f)
             sendControl(JSONObject().put("type", "audio_bridge_stop"))
             if (_hostClients.value.isNotEmpty()) {
                 peerHubServer.broadcastControl(JSONObject().put("type", "audio_bridge_stop"))
             }
             return
         }
+        // Strict mutual exclusion: pause Library playback before starting All-Apps Live Audio Bridge
+        sampleSyncEngine.pauseSession(-1)
+        runCatching { mediaPlayer?.pause() }
+        dsdPlayer.stop()
+        _state.value = _state.value.copy(musicPlaying = false)
         if (direction == "win_to_android") {
             DuoCaptureService.instance?.stopAudioCapture()
             audioEngine.ensurePlaybackStarted()
@@ -4638,6 +4651,16 @@ class DuoClient(private val context: Context) {
     }
 
     fun playTrackSyncedFromUi(track: TrackInfo) {
+        // Strict mutual exclusion: stop any live All-Apps audio bridge before starting Library track
+        if (_state.value.liveAudioDirection != "off") {
+            DuoCaptureService.instance?.stopAudioCapture()
+            audioEngine.stopPlayback()
+            _state.value = _state.value.copy(liveAudioDirection = "off", musicAudioLevel = 0f)
+            sendControl(JSONObject().put("type", "audio_bridge_stop"))
+            if (_hostClients.value.isNotEmpty()) {
+                peerHubServer.broadcastControl(JSONObject().put("type", "audio_bridge_stop"))
+            }
+        }
         val st = _state.value
         if (st.connected && st.remoteOs == "windows") {
             val sp = if (track.source == "android" && !track.streamPath.startsWith("/api/android-music/stream/and-")) {
@@ -4858,10 +4881,11 @@ class DuoClient(private val context: Context) {
         if (usingDsdPlayer) {
             if (dsdPlayer.isPlaying()) {
                 dsdPlayer.pause()
-                _state.value = _state.value.copy(musicPlaying = false)
+                _state.value = _state.value.copy(musicPlaying = false, musicAudioLevel = 0f)
             } else {
                 dsdPlayer.resume()
                 _state.value = _state.value.copy(musicPlaying = true)
+                triggerAllSync()
             }
             com.duo.remote.media.DuoMediaBrowserService.syncFromState(context, _state.value)
             return
@@ -4875,10 +4899,11 @@ class DuoClient(private val context: Context) {
         runCatching {
             if (mp.isPlaying) {
                 mp.pause()
-                _state.value = _state.value.copy(musicPlaying = false)
+                _state.value = _state.value.copy(musicPlaying = false, musicAudioLevel = 0f)
             } else {
                 mp.start()
                 _state.value = _state.value.copy(musicPlaying = true)
+                triggerAllSync()
             }
             com.duo.remote.media.DuoMediaBrowserService.syncFromState(context, _state.value)
         }
@@ -5224,18 +5249,30 @@ class DuoClient(private val context: Context) {
     }
 
     fun seekMusic(positionMs: Int) {
+        val cleanMs = positionMs.coerceAtLeast(0)
+        val st = _state.value
+        if (st.connected && st.remoteOs == "windows") {
+            _state.value = st.copy(musicPositionMs = cleanMs)
+            sendControl(
+                JSONObject()
+                    .put("type", "music_remote_control")
+                    .put("action", "seek")
+                    .put("positionMs", cleanMs)
+            )
+            return
+        }
         if (usingDsdPlayer) {
-            dsdPlayer.seekTo(positionMs)
-            _state.value = _state.value.copy(musicPositionMs = positionMs)
+            dsdPlayer.seekTo(cleanMs)
+            _state.value = _state.value.copy(musicPositionMs = cleanMs)
             return
         }
         runCatching {
             val mp = mediaPlayer ?: return@runCatching
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val mode = if (seekStallDetectedForTrack) MediaPlayer.SEEK_PREVIOUS_SYNC else MediaPlayer.SEEK_CLOSEST
-                mp.seekTo(positionMs.toLong(), mode)
+                mp.seekTo(cleanMs.toLong(), mode)
             } else {
-                mp.seekTo(positionMs)
+                mp.seekTo(cleanMs)
             }
             scope.launch(Dispatchers.Main) {
                 if (_state.value.musicPlaying && !lagSkippedLocal && !mp.isPlaying) {
@@ -5243,7 +5280,7 @@ class DuoClient(private val context: Context) {
                 }
             }
             seekSettleUntilMs = System.currentTimeMillis() + 3200L
-            _state.value = _state.value.copy(musicPositionMs = positionMs)
+            _state.value = _state.value.copy(musicPositionMs = cleanMs)
         }
     }
 
@@ -5333,6 +5370,39 @@ class DuoClient(private val context: Context) {
                 .put("action", "mute")
                 .put("muted", nextMute)
         )
+    }
+
+    fun setAllSpeakersVolume(pct: Int) {
+        val clamped = pct.coerceIn(0, 100)
+        setMusicVolume(clamped / 100f)
+        handleLocalHardwareVolumeCommand("set", clamped, false)
+        _state.value = _state.value.copy(
+            sourceVolumeLevel = clamped,
+            sourceVolumeMuted = clamped == 0
+        )
+        val cmd = JSONObject()
+            .put("type", "source_volume")
+            .put("target", "all")
+            .put("action", "set")
+            .put("level", clamped)
+        if (_state.value.connected) sendControl(cmd)
+        if (peerHubServer.getConnectedClients().isNotEmpty()) {
+            peerHubServer.broadcastControl(cmd)
+        }
+    }
+
+    fun toggleAllSpeakersMute(muted: Boolean) {
+        handleLocalHardwareVolumeCommand("mute", _state.value.localSystemVolumePct, muted)
+        _state.value = _state.value.copy(sourceVolumeMuted = muted)
+        val cmd = JSONObject()
+            .put("type", "source_volume")
+            .put("target", "all")
+            .put("action", "mute")
+            .put("muted", muted)
+        if (_state.value.connected) sendControl(cmd)
+        if (peerHubServer.getConnectedClients().isNotEmpty()) {
+            peerHubServer.broadcastControl(cmd)
+        }
     }
 
     fun requestRemoteSourceVolume() {
@@ -6397,8 +6467,12 @@ class DuoClient(private val context: Context) {
             "audio_bridge_start" -> {
                 val dir = json.optString("direction")
                 if (dir == "win_to_android") {
+                    // Strict mutual exclusion: pause Library SampleSync whenever Live All-Apps bridge starts!
+                    sampleSyncEngine.pauseSession(-1)
+                    runCatching { mediaPlayer?.pause() }
+                    dsdPlayer.stop()
                     audioEngine.ensurePlaybackStarted()
-                    _state.value = _state.value.copy(liveAudioDirection = "win_to_android")
+                    _state.value = _state.value.copy(liveAudioDirection = "win_to_android", musicPlaying = false)
                 } else if (dir == "android_to_win") {
                     toggleLiveAudioBridge("android_to_win")
                 }
@@ -6406,7 +6480,7 @@ class DuoClient(private val context: Context) {
             "audio_bridge_stop" -> {
                 DuoCaptureService.instance?.stopAudioCapture()
                 audioEngine.stopPlayback()
-                _state.value = _state.value.copy(liveAudioDirection = "off")
+                _state.value = _state.value.copy(liveAudioDirection = "off", musicAudioLevel = 0f)
             }
             "music_library_sync" -> {
                 if (json.optString("source") == "windows") {
@@ -6477,6 +6551,9 @@ class DuoClient(private val context: Context) {
             }
             "music_sync_pcm_start" -> {
                 scheduledSyncPlayJob?.cancel()
+                // Strict mutual exclusion: stop any live All-Apps AudioTrack before starting Library SampleSync!
+                DuoCaptureService.instance?.stopAudioCapture()
+                audioEngine.stopPlayback()
                 runCatching { mediaPlayer?.pause() }
                 dsdPlayer.stop()
                 lagSkippedLocal = false
@@ -6512,6 +6589,7 @@ class DuoClient(private val context: Context) {
                 setMusicVolume(vol)
                 _state.value = _state.value.copy(
                     currentTrack = track,
+                    liveAudioDirection = "off",
                     musicPlaying = true,
                     musicDurationMs = durMs,
                     musicPositionMs = ((startFrame * 1000L) / sr.coerceAtLeast(1)).toInt(),
