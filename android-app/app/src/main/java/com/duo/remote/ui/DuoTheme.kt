@@ -32,6 +32,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -42,6 +45,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.Job
@@ -121,14 +125,77 @@ fun DuoTheme(themeMode: String = "light", content: @Composable () -> Unit) {
  * D-Pad focus highlight ring ONLY (no extra clickable modifier) — safe to attach to
  * Material Button / OutlinedButton which already handle Touch, Mouse, and D-Pad clicks natively!
  */
-fun Modifier.duoFocusRing(shape: Shape = CircleShape): Modifier = composed {
+fun Modifier.duoFocusRing(
+    shape: Shape = CircleShape,
+    color: Color = DuoColors.Accent
+): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     this
         .onFocusChanged { focused = it.isFocused }
         .then(
-            if (focused) Modifier.border(2.5.dp, DuoColors.Accent, shape)
+            if (focused) Modifier.border(2.5.dp, color, shape)
             else Modifier
         )
+}
+
+/**
+ * Prevents Android TV / D-Pad focus from getting trapped inside Compose TextField / OutlinedTextField.
+ * Explicitly moves focus on D-Pad Up / Down / Tab (and optional Enter/Right/Left) so TV remotes
+ * navigate smoothly between Email, Password, Toggle-Visibility, and Submit controls.
+ */
+fun Modifier.duoTextFieldDpadNav(
+    requester: FocusRequester? = null,
+    up: FocusRequester? = null,
+    down: FocusRequester? = null,
+    left: FocusRequester? = null,
+    right: FocusRequester? = null,
+    onEnter: (() -> Unit)? = null
+): Modifier {
+    val withReq = if (requester != null) this.focusRequester(requester) else this
+    return withReq
+        .focusProperties {
+            if (up != null) this.up = up
+            if (down != null) this.down = down
+            if (left != null) this.left = left
+            if (right != null) this.right = right
+        }
+        .onPreviewKeyEvent { ev ->
+            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (ev.key) {
+                Key.DirectionDown -> {
+                    if (down != null) {
+                        runCatching { down.requestFocus() }
+                        true
+                    } else false
+                }
+                Key.DirectionUp -> {
+                    if (up != null) {
+                        runCatching { up.requestFocus() }
+                        true
+                    } else false
+                }
+                Key.Tab -> {
+                    if (down != null) {
+                        runCatching { down.requestFocus() }
+                        true
+                    } else false
+                }
+                Key.Enter, Key.NumPadEnter -> {
+                    when {
+                        onEnter != null -> {
+                            onEnter()
+                            true
+                        }
+                        down != null -> {
+                            runCatching { down.requestFocus() }
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                else -> false
+            }
+        }
 }
 
 /**
@@ -138,13 +205,14 @@ fun Modifier.duoFocusRing(shape: Shape = CircleShape): Modifier = composed {
 fun Modifier.duoInteractive(
     shape: Shape = CircleShape,
     enabled: Boolean = true,
+    focusColor: Color = DuoColors.Accent,
     onClick: () -> Unit
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     this
         .onFocusChanged { focused = it.isFocused || it.hasFocus }
         .then(
-            if (focused) Modifier.border(2.5.dp, DuoColors.Accent, shape)
+            if (focused) Modifier.border(2.5.dp, focusColor, shape)
             else Modifier
         )
         .onKeyEvent { ev ->

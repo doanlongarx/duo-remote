@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Cloud,
   CloudOff,
@@ -38,6 +38,9 @@ export const AccountSyncCard: React.FC<AccountSyncCardProps> = ({
   const [identifier, setIdentifier] = useState('');
   const [syncPassword, setSyncPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
+  const idInputRef = useRef<HTMLInputElement | null>(null);
+  const passInputRef = useRef<HTMLInputElement | null>(null);
+  const submitBtnRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
@@ -247,6 +250,7 @@ export const AccountSyncCard: React.FC<AccountSyncCardProps> = ({
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8 }}>
             <input
+              ref={idInputRef}
               className="minimal-input"
               style={{ height: 36, fontSize: 12.5 }}
               value={identifier}
@@ -254,10 +258,17 @@ export const AccountSyncCard: React.FC<AccountSyncCardProps> = ({
                 setIdentifier(e.target.value);
                 if (error) setError('');
               }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown' || e.key === 'Enter') {
+                  e.preventDefault();
+                  passInputRef.current?.focus();
+                }
+              }}
               placeholder={loginType === 'email' ? 'tenban@gmail.com' : '0901234567 hoặc +84901234567'}
             />
             <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
               <input
+                ref={passInputRef}
                 className="minimal-input"
                 type={showPass ? 'text' : 'password'}
                 style={{ width: '100%', height: 36, fontSize: 12.5, paddingRight: 32 }}
@@ -267,7 +278,15 @@ export const AccountSyncCard: React.FC<AccountSyncCardProps> = ({
                   if (error) setError('');
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !busy) void handleSignIn();
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    idInputRef.current?.focus();
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    submitBtnRef.current?.focus();
+                  } else if (e.key === 'Enter' && !busy) {
+                    void handleSignIn();
+                  }
                 }}
                 placeholder="Mật khẩu đồng bộ (dùng chung mọi máy)"
               />
@@ -289,10 +308,17 @@ export const AccountSyncCard: React.FC<AccountSyncCardProps> = ({
               </button>
             </div>
             <button
+              ref={submitBtnRef}
               type="button"
               className="btn-pill btn-accent"
               style={{ height: 36, fontSize: 12.5, fontWeight: 700, justifyContent: 'center' }}
               disabled={busy || !identifier.trim() || syncPassword.trim().length < 4}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  passInputRef.current?.focus();
+                }
+              }}
               onClick={() => void handleSignIn()}
             >
               <Cloud size={13} />

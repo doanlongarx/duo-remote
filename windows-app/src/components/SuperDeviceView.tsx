@@ -850,6 +850,9 @@ export const MinimalAccountModal: React.FC<MinimalAccountModalProps> = ({
   const [showPass, setShowPass] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const identifierRef = useRef<HTMLInputElement | null>(null);
+  const passwordRef = useRef<HTMLInputElement | null>(null);
+  const submitBtnRef = useRef<HTMLButtonElement | null>(null);
 
   if (!open) return null;
 
@@ -1032,20 +1035,37 @@ export const MinimalAccountModal: React.FC<MinimalAccountModalProps> = ({
             </div>
 
             <input
+              ref={identifierRef}
               className="duo-input"
               type={loginType === 'email' ? 'email' : 'tel'}
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  passwordRef.current?.focus();
+                }
+              }}
               placeholder={loginType === 'email' ? 'tenban@gmail.com' : '0901 234 567'}
               autoFocus
             />
 
             <div style={{ position: 'relative' }}>
               <input
+                ref={passwordRef}
                 className="duo-input"
                 type={showPass ? 'text' : 'password'}
                 value={syncPassword}
                 onChange={(e) => setSyncPassword(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    identifierRef.current?.focus();
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    submitBtnRef.current?.focus();
+                  }
+                }}
                 placeholder="Mật khẩu đồng bộ (dùng chung các máy)"
                 style={{ width: '100%', paddingRight: 38 }}
               />
@@ -1073,9 +1093,16 @@ export const MinimalAccountModal: React.FC<MinimalAccountModalProps> = ({
             )}
 
             <button
+              ref={submitBtnRef}
               type="submit"
               className="btn-pill btn-accent"
               disabled={busy}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  passwordRef.current?.focus();
+                }
+              }}
               style={{ height: 40, justifyContent: 'center', fontWeight: 700 }}
             >
               {busy ? 'Đang đồng bộ...' : 'Đăng nhập & Đồng bộ'}

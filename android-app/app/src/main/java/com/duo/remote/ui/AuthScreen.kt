@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,9 +37,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duo.remote.core.AuthManager
@@ -291,6 +297,8 @@ private fun AuthHeroVisual(circleDiameter: androidx.compose.ui.unit.Dp) {
 
 @Composable
 private fun AuthOtpFormCard(model: AuthFormModel) {
+    val serverFocus = remember { FocusRequester() }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -314,6 +322,7 @@ private fun AuthOtpFormCard(model: AuthFormModel) {
                         .clip(CircleShape)
                         .background(if (selected) DuoColors.InkPrimary else DuoColors.Canvas)
                         .border(1.dp, if (selected) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
+                        .focusProperties { down = serverFocus }
                         .duoInteractive(CircleShape) { model.onSelectChannel(spec.id) }
                         .padding(vertical = 9.dp),
                     contentAlignment = Alignment.Center
@@ -328,48 +337,103 @@ private fun AuthOtpFormCard(model: AuthFormModel) {
             }
         }
 
-        OutlinedTextField(
-            value = model.serverUrl,
-            onValueChange = model.onServerUrlChange,
-            modifier = Modifier.fillMaxWidth(),
+        AuthOtpServerAndTargetInputs(model = model, serverFocus = serverFocus)
+        AuthOtpVerifySection(model = model)
+    }
+}
+
+@Composable
+private fun AuthOtpServerAndTargetInputs(
+    model: AuthFormModel,
+    serverFocus: FocusRequester
+) {
+    var editingServer by remember { mutableStateOf(false) }
+    var editingTarget by remember { mutableStateOf(false) }
+    val targetFocus = remember { FocusRequester() }
+    val sendBtnFocus = remember { FocusRequester() }
+
+    DuoDpadOutlinedTextField(
+        value = model.serverUrl,
+        onValueChange = model.onServerUrlChange,
+        modifier = Modifier.fillMaxWidth(),
+        focusRequester = serverFocus,
+        down = targetFocus,
+        editing = editingServer,
+        onEditingChange = { editingServer = it },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+        keyboardActions = KeyboardActions(
+            onNext = {
+                editingServer = false
+                editingTarget = true
+            }
+        ),
+        onEnterWhileEditing = {
+            editingServer = false
+            editingTarget = true
+        },
+        label = { Text("Cloud Relay or Host URL", fontSize = 11.5.sp) },
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = DuoColors.Accent,
+            unfocusedBorderColor = DuoColors.Hairline,
+            focusedTextColor = DuoColors.InkPrimary,
+            unfocusedTextColor = DuoColors.InkPrimary
+        )
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        DuoDpadOutlinedTextField(
+            value = model.target,
+            onValueChange = model.onTargetChange,
+            modifier = Modifier.weight(1f),
+            focusRequester = targetFocus,
+            up = serverFocus,
+            down = sendBtnFocus,
+            right = sendBtnFocus,
+            editing = editingTarget,
+            onEditingChange = { editingTarget = it },
             singleLine = true,
-            label = { Text("Cloud Relay or Host URL", fontSize = 11.5.sp) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(
+                onSend = {
+                    editingTarget = false
+                    if (!model.busy && model.target.isNotBlank()) model.onSendOtp()
+                }
+            ),
+            onEnterWhileEditing = {
+                editingTarget = false
+                if (!model.busy && model.target.isNotBlank()) model.onSendOtp()
+            },
+            placeholder = { Text(model.activePlaceholder, fontSize = 12.sp) },
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = DuoColors.InkPrimary,
-                unfocusedBorderColor = DuoColors.Hairline
+                focusedBorderColor = DuoColors.Accent,
+                unfocusedBorderColor = DuoColors.Hairline,
+                focusedTextColor = DuoColors.InkPrimary,
+                unfocusedTextColor = DuoColors.InkPrimary
             )
         )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Button(
+            onClick = model.onSendOtp,
+            enabled = !model.busy && model.target.isNotBlank(),
+            modifier = Modifier
+                .height(50.dp)
+                .focusRequester(sendBtnFocus)
+                .focusProperties {
+                    up = serverFocus
+                    left = targetFocus
+                }
+                .duoFocusRing(RoundedCornerShape(12.dp)),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
         ) {
-            OutlinedTextField(
-                value = model.target,
-                onValueChange = model.onTargetChange,
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text(model.activePlaceholder, fontSize = 12.sp) },
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = DuoColors.InkPrimary,
-                    unfocusedBorderColor = DuoColors.Hairline
-                )
-            )
-            Button(
-                onClick = model.onSendOtp,
-                enabled = !model.busy && model.target.isNotBlank(),
-                modifier = Modifier.height(50.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
-            ) {
-                Text(if (model.busy) "..." else "Send OTP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
+            Text(if (model.busy) "..." else "Send OTP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
-
-        AuthOtpVerifySection(model = model)
     }
 }
 
@@ -409,23 +473,46 @@ private fun AuthOtpVerifySection(model: AuthFormModel) {
     }
 
     if (model.challengeId.isNotBlank()) {
+        var editingOtp by remember { mutableStateOf(false) }
+        val otpFocus = remember { FocusRequester() }
+        val verifyBtnFocus = remember { FocusRequester() }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
+            DuoDpadOutlinedTextField(
                 value = model.otpCode,
                 onValueChange = { model.onOtpChange(it.filter(Char::isDigit).take(6)) },
                 modifier = Modifier.weight(1f),
+                focusRequester = otpFocus,
+                down = verifyBtnFocus,
+                right = verifyBtnFocus,
+                editing = editingOtp,
+                onEditingChange = { editingOtp = it },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        editingOtp = false
+                        if (!model.busy && model.otpCode.length == 6) model.onVerifyOtp()
+                    }
+                ),
+                onEnterWhileEditing = {
+                    editingOtp = false
+                    if (!model.busy && model.otpCode.length == 6) model.onVerifyOtp()
+                },
                 placeholder = { Text("6-digit OTP code", fontSize = 12.sp) },
                 shape = RoundedCornerShape(12.dp)
             )
             Button(
                 onClick = model.onVerifyOtp,
                 enabled = !model.busy && model.otpCode.length == 6,
-                modifier = Modifier.height(50.dp),
+                modifier = Modifier
+                    .height(50.dp)
+                    .focusRequester(verifyBtnFocus)
+                    .focusProperties { left = otpFocus }
+                    .duoFocusRing(CircleShape, Color.White),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
             ) {

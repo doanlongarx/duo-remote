@@ -32,8 +32,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Check
@@ -70,10 +72,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -83,6 +90,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -974,6 +983,14 @@ private fun SuperDeviceRenameDialog(
     onDismiss: () -> Unit
 ) {
     var nameDraft by remember(node.key) { mutableStateOf(node.name) }
+    var editingName by remember { mutableStateOf(false) }
+    val nameFieldFocus = remember { FocusRequester() }
+    val saveBtnFocus = remember { FocusRequester() }
+    val deleteBtnFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(80L)
+        runCatching { nameFieldFocus.requestFocus() }
+    }
     val ipLabel = node.lanIp.takeIf { it.isNotBlank() && it != "127.0.0.1" }
         ?: if (node.route == com.duo.remote.core.SmartRouteKind.USB) "USB 0ms" else "Internet P2P"
 
@@ -1018,11 +1035,28 @@ private fun SuperDeviceRenameDialog(
                 )
             }
 
-            OutlinedTextField(
+            DuoDpadOutlinedTextField(
                 value = nameDraft,
                 onValueChange = { nameDraft = it },
                 modifier = Modifier.fillMaxWidth(),
+                focusRequester = nameFieldFocus,
+                down = saveBtnFocus,
+                editing = editingName,
+                onEditingChange = { editingName = it },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        editingName = false
+                        val clean = nameDraft.trim()
+                        if (clean.isNotEmpty()) onConfirm(clean)
+                    }
+                ),
+                onEnterWhileEditing = {
+                    editingName = false
+                    val clean = nameDraft.trim()
+                    if (clean.isNotEmpty()) onConfirm(clean)
+                },
                 placeholder = { Text("Nhập tên thiết bị...", fontSize = 12.5.sp) },
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -1041,7 +1075,13 @@ private fun SuperDeviceRenameDialog(
                     label = "Lưu tên",
                     icon = Icons.Default.Check,
                     primary = true,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(saveBtnFocus)
+                        .focusProperties {
+                            up = nameFieldFocus
+                            right = deleteBtnFocus
+                        },
                     onClick = {
                         val clean = nameDraft.trim()
                         if (clean.isNotEmpty()) onConfirm(clean)
@@ -1051,7 +1091,13 @@ private fun SuperDeviceRenameDialog(
                     label = "Xóa thiết bị",
                     icon = Icons.Default.DeleteOutline,
                     danger = true,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(deleteBtnFocus)
+                        .focusProperties {
+                            up = nameFieldFocus
+                            left = saveBtnFocus
+                        },
                     onClick = onDelete
                 )
             }
@@ -1087,7 +1133,7 @@ private fun SuperActionPill(
             .clip(CircleShape)
             .background(bg)
             .border(1.dp, border, CircleShape)
-            .duoInteractive(CircleShape) { onClick() }
+            .duoInteractive(CircleShape, focusColor = if (primary) Color.White else DuoColors.Accent) { onClick() }
             .padding(horizontal = 12.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
@@ -1121,6 +1167,35 @@ fun MinimalAccountSyncDialog(
     var syncPassword by remember { mutableStateOf("") }
     var showPass by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
+    var editingIdentifier by remember { mutableStateOf(false) }
+    var editingPassword by remember { mutableStateOf(false) }
+
+    val closeBtnFocus = remember { FocusRequester() }
+    val emailTabFocus = remember { FocusRequester() }
+    val phoneTabFocus = remember { FocusRequester() }
+    val identifierFieldFocus = remember { FocusRequester() }
+    val passwordFieldFocus = remember { FocusRequester() }
+    val togglePassFocus = remember { FocusRequester() }
+    val submitBtnFocus = remember { FocusRequester() }
+    val syncNowBtnFocus = remember { FocusRequester() }
+    val signOutBtnFocus = remember { FocusRequester() }
+
+    LaunchedEffect(accountSync.signedIn) {
+        delay(90L)
+        runCatching {
+            if (accountSync.signedIn) syncNowBtnFocus.requestFocus()
+            else identifierFieldFocus.requestFocus()
+        }
+    }
+
+    val performSubmit: () -> Unit = {
+        val (ok, msg) = onSignIn(loginType, identifier.trim(), syncPassword)
+        if (!ok) {
+            err = msg ?: "Không thể đăng nhập đồng bộ."
+        } else {
+            onDismiss()
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1133,6 +1208,7 @@ fun MinimalAccountSyncDialog(
                 .clip(RoundedCornerShape(24.dp))
                 .background(DuoColors.Surface)
                 .border(1.dp, DuoColors.Hairline, RoundedCornerShape(24.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1153,6 +1229,10 @@ fun MinimalAccountSyncDialog(
                         .clip(CircleShape)
                         .background(DuoColors.Canvas)
                         .border(1.dp, DuoColors.Hairline, CircleShape)
+                        .focusRequester(closeBtnFocus)
+                        .focusProperties {
+                            down = if (accountSync.signedIn) syncNowBtnFocus else emailTabFocus
+                        }
                         .duoInteractive(CircleShape) { onDismiss() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -1202,7 +1282,14 @@ fun MinimalAccountSyncDialog(
                 ) {
                     OutlinedButton(
                         onClick = { onSyncNow() },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(syncNowBtnFocus)
+                            .focusProperties {
+                                up = closeBtnFocus
+                                right = signOutBtnFocus
+                            }
+                            .duoFocusRing(CircleShape),
                         shape = CircleShape
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -1214,7 +1301,14 @@ fun MinimalAccountSyncDialog(
                             onSignOut()
                             onDismiss()
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(signOutBtnFocus)
+                            .focusProperties {
+                                up = closeBtnFocus
+                                left = syncNowBtnFocus
+                            }
+                            .duoFocusRing(CircleShape),
                         shape = CircleShape
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
@@ -1238,14 +1332,27 @@ fun MinimalAccountSyncDialog(
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("email" to "Gmail / Email", "phone" to "Số điện thoại").forEach { (id, label) ->
+                    val tabs = listOf(
+                        Triple("email", "Gmail / Email", emailTabFocus),
+                        Triple("phone", "Số điện thoại", phoneTabFocus)
+                    )
+                    tabs.forEach { (id, label, tabReq) ->
                         val active = loginType == id
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(CircleShape)
                                 .background(if (active) DuoColors.Accent else Color.Transparent)
-                                .duoInteractive(CircleShape) {
+                                .focusRequester(tabReq)
+                                .focusProperties {
+                                    up = closeBtnFocus
+                                    down = identifierFieldFocus
+                                    if (id == "email") right = phoneTabFocus else left = emailTabFocus
+                                }
+                                .duoInteractive(
+                                    shape = CircleShape,
+                                    focusColor = if (active) Color.White else DuoColors.Accent
+                                ) {
                                     loginType = id
                                     err = null
                                 }
@@ -1262,11 +1369,30 @@ fun MinimalAccountSyncDialog(
                     }
                 }
 
-                OutlinedTextField(
+                DuoDpadOutlinedTextField(
                     value = identifier,
                     onValueChange = { identifier = it; err = null },
                     modifier = Modifier.fillMaxWidth(),
+                    focusRequester = identifierFieldFocus,
+                    up = if (loginType == "email") emailTabFocus else phoneTabFocus,
+                    down = passwordFieldFocus,
+                    editing = editingIdentifier,
+                    onEditingChange = { editingIdentifier = it },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (loginType == "email") KeyboardType.Email else KeyboardType.Phone,
+                        imeAction = ImeAction.Next
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = {
+                            editingIdentifier = false
+                            editingPassword = true
+                        }
+                    ),
+                    onEnterWhileEditing = {
+                        editingIdentifier = false
+                        editingPassword = true
+                    },
                     placeholder = {
                         Text(
                             if (loginType == "email") "tenban@gmail.com" else "0901 234 567",
@@ -1282,15 +1408,53 @@ fun MinimalAccountSyncDialog(
                     )
                 )
 
-                OutlinedTextField(
+                DuoDpadOutlinedTextField(
                     value = syncPassword,
                     onValueChange = { syncPassword = it; err = null },
                     modifier = Modifier.fillMaxWidth(),
+                    focusRequester = passwordFieldFocus,
+                    up = identifierFieldFocus,
+                    down = submitBtnFocus,
+                    right = togglePassFocus,
+                    editing = editingPassword,
+                    onEditingChange = { editingPassword = it },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            editingPassword = false
+                            if (identifier.isNotBlank() && syncPassword.length >= 4) {
+                                performSubmit()
+                            } else {
+                                runCatching { submitBtnFocus.requestFocus() }
+                            }
+                        }
+                    ),
+                    onEnterWhileEditing = {
+                        editingPassword = false
+                        if (identifier.isNotBlank() && syncPassword.length >= 4) {
+                            performSubmit()
+                        } else {
+                            runCatching { submitBtnFocus.requestFocus() }
+                        }
+                    },
                     placeholder = { Text("Mật khẩu đồng bộ (dùng chung các máy)", fontSize = 12.5.sp) },
                     visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
-                        IconButton(onClick = { showPass = !showPass }) {
+                        IconButton(
+                            onClick = { showPass = !showPass },
+                            modifier = Modifier
+                                .focusRequester(togglePassFocus)
+                                .focusProperties {
+                                    up = identifierFieldFocus
+                                    down = submitBtnFocus
+                                    left = passwordFieldFocus
+                                }
+                                .duoFocusRing(CircleShape)
+                        ) {
                             Icon(
                                 if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                 contentDescription = null,
@@ -1313,15 +1477,15 @@ fun MinimalAccountSyncDialog(
                 }
 
                 Button(
-                    onClick = {
-                        val (ok, msg) = onSignIn(loginType, identifier.trim(), syncPassword)
-                        if (!ok) {
-                            err = msg ?: "Không thể đăng nhập đồng bộ."
-                        } else {
-                            onDismiss()
+                    onClick = performSubmit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .focusRequester(submitBtnFocus)
+                        .focusProperties {
+                            up = passwordFieldFocus
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                        .duoFocusRing(CircleShape, Color.White),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = DuoColors.Accent,

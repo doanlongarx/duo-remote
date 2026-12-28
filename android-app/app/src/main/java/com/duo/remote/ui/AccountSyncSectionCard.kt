@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Computer
@@ -43,8 +45,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -155,12 +162,24 @@ fun AccountSyncSectionCard(
 
         if (expanded) {
             if (!accountSync.signedIn) {
+                var editingId by remember { mutableStateOf(false) }
+                var editingPass by remember { mutableStateOf(false) }
+                val emailModeFocus = remember { FocusRequester() }
+                val phoneModeFocus = remember { FocusRequester() }
+                val idFieldFocus = remember { FocusRequester() }
+                val passFieldFocus = remember { FocusRequester() }
+                val eyeBtnFocus = remember { FocusRequester() }
+                val signInBtnFocus = remember { FocusRequester() }
+
                 // Login type selector: Gmail vs Phone
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("email" to "Gmail / Email", "phone" to "Số điện thoại").forEach { (mode, label) ->
+                    listOf(
+                        Triple("email", "Gmail / Email", emailModeFocus),
+                        Triple("phone", "Số điện thoại", phoneModeFocus)
+                    ).forEach { (mode, label, modeFocus) ->
                         val active = loginType == mode
                         Box(
                             modifier = Modifier
@@ -168,7 +187,15 @@ fun AccountSyncSectionCard(
                                 .clip(CircleShape)
                                 .background(if (active) DuoColors.Accent else DuoColors.Canvas)
                                 .border(1.dp, if (active) DuoColors.Accent else DuoColors.Hairline, CircleShape)
-                                .duoInteractive(CircleShape) {
+                                .focusRequester(modeFocus)
+                                .focusProperties {
+                                    down = idFieldFocus
+                                    if (mode == "email") right = phoneModeFocus else left = emailModeFocus
+                                }
+                                .duoInteractive(
+                                    shape = CircleShape,
+                                    focusColor = if (active) Color.White else DuoColors.Accent
+                                ) {
                                     loginType = mode
                                     localError = null
                                 }
@@ -185,14 +212,33 @@ fun AccountSyncSectionCard(
                     }
                 }
 
-                OutlinedTextField(
+                DuoDpadOutlinedTextField(
                     value = identifier,
                     onValueChange = {
                         identifier = it
                         localError = null
                     },
                     modifier = Modifier.fillMaxWidth(),
+                    focusRequester = idFieldFocus,
+                    up = if (loginType == "email") emailModeFocus else phoneModeFocus,
+                    down = passFieldFocus,
+                    editing = editingId,
+                    onEditingChange = { editingId = it },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (loginType == "email") KeyboardType.Email else KeyboardType.Phone,
+                        imeAction = ImeAction.Next
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = {
+                            editingId = false
+                            editingPass = true
+                        }
+                    ),
+                    onEnterWhileEditing = {
+                        editingId = false
+                        editingPass = true
+                    },
                     label = {
                         Text(
                             if (loginType == "email") "Địa chỉ Gmail / Email" else "Số điện thoại",
@@ -214,19 +260,51 @@ fun AccountSyncSectionCard(
                     )
                 )
 
-                OutlinedTextField(
+                DuoDpadOutlinedTextField(
                     value = syncPassword,
                     onValueChange = {
                         syncPassword = it
                         localError = null
                     },
                     modifier = Modifier.fillMaxWidth(),
+                    focusRequester = passFieldFocus,
+                    up = idFieldFocus,
+                    down = signInBtnFocus,
+                    right = eyeBtnFocus,
+                    editing = editingPass,
+                    onEditingChange = { editingPass = it },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            editingPass = false
+                            val (ok, err) = onSignIn(loginType, identifier, syncPassword)
+                            if (!ok) localError = err
+                        }
+                    ),
+                    onEnterWhileEditing = {
+                        editingPass = false
+                        val (ok, err) = onSignIn(loginType, identifier, syncPassword)
+                        if (!ok) localError = err
+                    },
                     label = { Text("Mật khẩu đồng bộ (mã hóa E2EE)", fontSize = 12.sp) },
                     placeholder = { Text("Dùng cùng mật khẩu trên PC & Android (≥ 4 ký tự)", fontSize = 11.5.sp) },
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
+                        IconButton(
+                            onClick = { showPassword = !showPassword },
+                            modifier = Modifier
+                                .focusRequester(eyeBtnFocus)
+                                .focusProperties {
+                                    up = idFieldFocus
+                                    down = signInBtnFocus
+                                    left = passFieldFocus
+                                }
+                                .duoFocusRing(CircleShape)
+                        ) {
                             Icon(
                                 if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                 contentDescription = null,
@@ -260,7 +338,10 @@ fun AccountSyncSectionCard(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp),
+                        .height(42.dp)
+                        .focusRequester(signInBtnFocus)
+                        .focusProperties { up = passFieldFocus }
+                        .duoFocusRing(CircleShape, Color.White),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = DuoColors.Accent,

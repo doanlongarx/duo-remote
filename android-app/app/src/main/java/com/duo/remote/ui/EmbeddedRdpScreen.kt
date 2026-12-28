@@ -33,8 +33,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
@@ -59,6 +63,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -70,10 +75,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -1082,114 +1092,212 @@ fun EmbeddedRdpScreen(
 
         // 7. In-DUO Windows Account Credential Prompt (only shown if PC asks for Windows password)
         if (rdpState.needsAuthPrompt) {
-            var userDraft by remember(rdpState.username) { mutableStateOf(rdpState.username.ifBlank { "ADMIN" }) }
-            var passDraft by remember { mutableStateOf("") }
-            var showPass by remember { mutableStateOf(false) }
-            var rememberCred by remember { mutableStateOf(true) }
+            EmbeddedRdpAuthDialog(
+                deviceName = rdpState.deviceName,
+                initialUsername = rdpState.username.ifBlank { "ADMIN" },
+                authPromptHint = rdpState.authPromptHint,
+                onCancel = { session.cancelAuthPrompt() },
+                onSubmit = { user, pass, rem -> session.submitAuthCredentials(user, pass, rem) }
+            )
+        }
+    }
+}
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xDC08080B)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth(0.88f)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xFF17171D))
-                        .border(1.dp, DuoColors.Accent, RoundedCornerShape(22.dp))
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Đăng nhập Windows (${rdpState.deviceName})",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DuoColors.Accent
-                    )
-                    Text(
-                        text = rdpState.authPromptHint.ifBlank {
-                            "Nhập tài khoản & mật khẩu Windows (để trống nếu PC không đặt mật khẩu)."
-                        },
-                        fontSize = 11.5.sp,
-                        color = Color(0xFFB5B0A6)
-                    )
-                    OutlinedTextField(
-                        value = userDraft,
-                        onValueChange = { userDraft = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Tài khoản Windows", fontSize = 12.sp) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = DuoColors.Accent,
-                            unfocusedBorderColor = Color(0xFF3A3A44),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        )
-                    )
-                    OutlinedTextField(
-                        value = passDraft,
-                        onValueChange = { passDraft = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Mật khẩu Windows", fontSize = 12.sp) },
-                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPass = !showPass }) {
-                                Icon(
-                                    if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = null,
-                                    tint = Color(0xFFA7A39D)
-                                )
+@Composable
+private fun EmbeddedRdpAuthDialog(
+    deviceName: String,
+    initialUsername: String,
+    authPromptHint: String,
+    onCancel: () -> Unit,
+    onSubmit: (username: String, password: String, rememberCred: Boolean) -> Unit
+) {
+    var userDraft by remember(initialUsername) { mutableStateOf(initialUsername) }
+    var passDraft by remember { mutableStateOf("") }
+    var showPass by remember { mutableStateOf(false) }
+    var rememberCred by remember { mutableStateOf(true) }
+    var editingUser by remember { mutableStateOf(false) }
+    var editingPass by remember { mutableStateOf(false) }
+
+    val userFocus = remember { FocusRequester() }
+    val passFocus = remember { FocusRequester() }
+    val eyeFocus = remember { FocusRequester() }
+    val rememberFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    val loginFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(90L)
+        runCatching { passFocus.requestFocus() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xDC08080B)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.88f)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xFF17171D))
+                .border(1.dp, DuoColors.Accent, RoundedCornerShape(22.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Đăng nhập Windows ($deviceName)",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = DuoColors.Accent
+            )
+            Text(
+                text = authPromptHint.ifBlank {
+                    "Nhập tài khoản & mật khẩu Windows (để trống nếu PC không đặt mật khẩu)."
+                },
+                fontSize = 11.5.sp,
+                color = Color(0xFFB5B0A6)
+            )
+            DuoDpadOutlinedTextField(
+                value = userDraft,
+                onValueChange = { userDraft = it },
+                modifier = Modifier.fillMaxWidth(),
+                focusRequester = userFocus,
+                down = passFocus,
+                editing = editingUser,
+                onEditingChange = { editingUser = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(
+                    onNext = {
+                        editingUser = false
+                        editingPass = true
+                    }
+                ),
+                onEnterWhileEditing = {
+                    editingUser = false
+                    editingPass = true
+                },
+                label = { Text("Tài khoản Windows", fontSize = 12.sp) },
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = DuoColors.Accent,
+                    unfocusedBorderColor = Color(0xFF3A3A44),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White
+                )
+            )
+            DuoDpadOutlinedTextField(
+                value = passDraft,
+                onValueChange = { passDraft = it },
+                modifier = Modifier.fillMaxWidth(),
+                focusRequester = passFocus,
+                up = userFocus,
+                down = rememberFocus,
+                right = eyeFocus,
+                editing = editingPass,
+                onEditingChange = { editingPass = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        editingPass = false
+                        onSubmit(userDraft, passDraft, rememberCred)
+                    }
+                ),
+                onEnterWhileEditing = {
+                    editingPass = false
+                    onSubmit(userDraft, passDraft, rememberCred)
+                },
+                label = { Text("Mật khẩu Windows", fontSize = 12.sp) },
+                visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(
+                        onClick = { showPass = !showPass },
+                        modifier = Modifier
+                            .focusRequester(eyeFocus)
+                            .focusProperties {
+                                up = userFocus
+                                down = rememberFocus
+                                left = passFocus
                             }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = DuoColors.Accent,
-                            unfocusedBorderColor = Color(0xFF3A3A44),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                            .duoFocusRing(CircleShape)
+                    ) {
+                        Icon(
+                            if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null,
+                            tint = Color(0xFFA7A39D)
                         )
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = DuoColors.Accent,
+                    unfocusedBorderColor = Color(0xFF3A3A44),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White
+                )
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .focusRequester(rememberFocus)
+                    .focusProperties {
+                        up = passFocus
+                        down = loginFocus
+                    }
+                    .duoInteractive(RoundedCornerShape(8.dp)) { rememberCred = !rememberCred }
+            ) {
+                Checkbox(
+                    checked = rememberCred,
+                    onCheckedChange = null,
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = DuoColors.Accent,
+                        checkmarkColor = DuoColors.OnAccent
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.duoInteractive(RoundedCornerShape(8.dp)) { rememberCred = !rememberCred }
-                    ) {
-                        Checkbox(
-                            checked = rememberCred,
-                            onCheckedChange = { rememberCred = it },
-                            colors = CheckboxDefaults.colors(
-                                checkedColor = DuoColors.Accent,
-                                checkmarkColor = DuoColors.OnAccent
-                            )
-                        )
-                        Text("Nhớ mật khẩu Windows cho máy này", fontSize = 12.sp, color = Color.White)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { session.cancelAuthPrompt() },
-                            modifier = Modifier.weight(1f),
-                            shape = CircleShape
-                        ) {
-                            Text("Hủy", color = Color(0xFFA7A39D), fontSize = 12.sp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Nhớ mật khẩu Windows cho máy này", fontSize = 12.sp, color = Color.White)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(cancelFocus)
+                        .focusProperties {
+                            up = rememberFocus
+                            right = loginFocus
                         }
-                        Button(
-                            onClick = { session.submitAuthCredentials(userDraft, passDraft, rememberCred) },
-                            modifier = Modifier.weight(1f),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = DuoColors.Accent,
-                                contentColor = DuoColors.OnAccent
-                            )
-                        ) {
-                            Text("Đăng nhập", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        .duoFocusRing(CircleShape),
+                    shape = CircleShape
+                ) {
+                    Text("Hủy", color = Color(0xFFA7A39D), fontSize = 12.sp)
+                }
+                Button(
+                    onClick = { onSubmit(userDraft, passDraft, rememberCred) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(loginFocus)
+                        .focusProperties {
+                            up = rememberFocus
+                            left = cancelFocus
                         }
-                    }
+                        .duoFocusRing(CircleShape, Color.White),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DuoColors.Accent,
+                        contentColor = DuoColors.OnAccent
+                    )
+                ) {
+                    Text("Đăng nhập", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
