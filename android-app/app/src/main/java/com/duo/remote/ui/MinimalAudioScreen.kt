@@ -868,8 +868,8 @@ fun MinimalAudioScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .widthIn(max = 460.dp)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -1347,18 +1347,12 @@ private fun MinimalSoundWaveSeekBar(
     durationMs: Int,
     onSeekRatio: (Float) -> Unit
 ) {
-    val barCount = 38
-    val baseBars = remember(trackSeed) {
+    val seedHash = remember(trackSeed) {
         var h = 2166136261L
         for (ch in trackSeed) {
             h = (h xor ch.code.toLong()) * 16777619L
         }
-        FloatArray(barCount) { idx ->
-            val t = idx.toFloat() / (barCount - 1).coerceAtLeast(1)
-            val s = sin(((h % 97).toDouble()) * 0.13 + idx * 0.62) * 0.32 + cos(idx * 1.19 + (h and 31L) * 0.2) * 0.24
-            val env = 0.68 + 0.32 * sin(t * PI)
-            ((0.46 + s) * env).toFloat().coerceIn(0.18f, 0.96f)
-        }
+        h
     }
     var dragRatio by remember { mutableStateOf<Float?>(null) }
     val displayRatio = (dragRatio ?: progressRatio).coerceIn(0f, 1f)
@@ -1368,7 +1362,7 @@ private fun MinimalSoundWaveSeekBar(
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(22.dp)
+            .height(26.dp)
             .pointerInput(isLiveAppMode, durationMs) {
                 if (isLiveAppMode || durationMs <= 0) return@pointerInput
                 detectTapGestures { offset ->
@@ -1394,12 +1388,19 @@ private fun MinimalSoundWaveSeekBar(
                 )
             }
     ) {
-        val gap = 3.dp.toPx()
-        val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(2f)
+        val barCount = (size.width / 6.5.dp.toPx()).toInt().coerceIn(36, 76)
+        val gap = 2.6.dp.toPx()
+        val rawBarW = (size.width - gap * (barCount - 1)) / barCount
+        val barW = rawBarW.coerceIn(2.dp.toPx(), 3.4.dp.toPx())
+        val step = if (barCount > 1) (size.width - barW) / (barCount - 1).toFloat() else 0f
         val liveAmp = (audioLevel * 2.1f).coerceIn(0f, 1f)
         val angleBase = wavePhase * 2f * PI.toFloat()
 
         for (i in 0 until barCount) {
+            val t = i.toFloat() / (barCount - 1).coerceAtLeast(1)
+            val s = sin(((seedHash % 97).toDouble()) * 0.13 + i * 0.68) * 0.34 + cos(i * 1.27 + (seedHash and 31L) * 0.2) * 0.26
+            val env = 0.62 + 0.38 * sin(t * PI)
+            val baseVal = ((0.50 + s) * env).toFloat().coerceIn(0.18f, 0.96f)
             val barPos = (i + 0.5f) / barCount.toFloat()
             val played = isLiveAppMode || barPos <= displayRatio
             val distHead = abs(barPos - displayRatio)
@@ -1408,24 +1409,24 @@ private fun MinimalSoundWaveSeekBar(
                     0.18f + liveAmp *
                         (0.35f + 0.65f * abs(sin(angleBase * 2f + i * 0.42f))) *
                         (0.65f + 0.35f * sin((i.toFloat() / barCount) * PI.toFloat()))
-                    ).coerceIn(0.14f, 1f)
+                    ).coerceIn(0.16f, 1f)
                 isPlaying -> (
-                    baseBars[i] * (
+                    baseVal * (
                         0.76f + liveAmp * 0.42f * (if (distHead < 0.14f) 1f else 0.45f) *
                             (0.6f + 0.4f * sin(angleBase * 2.5f + i * 0.55f))
                         )
                     ).coerceIn(0.18f, 1f)
-                else -> (baseBars[i] * 0.8f).coerceIn(0.16f, 0.9f)
+                else -> (baseVal * 0.85f).coerceIn(0.18f, 0.92f)
             }
-            val barH = (size.height * normH).coerceAtLeast(3.dp.toPx())
-            val x = i * (barW + gap)
+            val barH = (size.height * normH).coerceAtLeast(4.dp.toPx())
+            val x = i * step
             val y = (size.height - barH) / 2f
             val isPlayhead = !isLiveAppMode && durationMs > 0 && distHead < 0.5f / barCount
             val col = when {
                 isPlayhead -> Color(0xFFFF8A4C)
                 played && isLiveAppMode -> accentColor.copy(alpha = (0.42f + normH * 0.58f).coerceIn(0.35f, 1f))
                 played -> accentColor
-                else -> idleColor.copy(alpha = 0.72f)
+                else -> idleColor.copy(alpha = 0.82f)
             }
             drawRoundRect(
                 color = col,

@@ -88,7 +88,7 @@ interface MinimalAudioViewProps {
 }
 
 const BASE_CELL_PX = 42;
-const WAVE_BAR_COUNT = 44;
+const WAVE_BAR_COUNT = 60;
 
 function formatClock(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
@@ -1297,9 +1297,10 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
           }}
           onPointerCancel={() => setScrubRatio(null)}
           style={{
-            height: 22,
+            height: 26,
             display: 'flex',
             alignItems: 'center',
+            justifyContent: 'space-between',
             gap: 2.5,
             padding: '0 2px',
             cursor: isLiveAppMode || effectiveDurationSec <= 0 ? 'default' : 'pointer',
@@ -1317,7 +1318,7 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
                     liveAmp *
                       (0.35 + 0.65 * Math.abs(Math.sin(waveTick * 0.24 + idx * 0.42))) *
                       (0.65 + 0.35 * Math.sin((idx / WAVE_BAR_COUNT) * Math.PI)),
-                  0.14,
+                  0.16,
                   1
                 )
               : isPlaying
@@ -1329,15 +1330,15 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
                     0.18,
                     1
                   )
-                : baseH * 0.8;
+                : baseH * 0.85;
             const isPlayhead = !isLiveAppMode && effectiveDurationSec > 0 && distHead < 0.5 / WAVE_BAR_COUNT;
             return (
               <div
                 key={idx}
                 style={{
-                  flex: 1,
+                  width: 3,
                   height: `${Math.round(livePulse * 100)}%`,
-                  minHeight: 3,
+                  minHeight: 4,
                   borderRadius: 999,
                   background: isPlayhead
                     ? '#FF8A4C'
@@ -1346,7 +1347,7 @@ export const MinimalAudioView: React.FC<MinimalAudioViewProps> = ({
                         ? `rgba(217, 93, 36, ${0.42 + livePulse * 0.58})`
                         : 'var(--accent)'
                       : 'var(--border-hairline)',
-                  opacity: played ? 1 : 0.72,
+                  opacity: played ? 1 : 0.82,
                   transition: scrubRatio !== null ? 'none' : 'height 85ms linear',
                 }}
               />
