@@ -29,7 +29,7 @@ data class AppUpdateInfo(
  */
 class AppUpdater(private val context: Context) {
     companion object {
-        const val CURRENT_VERSION = "6.11.51"
+        const val CURRENT_VERSION = "6.12.0"
         const val GITHUB_REPO = "doanlongarx/duo-remote"
 
         fun compareSemVer(a: String?, b: String?): Int {
