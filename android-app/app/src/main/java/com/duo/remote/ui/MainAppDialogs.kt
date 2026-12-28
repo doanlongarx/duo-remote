@@ -64,6 +64,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.Color
@@ -217,7 +219,7 @@ fun DuoHotspotSyncModal(
                         onClick = { client.stopHotspotSync() },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282830), contentColor = Color.White),
                         shape = CircleShape,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).duoFocusRing(CircleShape)
                     ) {
                         Text("Tắt Hotspot", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -225,7 +227,7 @@ fun DuoHotspotSyncModal(
                         onClick = onDismiss,
                         colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
                         shape = CircleShape,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).duoFocusRing(CircleShape, Color.White)
                     ) {
                         Text("Dùng DUO ngay", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
@@ -234,7 +236,7 @@ fun DuoHotspotSyncModal(
                         onClick = onDismiss,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282830), contentColor = Color.White),
                         shape = CircleShape,
-                        modifier = Modifier.weight(0.85f)
+                        modifier = Modifier.weight(0.85f).duoFocusRing(CircleShape)
                     ) {
                         Text("Để sau", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -243,7 +245,7 @@ fun DuoHotspotSyncModal(
                         enabled = !hotspotState.starting,
                         colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
                         shape = CircleShape,
-                        modifier = Modifier.weight(1.25f)
+                        modifier = Modifier.weight(1.25f).duoFocusRing(CircleShape, Color.White)
                     ) {
                         Text(
                             if (hotspotState.starting) "Đang tạo..." else "Bật HotspotSync",
@@ -259,7 +261,7 @@ fun DuoHotspotSyncModal(
                         onClick = { client.openSystemLocationSettings(activityCtx) },
                         colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
                         shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().duoFocusRing(CircleShape, Color.White)
                     ) {
                         Text("Mở Cài đặt Vị trí (GPS)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
@@ -273,7 +275,7 @@ fun DuoHotspotSyncModal(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
                         shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().duoFocusRing(CircleShape, Color.White)
                     ) {
                         Text("Cấp quyền Vị trí / Wi-Fi & Thử lại", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
@@ -282,7 +284,7 @@ fun DuoHotspotSyncModal(
                     onClick = { client.openSystemHotspotSettings(activityCtx) },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282830), contentColor = Color.White),
                     shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().duoFocusRing(CircleShape)
                 ) {
                     Text("Mở Cài đặt Điểm phát sóng hệ thống", fontSize = 11.5.sp)
                 }
@@ -525,6 +527,9 @@ fun DuoSettingsModal(
                                         Text("Kiểm tra bản mới", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
                                     }
                                     if (updateInfo?.updateAvailable == true && !updateInfo.apkDownloadUrl.isBlank()) {
+                                        val savedUpdatePct = remember(updateInfo.apkDownloadUrl, downloadingUpdate) {
+                                            client.appUpdater.getResumableProgressPct(updateInfo.apkDownloadUrl)
+                                        }
                                         Button(
                                             onClick = {
                                                 val url = updateInfo.apkDownloadUrl
@@ -532,18 +537,27 @@ fun DuoSettingsModal(
                                                 if (downloadingUpdate || url.isBlank()) return@Button
                                                 scope.launch {
                                                     onDownloadingUpdate(true)
-                                                    onUpdateStatusText("Đang tải v$ver...")
-                                                    val res = client.appUpdater.downloadAndInstallApk(url) { pct ->
-                                                        onUpdateStatusText("Đang tải v$ver · $pct%")
-                                                    }
+                                                    onUpdateStatusText(
+                                                        if (savedUpdatePct > 0) "Đang tải tiếp v$ver từ $savedUpdatePct%..."
+                                                        else "Đang tải v$ver..."
+                                                    )
+                                                    val res = client.appUpdater.downloadAndInstallApk(
+                                                        apkUrl = url,
+                                                        onProgress = { pct ->
+                                                            onUpdateStatusText("Đang tải v$ver · $pct%")
+                                                        },
+                                                        onStatus = { msg ->
+                                                            onUpdateStatusText(msg)
+                                                        }
+                                                    )
                                                     onDownloadingUpdate(false)
                                                     onUpdateStatusText(
                                                         if (res.isSuccess) "Đã tải xong v$ver — mở cài đặt"
-                                                        else "Lỗi tải: ${res.exceptionOrNull()?.message}"
+                                                        else (res.exceptionOrNull()?.message ?: "Lỗi tải cập nhật")
                                                     )
                                                 }
                                             },
-                                            modifier = Modifier.weight(1f).height(42.dp).duoFocusRing(CircleShape),
+                                            modifier = Modifier.weight(1f).height(42.dp).duoFocusRing(CircleShape, Color.White),
                                             shape = CircleShape,
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = DuoColors.Accent,
@@ -551,7 +565,11 @@ fun DuoSettingsModal(
                                             )
                                         ) {
                                             Text(
-                                                if (downloadingUpdate) "Đang tải..." else "Tải & Cài v${updateInfo.latestVersion}",
+                                                text = when {
+                                                    downloadingUpdate -> "Đang tải..."
+                                                    savedUpdatePct > 0 -> "Tiếp tục v${updateInfo.latestVersion} ($savedUpdatePct%)"
+                                                    else -> "Tải & Cài v${updateInfo.latestVersion}"
+                                                },
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = DuoColors.OnAccent
@@ -1462,18 +1480,23 @@ fun BoxScope.DuoSpeakerAndIdentifyOverlays(
     }
 
     if (screenOffMode && identifyOverlay == null) {
+        val wakeFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(80L)
+            runCatching { wakeFocus.requestFocus() }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xFF000000))
-                .clickable(
-                    indication = null,
-                    interactionSource = remember { MutableInteractionSource() }
-                ) { onToggleScreenOffMode(false) },
+                .focusRequester(wakeFocus)
+                .duoInteractive(RoundedCornerShape(0.dp), focusColor = Color.Transparent) {
+                    onToggleScreenOffMode(false)
+                },
             contentAlignment = Alignment.BottomCenter
         ) {
             Text(
-                text = "Chế độ tắt màn hình · Đang phát nhạc nền · Chạm để bật lại",
+                text = "Chế độ tắt màn hình · Đang phát nhạc nền · Chạm hoặc nhấn OK để bật lại",
                 fontSize = 10.5.sp,
                 color = Color(0xFF44444C),
                 modifier = Modifier.padding(bottom = 26.dp)

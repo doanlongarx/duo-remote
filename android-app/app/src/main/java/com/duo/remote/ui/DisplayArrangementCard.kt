@@ -534,19 +534,25 @@ fun DisplayArrangementCard(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val clean = renameText.trim()
-                    onRename(target.deviceId, clean)
-                    draft = draft.map {
-                        if (it.deviceId == target.deviceId) it.copy(customName = clean.ifBlank { it.deviceName }) else it
-                    }
-                    renamingNode = null
-                }) {
+                TextButton(
+                    onClick = {
+                        val clean = renameText.trim()
+                        onRename(target.deviceId, clean)
+                        draft = draft.map {
+                            if (it.deviceId == target.deviceId) it.copy(customName = clean.ifBlank { it.deviceName }) else it
+                        }
+                        renamingNode = null
+                    },
+                    modifier = Modifier.duoFocusRing(CircleShape)
+                ) {
                     Text("Lưu", fontWeight = FontWeight.Bold, color = DuoColors.Accent)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { renamingNode = null }) {
+                TextButton(
+                    onClick = { renamingNode = null },
+                    modifier = Modifier.duoFocusRing(CircleShape)
+                ) {
                     Text("Hủy")
                 }
             }

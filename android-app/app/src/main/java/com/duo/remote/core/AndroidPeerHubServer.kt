@@ -1905,6 +1905,11 @@ class AndroidPeerHubServer(
                 return
             }
 
+            if (method == "GET" && (path == "/api/files/upload/status" || path.startsWith("/api/files/upload/status?"))) {
+                handleUploadStatusQuery(out, path)
+                return
+            }
+
             if (method == "POST" && path == "/api/files/upload") {
                 handleFileUpload(input, out, headers)
                 return
@@ -2049,15 +2054,157 @@ class AndroidPeerHubServer(
         }
     }
 
+    private fun handleUploadStatusQuery(out: OutputStream, fullPath: String) {
+        val q = fullPath.substringAfter('?', "")
+        val params = mutableMapOf<String, String>()
+        q.split('&').forEach { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val k = runCatching { URLDecoder.decode(pair.substring(0, idx), "UTF-8") }.getOrDefault(pair.substring(0, idx))
+                val v = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }.getOrDefault(pair.substring(idx + 1))
+                params[k] = v
+            }
+        }
+        val id = params["id"].orEmpty()
+        val reqSize = params["size"]?.toLongOrNull() ?: 0L
+        val reqFp = params["fp"].orEmpty()
+        var offset = 0L
+        if (id.isNotBlank()) {
+            val part = ResumableFileHelper.partFile(context, "duo_upload_parts", id)
+            val meta = ResumableFileHelper.readMeta(ResumableFileHelper.metaFile(context, "duo_upload_parts", id))
+            val metaSize = meta?.optLong("size", 0L) ?: 0L
+            val metaFp = meta?.optString("fp", "").orEmpty()
+            val fpOk = reqFp.isBlank() || metaFp.isBlank() || metaFp == reqFp
+            val sizeOk = reqSize <= 0L || metaSize <= 0L || metaSize == reqSize
+            if (part.exists() && fpOk && sizeOk && (reqSize <= 0L || part.length() <= reqSize)) {
+                offset = part.length()
+            }
+        }
+        val resp = JSONObject()
+            .put("ok", true)
+            .put("id", id)
+            .put("offset", offset)
+            .put("complete", false)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        writeJsonResponse(out, 200, resp)
+    }
+
     private fun handleFileUpload(input: BufferedInputStream, out: OutputStream, headers: Map<String, String>) {
         val rawName = headers["x-file-name"] ?: "duo_${System.currentTimeMillis()}"
         val decodedName = runCatching { URLDecoder.decode(rawName, "UTF-8") }.getOrDefault(rawName)
         val safeName = decodedName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "duo_${System.currentTimeMillis()}" }
-        val contentLen = headers["content-length"]?.toLongOrNull() ?: headers["x-file-size"]?.toLongOrNull() ?: 0L
+        val chunkContentLen = headers["content-length"]?.toLongOrNull() ?: 0L
+        val totalFileSize = headers["x-file-size"]?.toLongOrNull()?.takeIf { it > 0L } ?: chunkContentLen
+        val resumeOffset = (headers["x-file-offset"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+        val fingerprint = headers["x-file-fingerprint"].orEmpty()
         val transferId = headers["x-transfer-id"] ?: UUID.randomUUID().toString().take(12)
         val startTs = System.currentTimeMillis()
-        var received = 0L
 
+        val partFile = ResumableFileHelper.partFile(context, "duo_upload_parts", transferId)
+        val metaFile = ResumableFileHelper.metaFile(context, "duo_upload_parts", transferId)
+
+        if (resumeOffset > 0L) {
+            val meta = ResumableFileHelper.readMeta(metaFile)
+            val metaSize = meta?.optLong("size", 0L) ?: 0L
+            val metaFp = meta?.optString("fp", "").orEmpty()
+            val validResume = partFile.exists() &&
+                partFile.length() == resumeOffset &&
+                (totalFileSize <= 0L || metaSize <= 0L || metaSize == totalFileSize) &&
+                (fingerprint.isBlank() || metaFp.isBlank() || metaFp == fingerprint)
+            if (!validResume) {
+                val conflict = JSONObject()
+                    .put("ok", false)
+                    .put("error", "Resume offset mismatch")
+                    .put("resumeOffset", 0)
+                    .toString()
+                    .toByteArray(Charsets.UTF_8)
+                writeJsonResponse(out, 409, conflict)
+                return
+            }
+        } else {
+            runCatching { partFile.delete() }
+        }
+
+        ResumableFileHelper.writeMeta(
+            metaFile,
+            JSONObject()
+                .put("id", transferId)
+                .put("name", safeName)
+                .put("size", totalFileSize)
+                .put("fp", fingerprint)
+        )
+
+        var received = resumeOffset
+        var streamInterrupted = false
+        var lastEmitMs = 0L
+
+        try {
+            BufferedOutputStream(FileOutputStream(partFile, resumeOffset > 0L), 512 * 1024).use { fos ->
+                val buf = ByteArray(512 * 1024)
+                if (chunkContentLen > 0L) {
+                    var rem = chunkContentLen
+                    while (rem > 0L) {
+                        val n = input.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
+                        if (n <= 0) {
+                            streamInterrupted = true
+                            break
+                        }
+                        fos.write(buf, 0, n)
+                        received += n
+                        rem -= n
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmitMs >= 160L) {
+                            lastEmitMs = now
+                            val elapsed = ((now - startTs).coerceAtLeast(20L)) / 1000.0
+                            val spd = ((received - resumeOffset).coerceAtLeast(0L) / elapsed).toLong()
+                            onIncomingFileReceived(
+                                TransferRecord(
+                                    id = transferId,
+                                    name = safeName,
+                                    size = totalFileSize.coerceAtLeast(received),
+                                    transferred = received,
+                                    direction = "incoming",
+                                    status = "transferring",
+                                    speedBps = spd
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        fos.write(buf, 0, n)
+                        received += n
+                    }
+                }
+                fos.flush()
+            }
+        } catch (t: Throwable) {
+            streamInterrupted = true
+            DuoLogger.warn("files", "Upload stream interrupted for $safeName at $received/$totalFileSize B: ${t.message}")
+        }
+
+        val isComplete = !streamInterrupted && (totalFileSize <= 0L || received >= totalFileSize)
+        if (!isComplete) {
+            // Keep .duo.part & .meta intact on disk so sender resumes smoothly from `received`!
+            onIncomingFileReceived(
+                TransferRecord(
+                    id = transferId,
+                    name = safeName,
+                    size = totalFileSize.coerceAtLeast(received),
+                    transferred = received,
+                    direction = "incoming",
+                    status = "paused",
+                    speedBps = 0L,
+                    error = "Mất mạng — chờ tiếp tục"
+                )
+            )
+            return
+        }
+
+        // Only move into final Downloads/DUO once 100% byte-complete (zero corrupt partial files!)
         val (fileOut, destRef) = if (openDownloadStreamProvider != null) {
             openDownloadStreamProvider.invoke(safeName)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -2077,30 +2224,13 @@ class AndroidPeerHubServer(
             FileOutputStream(outFile) to outFile.absolutePath
         }
 
-        BufferedOutputStream(fileOut, 512 * 1024).use { fos ->
-            val buf = ByteArray(512 * 1024)
-            if (contentLen > 0) {
-                var rem = contentLen
-                while (rem > 0) {
-                    val n = input.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
-                    if (n <= 0) break
-                    fos.write(buf, 0, n)
-                    received += n
-                    rem -= n
-                }
-            } else {
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    fos.write(buf, 0, n)
-                    received += n
-                }
-            }
-            fos.flush()
+        BufferedOutputStream(fileOut, 512 * 1024).use { destOut ->
+            ResumableFileHelper.copyFileToStream(partFile, destOut)
         }
+        ResumableFileHelper.cleanupPart(context, "duo_upload_parts", transferId)
 
         val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(10L)) / 1000.0
-        val speedBps = (received / elapsed).toLong()
+        val speedBps = ((received - resumeOffset).coerceAtLeast(received) / elapsed).toLong()
         DuoLogger.info(
             "files",
             "Received $safeName (${String.format(java.util.Locale.US, "%.2f", received / 1048576.0)} MB @ ${String.format(java.util.Locale.US, "%.1f", speedBps / 1048576.0)} MB/s)"
@@ -2109,7 +2239,7 @@ class AndroidPeerHubServer(
             TransferRecord(
                 id = transferId,
                 name = safeName,
-                size = contentLen.coerceAtLeast(received),
+                size = totalFileSize.coerceAtLeast(received),
                 transferred = received,
                 direction = "incoming",
                 status = "done",

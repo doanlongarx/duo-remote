@@ -1385,6 +1385,10 @@ class DuoClient(private val context: Context) {
 
     private val _transfers = MutableStateFlow<List<TransferRecord>>(emptyList())
     val transfers: StateFlow<List<TransferRecord>> = _transfers.asStateFlow()
+    private val pendingResumableUploads = java.util.concurrent.ConcurrentHashMap<String, ResumableFileHelper.PendingUploadJob>()
+    private val pendingResumableDownloads = java.util.concurrent.ConcurrentHashMap<String, ResumableFileHelper.PendingDownloadJob>()
+    private val activeTransferIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private var autoResumeTransfersJob: Job? = null
 
     private val _installerSendState = MutableStateFlow(InstallerSendState())
     val installerSendState: StateFlow<InstallerSendState> = _installerSendState.asStateFlow()
@@ -2724,6 +2728,7 @@ class DuoClient(private val context: Context) {
                         netMeshActive = allowNetMesh && netTel.sharingActive,
                         errorMsg = null
                     )
+                    resumeAllPausedTransfers()
                     val hz = getDeviceRefreshRate()
                     sendControl(
                         JSONObject().apply {
@@ -5162,64 +5167,209 @@ class DuoClient(private val context: Context) {
         playTrackSyncedFromUi(next)
     }
 
-    // Bidirectional File Transfer
+    // Resumable Bidirectional File Transfer (survives Wi-Fi/4G drops & auto-resumes from exact byte offset!)
+    private fun ensureAutoResumeWatcherRunning() {
+        if (autoResumeTransfersJob?.isActive == true) return
+        autoResumeTransfersJob = scope.launch(Dispatchers.IO) {
+            while (pendingResumableUploads.isNotEmpty() || pendingResumableDownloads.isNotEmpty()) {
+                delay(4000L)
+                resumeAllPausedTransfers()
+            }
+        }
+    }
+
+    fun resumeAllPausedTransfers() {
+        val upJobs = pendingResumableUploads.values.toList()
+        for (job in upJobs) {
+            val base = if (job.useActiveHost) _state.value.httpBaseUrl else job.baseUrl
+            if (base.isNotBlank() && !activeTransferIds.contains(job.transferId)) {
+                scope.launch(Dispatchers.IO) {
+                    executeResumableUpload(job.copy(baseUrl = base))
+                }
+            }
+        }
+        val dlJobs = pendingResumableDownloads.values.toList()
+        for (job in dlJobs) {
+            if (_state.value.connected && !activeTransferIds.contains(job.id)) {
+                downloadIncomingFile(job.id, job.name, job.size, job.downloadPath)
+            }
+        }
+    }
+
+    fun resumeTransfer(id: String) {
+        val up = pendingResumableUploads[id]
+        if (up != null) {
+            val base = if (up.useActiveHost) _state.value.httpBaseUrl.ifBlank { up.baseUrl } else up.baseUrl
+            if (base.isNotBlank()) {
+                scope.launch(Dispatchers.IO) { executeResumableUpload(up.copy(baseUrl = base)) }
+            }
+            return
+        }
+        val dl = pendingResumableDownloads[id]
+        if (dl != null) {
+            downloadIncomingFile(dl.id, dl.name, dl.size, dl.downloadPath)
+        }
+    }
+
+    private fun executeResumableUpload(job: ResumableFileHelper.PendingUploadJob, forceResetOffset: Boolean = false) {
+        if (!activeTransferIds.add(job.transferId)) return
+        val uriStr = job.uri.toString()
+        var lastSentBytes = _transfers.value.firstOrNull { it.id == job.transferId }?.transferred ?: 0L
+        try {
+            val status = if (forceResetOffset) {
+                ResumableFileHelper.UploadStatusResult(0L, false)
+            } else {
+                ResumableFileHelper.queryUploadOffset(fileHttp, job.baseUrl, job.transferId, job.fileSize, job.fingerprint)
+            }
+            if (status.complete && job.fileSize > 0L) {
+                pendingResumableUploads.remove(job.transferId)
+                upsertTransfer(TransferRecord(job.transferId, job.fileName, job.fileSize, job.fileSize, "outgoing", "done", localUri = uriStr))
+                return
+            }
+            val resumeOffset = if (job.fileSize > 0L) status.offset.coerceIn(0L, job.fileSize) else 0L
+            lastSentBytes = resumeOffset
+            val remainingBytes = if (job.fileSize > 0L) (job.fileSize - resumeOffset).coerceAtLeast(0L) else -1L
+
+            upsertTransfer(
+                TransferRecord(
+                    id = job.transferId,
+                    name = job.fileName,
+                    size = job.fileSize,
+                    transferred = resumeOffset,
+                    direction = "outgoing",
+                    status = "transferring",
+                    localUri = uriStr
+                )
+            )
+            val startTs = System.currentTimeMillis()
+            val body = object : RequestBody() {
+                override fun contentType() = "application/octet-stream".toMediaType()
+                override fun contentLength() = remainingBytes
+                override fun writeTo(sink: BufferedSink) {
+                    context.contentResolver.openInputStream(job.uri)?.use { ins ->
+                        if (resumeOffset > 0L && !ResumableFileHelper.skipExact(ins, resumeOffset)) {
+                            throw java.io.IOException("Unable to seek to resume offset $resumeOffset")
+                        }
+                        val buf = ByteArray(512 * 1024)
+                        var sentNow = 0L
+                        var lastNotify = 0L
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            sink.write(buf, 0, n)
+                            sentNow += n
+                            lastSentBytes = resumeOffset + sentNow
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotify > 100L) {
+                                lastNotify = now
+                                val elapsed = ((now - startTs).coerceAtLeast(50L)) / 1000.0
+                                upsertTransfer(
+                                    TransferRecord(
+                                        id = job.transferId,
+                                        name = job.fileName,
+                                        size = job.fileSize.coerceAtLeast(lastSentBytes),
+                                        transferred = lastSentBytes,
+                                        direction = "outgoing",
+                                        status = "transferring",
+                                        speedBps = (sentNow / elapsed).toLong(),
+                                        localUri = uriStr
+                                    )
+                                )
+                            }
+                        }
+                    } ?: throw java.io.IOException("Không mở được tệp cục bộ để gửi")
+                }
+            }
+
+            val req = Request.Builder()
+                .url("${job.baseUrl}/api/files/upload")
+                .addHeader("X-File-Name", URLEncoder.encode(job.fileName, "UTF-8").replace("+", "%20"))
+                .addHeader("X-File-Size", job.fileSize.toString())
+                .addHeader("X-File-Offset", resumeOffset.toString())
+                .addHeader("X-File-Fingerprint", job.fingerprint)
+                .addHeader("X-Transfer-Id", job.transferId)
+                .post(body)
+                .build()
+
+            fileHttp.newCall(req).execute().use { resp ->
+                if (resp.code == 409 && !forceResetOffset) {
+                    // Receiver reported partial mismatch -> cleanly restart once from byte 0
+                    activeTransferIds.remove(job.transferId)
+                    executeResumableUpload(job, forceResetOffset = true)
+                    return
+                }
+                val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
+                if (resp.isSuccessful) {
+                    pendingResumableUploads.remove(job.transferId)
+                    val total = job.fileSize.coerceAtLeast(lastSentBytes)
+                    upsertTransfer(
+                        TransferRecord(
+                            id = job.transferId,
+                            name = job.fileName,
+                            size = total,
+                            transferred = total,
+                            direction = "outgoing",
+                            status = "done",
+                            speedBps = ((total - resumeOffset).coerceAtLeast(total) / elapsed).toLong(),
+                            localUri = uriStr
+                        )
+                    )
+                } else {
+                    pendingResumableUploads[job.transferId] = job
+                    ensureAutoResumeWatcherRunning()
+                    upsertTransfer(
+                        TransferRecord(
+                            id = job.transferId,
+                            name = job.fileName,
+                            size = job.fileSize.coerceAtLeast(lastSentBytes),
+                            transferred = lastSentBytes,
+                            direction = "outgoing",
+                            status = "paused",
+                            error = "HTTP ${resp.code} — chờ tiếp tục",
+                            localUri = uriStr
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            pendingResumableUploads[job.transferId] = job
+            ensureAutoResumeWatcherRunning()
+            val pct = if (job.fileSize > 0L) ((lastSentBytes * 100L) / job.fileSize).toInt().coerceIn(0, 99) else 0
+            upsertTransfer(
+                TransferRecord(
+                    id = job.transferId,
+                    name = job.fileName,
+                    size = job.fileSize.coerceAtLeast(lastSentBytes),
+                    transferred = lastSentBytes,
+                    direction = "outgoing",
+                    status = "paused",
+                    error = "Mất mạng tại $pct% — tự tiếp tục khi có mạng",
+                    localUri = uriStr
+                )
+            )
+        } finally {
+            activeTransferIds.remove(job.transferId)
+        }
+    }
+
     fun uploadFilesToWindows(uris: List<Uri>) {
         val httpBase = _state.value.httpBaseUrl
         if (httpBase.isBlank()) return
-
         for (uri in uris) {
             scope.launch(Dispatchers.IO) {
                 val (fileName, fileSize) = queryUriMeta(uri)
-                val transferId = UUID.randomUUID().toString().take(12)
-                val uriStr = uri.toString()
-                upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "transferring", localUri = uriStr))
-                val startTs = System.currentTimeMillis()
-                try {
-                    val body = object : RequestBody() {
-                        override fun contentType() = "application/octet-stream".toMediaType()
-                        override fun contentLength() = if (fileSize > 0) fileSize else -1L
-                        override fun writeTo(sink: BufferedSink) {
-                            context.contentResolver.openInputStream(uri)?.use { ins ->
-                                val buf = ByteArray(512 * 1024)
-                                var sent = 0L
-                                var lastNotify = 0L
-                                while (true) {
-                                    val n = ins.read(buf)
-                                    if (n <= 0) break
-                                    sink.write(buf, 0, n)
-                                    sent += n
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastNotify > 100L) {
-                                        lastNotify = now
-                                        val elapsed = ((now - startTs).coerceAtLeast(50L)) / 1000.0
-                                        upsertTransfer(
-                                            TransferRecord(transferId, fileName, fileSize.coerceAtLeast(sent), sent, "outgoing", "transferring", (sent / elapsed).toLong(), localUri = uriStr)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    val req = Request.Builder()
-                        .url("$httpBase/api/files/upload")
-                        .addHeader("X-File-Name", URLEncoder.encode(fileName, "UTF-8").replace("+", "%20"))
-                        .addHeader("X-File-Size", fileSize.toString())
-                        .addHeader("X-Transfer-Id", transferId)
-                        .post(body)
-                        .build()
-
-                    fileHttp.newCall(req).execute().use { resp ->
-                        val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
-                        if (resp.isSuccessful) {
-                            upsertTransfer(TransferRecord(transferId, fileName, fileSize, fileSize, "outgoing", "done", (fileSize / elapsed).toLong(), localUri = uriStr))
-                        } else {
-                            upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = "HTTP ${resp.code}", localUri = uriStr))
-                        }
-                    }
-                } catch (e: Exception) {
-                    upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = e.message ?: "Upload failed", localUri = uriStr))
-                }
+                val fp = ResumableFileHelper.computeUriFingerprint(context, uri, fileSize)
+                val transferId = ResumableFileHelper.deterministicTransferId(fileName, fileSize, fp, "active_host")
+                val job = ResumableFileHelper.PendingUploadJob(
+                    transferId = transferId,
+                    uri = uri,
+                    fileName = fileName,
+                    fileSize = fileSize,
+                    fingerprint = fp,
+                    baseUrl = httpBase,
+                    useActiveHost = true
+                )
+                executeResumableUpload(job)
             }
         }
     }
@@ -5227,39 +5377,153 @@ class DuoClient(private val context: Context) {
     private fun downloadIncomingFile(id: String, name: String, size: Long, downloadPath: String) {
         val resolvedUrl = resolveTrackHttpUrl(downloadPath)
         if (resolvedUrl.isBlank()) return
+        if (!activeTransferIds.add(id)) return
+
+        val dlJob = ResumableFileHelper.PendingDownloadJob(id, name, size, downloadPath)
         scope.launch(Dispatchers.IO) {
-            upsertTransfer(TransferRecord(id, name, size, 0, "incoming", "transferring"))
-            val startTs = System.currentTimeMillis()
+            val partFile = ResumableFileHelper.partFile(context, "duo_download_parts", id)
+            val metaFile = ResumableFileHelper.metaFile(context, "duo_download_parts", id)
+            var received = if (partFile.exists()) partFile.length() else 0L
             try {
-                val req = Request.Builder().url(resolvedUrl).get().build()
-                fileHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                    val ins = resp.body?.byteStream() ?: throw IllegalStateException("Empty body")
-                    val (destStream, destRef) = openDownloadOutputStream(name)
-                    java.io.BufferedOutputStream(destStream, 512 * 1024).use { out ->
-                        val buf = ByteArray(512 * 1024)
-                        var received = 0L
-                        var lastNotify = 0L
-                        while (true) {
-                            val n = ins.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            received += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastNotify > 100L) {
-                                lastNotify = now
-                                val elapsed = ((now - startTs).coerceAtLeast(50L)) / 1000.0
-                                upsertTransfer(TransferRecord(id, name, size.coerceAtLeast(received), received, "incoming", "transferring", (received / elapsed).toLong(), localUri = destRef))
+                val meta = ResumableFileHelper.readMeta(metaFile)
+                if (meta != null && (meta.optString("name") != name || (size > 0L && meta.optLong("size", 0L) != size))) {
+                    ResumableFileHelper.cleanupPart(context, "duo_download_parts", id)
+                    received = 0L
+                }
+                if (size > 0L && received > size) {
+                    ResumableFileHelper.cleanupPart(context, "duo_download_parts", id)
+                    received = 0L
+                }
+
+                upsertTransfer(TransferRecord(id, name, size.coerceAtLeast(received), received, "incoming", "transferring"))
+                val startTs = System.currentTimeMillis()
+                var expectedTotal = size
+                var finished = (expectedTotal > 0L && received == expectedTotal)
+
+                if (!finished) {
+                    val reqBuilder = Request.Builder()
+                        .url(resolvedUrl)
+                        .addHeader("Accept-Encoding", "identity")
+                        .get()
+                    if (received > 0L) {
+                        reqBuilder.addHeader("Range", "bytes=$received-")
+                    }
+
+                    fileHttp.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (resp.code == 416) {
+                            val cr = ResumableFileHelper.parseContentRange(resp.header("Content-Range"))
+                            if (cr != null && cr.third > 0L && received == cr.third) {
+                                expectedTotal = cr.third
+                                finished = true
+                                return@use
                             }
+                            ResumableFileHelper.cleanupPart(context, "duo_download_parts", id)
+                            throw java.io.IOException("Range mismatch — retrying from 0")
                         }
-                        val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
-                        upsertTransfer(TransferRecord(id, name, size.coerceAtLeast(received), received, "incoming", "done", (received / elapsed).toLong(), localUri = destRef))
-                        showFileReceivedToast(name)
-                        sendControl(JSONObject().put("type", "file_progress").put("id", id).put("transferred", received).put("total", size.coerceAtLeast(received)).put("status", "done"))
+                        if (!resp.isSuccessful) throw java.io.IOException("HTTP ${resp.code}")
+                        val ins = resp.body?.byteStream() ?: throw java.io.IOException("Empty body")
+                        val contentLen = resp.body?.contentLength() ?: -1L
+
+                        val append: Boolean
+                        if (resp.code == 206 && received > 0L) {
+                            val cr = ResumableFileHelper.parseContentRange(resp.header("Content-Range"))
+                            if (cr != null && cr.first == received) {
+                                append = true
+                                if (cr.third > 0L) expectedTotal = cr.third
+                                else if (contentLen > 0L) expectedTotal = received + contentLen
+                            } else {
+                                append = false
+                                received = 0L
+                                if (contentLen > 0L) expectedTotal = contentLen
+                            }
+                        } else {
+                            append = false
+                            received = 0L
+                            if (contentLen > 0L) expectedTotal = contentLen
+                        }
+
+                        ResumableFileHelper.writeMeta(
+                            metaFile,
+                            JSONObject().put("id", id).put("name", name).put("size", expectedTotal)
+                        )
+
+                        val startOffset = received
+                        java.io.BufferedOutputStream(FileOutputStream(partFile, append), 512 * 1024).use { out ->
+                            val buf = ByteArray(512 * 1024)
+                            var lastNotify = 0L
+                            while (true) {
+                                val n = ins.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                received += n
+                                val now = System.currentTimeMillis()
+                                if (now - lastNotify > 100L) {
+                                    lastNotify = now
+                                    val elapsed = ((now - startTs).coerceAtLeast(50L)) / 1000.0
+                                    val spd = ((received - startOffset).coerceAtLeast(0L) / elapsed).toLong()
+                                    upsertTransfer(
+                                        TransferRecord(
+                                            id = id,
+                                            name = name,
+                                            size = expectedTotal.coerceAtLeast(received),
+                                            transferred = received,
+                                            direction = "incoming",
+                                            status = "transferring",
+                                            speedBps = spd
+                                        )
+                                    )
+                                }
+                            }
+                            out.flush()
+                        }
+
+                        if (expectedTotal <= 0L || received == expectedTotal) {
+                            finished = true
+                        } else {
+                            throw java.io.IOException("Mất kết nối sớm ($received/$expectedTotal B)")
+                        }
                     }
                 }
+
+                if (finished) {
+                    val (destStream, destRef) = openDownloadOutputStream(name)
+                    java.io.BufferedOutputStream(destStream, 512 * 1024).use { finalOut ->
+                        ResumableFileHelper.copyFileToStream(partFile, finalOut)
+                    }
+                    ResumableFileHelper.cleanupPart(context, "duo_download_parts", id)
+                    pendingResumableDownloads.remove(id)
+                    val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
+                    val totalFinal = expectedTotal.coerceAtLeast(received)
+                    upsertTransfer(TransferRecord(id, name, totalFinal, totalFinal, "incoming", "done", (totalFinal / elapsed).toLong(), localUri = destRef))
+                    showFileReceivedToast(name)
+                    sendControl(JSONObject().put("type", "file_progress").put("id", id).put("transferred", totalFinal).put("total", totalFinal).put("status", "done"))
+                }
             } catch (e: Exception) {
-                upsertTransfer(TransferRecord(id, name, size, 0, "incoming", "error", error = e.message ?: "Download failed"))
+                val saved = if (partFile.exists()) partFile.length() else received
+                val pct = if (size > 0L) ((saved * 100L) / size).toInt().coerceIn(0, 99) else 0
+                pendingResumableDownloads[id] = dlJob
+                ensureAutoResumeWatcherRunning()
+                upsertTransfer(
+                    TransferRecord(
+                        id = id,
+                        name = name,
+                        size = size.coerceAtLeast(saved),
+                        transferred = saved,
+                        direction = "incoming",
+                        status = "paused",
+                        error = "Mất mạng tại $pct% — tự tải tiếp khi có mạng"
+                    )
+                )
+                sendControl(
+                    JSONObject()
+                        .put("type", "file_progress")
+                        .put("id", id)
+                        .put("transferred", saved)
+                        .put("total", size.coerceAtLeast(saved))
+                        .put("status", "paused")
+                )
+            } finally {
+                activeTransferIds.remove(id)
             }
         }
     }
@@ -5277,6 +5541,12 @@ class DuoClient(private val context: Context) {
     fun deleteTransferFiles(ids: Collection<String>, deleteLocalFile: Boolean = true) {
         if (ids.isEmpty()) return
         val idSet = ids.toSet()
+        idSet.forEach { tid ->
+            pendingResumableUploads.remove(tid)
+            pendingResumableDownloads.remove(tid)
+            ResumableFileHelper.cleanupPart(context, "duo_download_parts", tid)
+            ResumableFileHelper.cleanupPart(context, "duo_upload_parts", tid)
+        }
         val removed = _transfers.value.filter { it.id in idSet }
         _transfers.value = _transfers.value.filterNot { it.id in idSet }
         if (!deleteLocalFile) return
@@ -6706,54 +6976,18 @@ class DuoClient(private val context: Context) {
             for (uri in uris) {
                 scope.launch(Dispatchers.IO) {
                     val (fileName, fileSize) = queryUriMeta(uri)
-                    val transferId = UUID.randomUUID().toString().take(12)
-                    val uriStr = uri.toString()
-                    upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "transferring", localUri = uriStr))
-                    val startTs = System.currentTimeMillis()
-                    try {
-                        val body = object : RequestBody() {
-                            override fun contentType() = "application/octet-stream".toMediaType()
-                            override fun contentLength() = if (fileSize > 0) fileSize else -1L
-                            override fun writeTo(sink: BufferedSink) {
-                                context.contentResolver.openInputStream(uri)?.use { ins ->
-                                    val buf = ByteArray(512 * 1024)
-                                    var sent = 0L
-                                    var lastNotify = 0L
-                                    while (true) {
-                                        val n = ins.read(buf)
-                                        if (n <= 0) break
-                                        sink.write(buf, 0, n)
-                                        sent += n
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastNotify > 100L) {
-                                            lastNotify = now
-                                            val elapsed = ((now - startTs).coerceAtLeast(50L)) / 1000.0
-                                            upsertTransfer(
-                                                TransferRecord(transferId, fileName, fileSize.coerceAtLeast(sent), sent, "outgoing", "transferring", (sent / elapsed).toLong(), localUri = uriStr)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        val req = Request.Builder()
-                            .url("$base/api/files/upload")
-                            .addHeader("X-File-Name", URLEncoder.encode(fileName, "UTF-8").replace("+", "%20"))
-                            .addHeader("X-File-Size", fileSize.toString())
-                            .addHeader("X-Transfer-Id", transferId)
-                            .post(body)
-                            .build()
-                        fileHttp.newCall(req).execute().use { resp ->
-                            val elapsed = ((System.currentTimeMillis() - startTs).coerceAtLeast(50L)) / 1000.0
-                            if (resp.isSuccessful) {
-                                upsertTransfer(TransferRecord(transferId, fileName, fileSize, fileSize, "outgoing", "done", (fileSize / elapsed).toLong(), localUri = uriStr))
-                            } else {
-                                upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = "HTTP ${resp.code}", localUri = uriStr))
-                            }
-                        }
-                    } catch (e: Exception) {
-                        upsertTransfer(TransferRecord(transferId, fileName, fileSize, 0, "outgoing", "error", error = e.message ?: "Upload failed", localUri = uriStr))
-                    }
+                    val fp = ResumableFileHelper.computeUriFingerprint(context, uri, fileSize)
+                    val transferId = ResumableFileHelper.deterministicTransferId(fileName, fileSize, fp, "$ip:$port")
+                    val job = ResumableFileHelper.PendingUploadJob(
+                        transferId = transferId,
+                        uri = uri,
+                        fileName = fileName,
+                        fileSize = fileSize,
+                        fingerprint = fp,
+                        baseUrl = base,
+                        useActiveHost = false
+                    )
+                    executeResumableUpload(job)
                 }
             }
         }

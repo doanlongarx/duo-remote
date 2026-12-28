@@ -136,11 +136,12 @@ export interface FileTransferRecord {
   size: number;
   transferred: number;
   direction: 'outgoing' | 'incoming';
-  status: 'queued' | 'transferring' | 'done' | 'error';
+  status: 'queued' | 'transferring' | 'paused' | 'done' | 'error';
   localPath: string;
   speedBps: number;
   createdAt: number;
   error?: string;
+  targetPeerId?: string;
 }
 
 export interface DiscoveredDevice {
@@ -1972,10 +1973,36 @@ export class DuoHubServer {
     return next;
   }
 
+  private getPartsDir(): string {
+    const dir = path.join(this.downloadsDir, '.duo-parts');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  private getUploadPartPaths(id: string): { partPath: string; metaPath: string } {
+    const safeId = id.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'tx';
+    const dir = this.getPartsDir();
+    return {
+      partPath: path.join(dir, `${safeId}.duo.part`),
+      metaPath: path.join(dir, `${safeId}.duo.meta.json`),
+    };
+  }
+
+  private cleanupUploadPart(id: string): void {
+    try {
+      const { partPath, metaPath } = this.getUploadPartPaths(id);
+      if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+
   public deleteTransfers(ids: string[], deleteLocalFiles = true): FileTransferRecord[] {
     const idSet = new Set(ids || []);
     const resolvedDir = path.resolve(this.downloadsDir);
     for (const id of idSet) {
+      this.cleanupUploadPart(id);
       const rec = this.transfers.get(id);
       if (rec && deleteLocalFiles && rec.direction === 'incoming' && rec.localPath) {
         try {
@@ -1992,6 +2019,42 @@ export class DuoHubServer {
     const remaining = this.getTransfers();
     this.sendToLocal({ type: 'transfers_sync', transfers: remaining });
     return remaining;
+  }
+
+  public reofferPausedTransfers(specificPeer?: PeerConnection): void {
+    const targets = specificPeer ? [specificPeer] : Array.from(this.peers.values());
+    if (targets.length === 0) return;
+    for (const rec of this.transfers.values()) {
+      if (rec.direction !== 'outgoing') continue;
+      if (rec.status !== 'paused' && rec.status !== 'queued') continue;
+      if (!rec.localPath || !fs.existsSync(rec.localPath)) continue;
+      for (const peer of targets) {
+        if (rec.targetPeerId && rec.targetPeerId !== peer.info.peerId) continue;
+        const downloadPath =
+          peer.info.transport === 'cloud' && this.relayRoomKey
+            ? `/relay/proxy/${this.relayRoomKey}/api/files/download/${rec.id}`
+            : `/api/files/download/${rec.id}`;
+        this.sendToSpecificPeer(peer, {
+          type: 'file_offer',
+          id: rec.id,
+          name: rec.name,
+          size: rec.size,
+          from: 'windows',
+          downloadPath,
+        });
+      }
+    }
+  }
+
+  public resumeOutgoingTransfer(id: string): boolean {
+    const rec = this.transfers.get(id);
+    if (!rec || rec.direction !== 'outgoing' || !rec.localPath || !fs.existsSync(rec.localPath)) return false;
+    rec.status = 'queued';
+    rec.error = undefined;
+    this.notifyLocal({ type: 'file_transfer_update', transfer: { ...rec } });
+    const specificPeer = rec.targetPeerId ? this.peers.get(rec.targetPeerId) : undefined;
+    this.reofferPausedTransfers(specificPeer);
+    return true;
   }
 
   public clearTransfers(deleteLocalFiles = true): FileTransferRecord[] {
@@ -2171,6 +2234,7 @@ export class DuoHubServer {
       localPath: filePath,
       speedBps: 0,
       createdAt: Date.now(),
+      targetPeerId,
     };
     this.transfers.set(id, record);
     this.notifyLocal({ type: 'file_transfer_update', transfer: record });
@@ -2591,6 +2655,7 @@ export class DuoHubServer {
     }
 
     this.syncWindowsMusicToPeer(conn);
+    this.reofferPausedTransfers(conn);
     this.emitPeersState();
     void this.broadcastDisplayLayout();
     this.onStateChanged?.();
@@ -5442,37 +5507,90 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
         return;
       }
       const stat = fs.statSync(record.localPath);
+      const total = stat.size;
+      const rangeHeader = req.headers.range;
+      let start = 0;
+      let end = Math.max(0, total - 1);
+      let isPartial = false;
+
+      if (rangeHeader) {
+        const m = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader).trim());
+        if (m) {
+          start = m[1] ? parseInt(m[1], 10) : 0;
+          end = m[2] ? Math.min(parseInt(m[2], 10), total - 1) : Math.max(0, total - 1);
+          if (total > 0 && (start >= total || start > end)) {
+            res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+            res.end();
+            return;
+          }
+          isPartial = true;
+        }
+      }
+
+      const chunkSize = total > 0 ? end - start + 1 : 0;
       record.status = 'transferring';
-      record.transferred = 0;
+      record.error = undefined;
+      record.transferred = start;
       const startTs = Date.now();
+      let streamedNow = 0;
       let lastNotify = 0;
+      let finished = false;
 
-      res.writeHead(200, {
+      const respHeaders: Record<string, string | number> = {
         'Content-Type': 'application/octet-stream',
-        'Content-Length': stat.size,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunkSize,
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(record.name)}`,
-      });
+      };
+      if (isPartial && total > 0) {
+        respHeaders['Content-Range'] = `bytes ${start}-${end}/${total}`;
+      }
+      res.writeHead(isPartial ? 206 : 200, respHeaders);
 
-      const stream = fs.createReadStream(record.localPath, { highWaterMark: 1024 * 1024 });
+      if (total === 0) {
+        record.status = 'done';
+        this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
+        res.end();
+        return;
+      }
+
+      const stream = fs.createReadStream(record.localPath, { start, end, highWaterMark: 1024 * 1024 });
       stream.on('data', (chunk: string | Buffer) => {
-        record.transferred += Buffer.byteLength(chunk);
+        const len = Buffer.byteLength(chunk);
+        streamedNow += len;
+        record.transferred = start + streamedNow;
         const now = Date.now();
         if (now - lastNotify > 80) {
           lastNotify = now;
           const elapsed = Math.max(0.05, (now - startTs) / 1000);
-          record.speedBps = Math.round(record.transferred / elapsed);
+          record.speedBps = Math.round(streamedNow / elapsed);
           this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
         }
       });
       stream.on('end', () => {
-        record.transferred = stat.size;
-        record.status = 'done';
+        finished = true;
+        record.transferred = start + streamedNow;
+        if (record.transferred >= total) {
+          record.transferred = total;
+          record.status = 'done';
+          record.error = undefined;
+        }
         const elapsed = Math.max(0.05, (Date.now() - startTs) / 1000);
-        record.speedBps = Math.round(stat.size / elapsed);
+        record.speedBps = Math.round(Math.max(1, streamedNow) / elapsed);
         this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
       });
+      res.on('close', () => {
+        if (!finished && record.transferred < total) {
+          stream.destroy();
+          record.status = 'paused';
+          record.speedBps = 0;
+          record.error = 'Mất mạng — tự tiếp tục khi có mạng';
+          this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
+        }
+      });
       stream.on('error', (err) => {
-        record.status = 'error';
+        record.status = 'paused';
+        record.speedBps = 0;
         record.error = err.message;
         this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
         res.destroy();
@@ -5481,56 +5599,176 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
       return;
     }
 
+    if (req.method === 'GET' && pathname === '/api/files/upload/status') {
+      const statusUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      const id = statusUrl.searchParams.get('id') || '';
+      const reqSize = Number(statusUrl.searchParams.get('size') || 0);
+      const reqFp = statusUrl.searchParams.get('fp') || '';
+      const existingDone = this.transfers.get(id);
+      if (existingDone && existingDone.status === 'done' && (reqSize <= 0 || existingDone.size === reqSize)) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, id, offset: existingDone.size, complete: true }));
+        return;
+      }
+      let offset = 0;
+      if (id) {
+        try {
+          const { partPath, metaPath } = this.getUploadPartPaths(id);
+          if (fs.existsSync(partPath) && fs.existsSync(metaPath)) {
+            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as { size?: number; fp?: string };
+            const sizeOk = reqSize <= 0 || !meta.size || meta.size === reqSize;
+            const fpOk = !reqFp || !meta.fp || meta.fp === reqFp;
+            const partSize = fs.statSync(partPath).size;
+            if (sizeOk && fpOk && (reqSize <= 0 || partSize <= reqSize)) {
+              offset = partSize;
+            }
+          }
+        } catch {
+          offset = 0;
+        }
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, id, offset, complete: false }));
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/files/upload') {
       const rawName = String(req.headers['x-file-name'] || `upload_${Date.now()}`);
       let decodedName = rawName;
       try { decodedName = decodeURIComponent(rawName); } catch { /* keep raw */ }
       const safeName = sanitizeFileName(decodedName);
-      const totalSize = Number(req.headers['x-file-size'] || req.headers['content-length'] || 0);
+      const chunkLen = Number(req.headers['content-length'] || 0);
+      const totalSize = Number(req.headers['x-file-size'] || chunkLen || 0);
+      const resumeOffset = Math.max(0, Number(req.headers['x-file-offset'] || 0));
+      const fingerprint = String(req.headers['x-file-fingerprint'] || '');
       const id = String(req.headers['x-transfer-id'] || crypto.randomBytes(8).toString('hex'));
-      const destPath = uniqueFilePath(this.downloadsDir, safeName);
 
-      const record: FileTransferRecord = {
-        id,
-        name: path.basename(destPath),
-        size: totalSize,
-        transferred: 0,
-        direction: 'incoming',
-        status: 'transferring',
-        localPath: destPath,
-        speedBps: 0,
-        createdAt: Date.now(),
-      };
+      const { partPath, metaPath } = this.getUploadPartPaths(id);
+      if (resumeOffset > 0) {
+        let validResume = false;
+        try {
+          if (fs.existsSync(partPath) && fs.existsSync(metaPath)) {
+            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as { size?: number; fp?: string };
+            const curPartSize = fs.statSync(partPath).size;
+            validResume =
+              curPartSize === resumeOffset &&
+              (totalSize <= 0 || !meta.size || meta.size === totalSize) &&
+              (!fingerprint || !meta.fp || meta.fp === fingerprint);
+          }
+        } catch {
+          validResume = false;
+        }
+        if (!validResume) {
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Resume offset mismatch', resumeOffset: 0 }));
+          req.resume();
+          return;
+        }
+      } else {
+        try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch { /* ignore */ }
+      }
+
+      try {
+        fs.writeFileSync(
+          metaPath,
+          JSON.stringify({ id, name: safeName, size: totalSize, fp: fingerprint }),
+          'utf-8'
+        );
+      } catch { /* ignore */ }
+
+      const existingRec = this.transfers.get(id);
+      const record: FileTransferRecord = existingRec
+        ? {
+            ...existingRec,
+            name: safeName,
+            size: Math.max(totalSize, resumeOffset),
+            transferred: resumeOffset,
+            status: 'transferring',
+            speedBps: 0,
+            error: undefined,
+          }
+        : {
+            id,
+            name: safeName,
+            size: Math.max(totalSize, resumeOffset),
+            transferred: resumeOffset,
+            direction: 'incoming',
+            status: 'transferring',
+            localPath: '',
+            speedBps: 0,
+            createdAt: Date.now(),
+          };
       this.transfers.set(id, record);
       this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
 
-      const out = fs.createWriteStream(destPath, { highWaterMark: 1024 * 1024 });
+      const out = fs.createWriteStream(partPath, {
+        flags: resumeOffset > 0 ? 'a' : 'w',
+        highWaterMark: 1024 * 1024,
+      });
       const startTs = Date.now();
+      let receivedNow = 0;
       let lastNotify = 0;
+      let aborted = false;
+
+      req.on('aborted', () => {
+        aborted = true;
+        out.end();
+      });
 
       req.on('data', (chunk: Buffer) => {
-        record.transferred += chunk.length;
+        receivedNow += chunk.length;
+        record.transferred = resumeOffset + receivedNow;
         const now = Date.now();
         if (now - lastNotify > 80) {
           lastNotify = now;
           const elapsed = Math.max(0.05, (now - startTs) / 1000);
-          record.speedBps = Math.round(record.transferred / elapsed);
+          record.speedBps = Math.round(receivedNow / elapsed);
           this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
         }
       });
 
       req.pipe(out);
       out.on('finish', () => {
-        record.size = record.size || record.transferred;
+        const finalBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : record.transferred;
+        record.transferred = finalBytes;
+        const complete = !aborted && (totalSize <= 0 || finalBytes >= totalSize);
+        if (!complete) {
+          // Keep .duo.part & .meta.json intact so sender resumes seamlessly from exact byte offset!
+          record.status = 'paused';
+          record.speedBps = 0;
+          record.error = 'Mất mạng — chờ tiếp tục';
+          this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
+          if (!res.headersSent) {
+            res.writeHead(499, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, paused: true, id, bytes: finalBytes }));
+          }
+          return;
+        }
+
+        const destPath = uniqueFilePath(this.downloadsDir, safeName);
+        try {
+          fs.renameSync(partPath, destPath);
+        } catch {
+          fs.copyFileSync(partPath, destPath);
+          try { fs.unlinkSync(partPath); } catch { /* ignore */ }
+        }
+        try { if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath); } catch { /* ignore */ }
+
+        record.name = path.basename(destPath);
+        record.localPath = destPath;
+        record.size = totalSize || finalBytes;
+        record.transferred = record.size;
         record.status = 'done';
+        record.error = undefined;
         const elapsed = Math.max(0.05, (Date.now() - startTs) / 1000);
-        record.speedBps = Math.round(record.transferred / elapsed);
+        record.speedBps = Math.round(Math.max(1, receivedNow) / elapsed);
         this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, id, savedAs: record.name, bytes: record.transferred }));
       });
       out.on('error', (err) => {
-        record.status = 'error';
+        record.status = 'paused';
+        record.speedBps = 0;
         record.error = err.message;
         this.notifyLocal({ type: 'file_transfer_update', transfer: { ...record } });
         if (!res.headersSent) res.writeHead(500);

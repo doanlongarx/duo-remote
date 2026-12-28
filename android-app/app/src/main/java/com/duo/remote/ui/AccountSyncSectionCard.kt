@@ -362,7 +362,7 @@ fun AccountSyncSectionCard(
                 ) {
                     OutlinedButton(
                         onClick = onSyncNow,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).duoFocusRing(CircleShape),
                         shape = CircleShape
                     ) {
                         Icon(
@@ -376,7 +376,7 @@ fun AccountSyncSectionCard(
                     }
                     OutlinedButton(
                         onClick = onSignOut,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).duoFocusRing(CircleShape),
                         shape = CircleShape
                     ) {
                         Icon(
@@ -470,7 +470,8 @@ fun AccountSyncSectionCard(
                                         onClick = { onConnectRdp(dev) },
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(36.dp),
+                                            .height(36.dp)
+                                            .duoFocusRing(CircleShape, Color.White),
                                         shape = CircleShape,
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = DuoColors.Accent,
@@ -487,7 +488,8 @@ fun AccountSyncSectionCard(
                                         onClick = { onConnectDuo(dev) },
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(36.dp),
+                                            .height(36.dp)
+                                            .duoFocusRing(CircleShape),
                                         shape = CircleShape
                                     ) {
                                         Icon(Icons.Default.Public, contentDescription = null, tint = DuoColors.Accent, modifier = Modifier.size(14.dp))
@@ -500,7 +502,8 @@ fun AccountSyncSectionCard(
                                         onClick = { onConnectLan(dev) },
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(36.dp),
+                                            .height(36.dp)
+                                            .duoFocusRing(CircleShape),
                                         shape = CircleShape
                                     ) {
                                         Icon(Icons.Default.Wifi, contentDescription = null, tint = DuoColors.InkSecondary, modifier = Modifier.size(14.dp))

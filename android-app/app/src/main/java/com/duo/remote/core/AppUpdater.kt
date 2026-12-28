@@ -2,15 +2,20 @@ package com.duo.remote.core
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 
 data class AppUpdateInfo(
     val currentVersion: String,
@@ -25,7 +30,8 @@ data class AppUpdateInfo(
 
 /**
  * In-App Online Auto-Updater checking GitHub Releases (doanlongarx/duo-remote),
- * downloading the latest APK with progress, and triggering Android Package Installer.
+ * downloading the latest APK with crash-safe HTTP Range resume (never re-downloading
+ * from 0% if Wi-Fi/4G drops mid-download!) + strict ZIP/APK verification before install.
  */
 class AppUpdater(private val context: Context) {
     companion object {
@@ -41,12 +47,50 @@ class AppUpdater(private val context: Context) {
             }
             return 0
         }
+
+        internal fun isValidApkFile(file: File, expectedSize: Long): Boolean {
+            if (!file.exists() || file.length() < 4096L) return false
+            if (expectedSize > 0L && file.length() != expectedSize) return false
+            return runCatching {
+                ZipFile(file).use { zf ->
+                    zf.getEntry("AndroidManifest.xml") != null
+                }
+            }.getOrDefault(false)
+        }
     }
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .build()
+
+    private fun isNetworkAvailable(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+
+    private fun assetKeyFromUrl(apkUrl: String): String {
+        val raw = apkUrl.substringAfterLast('/').substringBefore('?').ifBlank { "duo-update-latest.apk" }
+        return raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    }
+
+    /** Returns persisted download progress percent (0..99) if a resumable partial APK exists for this URL. */
+    fun getResumableProgressPct(apkUrl: String): Int {
+        if (apkUrl.isBlank()) return 0
+        val updateDir = File(context.cacheDir, "updates")
+        val assetKey = assetKeyFromUrl(apkUrl)
+        val partFile = File(updateDir, "$assetKey.part")
+        val meta = ResumableFileHelper.readMeta(File(updateDir, "$assetKey.meta.json")) ?: return 0
+        if (meta.optString("url") != apkUrl || !partFile.exists()) return 0
+        val expected = meta.optLong("expectedSize", 0L)
+        if (expected <= 0L) return 0
+        return ((partFile.length() * 100L) / expected).toInt().coerceIn(0, 99)
+    }
 
     suspend fun checkForUpdate(): AppUpdateInfo = withContext(Dispatchers.IO) {
         val fallback = AppUpdateInfo(
@@ -96,56 +140,223 @@ class AppUpdater(private val context: Context) {
         }
     }
 
-    suspend fun downloadAndInstallApk(apkUrl: String, onProgress: (Int) -> Unit): Result<File> =
+    suspend fun downloadAndInstallApk(
+        apkUrl: String,
+        onProgress: (Int) -> Unit,
+        onStatus: ((String) -> Unit)? = null
+    ): Result<File> =
         withContext(Dispatchers.IO) {
             try {
                 val updateDir = File(context.cacheDir, "updates").apply { mkdirs() }
-                val dest = File(updateDir, "duo-update-latest.apk")
-                val req = Request.Builder()
-                    .url(apkUrl)
-                    .addHeader("User-Agent", "DUO-Android/$CURRENT_VERSION")
-                    .get()
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext Result.failure(IllegalStateException("HTTP ${resp.code}"))
-                    val body = resp.body ?: return@withContext Result.failure(IllegalStateException("Empty APK body"))
-                    val total = body.contentLength()
-                    var readTotal = 0L
-                    FileOutputStream(dest).use { out ->
-                        body.byteStream().use { ins ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                val n = ins.read(buf)
-                                if (n <= 0) break
-                                out.write(buf, 0, n)
-                                readTotal += n
-                                if (total > 0) onProgress(((readTotal * 100L) / total).toInt().coerceIn(0, 100))
-                            }
+                val assetKey = assetKeyFromUrl(apkUrl)
+                val finalApk = File(updateDir, assetKey)
+                val partFile = File(updateDir, "$assetKey.part")
+                val metaFile = File(updateDir, "$assetKey.meta.json")
+
+                // Clean up stale artifacts from older update URLs so cache never grows unbounded
+                updateDir.listFiles()?.forEach { f ->
+                    if (!f.name.startsWith(assetKey)) {
+                        runCatching { f.delete() }
+                    }
+                }
+
+                var meta = ResumableFileHelper.readMeta(metaFile)
+                if (meta != null && meta.optString("url") != apkUrl) {
+                    runCatching { partFile.delete() }
+                    runCatching { finalApk.delete() }
+                    runCatching { metaFile.delete() }
+                    meta = null
+                }
+                var expectedSize = meta?.optLong("expectedSize", -1L) ?: -1L
+                var savedEtag = meta?.optString("etag", "").orEmpty()
+
+                // Fast path: already downloaded & integrity-verified earlier!
+                if (finalApk.exists() && isValidApkFile(finalApk, expectedSize)) {
+                    onProgress(100)
+                    launchApkInstaller(finalApk)
+                    return@withContext Result.success(finalApk)
+                }
+
+                // Auto-resuming download loop (handles Wi-Fi/4G drops seamlessly without restarting from 0!)
+                val maxAttempts = 20
+                var attempt = 0
+                var completed = false
+
+                while (!completed && attempt < maxAttempts) {
+                    attempt++
+                    var resumeOffset = if (partFile.exists()) partFile.length() else 0L
+                    if (expectedSize > 0L && resumeOffset > expectedSize) {
+                        runCatching { partFile.delete() }
+                        resumeOffset = 0L
+                    }
+                    if (expectedSize > 0L && resumeOffset == expectedSize && isValidApkFile(partFile, expectedSize)) {
+                        completed = true
+                        break
+                    }
+
+                    // Wait for connectivity before issuing Range request
+                    if (!isNetworkAvailable()) {
+                        val pct = if (expectedSize > 0L) ((resumeOffset * 100L) / expectedSize).toInt().coerceIn(0, 99) else 0
+                        onStatus?.invoke("Mất mạng tại $pct% — Đang chờ mạng để tải tiếp...")
+                        var waitedMs = 0L
+                        while (!isNetworkAvailable() && waitedMs < 90_000L) {
+                            delay(1500L)
+                            waitedMs += 1500L
+                        }
+                        if (!isNetworkAvailable()) {
+                            return@withContext Result.failure(
+                                IllegalStateException("Tạm dừng tại $pct% (mất mạng) — Bấm tải lại để tải tiếp")
+                            )
                         }
                     }
-                }
-                onProgress(100)
-                withContext(Dispatchers.Main) {
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest)
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+
+                    try {
+                        val reqBuilder = Request.Builder()
+                            .url(apkUrl)
+                            .addHeader("User-Agent", "DUO-Android/$CURRENT_VERSION")
+                            .addHeader("Accept-Encoding", "identity")
+                            .get()
+                        if (resumeOffset > 0L) {
+                            reqBuilder.addHeader("Range", "bytes=$resumeOffset-")
+                            if (savedEtag.isNotBlank()) {
+                                reqBuilder.addHeader("If-Range", savedEtag)
+                            }
+                            val pct = if (expectedSize > 0L) ((resumeOffset * 100L) / expectedSize).toInt().coerceIn(0, 99) else 0
+                            onStatus?.invoke("Đang tải tiếp từ $pct%...")
+                        }
+
+                        http.newCall(reqBuilder.build()).execute().use { resp ->
+                            val code = resp.code
+                            if (code == 416) {
+                                val parsed = ResumableFileHelper.parseContentRange(resp.header("Content-Range"))
+                                val totalFrom416 = parsed?.third ?: -1L
+                                if (totalFrom416 > 0L && partFile.length() == totalFrom416 && isValidApkFile(partFile, totalFrom416)) {
+                                    expectedSize = totalFrom416
+                                    completed = true
+                                    return@use
+                                }
+                                runCatching { partFile.delete() }
+                                runCatching { metaFile.delete() }
+                                expectedSize = -1L
+                                savedEtag = ""
+                                return@use
+                            }
+                            if (!resp.isSuccessful) {
+                                throw IOException("HTTP $code")
+                            }
+                            val body = resp.body ?: throw IOException("Empty APK body")
+                            val etag = resp.header("ETag").orEmpty()
+                            if (etag.isNotBlank()) savedEtag = etag
+
+                            val append: Boolean
+                            var readTotal: Long
+                            if (code == 206 && resumeOffset > 0L) {
+                                val cr = ResumableFileHelper.parseContentRange(resp.header("Content-Range"))
+                                if (cr != null && cr.first == resumeOffset) {
+                                    append = true
+                                    readTotal = resumeOffset
+                                    if (cr.third > 0L) expectedSize = cr.third
+                                    else if (body.contentLength() > 0L) expectedSize = resumeOffset + body.contentLength()
+                                } else {
+                                    // Range start mismatch -> safely restart from byte 0
+                                    append = false
+                                    readTotal = 0L
+                                    expectedSize = body.contentLength()
+                                }
+                            } else {
+                                // Server returned 200 OK -> truncate cleanly, never splice!
+                                append = false
+                                readTotal = 0L
+                                expectedSize = body.contentLength()
+                            }
+
+                            ResumableFileHelper.writeMeta(
+                                metaFile,
+                                JSONObject()
+                                    .put("url", apkUrl)
+                                    .put("expectedSize", expectedSize)
+                                    .put("etag", savedEtag)
+                            )
+
+                            if (expectedSize > 0L && readTotal > 0L) {
+                                onProgress(((readTotal * 100L) / expectedSize).toInt().coerceIn(0, 99))
+                            }
+
+                            FileOutputStream(partFile, append).use { out ->
+                                body.byteStream().use { ins ->
+                                    val buf = ByteArray(64 * 1024)
+                                    var lastEmitPct = -1
+                                    while (true) {
+                                        val n = ins.read(buf)
+                                        if (n <= 0) break
+                                        out.write(buf, 0, n)
+                                        readTotal += n
+                                        if (expectedSize > 0L) {
+                                            val pct = ((readTotal * 100L) / expectedSize).toInt().coerceIn(0, 99)
+                                            if (pct != lastEmitPct) {
+                                                lastEmitPct = pct
+                                                onProgress(pct)
+                                            }
+                                        }
+                                    }
+                                    out.flush()
+                                }
+                            }
+
+                            if (expectedSize <= 0L || readTotal == expectedSize) {
+                                completed = true
+                            } else {
+                                // Short read (connection dropped early) -> loop & resume from partFile.length()!
+                                val pct = ((readTotal * 100L) / expectedSize).toInt().coerceIn(0, 99)
+                                onStatus?.invoke("Mất mạng tại $pct% — Tự tải tiếp khi có mạng...")
+                                delay(2500L)
+                            }
+                        }
+                    } catch (io: IOException) {
+                        val saved = if (partFile.exists()) partFile.length() else 0L
+                        val pct = if (expectedSize > 0L) ((saved * 100L) / expectedSize).toInt().coerceIn(0, 99) else 0
+                        DuoLogger.warn("updater", "Update interrupted at $pct% ($saved/$expectedSize B), will resume: ${io.message}")
+                        if (attempt >= maxAttempts) {
+                            return@withContext Result.failure(
+                                IllegalStateException("Tạm dừng tại $pct% (${io.message ?: "mất mạng"}) — Bấm tải lại để tải tiếp")
+                            )
+                        }
+                        onStatus?.invoke("Mất mạng tại $pct% — Đang chờ mạng để tải tiếp...")
+                        delay((2000L * attempt.coerceAtMost(3)))
                     }
-                    context.startActivity(intent)
                 }
-                Result.success(dest)
+
+                if (!completed || !isValidApkFile(partFile, expectedSize)) {
+                    // Integrity verification failed -> delete corrupt staging file cleanly so next attempt succeeds
+                    runCatching { partFile.delete() }
+                    runCatching { metaFile.delete() }
+                    return@withContext Result.failure(
+                        IllegalStateException("Gói APK tải về chưa khớp dung lượng/chữ ký ZIP — vui lòng bấm tải lại")
+                    )
+                }
+
+                if (finalApk.exists()) runCatching { finalApk.delete() }
+                if (!partFile.renameTo(finalApk)) {
+                    partFile.copyTo(finalApk, overwrite = true)
+                    runCatching { partFile.delete() }
+                }
+                runCatching { metaFile.delete() }
+                onProgress(100)
+                launchApkInstaller(finalApk)
+                Result.success(finalApk)
             } catch (e: Exception) {
                 Result.failure(e)
             }
         }
 
-    private fun compareSemVer(a: String, b: String): Int {
-        val pa = a.split(".").map { it.toIntOrNull() ?: 0 }
-        val pb = b.split(".").map { it.toIntOrNull() ?: 0 }
-        for (i in 0..2) {
-            val d = (pa.getOrElse(i) { 0 }) - (pb.getOrElse(i) { 0 })
-            if (d != 0) return d
+    private suspend fun launchApkInstaller(apkFile: File) {
+        withContext(Dispatchers.Main) {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
         }
-        return 0
     }
 }

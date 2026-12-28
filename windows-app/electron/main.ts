@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerSaveBlocker, session, shell, Tray } from 'electron';
 import { execFile } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -945,11 +946,18 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
-  // Online In-App Auto-Updater (GitHub Releases — Windows .exe priority)
+  // Online In-App Auto-Updater (GitHub Releases — Windows .exe priority, HTTP Range resumable!)
   ipcMain.handle('duo:checkOnlineUpdate', () => checkOnlineUpdate());
-  ipcMain.handle('duo:downloadUpdate', (_ev, url: string, fileName: string) => downloadUpdateAsset(url, fileName));
+  const emitUpdateProgress = (p: import('./updater').UpdateDownloadProgress) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('duo:updateProgress', p);
+    }
+  };
+  ipcMain.handle('duo:downloadUpdate', (_ev, url: string, fileName: string) =>
+    downloadUpdateAsset(url, fileName, emitUpdateProgress)
+  );
   ipcMain.handle('duo:downloadAndInstallUpdate', async (_ev, url: string, fileName: string) => {
-    const res = await downloadUpdateAsset(url, fileName || 'DUO-Setup.exe');
+    const res = await downloadUpdateAsset(url, fileName || 'DUO-Setup.exe', emitUpdateProgress);
     if (res.ok && res.filePath) {
       if (/\.(exe|msi)$/i.test(res.filePath)) {
         const openErr = await shell.openPath(res.filePath);
@@ -1504,36 +1512,130 @@ function registerIpcHandlers(): void {
     return filePaths.map((fp) => hubServer!.queueOutgoingFile(fp)).filter(Boolean);
   });
 
-  // PC-to-PC Direct File Upload & Download (streams directly over HTTP :19840 to/from Remote PC!)
-  const uploadFileToRemoteHost = (hostIp: string, port: number, filePath: string): Promise<{ ok: boolean; name: string; bytes?: number; error?: string }> =>
+  // Resumable Direct File Upload to Remote Host (queries /api/files/upload/status & resumes via X-File-Offset!)
+  const computeFileFingerprint = (filePath: string, size: number): string => {
+    try {
+      const fd = fs.openSync(filePath, 'r');
+      const buf = Buffer.alloc(Math.min(64 * 1024, Math.max(0, size)));
+      const read = buf.length > 0 ? fs.readSync(fd, buf, 0, buf.length, 0) : 0;
+      fs.closeSync(fd);
+      const hash = crypto.createHash('sha1').update(buf.subarray(0, read)).digest('hex').slice(0, 12);
+      return `${size}:${hash}`;
+    } catch {
+      return `${size}:0`;
+    }
+  };
+
+  const queryRemoteUploadStatus = (
+    hostIp: string,
+    port: number,
+    id: string,
+    size: number,
+    fp: string
+  ): Promise<{ offset: number; complete: boolean }> =>
     new Promise((resolve) => {
-      if (!fs.existsSync(filePath)) {
-        resolve({ ok: false, name: path.basename(filePath), error: 'File not found' });
-        return;
-      }
-      const stat = fs.statSync(filePath);
-      const name = path.basename(filePath);
+      const q = `/api/files/upload/status?id=${encodeURIComponent(id)}&size=${size}&fp=${encodeURIComponent(fp)}`;
+      const req = http.request({ hostname: hostIp, port, path: q, method: 'GET', timeout: 3500 }, (res) => {
+        let raw = '';
+        res.on('data', (c) => { raw += String(c); });
+        res.on('end', () => {
+          if ((res.statusCode || 500) >= 300) {
+            resolve({ offset: 0, complete: false });
+            return;
+          }
+          try {
+            const j = JSON.parse(raw) as { offset?: number; complete?: boolean };
+            resolve({ offset: Math.max(0, Number(j.offset || 0)), complete: Boolean(j.complete) });
+          } catch {
+            resolve({ offset: 0, complete: false });
+          }
+        });
+      });
+      req.on('error', () => resolve({ offset: 0, complete: false }));
+      req.on('timeout', () => { req.destroy(); resolve({ offset: 0, complete: false }); });
+      req.end();
+    });
+
+  const pendingRemoteUploads = new Map<string, { hostIp: string; port: number; filePath: string }>();
+
+  const uploadFileToRemoteHost = async (
+    hostIp: string,
+    port: number,
+    filePath: string,
+    forceReset = false
+  ): Promise<{ ok: boolean; name: string; bytes?: number; paused?: boolean; error?: string }> => {
+    if (!fs.existsSync(filePath)) {
+      return { ok: false, name: path.basename(filePath), error: 'File not found' };
+    }
+    const stat = fs.statSync(filePath);
+    const name = path.basename(filePath);
+    const targetPort = port || HUB_PORT;
+    const fp = computeFileFingerprint(filePath, stat.size);
+    const transferId = crypto.createHash('sha1').update(`${name}|${stat.size}|${fp}|${hostIp}:${targetPort}`).digest('hex').slice(0, 12);
+
+    const st = forceReset
+      ? { offset: 0, complete: false }
+      : await queryRemoteUploadStatus(hostIp, targetPort, transferId, stat.size, fp);
+    if (st.complete && stat.size > 0) {
+      pendingRemoteUploads.delete(transferId);
+      return { ok: true, name, bytes: stat.size };
+    }
+    const resumeOffset = Math.min(stat.size, Math.max(0, st.offset));
+    const remaining = Math.max(0, stat.size - resumeOffset);
+
+    return new Promise((resolve) => {
       const req = http.request(
         {
           hostname: hostIp,
-          port: port || HUB_PORT,
+          port: targetPort,
           path: '/api/files/upload',
           method: 'POST',
           headers: {
             'Content-Type': 'application/octet-stream',
-            'Content-Length': stat.size,
+            'Content-Length': remaining,
             'X-File-Name': encodeURIComponent(name),
             'X-File-Size': String(stat.size),
+            'X-File-Offset': String(resumeOffset),
+            'X-File-Fingerprint': fp,
+            'X-Transfer-Id': transferId,
           },
         },
         (res) => {
           res.resume();
-          resolve({ ok: (res.statusCode || 500) < 300, name, bytes: stat.size });
+          const code = res.statusCode || 500;
+          if (code === 409 && !forceReset) {
+            void uploadFileToRemoteHost(hostIp, targetPort, filePath, true).then(resolve);
+            return;
+          }
+          if (code < 300) {
+            pendingRemoteUploads.delete(transferId);
+            resolve({ ok: true, name, bytes: stat.size });
+          } else {
+            pendingRemoteUploads.set(transferId, { hostIp, port: targetPort, filePath });
+            resolve({ ok: false, name, bytes: stat.size, paused: true, error: `HTTP ${code}` });
+          }
         }
       );
-      req.on('error', (err) => resolve({ ok: false, name, error: err.message }));
-      fs.createReadStream(filePath, { highWaterMark: 256 * 1024 }).pipe(req);
+      req.on('error', (err) => {
+        pendingRemoteUploads.set(transferId, { hostIp, port: targetPort, filePath });
+        resolve({ ok: false, name, bytes: stat.size, paused: true, error: err.message });
+      });
+      const rs = fs.createReadStream(filePath, { start: resumeOffset, highWaterMark: 256 * 1024 });
+      rs.on('error', (err) => {
+        req.destroy(err);
+      });
+      rs.pipe(req);
     });
+  };
+
+  ipcMain.handle('duo:resumeTransfer', async (_ev, id: string) => {
+    const pendingRemote = pendingRemoteUploads.get(id);
+    if (pendingRemote) {
+      return uploadFileToRemoteHost(pendingRemote.hostIp, pendingRemote.port, pendingRemote.filePath);
+    }
+    const ok = hubServer?.resumeOutgoingTransfer(id) ?? false;
+    return { ok };
+  });
 
   ipcMain.handle('duo:pickAndSendFilesToRemoteHost', async (_ev, hostIp: string, port: number) => {
     if (!mainWindow) return [];

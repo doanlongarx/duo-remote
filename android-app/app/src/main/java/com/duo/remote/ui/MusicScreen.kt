@@ -1430,7 +1430,7 @@ fun MusicScreen(
                                     onClick = onStopHotspotSync,
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2C2C35), contentColor = Color.White),
                                     shape = CircleShape,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().duoFocusRing(CircleShape)
                                 ) {
                                     Text("Tắt HotspotAudio", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
@@ -1443,7 +1443,7 @@ fun MusicScreen(
                                     enabled = !hotspotState.starting,
                                     colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
                                     shape = CircleShape,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().duoFocusRing(CircleShape, Color.White)
                                 ) {
                                     Text(
                                         if (hotspotState.starting) "Đang bật HotspotAudio..." else "Bật HotspotAudio (HotspotSync)",
@@ -1455,7 +1455,7 @@ fun MusicScreen(
                                     onClick = { onOpenHotspotSettings(ctx) },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2C2C35), contentColor = Color.White),
                                     shape = CircleShape,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().duoFocusRing(CircleShape)
                                 ) {
                                     Text("Mở Cài đặt Điểm phát sóng", fontSize = 11.5.sp)
                                 }
@@ -1508,7 +1508,7 @@ fun MusicScreen(
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
                                 shape = CircleShape,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().duoFocusRing(CircleShape, Color.White)
                             ) {
                                 Icon(Icons.Default.Bluetooth, contentDescription = null, tint = DuoColors.OnAccent, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(6.dp))

@@ -920,19 +920,25 @@ fun SpatialSpeakerArrangement(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val v = distInput.replace(',', '.').toDoubleOrNull()
-                    if (v != null) {
-                        val (nx, ny) = SpatialAudioEngine.setSpeakerDistance(sp.xMeters, sp.yMeters, v)
-                        updateSpeaker(dev.deviceId, { it.copy(xMeters = nx, yMeters = ny) }, true)
-                    }
-                    editingDistDevice = null
-                }) {
+                TextButton(
+                    onClick = {
+                        val v = distInput.replace(',', '.').toDoubleOrNull()
+                        if (v != null) {
+                            val (nx, ny) = SpatialAudioEngine.setSpeakerDistance(sp.xMeters, sp.yMeters, v)
+                            updateSpeaker(dev.deviceId, { it.copy(xMeters = nx, yMeters = ny) }, true)
+                        }
+                        editingDistDevice = null
+                    },
+                    modifier = Modifier.duoFocusRing(CircleShape)
+                ) {
                     Text("Áp dụng")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { editingDistDevice = null }) {
+                TextButton(
+                    onClick = { editingDistDevice = null },
+                    modifier = Modifier.duoFocusRing(CircleShape)
+                ) {
                     Text("Hủy")
                 }
             }

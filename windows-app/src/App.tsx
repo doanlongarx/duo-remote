@@ -1485,6 +1485,13 @@ export const App: React.FC = () => {
     }
   }, [t.checkingUpdate, t.upToDate]);
 
+  useEffect(() => {
+    const off = window.duo?.onUpdateProgress?.((p) => {
+      if (p?.message) setUpdateBannerMsg(p.message);
+    });
+    return () => { off?.(); };
+  }, []);
+
   const handleDownloadExeUpdate = useCallback(async () => {
     if (!window.duo || !updateInfo) return;
     const url = updateInfo.windowsDownloadUrl;
@@ -5471,6 +5478,7 @@ export const App: React.FC = () => {
                 }}
                 onOpenFile={(fp) => void window.duo?.openFilePath?.(fp)}
                 onRevealFile={(fp) => void window.duo?.revealFile(fp)}
+                onResumeTransfer={(id) => void window.duo?.resumeTransfer?.(id)}
                 onDeleteTransfers={async (ids) => {
                   const next = await window.duo?.deleteTransfers?.(ids, true);
                   if (Array.isArray(next)) setTransfers(next);

@@ -338,6 +338,12 @@ fun SuperDeviceScreen(
         }
 
         // 3. Center Hub Orb: THIS DEVICE — 1st tap connects all secondary devices, 2nd tap disconnects all
+        // Outer Box is intentionally UNCLIPPED so the top-right connected count badge renders crisply outside the circle rim!
+        val centerHubFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            delay(120L)
+            runCatching { centerHubFocus.requestFocus() }
+        }
         Box(
             modifier = Modifier
                 .offset {
@@ -350,42 +356,50 @@ fun SuperDeviceScreen(
                 .graphicsLayer {
                     scaleX = centerScale
                     scaleY = centerScale
-                }
-                .shadow(elevation = 16.dp, shape = CircleShape, ambientColor = DuoColors.Accent, spotColor = DuoColors.Accent)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(Color(0xFFF48144), Color(0xFFD95D24), Color(0xFFB34212))
-                    )
-                )
-                .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                .duoInteractive(CircleShape) {
-                    actionSheetKey = null
-                    hubPulseEpoch++
-                    onToggleAllDevices()
                 },
             contentAlignment = Alignment.Center
         ) {
-            if (bulkBusy) {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    strokeWidth = 2.6.dp,
-                    modifier = Modifier.size(centerRadiusDp * 0.72f)
-                )
-            } else {
-                Icon(
-                    imageVector = iconForFormFactor(selfFormFactor),
-                    contentDescription = selfName,
-                    tint = Color.White,
-                    modifier = Modifier.size(centerRadiusDp * 0.82f)
-                )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .shadow(elevation = 16.dp, shape = CircleShape, ambientColor = DuoColors.Accent, spotColor = DuoColors.Accent)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(Color(0xFFF48144), Color(0xFFD95D24), Color(0xFFB34212))
+                        )
+                    )
+                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    .focusRequester(centerHubFocus)
+                    .duoInteractive(CircleShape, focusColor = Color.White) {
+                        actionSheetKey = null
+                        hubPulseEpoch++
+                        onToggleAllDevices()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (bulkBusy) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.6.dp,
+                        modifier = Modifier.size(centerRadiusDp * 0.72f)
+                    )
+                } else {
+                    Icon(
+                        imageVector = iconForFormFactor(selfFormFactor),
+                        contentDescription = selfName,
+                        tint = Color.White,
+                        modifier = Modifier.size(centerRadiusDp * 0.82f)
+                    )
+                }
             }
             if (dockedDevices.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(5.dp)
-                        .size(20.dp)
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .size(24.dp)
+                        .shadow(elevation = 4.dp, shape = CircleShape)
                         .clip(CircleShape)
                         .background(DuoColors.Surface)
                         .border(1.5.dp, DuoColors.Accent, CircleShape),
@@ -393,9 +407,10 @@ fun SuperDeviceScreen(
                 ) {
                     Text(
                         text = "${dockedDevices.size}",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = DuoColors.Accent
+                        color = DuoColors.Accent,
+                        maxLines = 1
                     )
                 }
             }
@@ -557,78 +572,89 @@ fun SuperDeviceScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                // Outer Box is intentionally UNCLIPPED so the bottom-right status dot renders cleanly on the orb rim!
                 Box(
-                    modifier = Modifier
-                        .size(diameterDp)
-                        .shadow(
-                            elevation = if (docked) 10.dp else 8.dp,
-                            shape = CircleShape,
-                            ambientColor = if (docked) DuoColors.Accent else Color.Black,
-                            spotColor = if (docked) DuoColors.Accent else Color.Black
-                        )
-                        .clip(CircleShape)
-                        .background(
-                            if (docked) {
-                                Brush.radialGradient(
-                                    colors = listOf(Color(0xFFF0834A), Color(0xFFD95D24), Color(0xFFB84414))
-                                )
-                            } else if (isDark) {
-                                Brush.radialGradient(
-                                    colors = listOf(Color(0xFF2E2E37), Color(0xFF1C1C22))
-                                )
-                            } else {
-                                Brush.radialGradient(
-                                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFF1EDE6))
-                                )
-                            }
-                        )
-                        .border(
-                            width = if (docked) 2.dp else 1.dp,
-                            color = if (docked) DuoColors.Canvas else DuoColors.Hairline,
-                            shape = CircleShape
-                        )
-                        .duoInteractiveHoldable(
-                            shape = CircleShape,
-                            onLongClick = { actionSheetKey = node.key },
-                            onClick = {
-                                actionSheetKey = null
-                                onSmartConnect(node)
-                            }
-                        ),
+                    modifier = Modifier.size(diameterDp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isConnecting) {
-                        CircularProgressIndicator(
-                            color = if (docked) Color.White else DuoColors.Accent,
-                            strokeWidth = 2.4.dp,
-                            modifier = Modifier.size(diameterDp * 0.44f)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = iconForFormFactor(node.formFactor),
-                            contentDescription = node.name,
-                            tint = if (docked) {
-                                Color.White
-                            } else if (node.online) {
-                                DuoColors.InkPrimary
-                            } else {
-                                DuoColors.InkMuted
-                            },
-                            modifier = Modifier.size(diameterDp * 0.44f)
-                        )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .shadow(
+                                elevation = if (docked) 10.dp else 8.dp,
+                                shape = CircleShape,
+                                ambientColor = if (docked) DuoColors.Accent else Color.Black,
+                                spotColor = if (docked) DuoColors.Accent else Color.Black
+                            )
+                            .clip(CircleShape)
+                            .background(
+                                if (docked) {
+                                    Brush.radialGradient(
+                                        colors = listOf(Color(0xFFF0834A), Color(0xFFD95D24), Color(0xFFB84414))
+                                    )
+                                } else if (isDark) {
+                                    Brush.radialGradient(
+                                        colors = listOf(Color(0xFF2E2E37), Color(0xFF1C1C22))
+                                    )
+                                } else {
+                                    Brush.radialGradient(
+                                        colors = listOf(Color(0xFFFFFFFF), Color(0xFFF1EDE6))
+                                    )
+                                }
+                            )
+                            .border(
+                                width = if (docked) 2.dp else 1.dp,
+                                color = if (docked) DuoColors.Canvas else DuoColors.Hairline,
+                                shape = CircleShape
+                            )
+                            .duoInteractiveHoldable(
+                                shape = CircleShape,
+                                focusColor = if (docked) Color.White else DuoColors.Accent,
+                                onLongClick = { actionSheetKey = node.key },
+                                onClick = {
+                                    actionSheetKey = null
+                                    onSmartConnect(node)
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isConnecting) {
+                            CircularProgressIndicator(
+                                color = if (docked) Color.White else DuoColors.Accent,
+                                strokeWidth = 2.4.dp,
+                                modifier = Modifier.size(diameterDp * 0.44f)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = iconForFormFactor(node.formFactor),
+                                contentDescription = node.name,
+                                tint = if (docked) {
+                                    Color.White
+                                } else if (node.online) {
+                                    DuoColors.InkPrimary
+                                } else {
+                                    DuoColors.InkMuted
+                                },
+                                modifier = Modifier.size(diameterDp * 0.44f)
+                            )
+                        }
                     }
 
-                    if (!docked) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(4.dp)
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(if (node.online) DuoColors.Accent else DuoColors.InkMuted)
-                                .border(1.5.dp, DuoColors.Surface, CircleShape)
-                        )
+                    // Crisp unclipped status dot on EVERY secondary device (green = connected, orange = online, grey = offline)
+                    val dotColor = when {
+                        docked -> Color(0xFF22C55E)
+                        node.online -> DuoColors.Accent
+                        else -> DuoColors.InkMuted
                     }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = (-1).dp, y = (-1).dp)
+                            .size(if (docked) 11.dp else 12.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                            .border(2.dp, DuoColors.Canvas, CircleShape)
+                    )
                 }
 
                 Text(
@@ -835,6 +861,11 @@ private fun SuperDeviceActionSheet(
     val ipLabel = node.lanIp.takeIf { it.isNotBlank() && it != "127.0.0.1" }
         ?: node.discoveredHost?.ip?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
         ?: if (node.route == com.duo.remote.core.SmartRouteKind.USB) "USB 0ms" else "Internet P2P"
+    val primaryActionFocus = remember { FocusRequester() }
+    LaunchedEffect(node.key) {
+        delay(60L)
+        runCatching { primaryActionFocus.requestFocus() }
+    }
 
     Column(
         modifier = modifier
@@ -926,7 +957,9 @@ private fun SuperDeviceActionSheet(
                 label = "Điều khiển",
                 icon = Icons.Default.Monitor,
                 primary = true,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(primaryActionFocus),
                 onClick = onSmartConnect
             )
             if (node.os == "windows" || node.connected) {

@@ -18,6 +18,7 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import androidx.activity.compose.BackHandler
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -772,13 +773,28 @@ fun EmbeddedRdpScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // Orange status dot (tap to collapse/expand pill)
+            // Orange status dot (tap or D-Pad OK to collapse/expand pill; TV Back focuses/expands pill!)
+            val rdpHudDotFocus = remember { FocusRequester() }
+            BackHandler(enabled = !rdpState.needsAuthPrompt) {
+                if (hudExpanded) {
+                    hudExpanded = false
+                    runCatching { rdpHudDotFocus.requestFocus() }
+                } else {
+                    hudExpanded = true
+                    runCatching { rdpHudDotFocus.requestFocus() }
+                }
+            }
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.delay(120L)
+                runCatching { rdpHudDotFocus.requestFocus() }
+            }
             Box(
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(26.dp)
                     .clip(CircleShape)
                     .background(Color(0xFF222228))
-                    .duoInteractive(CircleShape) { hudExpanded = !hudExpanded },
+                    .focusRequester(rdpHudDotFocus)
+                    .duoInteractive(CircleShape, focusColor = Color.White) { hudExpanded = !hudExpanded },
                 contentAlignment = Alignment.Center
             ) {
                 Box(
@@ -1018,6 +1034,7 @@ fun EmbeddedRdpScreen(
                     )
                     OutlinedButton(
                         onClick = onClose,
+                        modifier = Modifier.duoFocusRing(CircleShape),
                         shape = CircleShape
                     ) {
                         Text("Hủy", color = Color.White, fontSize = 12.sp)
@@ -1060,7 +1077,7 @@ fun EmbeddedRdpScreen(
                     ) {
                         Button(
                             onClick = { session.retryConnect() },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).duoFocusRing(CircleShape, Color.White),
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = DuoColors.Accent,
@@ -1073,7 +1090,7 @@ fun EmbeddedRdpScreen(
                         }
                         OutlinedButton(
                             onClick = { session.promptPasswordChange() },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).duoFocusRing(CircleShape),
                             shape = CircleShape
                         ) {
                             Text("Nhập mật khẩu", fontSize = 11.5.sp, color = Color.White)
@@ -1081,7 +1098,7 @@ fun EmbeddedRdpScreen(
                     }
                     OutlinedButton(
                         onClick = onClose,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().duoFocusRing(CircleShape),
                         shape = CircleShape
                     ) {
                         Text("Quay về DUO", fontSize = 12.sp, color = Color(0xFFA7A39D))

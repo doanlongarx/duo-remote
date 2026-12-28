@@ -466,7 +466,7 @@ export interface FileTransferItem {
   size: number;
   transferred: number;
   direction: 'outgoing' | 'incoming';
-  status: 'queued' | 'transferring' | 'done' | 'error';
+  status: 'queued' | 'transferring' | 'paused' | 'done' | 'error';
   localPath: string;
   speedBps: number;
   createdAt: number;
@@ -979,6 +979,17 @@ export interface DuoBridgeApi {
     url: string,
     fileName: string
   ) => Promise<{ ok: boolean; filePath?: string; launched?: boolean; error?: string }>;
+  onUpdateProgress?: (
+    cb: (progress: {
+      status: 'downloading' | 'waiting_network' | 'done' | 'error';
+      percent: number;
+      downloadedBytes: number;
+      totalBytes: number;
+      resumedFromBytes: number;
+      message: string;
+    }) => void
+  ) => () => void;
+  resumeTransfer?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   openExternalUrl: (url: string) => Promise<void>;
   getSystemLocale: () => Promise<string>;
   runNetworkSpeedTest: () => Promise<NetworkSpeedSnapshot>;

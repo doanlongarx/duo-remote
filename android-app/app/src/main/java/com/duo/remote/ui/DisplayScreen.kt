@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -89,6 +90,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusProperties
 import kotlin.math.exp
 import kotlin.math.hypot
 import androidx.compose.ui.platform.LocalContext
@@ -255,9 +257,12 @@ fun DisplayScreen(
         }
     }
     var hudCollapsed by remember { mutableStateOf(true) }
+    var hudToggleFocused by remember { mutableStateOf(false) }
     var hudToggleDragX by remember { mutableStateOf(0f) }
     var hudToggleDragY by remember { mutableStateOf(0f) }
     val stageFocusRequester = remember { FocusRequester() }
+    val hudToggleFocus = remember { FocusRequester() }
+    val hudPrimaryFocus = remember { FocusRequester() }
 
     // Supports ALL Portrait & Landscape resolutions
     var resMode by remember { mutableStateOf("auto") }
@@ -308,10 +313,17 @@ fun DisplayScreen(
     val currentInputLabel = INPUT_MODES.firstOrNull { it.first == inputMode }?.second ?: "Trackpad"
 
     fun handleDpadKey(native: AndroidKeyEvent): Boolean {
-        if (latestViewOnlyLocked || !latestStreamActive || latestStreamDirection != "win_to_android") return false
         val code = native.keyCode
         val isDown = native.action == AndroidKeyEvent.ACTION_DOWN
         val repeat = native.repeatCount
+        // Allow Android TV remote MENU/INFO/SETTINGS to jump D-Pad focus directly to the small orange HUD dot!
+        if (isDown && (code == AndroidKeyEvent.KEYCODE_INFO || code == AndroidKeyEvent.KEYCODE_SETTINGS ||
+                (code == AndroidKeyEvent.KEYCODE_MENU && latestInputMode != "dpad_cursor" && latestInputMode != "dpad_keys"))
+        ) {
+            runCatching { hudToggleFocus.requestFocus() }
+            return true
+        }
+        if (latestViewOnlyLocked || !latestStreamActive || latestStreamDirection != "win_to_android") return false
 
         if (latestInputMode == "dpad_keys") {
             if (!isDown) return true
@@ -623,7 +635,7 @@ fun DisplayScreen(
                             )
                         },
                         enabled = state.connected,
-                        modifier = Modifier.height(36.dp),
+                        modifier = Modifier.height(36.dp).duoFocusRing(CircleShape, Color.White),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = DuoColors.Accent,
@@ -640,7 +652,7 @@ fun DisplayScreen(
                 } else {
                     Button(
                         onClick = { client.stopAllStreams(notifyHost = true, exitRemote = true) },
-                        modifier = Modifier.height(36.dp),
+                        modifier = Modifier.height(36.dp).duoFocusRing(CircleShape),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary, contentColor = DuoColors.OnInkPrimary),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
@@ -712,6 +724,40 @@ fun DisplayScreen(
             )
         }
 
+        // Android TV / D-Pad Back button handling during fullscreen remote control:
+        // 1st Back -> focuses the small orange dot (so D-Pad OK opens the HUD toolbar!)
+        // 2nd Back (while already focused on orange dot) -> expands the HUD toolbar immediately
+        // Back while HUD is expanded -> collapses HUD back to the orange dot & returns to remote stage
+        val isViewingRemoteTop = state.streamActive && state.streamDirection == "win_to_android"
+        BackHandler(enabled = isFullscreen || isViewingRemoteTop) {
+            when {
+                showScreenQualityMenu -> showScreenQualityMenu = false
+                !hudCollapsed -> {
+                    hudCollapsed = true
+                    runCatching { stageFocusRequester.requestFocus() }
+                }
+                !hudToggleFocused -> {
+                    runCatching { hudToggleFocus.requestFocus() }
+                }
+                else -> {
+                    hudCollapsed = false
+                    runCatching { hudPrimaryFocus.requestFocus() }
+                }
+            }
+        }
+        LaunchedEffect(isFullscreen, isViewingRemoteTop) {
+            if (isFullscreen && !isViewingRemoteTop) {
+                kotlinx.coroutines.delay(80L)
+                runCatching { hudToggleFocus.requestFocus() }
+            }
+        }
+        LaunchedEffect(hudCollapsed) {
+            if (!hudCollapsed) {
+                kotlinx.coroutines.delay(60L)
+                runCatching { hudPrimaryFocus.requestFocus() }
+            }
+        }
+
         // Main Video Stage — Exact Aspect Ratio for ANY Portrait / Landscape / Ultrawide Resolution!
         // Supports Touch (Trackpad & Direct) + Physical USB/BT Mouse (Hover, Left/Right/Middle, Wheel) + D-Pad!
         BoxWithConstraints(
@@ -725,9 +771,18 @@ fun DisplayScreen(
                     else Modifier
                 )
                 .focusRequester(stageFocusRequester)
+                .focusProperties {
+                    if (isFullscreen || isViewingRemoteTop) {
+                        up = hudToggleFocus
+                        right = hudToggleFocus
+                    }
+                }
                 .onFocusChanged { stageFocused = it.isFocused }
                 .onPreviewKeyEvent { keyEv ->
-                    if (keyEv.type == KeyEventType.KeyDown || keyEv.type == KeyEventType.KeyUp) {
+                    // NEVER steal D-Pad events from the small orange dot or expanded HUD toolbar!
+                    if (stageFocused && hudCollapsed && !hudToggleFocused &&
+                        (keyEv.type == KeyEventType.KeyDown || keyEv.type == KeyEventType.KeyUp)
+                    ) {
                         handleDpadKey(keyEv.nativeKeyEvent)
                     } else false
                 }
@@ -766,8 +821,10 @@ fun DisplayScreen(
                             // Direct zero-copy Hardware Overlay SurfaceView: eliminates TextureView/HWUI GPU copy
                             // jank on Android TVs like MiTV-MOEU0 (MT9689/Mali-G52, 92% jank -> smooth HWC scanout!)
                             SurfaceView(ctx).apply {
-                                isFocusable = isTvHost
-                                isFocusableInTouchMode = isTvHost
+                                // Keep Android View focus off SurfaceView so Compose D-Pad focus stays on
+                                // stageFocusRequester / hudToggleFocus (the orange dot) and toolbar controls!
+                                isFocusable = false
+                                isFocusableInTouchMode = false
                                 holder.addCallback(object : SurfaceHolder.Callback {
                                     override fun surfaceCreated(h: SurfaceHolder) {
                                         client.attachVideoSurface(h.surface)
@@ -1641,7 +1698,7 @@ fun DisplayScreen(
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.height(40.dp)
+                            modifier = Modifier.height(40.dp).duoFocusRing(CircleShape, Color.White)
                         ) {
                             Text("Gửi", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
                         }
@@ -1717,6 +1774,7 @@ fun DisplayScreen(
                                     )
                                 )
                             },
+                            modifier = Modifier.duoFocusRing(CircleShape),
                             shape = CircleShape
                         ) {
                             Icon(Icons.AutoMirrored.Filled.ScreenShare, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
@@ -1815,7 +1873,19 @@ fun DisplayScreen(
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(hudToggleDragX.roundToInt(), hudToggleDragY.roundToInt()) }
-                            .size(22.dp)
+                            .size(if (hudToggleFocused) 30.dp else 26.dp)
+                            .clip(CircleShape)
+                            .focusRequester(hudToggleFocus)
+                            .focusProperties {
+                                if (hudCollapsed) {
+                                    down = stageFocusRequester
+                                    left = stageFocusRequester
+                                } else {
+                                    right = hudPrimaryFocus
+                                    down = stageFocusRequester
+                                }
+                            }
+                            .onFocusChanged { hudToggleFocused = it.isFocused || it.hasFocus }
                             .pointerInput(Unit) {
                                 detectDragGestures { change, dragAmount ->
                                     change.consume()
@@ -1823,27 +1893,25 @@ fun DisplayScreen(
                                     hudToggleDragY += dragAmount.y
                                 }
                             }
-                            .pointerInput(hudCollapsed) {
-                                detectTapGestures {
-                                    hudCollapsed = !hudCollapsed
-                                    hudToggleDragX = 0f
-                                    hudToggleDragY = 0f
-                                }
+                            .duoInteractive(CircleShape, focusColor = Color.White) {
+                                hudCollapsed = !hudCollapsed
+                                hudToggleDragX = 0f
+                                hudToggleDragY = 0f
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(13.dp)
+                                .size(if (hudToggleFocused) 20.dp else 14.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (hudCollapsed) Color(0x47D95D24) else Color(0x3D8C8984)
+                                    if (hudCollapsed) Color(0x66D95D24) else Color(0x4D8C8984)
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(6.5.dp)
+                                    .size(if (hudToggleFocused) 10.dp else 7.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (hudCollapsed) DuoColors.Accent else Color(0xFF8C8984)
@@ -1891,7 +1959,8 @@ fun DisplayScreen(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(DuoColors.Accent)
-                                    .duoInteractive(CircleShape) {
+                                    .focusRequester(hudPrimaryFocus)
+                                    .duoInteractive(CircleShape, focusColor = Color.White) {
                                         hudCollapsed = true
                                         onToggleFullscreen()
                                     }
@@ -1934,7 +2003,8 @@ fun DisplayScreen(
                                 .clip(CircleShape)
                                 .background(if (viewOnlyLocked) DuoColors.Accent else chipBgInactive)
                                 .border(1.dp, if (viewOnlyLocked) DuoColors.Accent else chipBorderInactive, CircleShape)
-                                .duoInteractive(CircleShape) { viewOnlyLocked = !viewOnlyLocked }
+                                .focusRequester(hudPrimaryFocus)
+                                .duoInteractive(CircleShape, focusColor = if (viewOnlyLocked) Color.White else DuoColors.Accent) { viewOnlyLocked = !viewOnlyLocked }
                                 .padding(horizontal = chipHPad, vertical = chipVPad)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2191,6 +2261,15 @@ fun DisplayScreen(
                                 exitFullscreenBtn()
                             }
                         }
+                    }
+                } else {
+                    // Non-fullscreen remote control expanded: keep toggle dot visible at top-right so D-Pad/touch can toggle back!
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 12.dp, end = 12.dp)
+                    ) {
+                        toggleDot()
                     }
                 }
             }
@@ -2495,13 +2574,17 @@ fun DisplayScreen(
                         }
                     },
                     shape = CircleShape,
+                    modifier = Modifier.duoFocusRing(CircleShape),
                     colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary, contentColor = DuoColors.Surface)
                 ) {
                     Text("Apply")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSettingsDialog = false }) {
+                TextButton(
+                    onClick = { showSettingsDialog = false },
+                    modifier = Modifier.duoFocusRing(CircleShape)
+                ) {
                     Text("Cancel", color = DuoColors.InkSecondary)
                 }
             }

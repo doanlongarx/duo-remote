@@ -240,6 +240,13 @@ contextBridge.exposeInMainWorld('duo', {
     ipcRenderer.invoke('duo:downloadUpdate', url, fileName),
   downloadAndInstallUpdate: (url: string, fileName: string): Promise<unknown> =>
     ipcRenderer.invoke('duo:downloadAndInstallUpdate', url, fileName),
+  onUpdateProgress: (cb: (progress: unknown) => void): (() => void) => {
+    const listener = (_ev: unknown, progress: unknown) => cb(progress);
+    ipcRenderer.on('duo:updateProgress', listener);
+    return () => ipcRenderer.removeListener('duo:updateProgress', listener);
+  },
+  resumeTransfer: (id: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('duo:resumeTransfer', id),
   openExternalUrl: (url: string): Promise<void> => ipcRenderer.invoke('duo:openExternalUrl', url),
 
   // OS Locale Auto-Detection

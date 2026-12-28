@@ -44,6 +44,7 @@ interface FilesViewProps {
   onOpenSendInstaller?: () => void;
   onPushInstallerToBtTarget?: (bt: BluetoothTarget) => void;
   onCopyFilesClipboard?: (filePaths: string[], mode: 'copy' | 'cut') => Promise<{ ok: boolean; count: number; error?: string }>;
+  onResumeTransfer?: (id: string) => void;
   onDeleteTransfers?: (ids: string[]) => void;
   onClearTransfers?: () => void;
 }
@@ -92,6 +93,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
   onOpenSendInstaller,
   onPushInstallerToBtTarget,
   onCopyFilesClipboard,
+  onResumeTransfer,
   onDeleteTransfers,
   onClearTransfers,
 }) => {
@@ -933,14 +935,40 @@ export const FilesView: React.FC<FilesViewProps> = ({
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                      {(item.status === 'paused' || item.status === 'error') && onResumeTransfer && (
+                        <button
+                          type="button"
+                          className="btn-pill btn-accent"
+                          title="Tiếp tục truyền từ đoạn đang dừng"
+                          style={{ height: 24, padding: '0 9px', fontSize: 10.5, fontWeight: 700, gap: 4 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onResumeTransfer(item.id);
+                          }}
+                        >
+                          <RefreshCw size={11} />
+                          <span>Tiếp tục</span>
+                        </button>
+                      )}
                       <span
                         style={{
                           fontSize: 11.5,
                           fontWeight: 600,
-                          color: item.status === 'error' ? '#C0392B' : item.status === 'done' ? 'var(--accent)' : 'var(--ink-primary)',
+                          color:
+                            item.status === 'error'
+                              ? '#C0392B'
+                              : item.status === 'done' || item.status === 'paused'
+                                ? 'var(--accent)'
+                                : 'var(--ink-primary)',
                         }}
                       >
-                        {item.status === 'done' ? t.doneLabel : item.status === 'error' ? t.failedLabel : `${pct}%`}
+                        {item.status === 'done'
+                          ? t.doneLabel
+                          : item.status === 'paused'
+                            ? `Chờ mạng ${pct}%`
+                            : item.status === 'error'
+                              ? t.failedLabel
+                              : `${pct}%`}
                       </span>
                       {selectionMode ? (
                         <button

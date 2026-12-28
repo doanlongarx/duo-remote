@@ -1166,10 +1166,7 @@ fun ConnectScreen(
                                                     alpha = (if (DuoColors.isDark) 0.52f else 0.36f) * veilAlpha
                                                 )
                                             )
-                                            .clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = null
-                                            ) {
+                                            .duoInteractive(RoundedCornerShape(18.dp)) {
                                                 revealedDisconnectedKey = hostKey
                                             }
                                             .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1408,7 +1405,10 @@ fun ConnectScreen(
                     placeholder = { Text("Nhập mật khẩu hiện trên PC ở nhà", fontSize = 12.sp) },
                     visualTransformation = if (inetShowPass) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
-                        IconButton(onClick = { inetShowPass = !inetShowPass }) {
+                        IconButton(
+                            onClick = { inetShowPass = !inetShowPass },
+                            modifier = Modifier.duoFocusRing(CircleShape)
+                        ) {
                             Icon(
                                 if (inetShowPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                 contentDescription = null,
@@ -1528,7 +1528,7 @@ fun ConnectScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = onOpenRdpStoreInstall,
-                                modifier = Modifier.weight(1f).height(36.dp),
+                                modifier = Modifier.weight(1f).height(36.dp).duoFocusRing(CircleShape, Color.White),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = DuoColors.Accent,
@@ -1539,7 +1539,7 @@ fun ConnectScreen(
                             }
                             OutlinedButton(
                                 onClick = { onConnectInternetRemote(inetTargetId, inetTargetPass, inetRemember) },
-                                modifier = Modifier.weight(1f).height(36.dp),
+                                modifier = Modifier.weight(1f).height(36.dp).duoFocusRing(CircleShape),
                                 shape = CircleShape
                             ) {
                                 Text("Dùng DUO ngay", fontSize = 11.5.sp, color = DuoColors.InkPrimary)
@@ -1600,7 +1600,7 @@ fun ConnectScreen(
                                 }
                                 IconButton(
                                     onClick = { onRemoveSavedInternetPeer(sp.deviceId) },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(28.dp).duoFocusRing(CircleShape)
                                 ) {
                                     Icon(
                                         Icons.Default.Close,
@@ -1741,7 +1741,7 @@ fun ConnectScreen(
                                             )
                                         }
                                     },
-                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    modifier = Modifier.weight(1f).height(36.dp).duoFocusRing(CircleShape, Color.White),
                                     shape = CircleShape,
                                     colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
                                 ) {

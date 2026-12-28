@@ -170,7 +170,10 @@ fun DuoMinimalTopBar(
                     .clip(CircleShape)
                     .background(if (updateAvailable) DuoColors.Accent else DuoColors.Surface)
                     .border(1.dp, DuoColors.Hairline, CircleShape)
-                    .duoInteractive(CircleShape) { onOpenSettings() },
+                    .duoInteractive(
+                        shape = CircleShape,
+                        focusColor = if (updateAvailable) Color.White else DuoColors.Accent
+                    ) { onOpenSettings() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1094,6 +1097,7 @@ fun DuoFilesTabHost(
         },
         onInstallPackageUrisBatch = { uris -> client.installPackageUrisSequentially(uris) },
         onShareTransfer = { record -> client.shareTransferWithApps(record) },
+        onResumeTransfer = { id -> client.resumeTransfer(id) },
         onDeleteTransfers = { ids -> client.deleteTransferFiles(ids, deleteLocalFile = true) },
         onClearAllTransfers = { client.clearAllTransfers(deleteLocalFiles = true) }
     )

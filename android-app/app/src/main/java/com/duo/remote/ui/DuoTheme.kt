@@ -131,7 +131,7 @@ fun Modifier.duoFocusRing(
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     this
-        .onFocusChanged { focused = it.isFocused }
+        .onFocusChanged { focused = it.isFocused || it.hasFocus }
         .then(
             if (focused) Modifier.border(2.5.dp, color, shape)
             else Modifier
@@ -234,6 +234,7 @@ fun Modifier.duoInteractive(
 fun Modifier.duoInteractiveHoldable(
     shape: Shape = CircleShape,
     enabled: Boolean = true,
+    focusColor: Color = DuoColors.Accent,
     onLongClick: () -> Unit,
     onClick: () -> Unit
 ): Modifier = composed {
@@ -246,7 +247,7 @@ fun Modifier.duoInteractiveHoldable(
     this
         .onFocusChanged { focused = it.isFocused || it.hasFocus }
         .then(
-            if (focused) Modifier.border(2.5.dp, DuoColors.Accent, shape)
+            if (focused) Modifier.border(2.5.dp, focusColor, shape)
             else Modifier
         )
         .onKeyEvent { ev ->

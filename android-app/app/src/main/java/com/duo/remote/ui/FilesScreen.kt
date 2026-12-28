@@ -142,6 +142,7 @@ fun FilesScreen(
     onScanFolderForPackages: ((Uri) -> Unit) -> Unit = {},
     onInstallPackageUrisBatch: (List<Uri>) -> String = { "" },
     onShareTransfer: (TransferRecord) -> String = { "" },
+    onResumeTransfer: (String) -> Unit = {},
     onDeleteTransfers: (List<String>) -> Unit = {},
     onClearAllTransfers: () -> Unit = {}
 ) {
@@ -1166,15 +1167,33 @@ fun FilesScreen(
                                                         Text("Chia sẻ", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
                                                     }
                                                 }
+                                                if (item.status == "paused" || item.status == "error") {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .background(DuoColors.Accent)
+                                                            .duoInteractive(CircleShape, focusColor = Color.White) {
+                                                                onResumeTransfer(item.id)
+                                                                selectionNote = "Đang tiếp tục gửi/tải ${item.name}..."
+                                                            }
+                                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.Refresh, contentDescription = "Tiếp tục", tint = DuoColors.OnAccent, modifier = Modifier.size(12.dp))
+                                                        Text("Tiếp tục", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
+                                                    }
+                                                }
                                                 Text(
                                                     text = when (item.status) {
                                                         "done" -> "Done"
+                                                        "paused" -> "Chờ mạng ${(frac * 100).toInt()}%"
                                                         "error" -> "Error"
                                                         else -> "${(frac * 100).toInt()}%"
                                                     },
                                                     fontSize = 11.5.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = if (item.status == "done") DuoColors.Accent else DuoColors.InkPrimary
+                                                    color = if (item.status == "done" || item.status == "paused") DuoColors.Accent else DuoColors.InkPrimary
                                                 )
                                             }
                                         }
@@ -1406,7 +1425,7 @@ fun FilesScreen(
                         onClick = { showFolderPackagesDialog = false },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282832), contentColor = Color.White),
                         shape = CircleShape,
-                        modifier = Modifier.weight(0.85f)
+                        modifier = Modifier.weight(0.85f).duoFocusRing(CircleShape)
                     ) {
                         Text("Đóng", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -1422,7 +1441,7 @@ fun FilesScreen(
                         enabled = !scanningFolder && checkedScannedOrder.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
                         shape = CircleShape,
-                        modifier = Modifier.weight(1.35f)
+                        modifier = Modifier.weight(1.35f).duoFocusRing(CircleShape, Color.White)
                     ) {
                         Text(
                             text = if (checkedScannedOrder.size > 1) "Cài lần lượt ${checkedScannedOrder.size} gói" else "Cài đặt ứng dụng",
