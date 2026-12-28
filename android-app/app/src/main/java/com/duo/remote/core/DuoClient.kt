@@ -349,6 +349,7 @@ class DuoClient(private val context: Context) {
                 com.duo.remote.network.LocalAccountPresence(
                     deviceKey = stablePeerId,
                     deviceId = stablePeerId,
+                    hardwareSerial = persistedHardwareSerial,
                     deviceName = Build.MODEL?.ifBlank { "Android" } ?: "Android",
                     lanIp = DuoInstallerPush.getLocalIpv4(),
                     port = DuoProtocol.ANDROID_HUB_PORT,
@@ -1665,6 +1666,28 @@ class DuoClient(private val context: Context) {
     private var usbSessionHostLocked: Boolean = false
     @Volatile
     private var lastKnownUsbSerial: String = ""
+
+    @Volatile
+    private var persistedHardwareSerial: String = run {
+        val prefs = context.getSharedPreferences("duo_prefs", Context.MODE_PRIVATE)
+        prefs.getString("hardware_serial", "")?.trim().orEmpty()
+    }
+
+    private fun rememberHardwareSerial(raw: String) {
+        val clean = raw.trim()
+        if (clean.isBlank() || clean.equals("unknown", true) || clean.equals("usb-auto", true)) return
+        if (Regex("^\\d{1,3}(\\.\\d{1,3}){3}:\\d+$").matches(clean)) return
+        lastKnownUsbSerial = clean
+        if (persistedHardwareSerial != clean) {
+            persistedHardwareSerial = clean
+            runCatching {
+                context.getSharedPreferences("duo_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("hardware_serial", clean)
+                    .apply()
+            }
+        }
+    }
     @Volatile
     private var usbAutoConnectSuppressed: Boolean = false
     private var usbAutoMonitorJob: Job? = null
@@ -2723,6 +2746,9 @@ class DuoClient(private val context: Context) {
                                 DuoAccessibilityService.isServiceEnabled.value ||
                                     DuoAccessibilityService.isEnabledInOsSettings(context)
                             )
+                            if (persistedHardwareSerial.isNotBlank()) {
+                                put("hardwareSerial", persistedHardwareSerial)
+                            }
                             if (hostLabel == "127.0.0.1" || hostLabel == "localhost") {
                                 put("transport", "usb")
                                 if (lastKnownUsbSerial.isNotBlank()) put("usbSerial", lastKnownUsbSerial)
@@ -3862,7 +3888,7 @@ class DuoClient(private val context: Context) {
 
     fun autoConnectUsbHost(hostIp: String = "127.0.0.1", usbSerial: String = "") {
         val targetIp = hostIp.ifBlank { "127.0.0.1" }
-        if (usbSerial.isNotBlank()) lastKnownUsbSerial = usbSerial
+        if (usbSerial.isNotBlank()) rememberHardwareSerial(usbSerial)
         usbAutoConnectSuppressed = false
         lockUsbSessionAsNonHost("usb_auto_connect")
         val st = _state.value
@@ -3990,7 +4016,7 @@ class DuoClient(private val context: Context) {
     }
 
     fun triggerUsbConnectPrompt(hostName: String, hostIp: String, usbSerial: String = "") {
-        if (usbSerial.isNotBlank()) lastKnownUsbSerial = usbSerial
+        if (usbSerial.isNotBlank()) rememberHardwareSerial(usbSerial)
         // USB/Type-C cable just attached -> immediately auto-hide any already-open HotspotSync modal!
         _usbCableActive.value = true
         _suppressOfflineHotspotPrompt.value = true

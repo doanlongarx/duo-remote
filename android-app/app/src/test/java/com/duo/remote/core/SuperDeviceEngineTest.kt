@@ -119,4 +119,65 @@ class SuperDeviceEngineTest {
         assertEquals(SmartRouteKind.INTERNET_DUO, nodes[2].route)
         assertEquals(SuperDeviceFormFactor.TABLET, nodes[2].formFactor)
     }
+
+    @Test
+    fun keepsTwinSameModelDevicesSeparateWhenPeerIdOrSerialDiffersAndMergesAliasWithModel() {
+        val hub1 = DiscoveredHost(
+            name = "HTC 5G Hub",
+            ip = "192.168.1.33",
+            port = 19843,
+            screenWidth = 2560,
+            screenHeight = 1440,
+            lastSeenMs = 1000L,
+            online = true,
+            os = "android",
+            peerId = "and-a19e93c3"
+        )
+        val hub2 = DiscoveredHost(
+            name = "HTC 5G Hub",
+            ip = "192.168.1.32",
+            port = 19843,
+            screenWidth = 2560,
+            screenHeight = 1440,
+            lastSeenMs = 1000L,
+            online = false,
+            os = "android",
+            peerId = "and-6398a93f"
+        )
+        val mipadLan = DiscoveredHost(
+            name = "Mipad 5",
+            ip = "192.168.1.147",
+            port = 19843,
+            screenWidth = 1600,
+            screenHeight = 2560,
+            lastSeenMs = 1000L,
+            online = true,
+            os = "android",
+            peerId = "and-7185241b"
+        )
+        val mipadAcct = SyncedAccountDevice(
+            deviceKey = "and-7185241b",
+            deviceId = "and-7185241b",
+            hardwareSerial = "64f97dd3",
+            deviceName = "M2105K81AC",
+            os = "android",
+            lanIp = "10.0.0.15",
+            port = 19843,
+            screenWidth = 1600,
+            screenHeight = 2560,
+            online = true
+        )
+
+        val nodes = SuperDeviceEngine.buildAndroidSuperDevices(
+            state = DuoUiState(),
+            hostClients = emptyList(),
+            discoveredHosts = listOf(hub1, hub2, mipadLan),
+            accountDevices = listOf(mipadAcct)
+        )
+
+        assertEquals(3, nodes.size)
+        val mipad = nodes.first { it.canonicalPeerId == "and-7185241b" }
+        assertEquals("Mipad 5", mipad.name)
+        assertEquals("64f97dd3", mipad.hardwareSerial)
+    }
 }

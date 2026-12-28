@@ -94,6 +94,7 @@ export interface PeerInfo {
   rotation: number; // 0, 1, 2, 3
   remoteIp: string;
   usbSerial?: string;
+  hardwareSerial?: string;
   deviceModel?: string;
   androidHttpPort: number;
   meshProxyPort: number;
@@ -149,6 +150,7 @@ export interface DiscoveredDevice {
   port: number;
   os: 'android' | 'windows';
   mac?: string;
+  hardwareSerial?: string;
   deviceModel?: string;
   transport?: 'usb' | 'lan' | 'p2p' | 'cloud';
   screenWidth: number;
@@ -1430,9 +1432,16 @@ export class DuoHubServer {
     }
   }
 
+  private normalizeHardwareSerial(raw?: string): string {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s || s === 'unknown' || s === 'none' || /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(s)) return '';
+    return s.replace(/[^a-z0-9]/g, '');
+  }
+
   private mergeKnownDeviceEntry(incoming: DiscoveredDevice): { key: string; changed: boolean } {
     const incomingRealId = !this.isPlaceholderDeviceId(incoming.id) ? incoming.id : '';
     const incomingMac = this.normalizeMac(incoming.mac);
+    const incomingSerial = this.normalizeHardwareSerial(incoming.hardwareSerial);
     const incomingNormName = this.normalizeIdentityName(incoming.name);
     const incomingNormModel = this.normalizeIdentityName(incoming.deviceModel || '');
     const incomingNonLoopIp =
@@ -1440,6 +1449,10 @@ export class DuoHubServer {
 
     const matchedKeys: string[] = [];
     for (const [k, existing] of this.discoveredDevices.entries()) {
+      const exSerial = this.normalizeHardwareSerial(existing.hardwareSerial);
+      const conflictingSerials = Boolean(incomingSerial && exSerial && incomingSerial !== exSerial);
+      if (conflictingSerials) continue;
+
       const exRealId = !this.isPlaceholderDeviceId(existing.id) ? existing.id : '';
       const conflictingRealIds = Boolean(incomingRealId && exRealId && incomingRealId !== exRealId);
       if (conflictingRealIds) continue;
@@ -1454,9 +1467,10 @@ export class DuoHubServer {
         existing.ip && existing.ip !== '127.0.0.1' && existing.ip !== 'localhost' ? existing.ip : '';
       const distinctLanIps = Boolean(incomingNonLoopIp && exNonLoopIp && incomingNonLoopIp !== exNonLoopIp);
 
+      const sameSerial = Boolean(incomingSerial && exSerial && incomingSerial === exSerial);
       const sameId = Boolean(k === incoming.id || (incomingRealId && exRealId && incomingRealId === exRealId));
       const sameMac = Boolean(incomingMac && exMac && incomingMac === exMac);
-      // NEVER merge two identical hardware models (e.g. 2x HTC 5G Hub) that have distinct LAN IPs unless they share real peerId or MAC!
+      // NEVER merge two identical hardware models (e.g. 2x HTC 5G Hub) that have distinct LAN IPs unless they share real serial, peerId, or MAC!
       const sameOsModelOrName =
         !distinctLanIps &&
         existing.os === incoming.os &&
@@ -1468,7 +1482,7 @@ export class DuoHubServer {
         );
       const sameIp = Boolean(incomingNonLoopIp && exNonLoopIp && incomingNonLoopIp === exNonLoopIp);
 
-      if (sameId || sameMac || sameOsModelOrName || sameIp) {
+      if (sameSerial || sameId || sameMac || sameOsModelOrName || sameIp) {
         matchedKeys.push(k);
       }
     }
@@ -1486,6 +1500,7 @@ export class DuoHubServer {
       incoming.firstSeenMs || Date.now()
     );
     const mergedMac = incoming.mac || matchedEntries.map((e) => e.mac).find(Boolean);
+    const mergedSerial = incoming.hardwareSerial || matchedEntries.map((e) => e.hardwareSerial).find(Boolean);
     const mergedModel = incoming.deviceModel || matchedEntries.map((e) => e.deviceModel).find(Boolean);
     const mergedVersion = incoming.version || matchedEntries.map((e) => e.version).find(Boolean);
     const mergedInstalled =
@@ -1510,6 +1525,7 @@ export class DuoHubServer {
       port: incoming.port || prev?.port || HUB_PORT,
       os: incoming.os || prev?.os || 'android',
       mac: mergedMac,
+      hardwareSerial: mergedSerial,
       deviceModel: mergedModel,
       transport: this.inferDeviceTransport(incoming.ip || prev?.ip || '', incoming.transport),
       screenWidth: incoming.screenWidth || prev?.screenWidth || (incoming.os === 'windows' ? 1920 : 1080),
@@ -1605,6 +1621,7 @@ export class DuoHubServer {
     os?: 'android' | 'windows';
     port?: number;
     mac?: string;
+    hardwareSerial?: string;
     deviceModel?: string;
     transport?: 'usb' | 'lan' | 'p2p' | 'cloud';
     screenWidth?: number;
@@ -1624,6 +1641,7 @@ export class DuoHubServer {
       port: dev.port || HUB_PORT,
       os: resolvedOs,
       mac: dev.mac,
+      hardwareSerial: dev.hardwareSerial,
       deviceModel: dev.deviceModel,
       transport: this.inferDeviceTransport(dev.ip, dev.transport),
       screenWidth: dev.screenWidth || (resolvedOs === 'windows' ? 1920 : 1080),
@@ -3133,6 +3151,14 @@ export class DuoHubServer {
             peer.info.accessibilitySettingsEnabled = msg.accessibilitySettingsEnabled;
           }
         }
+        const helloHwSerial =
+          (typeof msg.hardwareSerial === 'string' && msg.hardwareSerial.trim()) ||
+          (typeof msg.usbSerial === 'string' && msg.usbSerial.trim()) ||
+          peer.info.usbSerial ||
+          '';
+        if (helloHwSerial && !/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(helloHwSerial)) {
+          peer.info.hardwareSerial = helloHwSerial;
+        }
         if (peer.info.remoteIp !== '127.0.0.1' || msg.localIp || peer.info.transport === 'usb') {
           this.upsertDiscoveredDevice({
             id: peer.info.peerId,
@@ -3141,6 +3167,7 @@ export class DuoHubServer {
             os: peer.info.os,
             port: Number(msg.port || HUB_PORT),
             mac: msg.mac ? String(msg.mac) : undefined,
+            hardwareSerial: peer.info.hardwareSerial,
             deviceModel: peer.info.deviceModel,
             transport: peer.info.transport,
             screenWidth: peer.info.screenWidth,
@@ -5536,6 +5563,8 @@ h1{margin:0 0 10px;font-size:24px;line-height:1.25}p{margin:0 0 20px;color:#4E4B
               ip: rinfo.address,
               os: 'android',
               port: Number(parsed.port || HUB_PORT),
+              hardwareSerial: parsed.hardwareSerial ? String(parsed.hardwareSerial) : undefined,
+              deviceModel: parsed.deviceModel ? String(parsed.deviceModel) : (parsed.name ? String(parsed.name) : undefined),
               screenWidth: Number(parsed.screenWidth || 1080),
               screenHeight: Number(parsed.screenHeight || 2400),
               screenOn: parsed.screenOn !== false,

@@ -1,9 +1,14 @@
 import { execFile } from 'child_process';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 
 export interface AdbDevice {
   serial: string;
+  hardwareSerial?: string;
+  isWifiAdb?: boolean;
+  wifiIp?: string;
+  duoPeerId?: string;
   state: string;
   model: string;
   usbBridged: boolean;
@@ -130,11 +135,114 @@ function runAdb(args: string[], timeoutMs = 4000): Promise<string> {
   });
 }
 
+const adbIdentityCache = new Map<
+  string,
+  { hardwareSerial: string; wifiIp: string; duoPeerId: string; ts: number }
+>();
+
+function isWifiAdbTransport(serial: string): boolean {
+  return /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(serial.trim());
+}
+
+function normalizeHwSerial(raw: string): string {
+  const s = String(raw || '').trim();
+  if (!s || /^unknown$/i.test(s) || /^none$/i.test(s) || isWifiAdbTransport(s)) return '';
+  return s;
+}
+
+function probeAndroidDuoPeerId(host: string, port: number, timeoutMs = 450): Promise<string> {
+  return new Promise((resolve) => {
+    if (!host || !port) return resolve('');
+    let done = false;
+    const finish = (val: string) => {
+      if (done) return;
+      done = true;
+      resolve(val);
+    };
+    try {
+      const req = http.get({ host, port, path: '/api/info', timeout: timeoutMs }, (res) => {
+        let body = '';
+        res.on('data', (chunk) => {
+          if (body.length < 4096) body += String(chunk);
+        });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(body);
+            const pid = typeof parsed?.peerId === 'string' ? parsed.peerId.trim() : '';
+            finish(pid);
+          } catch {
+            finish('');
+          }
+        });
+      });
+      req.on('timeout', () => {
+        try { req.destroy(); } catch { /* ignore */ }
+        finish('');
+      });
+      req.on('error', () => finish(''));
+    } catch {
+      finish('');
+    }
+  });
+}
+
+async function resolveAdbHardwareIdentity(
+  serial: string
+): Promise<{ hardwareSerial: string; wifiIp: string; duoPeerId: string }> {
+  const now = Date.now();
+  const cached = adbIdentityCache.get(serial);
+  if (cached && now - cached.ts < 60_000 && cached.hardwareSerial && (cached.duoPeerId || now - cached.ts < 12_000)) {
+    return {
+      hardwareSerial: cached.hardwareSerial,
+      wifiIp: cached.wifiIp,
+      duoPeerId: cached.duoPeerId,
+    };
+  }
+
+  const wifiTransport = isWifiAdbTransport(serial);
+  const ipFromTransport = wifiTransport ? serial.split(':')[0] : '';
+  let hardwareSerial = wifiTransport ? '' : normalizeHwSerial(serial);
+  let wifiIp = ipFromTransport;
+
+  try {
+    const out = await runAdb(
+      ['-s', serial, 'shell', 'getprop ro.serialno; echo ---; ip -4 addr show wlan0 2>/dev/null || ip -4 addr show 2>/dev/null'],
+      2200
+    );
+    const [snPart = '', ipPart = ''] = out.split('---');
+    const propSerial = normalizeHwSerial(snPart.split(/\r?\n/)[0] || '');
+    if (propSerial) hardwareSerial = propSerial;
+    if (!wifiIp) {
+      const ipMatch = ipPart.match(/\binet\s+(\d{1,3}(?:\.\d{1,3}){3})\//);
+      if (ipMatch && ipMatch[1] !== '127.0.0.1') {
+        wifiIp = ipMatch[1];
+      }
+    }
+  } catch {
+    // Keep transport-derived defaults on transient ADB shell errors
+  }
+
+  let duoPeerId = cached?.duoPeerId || '';
+  if (!duoPeerId) {
+    const mapped = usbPortAllocations.get(serial);
+    if (mapped?.localHubPort) {
+      duoPeerId = await probeAndroidDuoPeerId('127.0.0.1', mapped.localHubPort, 380);
+    }
+    if (!duoPeerId && wifiIp) {
+      duoPeerId = await probeAndroidDuoPeerId(wifiIp, 19843, 380);
+    }
+  }
+
+  const resolved = { hardwareSerial, wifiIp, duoPeerId };
+  adbIdentityCache.set(serial, { ...resolved, ts: now });
+  return resolved;
+}
+
 export async function listAdbDevices(): Promise<AdbDevice[]> {
   try {
     const out = await runAdb(['devices', '-l']);
     const lines = out.split(/\r?\n/).slice(1);
-    const devices: AdbDevice[] = [];
+    const rawDevices: AdbDevice[] = [];
     for (const raw of lines) {
       const line = raw.trim();
       if (!line) continue;
@@ -144,14 +252,55 @@ export async function listAdbDevices(): Promise<AdbDevice[]> {
       const state = parts[1];
       const modelMatch = line.match(/model:([^\s]+)/);
       const model = modelMatch ? modelMatch[1].replace(/_/g, ' ') : serial;
-      devices.push({
+      const wifiAdb = isWifiAdbTransport(serial);
+      rawDevices.push({
         serial,
+        hardwareSerial: wifiAdb ? undefined : normalizeHwSerial(serial) || undefined,
+        isWifiAdb: wifiAdb,
+        wifiIp: wifiAdb ? serial.split(':')[0] : undefined,
         state,
         model,
         usbBridged: bridgedSerials.has(serial),
       });
     }
-    return devices;
+
+    // Enrich online ADB entries with canonical hardware serial (ro.serialno), WLAN IP, and DUO peerId
+    const enriched = await Promise.all(
+      rawDevices.map(async (dev) => {
+        if (dev.state !== 'device') return dev;
+        const idInfo = await resolveAdbHardwareIdentity(dev.serial);
+        return {
+          ...dev,
+          hardwareSerial: idInfo.hardwareSerial || dev.hardwareSerial,
+          wifiIp: idInfo.wifiIp || dev.wifiIp,
+          duoPeerId: idInfo.duoPeerId || dev.duoPeerId,
+        };
+      })
+    );
+
+    // Deduplicate when the EXACT SAME physical device is visible over BOTH USB cable & ADB Wi-Fi (same ro.serialno!)
+    const deduped: AdbDevice[] = [];
+    for (const dev of enriched) {
+      const hwNorm = (dev.hardwareSerial || '').trim().toLowerCase();
+      const dupIdx = hwNorm
+        ? deduped.findIndex((d) => (d.hardwareSerial || '').trim().toLowerCase() === hwNorm)
+        : -1;
+      if (dupIdx >= 0) {
+        const cur = deduped[dupIdx];
+        // Prefer physical USB transport over Wi-Fi ADB while preserving Wi-Fi IP & DUO peerId
+        const preferred = cur.isWifiAdb && !dev.isWifiAdb ? dev : cur;
+        const secondary = preferred === dev ? cur : dev;
+        deduped[dupIdx] = {
+          ...preferred,
+          wifiIp: preferred.wifiIp || secondary.wifiIp,
+          duoPeerId: preferred.duoPeerId || secondary.duoPeerId,
+          usbBridged: preferred.usbBridged || secondary.usbBridged,
+        };
+      } else {
+        deduped.push(dev);
+      }
+    }
+    return deduped;
   } catch {
     return [];
   }

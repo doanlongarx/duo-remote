@@ -3535,18 +3535,19 @@ export const App: React.FC = () => {
 
       // 4. LAN-discovered Android device -> silently invite/wake & auto-enter control the moment it joins!
       if (node.lanIp) {
+        const discoveredPeerId = node.discovered?.id || node.discovered?.peerId || node.canonicalPeerId || '';
         pendingSmartControlRef.current = {
           matchName: node.name,
           matchIp: node.lanIp,
-          matchPeerId: node.discovered?.peerId || '',
+          matchPeerId: discoveredPeerId,
           action,
           expiresAt: Date.now() + 14_000,
         };
         if (node.online) {
-          await window.duo?.inviteDevice?.(node.lanIp, node.discovered?.peerId);
+          await window.duo?.inviteDevice?.(node.lanIp, discoveredPeerId || undefined);
         } else {
           await window.duo?.wakeDevice?.(node.lanIp, { pushInstaller: false });
-          await window.duo?.inviteDevice?.(node.lanIp, node.discovered?.peerId);
+          await window.duo?.inviteDevice?.(node.lanIp, discoveredPeerId || undefined);
         }
         window.setTimeout(() => {
           if (pendingSmartControlRef.current) {
@@ -3636,7 +3637,10 @@ export const App: React.FC = () => {
                   targetOs: node.os,
                 });
               }
-              await window.duo?.inviteDevice?.(node.lanIp, node.discovered?.peerId);
+              await window.duo?.inviteDevice?.(
+                node.lanIp,
+                node.discovered?.id || node.discovered?.peerId || node.canonicalPeerId || undefined
+              );
               return;
             }
             if (node.accountDevice?.lanIp) {

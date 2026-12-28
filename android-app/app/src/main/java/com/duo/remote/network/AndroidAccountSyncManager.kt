@@ -33,6 +33,7 @@ import javax.crypto.spec.SecretKeySpec
 data class SyncedAccountDevice(
     val deviceKey: String,
     val deviceId: String,
+    val hardwareSerial: String = "",
     val deviceName: String,
     val os: String, // "windows" | "android"
     val lanIp: String,
@@ -82,6 +83,7 @@ data class AndroidAccountSyncSnapshot(
 data class LocalAccountPresence(
     val deviceKey: String,
     val deviceId: String,
+    val hardwareSerial: String = "",
     val deviceName: String,
     val lanIp: String,
     val port: Int,
@@ -618,6 +620,7 @@ class AndroidAccountSyncManager(
             val dev = SyncedAccountDevice(
                 deviceKey = obj.optString("deviceKey", devKey).ifBlank { devKey },
                 deviceId = obj.optString("deviceId", ""),
+                hardwareSerial = obj.optString("hardwareSerial", ""),
                 deviceName = obj.optString("deviceName", devKey),
                 os = obj.optString("os", "windows"),
                 lanIp = obj.optString("lanIp", ""),
@@ -677,6 +680,7 @@ class AndroidAccountSyncManager(
         val obj = JSONObject()
             .put("deviceKey", self.deviceKey)
             .put("deviceId", self.deviceId)
+            .apply { if (self.hardwareSerial.isNotBlank()) put("hardwareSerial", self.hardwareSerial) }
             .put("deviceName", self.deviceName)
             .put("os", "android")
             .put("lanIp", self.lanIp)
@@ -692,6 +696,7 @@ class AndroidAccountSyncManager(
         remoteDevices[self.deviceKey] = SyncedAccountDevice(
             deviceKey = self.deviceKey,
             deviceId = self.deviceId,
+            hardwareSerial = self.hardwareSerial,
             deviceName = self.deviceName,
             os = "android",
             lanIp = self.lanIp,

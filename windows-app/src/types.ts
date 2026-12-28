@@ -185,6 +185,9 @@ export interface PeerInfo {
   peerId: string;
   connected: boolean;
   deviceName: string;
+  deviceModel?: string;
+  usbSerial?: string;
+  hardwareSerial?: string;
   os: 'android' | 'windows';
   screenWidth: number;
   screenHeight: number;
@@ -220,11 +223,13 @@ export interface PeerInfo {
 
 export interface DiscoveredAndroidDevice {
   id: string;
+  peerId?: string;
   name: string;
   ip: string;
   port?: number;
   os: 'android' | 'windows';
   mac?: string;
+  hardwareSerial?: string;
   deviceModel?: string;
   transport?: 'usb' | 'lan' | 'p2p' | 'cloud';
   screenWidth: number;
@@ -321,7 +326,9 @@ export type UiMode = 'minimal' | 'advanced';
 export interface SyncedAccountDevice {
   deviceKey: string;
   deviceId: string;
+  hardwareSerial?: string;
   deviceName: string;
+  deviceModel?: string;
   os: 'windows' | 'android';
   lanIp: string;
   port: number;
@@ -424,6 +431,10 @@ export interface DisplaySource {
 
 export interface AdbDevice {
   serial: string;
+  hardwareSerial?: string;
+  isWifiAdb?: boolean;
+  wifiIp?: string;
+  duoPeerId?: string;
   state: string;
   model: string;
   usbBridged: boolean;

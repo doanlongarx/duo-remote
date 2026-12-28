@@ -34,6 +34,10 @@ export interface SuperDeviceNode {
   route: SmartRouteKind;
   routeBadge: string;
   rttMs: number;
+  // Canonical hardware identity fields (prevents duplicates AND protects twin same-model units!)
+  canonicalPeerId?: string;
+  hardwareSerial?: string;
+  deviceModel?: string;
   // Underlying handles for zero-question execution
   peer?: PeerInfo;
   adbSerial?: string;
@@ -92,6 +96,49 @@ export function normalizeDeviceMatchKey(raw?: string): string {
     .replace(/[^a-z0-9]/g, '');
 }
 
+export function isWifiAdbSerial(raw?: string): boolean {
+  return /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(String(raw || '').trim());
+}
+
+export function normalizeHardwareSerial(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s || /^unknown$/i.test(s) || /^none$/i.test(s) || isWifiAdbSerial(s)) return '';
+  return s.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function extractRealCanonicalId(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^(ip-|usb:|lan:|acct:|peer:|rpc:)/i.test(s)) return '';
+  if (/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(s)) return '';
+  return normalizeDeviceMatchKey(s);
+}
+
+function isLikelyRawModelCode(name: string, model?: string): boolean {
+  const clean = name.trim();
+  if (!clean) return true;
+  if (model && normalizeDeviceMatchKey(clean) === normalizeDeviceMatchKey(model)) return true;
+  // Raw OEM board/model codes such as M2105K81AC, MNA-AL00, MAG-AN00, SM-S918B
+  return /^[A-Z]{2,5}[-_]?[A-Z0-9]{4,}$/.test(clean) && !clean.includes(' ');
+}
+
+function choosePreferredDisplayName(
+  currentName: string,
+  incomingName: string,
+  deviceModel?: string
+): string {
+  const cur = (currentName || '').trim();
+  const inc = (incomingName || '').trim();
+  if (!cur) return inc || 'Device';
+  if (!inc) return cur;
+  const curRaw = isLikelyRawModelCode(cur, deviceModel);
+  const incRaw = isLikelyRawModelCode(inc, deviceModel);
+  // Always keep a user-defined friendly alias (e.g. "Mipad 5", "Huawei P60 pro") over raw model code ("M2105K81AC", "MNA-AL00")
+  if (curRaw && !incRaw) return inc;
+  if (!curRaw && incRaw) return cur;
+  return cur;
+}
+
 export function formatRouteBadge(route: SmartRouteKind, connected: boolean): string {
   switch (route) {
     case 'usb':
@@ -143,44 +190,122 @@ export interface BuildWindowsSuperDevicesInput {
 }
 
 /**
- * Unifies and deduplicates ALL devices visible to Windows DUO (USB ADB, active Peers,
- * LAN discovery, remote PC session, and Gmail/Phone Account Sync) into one clean,
- * zero-duplicate Super Device list ordered: Connected -> USB -> LAN -> Remote Online -> Standby.
+ * Unifies and deduplicates ALL devices visible to Windows DUO (active Peers, LAN discovery,
+ * USB/Wi-Fi ADB, remote PC session, and Gmail/Phone Account Sync) into one clean,
+ * zero-duplicate Super Device list using strict Hardware Serial & Canonical Peer ID matching:
+ *   - Same hardwareSerial OR same canonical peerId -> ALWAYS 1 physical device (merges aliases & models).
+ *   - Different hardwareSerial OR different canonical peerId -> ALWAYS 2 distinct devices (protects twin models like 2x HTC 5G Hub!).
  */
 export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): SuperDeviceNode[] {
-  const selfIdNorm = normalizeDeviceMatchKey(input.selfDeviceId);
+  const selfIdNorm = extractRealCanonicalId(input.selfDeviceId);
   const selfNameNorm = normalizeDeviceMatchKey(input.selfDeviceName);
   const selfIpSet = new Set((input.selfIps || []).map((ip) => ip.trim()).filter(Boolean));
 
   const nodes: SuperDeviceNode[] = [];
 
+  const getNodeCanonicalIds = (n: SuperDeviceNode): string[] => {
+    const ids = new Set<string>();
+    for (const raw of [
+      n.canonicalPeerId,
+      n.peer?.peerId,
+      n.discovered?.id,
+      n.discovered?.peerId,
+      n.accountDevice?.deviceKey,
+      n.accountDevice?.deviceId,
+    ]) {
+      const id = extractRealCanonicalId(raw);
+      if (id) ids.add(id);
+    }
+    return Array.from(ids);
+  };
+
+  const getNodeSerial = (n: SuperDeviceNode): string =>
+    normalizeHardwareSerial(
+      n.hardwareSerial ||
+        n.peer?.hardwareSerial ||
+        n.peer?.usbSerial ||
+        n.discovered?.hardwareSerial ||
+        n.accountDevice?.hardwareSerial ||
+        n.adbSerial
+    );
+
   const findExisting = (candidate: {
     peerId?: string;
     deviceId?: string;
+    hardwareSerial?: string;
     ip?: string;
     name?: string;
+    model?: string;
     os?: 'windows' | 'android';
   }): SuperDeviceNode | undefined => {
-    const pid = normalizeDeviceMatchKey(candidate.peerId);
-    const did = normalizeDeviceMatchKey(candidate.deviceId);
-    const ip = (candidate.ip || '').trim();
-    const nameNorm = normalizeDeviceMatchKey(candidate.name);
+    const candSerial = normalizeHardwareSerial(candidate.hardwareSerial);
+    const candIds = new Set<string>();
+    for (const raw of [candidate.peerId, candidate.deviceId]) {
+      const id = extractRealCanonicalId(raw);
+      if (id) candIds.add(id);
+    }
+    const candIp = (candidate.ip || '').trim();
+    const candNonLoopIp = candIp && candIp !== '127.0.0.1' && candIp !== 'localhost' ? candIp : '';
+    const candNameNorm = normalizeDeviceMatchKey(candidate.name);
+    const candModelNorm = normalizeDeviceMatchKey(candidate.model);
 
-    return nodes.find((n) => {
-      if (pid && (normalizeDeviceMatchKey(n.peer?.peerId) === pid || normalizeDeviceMatchKey(n.discovered?.peerId) === pid || normalizeDeviceMatchKey(n.accountDevice?.deviceKey) === pid)) {
-        return true;
-      }
-      if (did && (normalizeDeviceMatchKey(n.accountDevice?.deviceId) === did || normalizeDeviceMatchKey(n.accountDevice?.deviceKey) === did)) {
-        return true;
-      }
-      if (ip && ip !== '127.0.0.1' && ip !== 'localhost' && (n.lanIp === ip || n.peer?.remoteIp === ip || n.discovered?.ip === ip || n.accountDevice?.lanIp === ip)) {
-        return true;
-      }
-      if (nameNorm && nameNorm.length >= 3 && normalizeDeviceMatchKey(n.name) === nameNorm && (!candidate.os || n.os === candidate.os)) {
-        return true;
+    const hasConflict = (n: SuperDeviceNode): boolean => {
+      if (candidate.os && n.os !== candidate.os) return true;
+      // HARD VETO #1: Different real hardware serials => GUARANTEED 2 different physical units!
+      const exSerial = getNodeSerial(n);
+      if (candSerial && exSerial && candSerial !== exSerial) return true;
+      // HARD VETO #2: Different real persistent peerIds (e.g. and-a19e93c3 vs and-6398a93f) => GUARANTEED 2 different units!
+      const exIds = getNodeCanonicalIds(n);
+      if (candIds.size > 0 && exIds.length > 0) {
+        const anyOverlap = exIds.some((id) => candIds.has(id));
+        if (!anyOverlap) return true;
       }
       return false;
+    };
+
+    // Pass 1 (100% Certain): Exact Hardware Serial match
+    if (candSerial) {
+      const bySerial = nodes.find((n) => !hasConflict(n) && getNodeSerial(n) === candSerial);
+      if (bySerial) return bySerial;
+    }
+
+    // Pass 2 (100% Certain): Exact Canonical Peer ID / Device Key / Device ID match
+    if (candIds.size > 0) {
+      const byId = nodes.find((n) => !hasConflict(n) && getNodeCanonicalIds(n).some((id) => candIds.has(id)));
+      if (byId) return byId;
+    }
+
+    // Pass 3 (High Confidence): Same non-loopback LAN IP (only if neither serial nor peerId conflicts!)
+    if (candNonLoopIp) {
+      const byIp = nodes.find(
+        (n) =>
+          !hasConflict(n) &&
+          (n.lanIp === candNonLoopIp ||
+            n.peer?.remoteIp === candNonLoopIp ||
+            n.discovered?.ip === candNonLoopIp ||
+            n.accountDevice?.lanIp === candNonLoopIp)
+      );
+      if (byIp) return byIp;
+    }
+
+    // Pass 4 (Fallback ONLY when one side lacks a canonical peerId — e.g. raw USB ADB before handshake):
+    // Match by name or hardware model ONLY when unambiguous (exactly 1 compatible candidate exists!)
+    const modelOrNameMatches = nodes.filter((n) => {
+      if (hasConflict(n)) return false;
+      const exIds = getNodeCanonicalIds(n);
+      // If both sides already have real canonical IDs, Pass 2 would have matched if they were the same unit
+      if (candIds.size > 0 && exIds.length > 0) return false;
+      const exNameNorm = normalizeDeviceMatchKey(n.name);
+      const exModelNorm = normalizeDeviceMatchKey(n.deviceModel || n.discovered?.deviceModel || n.peer?.deviceModel);
+      return Boolean(
+        (candNameNorm.length >= 3 && (exNameNorm === candNameNorm || exModelNorm === candNameNorm)) ||
+          (candModelNorm.length >= 3 && (exModelNorm === candModelNorm || exNameNorm === candModelNorm))
+      );
     });
+    if (modelOrNameMatches.length === 1) {
+      return modelOrNameMatches[0];
+    }
+    return undefined;
   };
 
   // 1. Connected active peers (highest priority — already live!)
@@ -191,6 +316,7 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
       : p.transport === 'cloud'
         ? 'internet_duo'
         : 'lan';
+    const hwSerial = normalizeHardwareSerial(p.hardwareSerial || p.usbSerial) || undefined;
     nodes.push({
       key: `peer:${p.peerId}`,
       name: p.deviceName || 'Device',
@@ -201,6 +327,9 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
       route,
       routeBadge: formatRouteBadge(route, true),
       rttMs: p.rttMs || 0,
+      canonicalPeerId: p.peerId,
+      hardwareSerial: hwSerial,
+      deviceModel: p.deviceModel,
       peer: p,
       lanIp: p.remoteIp && p.remoteIp !== '127.0.0.1' ? p.remoteIp : undefined,
       lanPort: p.os === 'android' ? p.androidHttpPort || 19841 : 19840,
@@ -232,41 +361,26 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
     }
   }
 
-  // 2. Attached USB ADB Android devices (always upgrades matching peer/node to USB 0ms!)
-  for (const adb of input.adbDevices) {
-    if (adb.state !== 'device') continue;
-    const label = adb.model || adb.serial;
-    const existing = findExisting({ name: label, os: 'android' }) ||
-      nodes.find((n) => n.os === 'android' && n.peer?.transport === 'usb' && !n.adbSerial);
-    if (existing) {
-      existing.adbSerial = adb.serial;
-      existing.route = 'usb';
-      existing.routeBadge = formatRouteBadge('usb', existing.connected);
-      existing.online = true;
-    } else {
-      nodes.push({
-        key: `usb:${adb.serial}`,
-        name: label,
-        os: 'android',
-        formFactor: classifyDeviceFormFactor(label, 'android'),
-        connected: false,
-        online: true,
-        route: 'usb',
-        routeBadge: 'USB',
-        rttMs: 0,
-        adbSerial: adb.serial,
-      });
-    }
-  }
-
-  // 3. LAN / Hotspot discovered devices
+  // 2. LAN / Hotspot discovered & known devices (carry canonical d.id + custom display alias + deviceModel!)
   for (const d of input.discoveredDevices) {
     if (d.ip && selfIpSet.has(d.ip.trim())) continue;
     const osKind: 'windows' | 'android' = d.os === 'windows' ? 'windows' : 'android';
-    const existing = findExisting({ peerId: d.peerId, ip: d.ip, name: d.name, os: osKind });
+    const discoveredId = d.id || d.peerId || '';
+    const existing = findExisting({
+      peerId: discoveredId,
+      hardwareSerial: d.hardwareSerial,
+      ip: d.ip,
+      name: d.name,
+      model: d.deviceModel,
+      os: osKind,
+    });
     if (existing) {
       existing.discovered = d;
-      if (!existing.lanIp && d.ip) existing.lanIp = d.ip;
+      if (!existing.canonicalPeerId && extractRealCanonicalId(discoveredId)) existing.canonicalPeerId = discoveredId;
+      if (!existing.hardwareSerial && d.hardwareSerial) existing.hardwareSerial = d.hardwareSerial;
+      if (!existing.deviceModel && d.deviceModel) existing.deviceModel = d.deviceModel;
+      existing.name = choosePreferredDisplayName(existing.name, d.name, existing.deviceModel || d.deviceModel);
+      if (!existing.lanIp && d.ip && d.ip !== '127.0.0.1') existing.lanIp = d.ip;
       if (!existing.lanPort && d.port) existing.lanPort = d.port;
       if (d.online) existing.online = true;
       if (existing.route !== 'usb' && d.online) {
@@ -276,18 +390,85 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
     } else {
       const route: SmartRouteKind = d.online ? 'lan' : 'offline';
       nodes.push({
-        key: `lan:${d.peerId || d.ip || d.name}`,
+        key: `lan:${discoveredId || d.ip || d.name}`,
         name: d.name || d.ip,
         os: osKind,
-        formFactor: classifyDeviceFormFactor(d.name, osKind, d.screenWidth, d.screenHeight),
+        formFactor: classifyDeviceFormFactor(d.deviceModel || d.name, osKind, d.screenWidth, d.screenHeight),
         connected: false,
         online: d.online,
         route,
         routeBadge: formatRouteBadge(route, false),
         rttMs: 0,
+        canonicalPeerId: extractRealCanonicalId(discoveredId) ? discoveredId : undefined,
+        hardwareSerial: d.hardwareSerial,
+        deviceModel: d.deviceModel,
         discovered: d,
-        lanIp: d.ip,
+        lanIp: d.ip && d.ip !== '127.0.0.1' ? d.ip : undefined,
         lanPort: d.port || (osKind === 'windows' ? 19840 : 19841),
+      });
+    }
+  }
+
+  // 3. Attached ADB Android devices (distinguishes physical USB cable vs Wi-Fi ADB ip:5555!)
+  for (const adb of input.adbDevices) {
+    if (adb.state !== 'device') continue;
+    const wifiAdb = Boolean(adb.isWifiAdb || isWifiAdbSerial(adb.serial));
+    const hwSerial = normalizeHardwareSerial(adb.hardwareSerial || (wifiAdb ? '' : adb.serial));
+    const adbIp = (adb.wifiIp || (wifiAdb ? adb.serial.split(':')[0] : '')).trim();
+    const label = adb.model || adb.serial;
+
+    const existing =
+      findExisting({
+        peerId: adb.duoPeerId,
+        hardwareSerial: hwSerial,
+        ip: adbIp,
+        name: label,
+        model: adb.model,
+        os: 'android',
+      }) ||
+      (!wifiAdb
+        ? nodes.find(
+            (n) =>
+              n.os === 'android' &&
+              n.peer?.transport === 'usb' &&
+              !n.adbSerial &&
+              (!hwSerial || !getNodeSerial(n) || getNodeSerial(n) === hwSerial)
+          )
+        : undefined);
+
+    if (existing) {
+      if (hwSerial && !existing.hardwareSerial) existing.hardwareSerial = hwSerial;
+      if (adb.duoPeerId && !existing.canonicalPeerId) existing.canonicalPeerId = adb.duoPeerId;
+      if (adb.model && !existing.deviceModel) existing.deviceModel = adb.model;
+      if (adbIp && !existing.lanIp) existing.lanIp = adbIp;
+      existing.online = true;
+      // Only a true physical USB cable upgrades route to USB 0ms; ADB over Wi-Fi (ip:5555) stays LAN!
+      if (!wifiAdb) {
+        existing.adbSerial = adb.serial;
+        existing.route = 'usb';
+        existing.routeBadge = formatRouteBadge('usb', existing.connected);
+      } else if (existing.route === 'offline') {
+        existing.route = 'lan';
+        existing.routeBadge = formatRouteBadge('lan', existing.connected);
+      }
+    } else {
+      const route: SmartRouteKind = wifiAdb ? 'lan' : 'usb';
+      nodes.push({
+        key: wifiAdb ? `adb-wifi:${hwSerial || adb.serial}` : `usb:${hwSerial || adb.serial}`,
+        name: label,
+        os: 'android',
+        formFactor: classifyDeviceFormFactor(label, 'android'),
+        connected: false,
+        online: true,
+        route,
+        routeBadge: formatRouteBadge(route, false),
+        rttMs: 0,
+        canonicalPeerId: adb.duoPeerId || undefined,
+        hardwareSerial: hwSerial || undefined,
+        deviceModel: adb.model || undefined,
+        adbSerial: wifiAdb ? undefined : adb.serial,
+        lanIp: adbIp || undefined,
+        lanPort: wifiAdb ? 19843 : undefined,
       });
     }
   }
@@ -295,15 +476,17 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
   // 4. Account-Synced devices (Gmail / Phone — enables seamless 4G/Internet & cross-network discovery!)
   for (const dev of input.accountDevices) {
     if (dev.isSelf) continue;
-    if (selfIdNorm && normalizeDeviceMatchKey(dev.deviceId) === selfIdNorm) continue;
+    if (selfIdNorm && extractRealCanonicalId(dev.deviceId) === selfIdNorm) continue;
     if (dev.lanIp && selfIpSet.has(dev.lanIp.trim()) && normalizeDeviceMatchKey(dev.deviceName) === selfNameNorm) {
       continue;
     }
     const existing = findExisting({
       peerId: dev.deviceKey,
       deviceId: dev.deviceId,
+      hardwareSerial: dev.hardwareSerial,
       ip: dev.lanIp,
       name: dev.deviceName,
+      model: dev.deviceModel || dev.deviceName,
       os: dev.os,
     });
     const hasDirectVpn = Boolean((dev.directHosts || []).some((h) => h.kind === 'vpn'));
@@ -311,6 +494,14 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
 
     if (existing) {
       existing.accountDevice = dev;
+      if (!existing.canonicalPeerId && extractRealCanonicalId(dev.deviceKey)) existing.canonicalPeerId = dev.deviceKey;
+      if (!existing.hardwareSerial && dev.hardwareSerial) existing.hardwareSerial = dev.hardwareSerial;
+      if (!existing.deviceModel && dev.deviceModel) existing.deviceModel = dev.deviceModel;
+      existing.name = choosePreferredDisplayName(
+        existing.name,
+        dev.deviceName,
+        existing.deviceModel || dev.deviceModel
+      );
       if (dev.online) existing.online = true;
       if (!existing.lanIp && dev.lanIp) existing.lanIp = dev.lanIp;
       if (existing.route === 'offline' && dev.online) {
@@ -339,12 +530,15 @@ export function buildWindowsSuperDevices(input: BuildWindowsSuperDevicesInput): 
         key: `acct:${dev.deviceKey || dev.deviceId || dev.deviceName}`,
         name: dev.deviceName || dev.deviceId,
         os: dev.os,
-        formFactor: classifyDeviceFormFactor(dev.deviceName, dev.os, dev.screenWidth, dev.screenHeight),
+        formFactor: classifyDeviceFormFactor(dev.deviceModel || dev.deviceName, dev.os, dev.screenWidth, dev.screenHeight),
         connected: false,
         online: dev.online,
         route,
         routeBadge: formatRouteBadge(route, false),
         rttMs: 0,
+        canonicalPeerId: extractRealCanonicalId(dev.deviceKey) ? dev.deviceKey : undefined,
+        hardwareSerial: dev.hardwareSerial,
+        deviceModel: dev.deviceModel,
         accountDevice: dev,
         lanIp: dev.lanIp || undefined,
         lanPort: dev.port || (dev.os === 'windows' ? 19840 : 19841),

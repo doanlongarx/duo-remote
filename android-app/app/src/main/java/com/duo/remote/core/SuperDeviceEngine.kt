@@ -29,6 +29,8 @@ data class SuperDeviceNode(
     val route: SmartRouteKind,
     val routeBadge: String,
     val rttMs: Int = 0,
+    val canonicalPeerId: String = "",
+    val hardwareSerial: String = "",
     val isActiveHostConnection: Boolean = false,
     val hostClient: AndroidHostClient? = null,
     val discoveredHost: DiscoveredHost? = null,
@@ -75,6 +77,39 @@ object SuperDeviceEngine {
         return raw.trim().lowercase().replace(Regex("[^a-z0-9]"), "")
     }
 
+    fun normalizeHardwareSerial(raw: String?): String {
+        val s = raw?.trim().orEmpty()
+        if (s.isBlank() || s.equals("unknown", true) || s.equals("none", true)) return ""
+        if (Regex("^\\d{1,3}(\\.\\d{1,3}){3}:\\d+$").matches(s)) return ""
+        return s.lowercase().replace(Regex("[^a-z0-9]"), "")
+    }
+
+    private fun extractRealCanonicalId(raw: String?): String {
+        val s = raw?.trim().orEmpty()
+        if (s.isBlank()) return ""
+        if (Regex("^(ip-|usb:|lan:|acct:|client:|active:)", RegexOption.IGNORE_CASE).containsMatchIn(s)) return ""
+        if (Regex("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?$").matches(s)) return ""
+        return normalizeMatchKey(s)
+    }
+
+    private fun isLikelyRawModelCode(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isBlank()) return true
+        return Regex("^[A-Z]{2,5}[-_]?[A-Z0-9]{4,}$").matches(clean) && !clean.contains(' ')
+    }
+
+    private fun choosePreferredName(currentName: String, incomingName: String): String {
+        val cur = currentName.trim()
+        val inc = incomingName.trim()
+        if (cur.isBlank()) return inc.ifBlank { "Device" }
+        if (inc.isBlank()) return cur
+        val curRaw = isLikelyRawModelCode(cur)
+        val incRaw = isLikelyRawModelCode(inc)
+        if (curRaw && !incRaw) return inc
+        if (!curRaw && incRaw) return cur
+        return cur
+    }
+
     fun formatRouteBadge(route: SmartRouteKind, connected: Boolean): String = when (route) {
         SmartRouteKind.USB -> "USB"
         SmartRouteKind.LAN -> if (connected) "Wi-Fi" else "LAN"
@@ -107,9 +142,10 @@ object SuperDeviceEngine {
     }
 
     /**
-     * Unifies and deduplicates ALL devices visible to Android DUO:
-     * active Host connection, connected Host Clients, LAN/USB/Hotspot discovered hosts,
-     * and Gmail/Phone Account-Synced devices.
+     * Unifies and deduplicates ALL devices visible to Android DUO using strict Hardware Serial
+     * & Canonical Peer ID matching:
+     *   - Same hardwareSerial OR same canonical peerId -> ALWAYS 1 device (preserves friendly alias).
+     *   - Different hardwareSerial OR different canonical peerId -> ALWAYS 2 distinct devices (Twin Device Shield!).
      */
     fun buildAndroidSuperDevices(
         state: DuoUiState,
@@ -119,50 +155,92 @@ object SuperDeviceEngine {
         localPeerId: String = "",
         localDeviceName: String = ""
     ): List<SuperDeviceNode> {
-        val selfPeerNorm = normalizeMatchKey(localPeerId)
+        val selfPeerNorm = extractRealCanonicalId(localPeerId)
         val selfNameNorm = normalizeMatchKey(localDeviceName)
         val list = mutableListOf<SuperDeviceNode>()
+
+        fun getNodeIds(cur: SuperDeviceNode): Set<String> {
+            val out = LinkedHashSet<String>()
+            for (raw in listOf(
+                cur.canonicalPeerId,
+                cur.hostClient?.peerId,
+                cur.discoveredHost?.peerId,
+                cur.accountDevice?.deviceKey,
+                cur.accountDevice?.deviceId,
+                if (cur.isActiveHostConnection) state.remoteDeviceId else null
+            )) {
+                val id = extractRealCanonicalId(raw)
+                if (id.isNotEmpty()) out.add(id)
+            }
+            return out
+        }
+
+        fun getNodeSerial(cur: SuperDeviceNode): String =
+            normalizeHardwareSerial(
+                cur.hardwareSerial.ifBlank { cur.accountDevice?.hardwareSerial.orEmpty() }
+            )
 
         fun findExisting(
             peerId: String? = null,
             deviceId: String? = null,
+            hardwareSerial: String? = null,
             ip: String? = null,
             name: String? = null,
             os: String? = null
         ): Int {
-            val pid = normalizeMatchKey(peerId)
-            val did = normalizeMatchKey(deviceId)
-            val cleanIp = ip?.trim().orEmpty()
-            val nNorm = normalizeMatchKey(name)
-            return list.indexOfFirst { cur ->
-                if (pid.isNotEmpty() && (
-                        normalizeMatchKey(cur.hostClient?.peerId) == pid ||
-                        normalizeMatchKey(cur.discoveredHost?.peerId) == pid ||
-                        normalizeMatchKey(cur.accountDevice?.deviceKey) == pid
-                    )
-                ) return@indexOfFirst true
-
-                if (did.isNotEmpty() && (
-                        normalizeMatchKey(cur.accountDevice?.deviceId) == did ||
-                        normalizeMatchKey(cur.accountDevice?.deviceKey) == did ||
-                        (cur.isActiveHostConnection && normalizeMatchKey(state.remoteDeviceId) == did)
-                    )
-                ) return@indexOfFirst true
-
-                if (cleanIp.isNotEmpty() && cleanIp != "127.0.0.1" && cleanIp != "localhost" && (
-                        cur.lanIp == cleanIp ||
-                        cur.hostClient?.ip == cleanIp ||
-                        cur.discoveredHost?.ip == cleanIp ||
-                        cur.accountDevice?.lanIp == cleanIp
-                    )
-                ) return@indexOfFirst true
-
-                if (nNorm.length >= 3 && normalizeMatchKey(cur.name) == nNorm &&
-                    (os.isNullOrBlank() || cur.os.equals(os, ignoreCase = true))
-                ) return@indexOfFirst true
-
-                false
+            val candSerial = normalizeHardwareSerial(hardwareSerial)
+            val candIds = LinkedHashSet<String>().apply {
+                extractRealCanonicalId(peerId).takeIf { it.isNotEmpty() }?.let { add(it) }
+                extractRealCanonicalId(deviceId).takeIf { it.isNotEmpty() }?.let { add(it) }
             }
+            val cleanIp = ip?.trim().orEmpty().takeIf { it != "127.0.0.1" && it != "localhost" }.orEmpty()
+            val nNorm = normalizeMatchKey(name)
+
+            fun conflicts(cur: SuperDeviceNode): Boolean {
+                if (!os.isNullOrBlank() && !cur.os.equals(os, ignoreCase = true)) return true
+                val exSerial = getNodeSerial(cur)
+                if (candSerial.isNotEmpty() && exSerial.isNotEmpty() && candSerial != exSerial) return true
+                val exIds = getNodeIds(cur)
+                if (candIds.isNotEmpty() && exIds.isNotEmpty() && exIds.none { it in candIds }) return true
+                return false
+            }
+
+            // Pass 1: Exact hardware serial
+            if (candSerial.isNotEmpty()) {
+                val i = list.indexOfFirst { !conflicts(it) && getNodeSerial(it) == candSerial }
+                if (i >= 0) return i
+            }
+
+            // Pass 2: Exact canonical peerId / deviceKey / deviceId
+            if (candIds.isNotEmpty()) {
+                val i = list.indexOfFirst { !conflicts(it) && getNodeIds(it).any { id -> id in candIds } }
+                if (i >= 0) return i
+            }
+
+            // Pass 3: Exact non-loopback LAN IP (no conflicting serial/peerId)
+            if (cleanIp.isNotEmpty()) {
+                val i = list.indexOfFirst { cur ->
+                    !conflicts(cur) && (
+                        cur.lanIp == cleanIp ||
+                            cur.hostClient?.ip == cleanIp ||
+                            cur.discoveredHost?.ip == cleanIp ||
+                            cur.accountDevice?.lanIp == cleanIp
+                        )
+                }
+                if (i >= 0) return i
+            }
+
+            // Pass 4: Name fallback ONLY if one side lacks canonical IDs & unambiguous
+            if (nNorm.length >= 3) {
+                val matches = list.indices.filter { idx ->
+                    val cur = list[idx]
+                    if (conflicts(cur)) return@filter false
+                    if (candIds.isNotEmpty() && getNodeIds(cur).isNotEmpty()) return@filter false
+                    normalizeMatchKey(cur.name) == nNorm
+                }
+                if (matches.size == 1) return matches[0]
+            }
+            return -1
         }
 
         // 1. Currently connected Host (when Android is client of a Windows PC or another Android)
@@ -231,7 +309,7 @@ object SuperDeviceEngine {
 
         // 3. Discovered LAN / USB / Hotspot devices
         for (dh in discoveredHosts) {
-            if (selfPeerNorm.isNotEmpty() && normalizeMatchKey(dh.peerId) == selfPeerNorm) continue
+            if (selfPeerNorm.isNotEmpty() && extractRealCanonicalId(dh.peerId) == selfPeerNorm) continue
             val isUsb = dh.transport.equals("usb", ignoreCase = true) ||
                 dh.ip == "127.0.0.1" || dh.ip == "localhost"
             val idx = findExisting(peerId = dh.peerId, ip = dh.ip, name = dh.name, os = dh.os)
@@ -243,6 +321,8 @@ object SuperDeviceEngine {
                     else -> cur.route
                 }
                 list[idx] = cur.copy(
+                    name = choosePreferredName(cur.name, dh.name),
+                    canonicalPeerId = cur.canonicalPeerId.ifBlank { dh.peerId },
                     discoveredHost = dh,
                     online = cur.online || dh.online,
                     route = nextRoute,
@@ -266,6 +346,7 @@ object SuperDeviceEngine {
                         online = dh.online || isUsb,
                         route = route,
                         routeBadge = formatRouteBadge(route, false),
+                        canonicalPeerId = dh.peerId,
                         discoveredHost = dh,
                         lanIp = dh.ip,
                         lanPort = dh.port.takeIf { it > 0 } ?: DuoProtocol.HUB_PORT
@@ -277,7 +358,7 @@ object SuperDeviceEngine {
         // 4. Account-Synced devices (Gmail / Phone — brings remote 4G/Internet devices onto the exact same radar!)
         for (dev in accountDevices) {
             if (dev.isSelf) continue
-            if (selfPeerNorm.isNotEmpty() && normalizeMatchKey(dev.deviceKey) == selfPeerNorm) continue
+            if (selfPeerNorm.isNotEmpty() && extractRealCanonicalId(dev.deviceKey) == selfPeerNorm) continue
             if (selfNameNorm.isNotEmpty() && normalizeMatchKey(dev.deviceName) == selfNameNorm && dev.os == "android") {
                 continue
             }
@@ -287,6 +368,7 @@ object SuperDeviceEngine {
             val idx = findExisting(
                 peerId = dev.deviceKey,
                 deviceId = dev.deviceId,
+                hardwareSerial = dev.hardwareSerial,
                 ip = dev.lanIp,
                 name = dev.deviceName,
                 os = dev.os
@@ -307,6 +389,9 @@ object SuperDeviceEngine {
                     cur.route
                 }
                 list[idx] = cur.copy(
+                    name = choosePreferredName(cur.name, dev.deviceName),
+                    canonicalPeerId = cur.canonicalPeerId.ifBlank { dev.deviceKey },
+                    hardwareSerial = cur.hardwareSerial.ifBlank { dev.hardwareSerial },
                     accountDevice = dev,
                     online = cur.online || dev.online,
                     route = nextRoute,
@@ -334,6 +419,8 @@ object SuperDeviceEngine {
                         online = dev.online,
                         route = route,
                         routeBadge = formatRouteBadge(route, false),
+                        canonicalPeerId = dev.deviceKey,
+                        hardwareSerial = dev.hardwareSerial,
                         accountDevice = dev,
                         lanIp = dev.lanIp,
                         lanPort = dev.port.takeIf { it > 0 } ?: DuoProtocol.HUB_PORT
