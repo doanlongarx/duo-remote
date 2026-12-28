@@ -169,6 +169,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [learningButton, setLearningButton] = useState(false);
   const [learnStatusText, setLearnStatusText] = useState('');
+  const [secureDesktopReady, setSecureDesktopReady] = useState(false);
+  const [installingSecureDesktop, setInstallingSecureDesktop] = useState(false);
+  const [secureDesktopErr, setSecureDesktopErr] = useState('');
+
+  useEffect(() => {
+    if (!open || activeTab !== 'permissions') return;
+    let alive = true;
+    void window.duo?.getSecureDesktopState?.().then((st) => {
+      if (alive && st) setSecureDesktopReady(Boolean(st.serviceRunning || st.agentReachable));
+    });
+    const unsub = window.duo?.onSecureDesktopState?.((st) => {
+      if (alive && st) setSecureDesktopReady(Boolean(st.serviceRunning || st.agentReachable));
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [open, activeTab]);
+
+  const handleInstallSecureDesktop = async () => {
+    if (installingSecureDesktop) return;
+    setInstallingSecureDesktop(true);
+    setSecureDesktopErr('');
+    try {
+      const res = await window.duo?.installSecureDesktopService?.();
+      if (res?.ok) {
+        setSecureDesktopReady(true);
+      } else if (res?.error) {
+        setSecureDesktopErr(res.error);
+      }
+    } finally {
+      setInstallingSecureDesktop(false);
+    }
+  };
 
   useEffect(() => {
     if (!open || activeTab !== 'kvm_mouse') {
@@ -254,6 +288,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       granted: Boolean(host?.downloadsDir),
       actionLabel: 'Mở thư mục',
       onAction: onOpenDownloads,
+    },
+    {
+      id: 'secure_desktop',
+      icon: <Shield size={17} />,
+      title: '6. Hiển thị & mở khóa Màn hình đăng nhập Windows (Winlogon)',
+      subtitle: secureDesktopReady
+        ? 'Dịch vụ hệ thống DUO đang chạy — Android thấy và gõ mật khẩu được cả khi Windows khóa màn hình.'
+        : secureDesktopErr || 'Cài 1 chạm dịch vụ DUO (quyền Admin) để Android không bị đen màn hình khi Windows ở màn hình đăng nhập/khóa.',
+      granted: secureDesktopReady,
+      actionLabel: secureDesktopReady ? 'Đang hoạt động' : installingSecureDesktop ? 'Đang bật...' : 'Bật ngay (1 chạm)',
+      onAction: secureDesktopReady ? undefined : () => { void handleInstallSecureDesktop(); },
     },
   ];
 

@@ -62,6 +62,11 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     @Volatile private var currentModeLabel: String = ""
     @Volatile private var currentDeviceName: String = ""
     @Volatile private var currentIrohPort: Int = -1
+    @Volatile private var lastLiveActivityMs: Long = 0L
+    @Volatile private var manualDisconnect: Boolean = false
+    @Volatile private var autoRecoveryAttempts: Int = 0
+    @Volatile private var reconnectingDebounceTask: java.util.concurrent.ScheduledFuture<*>? = null
+    @Volatile private var hasEverRenderedFrame: Boolean = false
 
     // 60Hz mouse-move coalescing (prevents 240Hz touch digitizer from flooding RDP input queue!)
     private val pendingMoveX = AtomicInteger(-1)
@@ -116,6 +121,10 @@ class DuoEmbeddedRdpSession(private val context: Context) {
             override fun OnConnectionSuccess(instance: Long) {
                 if (instance != instancePtr) return
                 DuoLogger.info("rdp-embed", "FreeRDP OnConnectionSuccess inst=$instance")
+                markSessionAlive()
+                autoRecoveryAttempts = 0
+                reconnectingDebounceTask?.cancel(false)
+                reconnectingDebounceTask = null
                 _state.value = _state.value.copy(
                     connecting = false,
                     connected = true,
@@ -163,9 +172,29 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
             override fun OnDisconnected(instance: Long) {
                 if (instance != instancePtr) return
-                DuoLogger.info("rdp-embed", "FreeRDP OnDisconnected")
+                DuoLogger.info("rdp-embed", "FreeRDP OnDisconnected (manual=$manualDisconnect, attempts=$autoRecoveryAttempts)")
+                reconnectingDebounceTask?.cancel(false)
+                reconnectingDebounceTask = null
                 val wasConnected = _state.value.connected
                 val curErr = _state.value.errorMessage
+                if (!manualDisconnect && wasConnected && curErr == null && currentHost.isNotBlank() && autoRecoveryAttempts < 3) {
+                    autoRecoveryAttempts++
+                    val expectedGen = sessionGen.get()
+                    DuoLogger.info("rdp-embed", "Seamless RDP auto-recovery attempt #$autoRecoveryAttempts after unexpected disconnect")
+                    _state.value = _state.value.copy(
+                        connecting = false,
+                        connected = false,
+                        reconnecting = true,
+                        needsAuthPrompt = false,
+                        errorMessage = null
+                    )
+                    inputExecutor.schedule({
+                        if (sessionGen.get() == expectedGen && !manualDisconnect && _state.value.active) {
+                            retryConnect(silentKeepFrame = true)
+                        }
+                    }, 350L, TimeUnit.MILLISECONDS)
+                    return
+                }
                 _state.value = _state.value.copy(
                     connecting = false,
                     connected = false,
@@ -202,7 +231,8 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         targetHeight: Int,
         credKey: String = deviceName,
         explicitPassword: String? = null,
-        irohProxyPort: Int = -1
+        irohProxyPort: Int = -1,
+        silentKeepFrame: Boolean = false
     ) {
         if (!LibFreeRDP.isNativeAvailable()) {
             _state.value = EmbeddedRdpUiState(
@@ -215,7 +245,12 @@ class DuoEmbeddedRdpSession(private val context: Context) {
             return
         }
 
-        disconnect(keepActiveUi = true)
+        disconnect(keepActiveUi = true, isManual = false)
+        manualDisconnect = false
+        if (!silentKeepFrame) {
+            autoRecoveryAttempts = 0
+            hasEverRenderedFrame = false
+        }
         val gen = sessionGen.incrementAndGet()
         ensureGlobalListener()
 
@@ -243,9 +278,9 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
         _state.value = EmbeddedRdpUiState(
             active = true,
-            connecting = true,
+            connecting = !silentKeepFrame,
             connected = false,
-            reconnecting = false,
+            reconnecting = silentKeepFrame,
             deviceName = deviceName,
             endpoint = "$host:$port",
             modeLabel = modeLabel,
@@ -291,14 +326,47 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 override fun OnSettingsChanged(width: Int, height: Int, bpp: Int) {
                     if (sessionGen.get() != gen || width <= 0 || height <= 0) return
                     allocateBitmap(width, height)
-                    _state.value = _state.value.copy(width = width, height = height)
+                    markSessionAlive()
+                    _state.value = _state.value.copy(
+                        width = width,
+                        height = height,
+                        connecting = false,
+                        connected = true,
+                        reconnecting = false,
+                        errorMessage = null
+                    )
                     frameDirty.set(true)
                     onFrameUpdated?.invoke()
                 }
 
                 override fun OnReconnecting() {
                     if (sessionGen.get() != gen) return
-                    _state.value = _state.value.copy(reconnecting = true)
+                    val signalAtMs = System.currentTimeMillis()
+                    reconnectingDebounceTask?.cancel(false)
+                    // Only surface a reconnect indicator if the live session is genuinely stalled for >= 1.8s
+                    // (switching apps in multitasking often fires a transient OnReconnecting even while RDP is alive & controllable!).
+                    reconnectingDebounceTask = inputExecutor.schedule({
+                        if (sessionGen.get() != gen || manualDisconnect) return@schedule
+                        if (lastLiveActivityMs >= signalAtMs) {
+                            clearReconnectingIfLive()
+                            return@schedule
+                        }
+                        val instNow = instancePtr
+                        if (instNow != 0L) {
+                            val probeX = cursorRemoteX.coerceAtLeast(0)
+                            val probeY = cursorRemoteY.coerceAtLeast(0)
+                            val probeOk = runCatching {
+                                LibFreeRDP.sendCursorEvent(instNow, probeX, probeY, LibFreeRDP.PTRFLAGS_MOVE)
+                            }.getOrDefault(false)
+                            if (probeOk && (System.currentTimeMillis() - lastLiveActivityMs < 2500L)) {
+                                markSessionAlive()
+                                return@schedule
+                            }
+                        }
+                        if (!_state.value.reconnecting && _state.value.active) {
+                            _state.value = _state.value.copy(reconnecting = true)
+                        }
+                    }, 1800L, TimeUnit.MILLISECONDS)
                 }
 
                 override fun OnAuthenticate(
@@ -365,6 +433,8 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                         if (bmp.isRecycled) return
                         LibFreeRDP.updateGraphics(curInst, bmp, x, y, width, height)
                     }
+                    hasEverRenderedFrame = true
+                    markSessionAlive()
                     // Coalesce multiple dirty-rect updates per frame into a single VSync SurfaceView blit!
                     if (frameDirty.compareAndSet(false, true)) {
                         onFrameUpdated?.invoke()
@@ -374,7 +444,15 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 override fun OnGraphicsResize(width: Int, height: Int, bpp: Int) {
                     if (sessionGen.get() != gen || width <= 0 || height <= 0) return
                     allocateBitmap(width, height)
-                    _state.value = _state.value.copy(width = width, height = height)
+                    markSessionAlive()
+                    _state.value = _state.value.copy(
+                        width = width,
+                        height = height,
+                        connecting = false,
+                        connected = true,
+                        reconnecting = false,
+                        errorMessage = null
+                    )
                     frameDirty.set(true)
                     onFrameUpdated?.invoke()
                 }
@@ -390,6 +468,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 override fun OnRemoteClipboardImageChanged(data: ByteArray?) = Unit
                 override fun OnPointerSet(pixels: IntArray?, width: Int, height: Int, hotX: Int, hotY: Int) {
                     if (sessionGen.get() != gen) return
+                    markSessionAlive()
                     if (pixels == null || width <= 0 || height <= 0 || pixels.size < width * height) {
                         synchronized(pointerLock) {
                             pointerBitmap = null
@@ -474,6 +553,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 add("/sound")
                 add("/kbd:unicode:on")
                 add("/auto-reconnect")
+                add("/auto-reconnect-max-retries:20")
                 add("+async-channels")
                 add("+async-update")
                 add("/log-level:WARN")
@@ -494,13 +574,14 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
             val ok = LibFreeRDP.connect(inst)
             DuoLogger.info("rdp-embed", "FreeRDP connect() loop finished ok=$ok")
-            if (!ok && sessionGen.get() == gen && _state.value.errorMessage == null) {
+            if (!ok && !manualDisconnect && sessionGen.get() == gen && _state.value.errorMessage == null && !_state.value.reconnecting) {
                 val err = LibFreeRDP.getLastErrorString(inst).ifBlank {
                     "Kết nối Windows Remote Desktop bị ngắt hoặc sai mật khẩu Windows."
                 }
                 _state.value = _state.value.copy(
                     connecting = false,
                     connected = false,
+                    reconnecting = false,
                     needsAuthPrompt = false,
                     errorMessage = err
                 )
@@ -546,7 +627,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         disconnect(keepActiveUi = false)
     }
 
-    fun retryConnect() {
+    fun retryConnect(silentKeepFrame: Boolean = false) {
         if (currentHost.isBlank()) return
         connect(
             host = currentHost,
@@ -557,8 +638,62 @@ class DuoEmbeddedRdpSession(private val context: Context) {
             targetWidth = _state.value.width,
             targetHeight = _state.value.height,
             credKey = currentCredKey,
-            irohProxyPort = currentIrohPort
+            irohProxyPort = currentIrohPort,
+            silentKeepFrame = silentKeepFrame
         )
+    }
+
+    fun hasRenderedDesktop(): Boolean = hasEverRenderedFrame && surfaceBitmap?.let { !it.isRecycled } == true
+
+    private fun markSessionAlive() {
+        lastLiveActivityMs = System.currentTimeMillis()
+        clearReconnectingIfLive()
+    }
+
+    private fun clearReconnectingIfLive() {
+        reconnectingDebounceTask?.cancel(false)
+        reconnectingDebounceTask = null
+        val cur = _state.value
+        if (cur.reconnecting || cur.connecting || !cur.connected || cur.errorMessage != null) {
+            _state.value = cur.copy(
+                connecting = false,
+                connected = true,
+                reconnecting = false,
+                errorMessage = null
+            )
+        }
+    }
+
+    /**
+     * Called when DUO switches between background/foreground during Android multitasking.
+     * Keeps the active RDP session seamless so returning to DUO lets the user control immediately
+     * without flashing a stale "Đang tự động kết nối lại RDP..." modal or kicking them out!
+     */
+    fun onAppForegroundChanged(inForeground: Boolean) {
+        val st = _state.value
+        if (!st.active) return
+        val inst = instancePtr
+        if (inst != 0L) {
+            inputExecutor.execute {
+                runCatching { LibFreeRDP.setForeground(inst, inForeground) }
+                if (inForeground) {
+                    // Refresh surface & immediately clear any stale reconnecting badge if transport is alive!
+                    frameDirty.set(true)
+                    onFrameUpdated?.invoke()
+                    val probeX = cursorRemoteX.coerceAtLeast(0)
+                    val probeY = cursorRemoteY.coerceAtLeast(0)
+                    val ok = runCatching {
+                        LibFreeRDP.sendCursorEvent(inst, probeX, probeY, LibFreeRDP.PTRFLAGS_MOVE)
+                    }.getOrDefault(false)
+                    if (ok) {
+                        markSessionAlive()
+                    }
+                }
+            }
+        } else if (inForeground && !manualDisconnect && !st.connecting && !st.needsAuthPrompt && currentHost.isNotBlank()) {
+            // If Android froze/dropped the background socket while away, transparently recover on return
+            retryConnect(silentKeepFrame = hasRenderedDesktop())
+        }
     }
 
     fun setResolutionPreset(presetId: String, isPortrait: Boolean) {
@@ -636,7 +771,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
     fun sendMouseMove(x: Int, y: Int) {
         val inst = instancePtr
-        if (inst == 0L || !_state.value.connected) return
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
         cursorRemoteX = x
         cursorRemoteY = y
         onFrameUpdated?.invoke()
@@ -657,18 +792,19 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     private fun flushPendingMouseMove() {
         moveFlushScheduled.set(false)
         val inst = instancePtr
-        if (inst == 0L || !_state.value.connected) return
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
         val x = pendingMoveX.getAndSet(-1)
         val y = pendingMoveY.getAndSet(-1)
         if (x >= 0 && y >= 0) {
             lastMoveSentNs = System.nanoTime()
-            runCatching { LibFreeRDP.sendCursorEvent(inst, x, y, LibFreeRDP.PTRFLAGS_MOVE) }
+            val ok = runCatching { LibFreeRDP.sendCursorEvent(inst, x, y, LibFreeRDP.PTRFLAGS_MOVE) }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
         }
     }
 
     fun sendMouseLeft(x: Int, y: Int, down: Boolean) {
         val inst = instancePtr
-        if (inst == 0L || !_state.value.connected) return
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
         cursorRemoteX = x
         cursorRemoteY = y
         onFrameUpdated?.invoke()
@@ -676,28 +812,31 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         pendingMoveX.set(-1)
         pendingMoveY.set(-1)
         inputExecutor.execute {
-            runCatching { LibFreeRDP.sendCursorEvent(inst, x, y, flags) }
+            val ok = runCatching { LibFreeRDP.sendCursorEvent(inst, x, y, flags) }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
         }
     }
 
     fun sendMouseClick(x: Int, y: Int, rightButton: Boolean = false) {
         val inst = instancePtr
-        if (inst == 0L || !_state.value.connected) return
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
         cursorRemoteX = x
         cursorRemoteY = y
         onFrameUpdated?.invoke()
         val btn = if (rightButton) LibFreeRDP.PTRFLAGS_RBUTTON else LibFreeRDP.PTRFLAGS_LBUTTON
         inputExecutor.execute {
-            runCatching {
-                LibFreeRDP.sendCursorEvent(inst, x, y, btn or LibFreeRDP.PTRFLAGS_DOWN)
-                LibFreeRDP.sendCursorEvent(inst, x, y, btn)
-            }
+            val ok = runCatching {
+                val a = LibFreeRDP.sendCursorEvent(inst, x, y, btn or LibFreeRDP.PTRFLAGS_DOWN)
+                val b = LibFreeRDP.sendCursorEvent(inst, x, y, btn)
+                a || b
+            }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
         }
     }
 
     fun sendMouseDoubleClick(x: Int, y: Int) {
         val inst = instancePtr
-        if (inst == 0L || !_state.value.connected) return
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
         cursorRemoteX = x
         cursorRemoteY = y
         onFrameUpdated?.invoke()
@@ -715,7 +854,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
     fun sendMouseWheel(x: Int, y: Int, deltaUnits: Int) {
         val inst = instancePtr
-        if (inst == 0L || !_state.value.connected || deltaUnits == 0) return
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting) || deltaUnits == 0) return
         val clamped = deltaUnits.coerceIn(-240, 240)
         val flags = if (clamped < 0) {
             LibFreeRDP.PTRFLAGS_WHEEL or LibFreeRDP.PTRFLAGS_WHEEL_NEGATIVE or ((-clamped) and 0xFF)
@@ -729,7 +868,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
     fun sendTextDelta(deleteBefore: Int, text: String) {
         val inst = instancePtr
-        if (inst == 0L || !_state.value.connected) return
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
         inputExecutor.execute {
             runCatching {
                 repeat(deleteBefore.coerceIn(0, 64)) {
@@ -752,7 +891,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
     fun sendSpecialKey(key: String) {
         val inst = instancePtr
-        if (inst == 0L || !_state.value.connected) return
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
         inputExecutor.execute {
             runCatching {
                 fun tap(sc: Int) {
@@ -816,8 +955,11 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         }
     }
 
-    fun disconnect(keepActiveUi: Boolean = false) {
+    fun disconnect(keepActiveUi: Boolean = false, isManual: Boolean = true) {
+        if (isManual) manualDisconnect = true
         sessionGen.incrementAndGet()
+        reconnectingDebounceTask?.cancel(false)
+        reconnectingDebounceTask = null
         statsTask?.cancel(false)
         statsTask = null
         frameDirty.set(false)
@@ -835,6 +977,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
             }
         }
         if (!keepActiveUi) {
+            hasEverRenderedFrame = false
             _state.value = EmbeddedRdpUiState(active = false)
             onSessionEnded?.invoke()
         }

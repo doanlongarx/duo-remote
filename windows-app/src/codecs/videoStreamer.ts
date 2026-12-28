@@ -65,6 +65,18 @@ export class WindowsScreenSender {
   private forceSoftwareEncoder = false;
   private encoderRecovering = false;
   private activeSendBinary: ((buf: ArrayBuffer) => void) | null = null;
+  private secureDesktopActive = false;
+  private secureDesktopAgentReady = false;
+  private secureDesktopLoopTimer: number | null = null;
+  private secureDesktopUnsub: (() => void) | null = null;
+  private secureCanvas: HTMLCanvasElement | null = null;
+  private secureCtx: CanvasRenderingContext2D | null = null;
+  private secureInFlight = false;
+  private lastDisplayMediaFrameTs = 0;
+  private lastStartConfig: SenderConfig | null = null;
+  private lastOnStats: StreamStatsCallback | null = null;
+  private lastOnAudioTrack: ((track: MediaStreamTrack | null) => void) | undefined = undefined;
+  private trackRecoveryTimer: number | null = null;
 
   public setMinFps(minFps: number): void {
     this.minFps = minFps <= 0 ? 0 : Math.max(10, Math.min(120, Math.round(minFps)));
@@ -121,6 +133,10 @@ export class WindowsScreenSender {
     this.forceSoftwareEncoder = false;
     this.encoderRecovering = false;
     this.activeSendBinary = sendBinary;
+    this.lastStartConfig = config;
+    this.lastOnStats = onStats;
+    this.lastOnAudioTrack = onAudioTrack;
+    this.lastDisplayMediaFrameTs = performance.now();
 
     const targetW = align16(config.width, 320, 3840);
     const targetH = align16(config.height, 240, 3840);
@@ -137,36 +153,52 @@ export class WindowsScreenSender {
       cursor: config.cursorMode || 'always',
     } as MediaTrackConstraints;
 
-    let media: MediaStream;
+    const initSecure = await window.duo?.getSecureDesktopState?.().catch(() => null);
+    const startingOnLockedDesktop = Boolean(initSecure?.active);
+
+    let media: MediaStream | null = null;
     try {
       media = await navigator.mediaDevices.getDisplayMedia({
         video: videoConstraints,
         audio: config.includeAudio,
       });
     } catch (audioErr) {
-      if (!config.includeAudio) throw audioErr;
-      void window.duo?.addLog?.('warn', 'video', 'Loopback audio unavailable in getDisplayMedia; retrying video-only capture');
-      media = await navigator.mediaDevices.getDisplayMedia({
-        video: videoConstraints,
-        audio: false,
-      });
+      if (config.includeAudio) {
+        try {
+          void window.duo?.addLog?.('warn', 'video', 'Loopback audio unavailable in getDisplayMedia; retrying video-only capture');
+          media = await navigator.mediaDevices.getDisplayMedia({
+            video: videoConstraints,
+            audio: false,
+          });
+        } catch (videoErr) {
+          if (!startingOnLockedDesktop) throw videoErr;
+          void window.duo?.addLog?.('info', 'video', 'Windows is currently on Lock/Login Screen — starting directly in Secure Desktop capture mode');
+          media = null;
+        }
+      } else {
+        if (!startingOnLockedDesktop) throw audioErr;
+        void window.duo?.addLog?.('info', 'video', 'Windows is currently on Lock/Login Screen — starting directly in Secure Desktop capture mode');
+        media = null;
+      }
     }
     this.stream = media;
 
-    const audioTrack = media.getAudioTracks()[0] || null;
+    const audioTrack = media?.getAudioTracks()[0] || null;
     onAudioTrack?.(audioTrack);
 
-    const videoTrack = media.getVideoTracks()[0];
-    if (!videoTrack) throw new Error('No video track captured');
-    try {
-      videoTrack.contentHint = 'motion';
-    } catch {
-      // ignore unsupported contentHint
+    const videoTrack = media?.getVideoTracks()[0] || null;
+    if (!videoTrack && !startingOnLockedDesktop) throw new Error('No video track captured');
+    if (videoTrack) {
+      try {
+        videoTrack.contentHint = 'motion';
+      } catch {
+        // ignore unsupported contentHint
+      }
     }
 
-    const trackSettings = videoTrack.getSettings();
-    const rawCapW = trackSettings.width || 0;
-    const rawCapH = trackSettings.height || 0;
+    const trackSettings = videoTrack ? videoTrack.getSettings() : {};
+    const rawCapW = trackSettings.width || initSecure?.width || 0;
+    const rawCapH = trackSettings.height || initSecure?.height || 0;
     let encW = align16(targetW || rawCapW || 1920, 320, 3840);
     let encH = align16(targetH || rawCapH || 1080, 240, 3840);
     // CRITICAL: Match VideoEncoder aspect ratio to the ACTUAL captured VideoTrack aspect ratio
@@ -244,15 +276,17 @@ export class WindowsScreenSender {
       }
     }, 1000);
 
-    if (!this.running || videoTrack.readyState === 'ended') {
+    if (!this.running || (!startingOnLockedDesktop && (!videoTrack || videoTrack.readyState === 'ended'))) {
       this.stop();
       return;
     }
-    // Zero-copy MediaStreamTrackProcessor frame loop
+    // Zero-copy MediaStreamTrackProcessor frame loop (optional when starting directly on Lock/Login Screen)
     const TrackProcessorCtor = (window as unknown as { MediaStreamTrackProcessor?: new (opts: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> } }).MediaStreamTrackProcessor;
-    if (TrackProcessorCtor) {
-      const processor = new TrackProcessorCtor({ track: videoTrack });
-      const reader = processor.readable.getReader();
+    if (TrackProcessorCtor || startingOnLockedDesktop) {
+      const reader =
+        videoTrack && videoTrack.readyState === 'live' && TrackProcessorCtor
+          ? new TrackProcessorCtor({ track: videoTrack }).readable.getReader()
+          : null;
       this.reader = reader;
 
       const encodeVideoFrame = (vf: VideoFrame, forceKey: boolean) => {
@@ -278,7 +312,7 @@ export class WindowsScreenSender {
       };
 
       this.keepaliveTimer = window.setInterval(() => {
-        if (!this.running || !this.lastFrame) return;
+        if (!this.running || this.secureDesktopActive || !this.lastFrame) return;
         const now = performance.now();
         if (this.forceNextKeyframe || now - this.lastEncodeTs > 4500) {
           try {
@@ -291,9 +325,160 @@ export class WindowsScreenSender {
         }
       }, 1000);
 
+      // Watch Windows Lock / Login / UAC Secure Desktop transitions so Android sees the live Windows Login Screen
+      // instead of a black getDisplayMedia frame, and seamlessly recovers 60fps desktop capture upon unlock!
+      const encodeSecureCanvasFrame = (forceKey: boolean) => {
+        if (!this.running || !this.secureCanvas || !this.encoder || this.encoder.state !== 'configured') return;
+        const queueLimit = forceKey ? 3 : 2;
+        if (this.encoder.encodeQueueSize > queueLimit) return;
+        try {
+          const vf = new VideoFrame(this.secureCanvas, { timestamp: Math.round(performance.now() * 1000) });
+          encodeVideoFrame(vf, forceKey);
+          vf.close();
+        } catch {
+          // ignore transient frame error
+        }
+      };
+
+      const ensureSecureCanvas = (w: number, h: number): CanvasRenderingContext2D | null => {
+        if (!this.secureCanvas) {
+          this.secureCanvas = document.createElement('canvas');
+          this.secureCtx = this.secureCanvas.getContext('2d', { alpha: false });
+        }
+        if (this.secureCanvas.width !== w || this.secureCanvas.height !== h) {
+          this.secureCanvas.width = w;
+          this.secureCanvas.height = h;
+        }
+        return this.secureCtx;
+      };
+
+      const drawLockScreenFallbackCard = (ctx: CanvasRenderingContext2D, w: number, h: number) => {
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, '#101218');
+        grad.addColorStop(1, '#1A1512');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `700 ${Math.round(h * 0.14)}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillText(`${hh}:${mm}`, w / 2, h * 0.42);
+
+        ctx.fillStyle = '#EA6526';
+        ctx.font = `600 ${Math.round(h * 0.036)}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillText('Windows đang ở Màn hình khóa / Đăng nhập', w / 2, h * 0.55);
+
+        ctx.fillStyle = '#B8B4AE';
+        ctx.font = `400 ${Math.round(h * 0.025)}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillText(
+          'Mở Cài đặt DUO trên Windows → Quyền → Bật "Dịch vụ Màn hình đăng nhập Windows" để xem & gõ mật khẩu trực tiếp',
+          w / 2,
+          h * 0.63
+        );
+        ctx.fillText('Hoặc chạm thanh công cụ trên cùng để chuyển nhanh sang giao thức RDP', w / 2, h * 0.68);
+      };
+
+      const stopSecureLoop = () => {
+        if (this.secureDesktopLoopTimer !== null) {
+          clearInterval(this.secureDesktopLoopTimer);
+          this.secureDesktopLoopTimer = null;
+        }
+        this.secureInFlight = false;
+      };
+
+      const startSecureLoop = () => {
+        if (this.secureDesktopLoopTimer !== null) return;
+        let firstSecureFrame = true;
+        const tick = async () => {
+          if (!this.running || !this.secureDesktopActive || this.secureInFlight) return;
+          this.secureInFlight = true;
+          try {
+            const w = this.currentWidth || 1280;
+            const h = this.currentHeight || 720;
+            const ctx = ensureSecureCanvas(w, h);
+            if (!ctx) return;
+
+            const frameRes = await window.duo?.getSecureDesktopFrame?.(w, 72);
+            if (!this.running || !this.secureDesktopActive) return;
+
+            if (frameRes && frameRes.ok && frameRes.jpegBytes && frameRes.jpegBytes.byteLength > 64) {
+              this.secureDesktopAgentReady = true;
+              const blob = new Blob([new Uint8Array(frameRes.jpegBytes)], { type: 'image/jpeg' });
+              const bmp = await createImageBitmap(blob);
+              try {
+                ctx.fillStyle = '#000000';
+                ctx.fillRect(0, 0, w, h);
+                const scale = Math.min(w / Math.max(1, bmp.width), h / Math.max(1, bmp.height));
+                const dw = Math.round(bmp.width * scale);
+                const dh = Math.round(bmp.height * scale);
+                const dx = Math.floor((w - dw) / 2);
+                const dy = Math.floor((h - dh) / 2);
+                ctx.drawImage(bmp, dx, dy, dw, dh);
+              } finally {
+                bmp.close();
+              }
+              encodeSecureCanvasFrame(firstSecureFrame);
+              firstSecureFrame = false;
+            } else {
+              // Service not yet installed: show crisp informative Lock-Screen status card instead of pitch-black!
+              drawLockScreenFallbackCard(ctx, w, h);
+              encodeSecureCanvasFrame(firstSecureFrame);
+              firstSecureFrame = false;
+            }
+          } catch {
+            // keep loop alive across transient lock/unlock switches
+          } finally {
+            this.secureInFlight = false;
+          }
+        };
+        void tick();
+        this.secureDesktopLoopTimer = window.setInterval(() => {
+          void tick();
+        }, 45);
+      };
+
+      const applySecureDesktopState = (st: { active?: boolean; agentReachable?: boolean } | null | undefined) => {
+        if (!this.running || !st) return;
+        const nextActive = Boolean(st.active);
+        this.secureDesktopAgentReady = Boolean(st.agentReachable);
+        if (nextActive === this.secureDesktopActive) return;
+        this.secureDesktopActive = nextActive;
+        this.forceNextKeyframe = true;
+        if (nextActive) {
+          void window.duo?.addLog?.('info', 'video', `Switched WindowsScreenSender -> Secure Desktop capture (agentReady=${this.secureDesktopAgentReady})`);
+          startSecureLoop();
+        } else {
+          stopSecureLoop();
+          void window.duo?.addLog?.('info', 'video', 'Windows unlocked -> resuming 60fps desktop capture');
+          const unlockTs = performance.now();
+          if (this.trackRecoveryTimer !== null) clearTimeout(this.trackRecoveryTimer);
+          this.trackRecoveryTimer = window.setTimeout(() => {
+            if (!this.running || this.secureDesktopActive) return;
+            const curTrack = this.stream?.getVideoTracks()?.[0];
+            const trackDead = !curTrack || curTrack.readyState !== 'live';
+            const stalledAfterUnlock = this.lastDisplayMediaFrameTs < unlockTs;
+            if ((trackDead || stalledAfterUnlock) && this.lastStartConfig && this.activeSendBinary && this.lastOnStats) {
+              void window.duo?.addLog?.('info', 'video', 'Re-acquiring Windows desktop capture track after unlock...');
+              void this.start(this.lastStartConfig, this.activeSendBinary, this.lastOnStats, this.lastOnAudioTrack);
+            }
+          }, 900);
+        }
+      };
+
+      this.secureDesktopUnsub = window.duo?.onSecureDesktopState?.((st) => applySecureDesktopState(st)) || null;
+      if (initSecure) {
+        applySecureDesktopState(initSecure);
+      } else {
+        void window.duo?.getSecureDesktopState?.().then((st) => applySecureDesktopState(st));
+      }
+
       let lastAspectReconfigTs = 0;
       let lastCloneTs = 0;
       const pump = async () => {
+        if (!reader) return;
         while (this.running) {
           const { value: frame, done } = await reader.read();
           if (done || !frame) break;
@@ -301,6 +486,12 @@ export class WindowsScreenSender {
             frame.close();
             break;
           }
+          // While Windows is on Lock / Login / UAC Secure Desktop, ignore black getDisplayMedia frames!
+          if (this.secureDesktopActive) {
+            frame.close();
+            continue;
+          }
+          this.lastDisplayMediaFrameTs = performance.now();
           // Live aspect-ratio watchdog: if the Windows display rotates or changes aspect ratio mid-stream
           // (e.g. 16:9 <-> 9:16, 4:3, 21:9, 32:9), immediately reconfigure VideoEncoder so it NEVER stretches!
           const fw = frame.displayWidth || frame.codedWidth || 0;
@@ -389,6 +580,22 @@ export class WindowsScreenSender {
 
   public stop(): void {
     this.running = false;
+    this.secureDesktopActive = false;
+    this.secureInFlight = false;
+    if (this.secureDesktopLoopTimer !== null) {
+      clearInterval(this.secureDesktopLoopTimer);
+      this.secureDesktopLoopTimer = null;
+    }
+    if (this.trackRecoveryTimer !== null) {
+      clearTimeout(this.trackRecoveryTimer);
+      this.trackRecoveryTimer = null;
+    }
+    try {
+      this.secureDesktopUnsub?.();
+    } catch {
+      // ignore
+    }
+    this.secureDesktopUnsub = null;
     if (this.statsTimer !== null) {
       clearInterval(this.statsTimer);
       this.statsTimer = null;

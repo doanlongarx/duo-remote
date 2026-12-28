@@ -287,6 +287,15 @@ contextBridge.exposeInMainWorld('duo', {
   },
   connectWindowsRdpByCode: (deviceId: string, password: string): Promise<unknown> =>
     ipcRenderer.invoke('duo:connectWindowsRdpByCode', deviceId, password),
+  getSecureDesktopState: (): Promise<unknown> => ipcRenderer.invoke('duo:getSecureDesktopState'),
+  getSecureDesktopFrame: (maxWidth?: number, quality?: number): Promise<unknown> =>
+    ipcRenderer.invoke('duo:getSecureDesktopFrame', maxWidth, quality),
+  installSecureDesktopService: (): Promise<unknown> => ipcRenderer.invoke('duo:installSecureDesktopService'),
+  onSecureDesktopState: (cb: (state: unknown) => void): (() => void) => {
+    const listener = (_ev: unknown, state: unknown) => cb(state);
+    ipcRenderer.on('duo:secureDesktopState', listener);
+    return () => ipcRenderer.removeListener('duo:secureDesktopState', listener);
+  },
   getAccountSyncState: (): Promise<unknown> => ipcRenderer.invoke('duo:getAccountSyncState'),
   signInAccountSync: (type: 'email' | 'phone', identifier: string, syncPassword: string): Promise<unknown> =>
     ipcRenderer.invoke('duo:signInAccountSync', type, identifier, syncPassword),

@@ -3812,6 +3812,7 @@ class DuoClient(private val context: Context) {
 
     fun setForegroundState(inForeground: Boolean) {
         DuoAccessibilityService.setAppForeground(inForeground)
+        embeddedRdpSession.onAppForegroundChanged(inForeground)
         val cur = _kvmCursor.value
         if (!inForeground && cur != null && cur.visible) {
             DuoAccessibilityService.instance?.updateKvmCursor(true, cur.nx, cur.ny, cur.scale, cur.shape)

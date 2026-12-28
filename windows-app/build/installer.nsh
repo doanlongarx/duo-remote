@@ -12,9 +12,14 @@
 
   ; 3. Install signed Windows Indirect Virtual Display Driver (spacedesk-style Monitor #2/#3/#N)
   nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\vdd\install-vdd.ps1" -Action install -Count 2'
+
+  ; 4. Install & start DUO Secure Desktop Helper Service (enables viewing & unlocking Windows Login/Lock Screen from Android)
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "New-Item -ItemType Directory -Path \"C:\ProgramData\DUO\" -Force | Out-Null; sc.exe stop DUOSecureDesktopSvc | Out-Null; Start-Sleep -Milliseconds 400; Copy-Item -Path \"$INSTDIR\resources\secure-desktop\duo-secure-desktop.exe\" -Destination \"C:\ProgramData\DUO\duo-secure-desktop.exe\" -Force; sc.exe delete DUOSecureDesktopSvc | Out-Null; Start-Sleep -Milliseconds 300; sc.exe create DUOSecureDesktopSvc binPath= \"\\\"C:\ProgramData\DUO\duo-secure-desktop.exe\\\" --service\" start= auto DisplayName= \"DUO Secure Desktop Helper\" | Out-Null; sc.exe failure DUOSecureDesktopSvc reset= 86400 actions= restart/3000/restart/3000/restart/5000 | Out-Null; sc.exe start DUOSecureDesktopSvc | Out-Null"'
 !macroend
 
 !macro customUnInstall
+  nsExec::ExecToLog 'sc.exe stop DUOSecureDesktopSvc'
+  nsExec::ExecToLog 'sc.exe delete DUOSecureDesktopSvc'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="DUO Remote Desktop Hub (TCP)"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="DUO Remote Desktop Hub (UDP)"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="DUO Iroh P2P QUIC (UDP 19849)"'

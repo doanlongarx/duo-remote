@@ -784,6 +784,7 @@ export class DuoHubServer {
   private droppedVideoFrames = 0;
   private onStateChanged?: () => void;
   private extendedRectResolver?: (peerId: string) => InputTargetRect | undefined;
+  private secureDesktopInputInterceptor?: (msg: Record<string, unknown>) => boolean;
   private displayManager?: ExtendedDisplayManager;
   private onPeerDisconnectedCb?: (peerId: string) => void;
   private logExporter?: DuoLogExporter;
@@ -1123,6 +1124,10 @@ export class DuoHubServer {
 
   public setExtendedRectResolver(resolver: (peerId: string) => InputTargetRect | undefined): void {
     this.extendedRectResolver = resolver;
+  }
+
+  public setSecureDesktopInputInterceptor(interceptor: (msg: Record<string, unknown>) => boolean): void {
+    this.secureDesktopInputInterceptor = interceptor;
   }
 
   public setLogExporter(exporter: DuoLogExporter): void {
@@ -3489,6 +3494,23 @@ export class DuoHubServer {
 
   private processIncomingPeerControl(peer: PeerConnection, msg: Record<string, unknown>, replyWs: WebSocket): void {
     const type = String(msg.type || '');
+    // When Windows is on the Lock / Login / UAC Secure Desktop (WinSta0\Winlogon), route remote
+    // mouse/keyboard events to the SYSTEM Secure Desktop helper so Android can unlock Windows!
+    // On normal Default desktop this returns false immediately and leaves standard LAN input untouched.
+    if (
+      this.secureDesktopInputInterceptor &&
+      (type === 'mouse_move' ||
+        type === 'mouse_button' ||
+        type === 'mouse_scroll' ||
+        type === 'touch' ||
+        type === 'key' ||
+        type === 'text' ||
+        type === 'text_delta' ||
+        type === 'win_shortcut') &&
+      this.secureDesktopInputInterceptor(msg)
+    ) {
+      return;
+    }
     switch (type) {
       // Precision NTP-style clock sync (<0.1ms jitter) for multi-room Hi-Res audio synchronization!
       case 'clock_sync_req':

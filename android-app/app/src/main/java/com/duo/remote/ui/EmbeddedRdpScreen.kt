@@ -1100,8 +1100,11 @@ fun EmbeddedRdpScreen(
             }
         }
 
-        // 5. Connecting / Reconnecting Overlay
-        if ((rdpState.connecting || rdpState.reconnecting) && !rdpState.needsAuthPrompt) {
+        // 5. Initial Connecting Overlay (ONLY before the first frame arrives!)
+        // When returning from multitasking with an already-rendered/controllable desktop, NEVER cover the screen
+        // with a blocking reconnect modal — show at most a tiny non-blocking top pill only if truly stalled.
+        val hasDesktopFrame = session.hasRenderedDesktop()
+        if (rdpState.connecting && !rdpState.connected && !hasDesktopFrame && !rdpState.needsAuthPrompt) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1124,14 +1127,14 @@ fun EmbeddedRdpScreen(
                         modifier = Modifier.size(34.dp)
                     )
                     Text(
-                        text = if (rdpState.reconnecting) "Đang tự động kết nối lại RDP..." else "Đang kết nối Windows Remote Desktop...",
+                        text = "Đang kết nối Windows Remote Desktop...",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
                     Text(
                         text = "${rdpState.deviceName} · ${rdpState.modeLabel}" +
-                            if (rdpState.h264Enabled) " · AVC444/H.264" else "",
+                            if (rdpState.h264Enabled) " · AVC420/H.264" else "",
                         fontSize = 11.5.sp,
                         color = Color(0xFFA7A39D)
                     )
@@ -1143,6 +1146,31 @@ fun EmbeddedRdpScreen(
                         Text("Hủy", color = Color.White, fontSize = 12.sp)
                     }
                 }
+            }
+        } else if (rdpState.reconnecting && !rdpState.needsAuthPrompt) {
+            // Non-blocking compact pill: user can keep controlling immediately if session is alive
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 14.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xDD15151A))
+                    .border(1.dp, Color(0x66EA6526), CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = DuoColors.Accent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Đang đồng bộ lại RDP...",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
             }
         }
 

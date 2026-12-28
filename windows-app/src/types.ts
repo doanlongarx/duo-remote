@@ -314,6 +314,27 @@ export interface WindowsRdpState {
   statusText: string;
 }
 
+export interface SecureDesktopState {
+  active: boolean;
+  desktop: string;
+  screenLocked: boolean;
+  serviceInstalled: boolean;
+  serviceRunning: boolean;
+  agentReachable: boolean;
+  isSystemAgent: boolean;
+  width: number;
+  height: number;
+}
+
+export interface SecureDesktopFrameResult {
+  ok: boolean;
+  jpegBytes?: Uint8Array;
+  width: number;
+  height: number;
+  desktop: string;
+  secureDesktop: boolean;
+}
+
 export interface RdpLaunchResult {
   ok: boolean;
   mode?: 'direct_vpn' | 'direct_lan' | 'tunnel_tls';
@@ -1029,6 +1050,10 @@ export interface DuoBridgeApi {
   autoSetupWindowsRdp?: () => Promise<{ ok: boolean; state: WindowsRdpState; error?: string }>;
   onWindowsRdpState?: (cb: (state: WindowsRdpState) => void) => () => void;
   connectWindowsRdpByCode?: (deviceId: string, password: string) => Promise<RdpLaunchResult>;
+  getSecureDesktopState?: () => Promise<SecureDesktopState | null>;
+  getSecureDesktopFrame?: (maxWidth?: number, quality?: number) => Promise<SecureDesktopFrameResult>;
+  installSecureDesktopService?: () => Promise<{ ok: boolean; state: SecureDesktopState | null; error?: string }>;
+  onSecureDesktopState?: (cb: (state: SecureDesktopState) => void) => () => void;
   getAccountSyncState?: () => Promise<AccountSyncSnapshot | null>;
   signInAccountSync?: (
     type: AccountLoginType,

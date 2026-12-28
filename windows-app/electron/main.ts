@@ -60,8 +60,10 @@ import {
   wakeWindowsDisplay,
 } from './win32Input';
 import { WasapiProcessLoopbackCapture } from './wasapiProcessLoopback';
+import { SecureDesktopBridge } from './secureDesktopBridge';
 
 let nativeLoopbackCapture: WasapiProcessLoopbackCapture | null = null;
+let secureDesktopBridge: SecureDesktopBridge | null = null;
 
 app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport,MediaFoundationHardwareH264Encoding,WebCodecs');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -1096,6 +1098,26 @@ function registerIpcHandlers(): void {
     return connectWindowsRdpByCode(deviceId, password);
   });
 
+  // Windows Lock / Login / UAC Secure Desktop (WinSta0\Winlogon) capture & input bridge
+  ipcMain.handle('duo:getSecureDesktopState', async () => {
+    if (!secureDesktopBridge) return null;
+    return secureDesktopBridge.pollNow();
+  });
+
+  ipcMain.handle('duo:getSecureDesktopFrame', async (_ev, maxWidth?: number, quality?: number) => {
+    if (!secureDesktopBridge) return { ok: false, width: 1920, height: 1080, desktop: 'Default', secureDesktop: false };
+    return secureDesktopBridge.fetchFrame(maxWidth || 1280, quality || 72);
+  });
+
+  ipcMain.handle('duo:installSecureDesktopService', async () => {
+    if (!secureDesktopBridge) return { ok: false, state: null, error: 'Dịch vụ Secure Desktop chưa sẵn sàng.' };
+    const res = await secureDesktopBridge.installService();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('duo:secureDesktopState', res.state);
+    }
+    return res;
+  });
+
   // Optional Gmail / Phone Account Sync (syncs connections + app settings; LAN/Hotspot/USB work without sign-in!)
   ipcMain.handle('duo:getAccountSyncState', () => accountSync?.getSnapshot() || null);
 
@@ -1790,6 +1812,14 @@ app.whenReady().then(async () => {
   authStore = new WindowsAuthStore(app.getPath('userData'));
   startSystemKeepAwake(authStore.getKeepAwakeEnabled());
   hubServer = new DuoHubServer(undefined, authStore);
+  secureDesktopBridge = new SecureDesktopBridge();
+  secureDesktopBridge.onStateChanged((st) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('duo:secureDesktopState', st);
+    }
+  });
+  hubServer.setSecureDesktopInputInterceptor((msg) => secureDesktopBridge?.forwardInputIfSecureDesktop(msg) ?? false);
+  secureDesktopBridge.start();
   logExporter = new DuoLogExporter(app.getPath('userData'), authStore);
   hubServer.setLogExporter(logExporter);
   hubServer.setIncomingInstallerOfferHandler((offer: InstallerPushOffer) => {
@@ -2060,6 +2090,7 @@ app.on('window-all-closed', () => {
   }
   extendedDisplays?.closeAll();
   nativeLoopbackCapture?.stop();
+  secureDesktopBridge?.stop();
   stopWindowsVolumeHelper();
   stopAllLocalRdpBridges();
   accountSync?.stop();
