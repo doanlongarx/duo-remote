@@ -339,6 +339,37 @@ class DuoClient(private val context: Context) {
 
     @Volatile private var lastHubBulkAction: String? = null // "connect" | "disconnect"
     @Volatile private var pendingSmartAction: Pair<String, () -> Unit>? = null // ("control"|"extend", onOpenDisplay)
+    @Volatile private var localAndroidIrohAddr: String = ""
+    @Volatile private var irohHostStarting: Boolean = false
+    private val androidInternetToken: String by lazy {
+        val sp = context.getSharedPreferences("duo_prefs", Context.MODE_PRIVATE)
+        sp.getString("duo_android_internet_token", null)?.takeIf { it.length >= 16 } ?: run {
+            val fresh = UUID.randomUUID().toString().replace("-", "")
+            sp.edit().putString("duo_android_internet_token", fresh).apply()
+            fresh
+        }
+    }
+
+    private fun ensureAndroidIrohHostStarted() {
+        if (!com.duo.remote.network.DuoIrohBridge.isAvailable()) return
+        if (irohHostStarting) return
+        irohHostStarting = true
+        scope.launch(Dispatchers.IO) {
+            try {
+                runCatching { peerHubServer.start() }
+                val addr = com.duo.remote.network.DuoIrohBridge.startHost(
+                    DuoProtocol.ANDROID_HUB_PORT,
+                    androidInternetToken
+                )
+                if (addr.isNotBlank()) {
+                    localAndroidIrohAddr = addr
+                    accountSyncManager.publishPresenceNow()
+                }
+            } finally {
+                irohHostStarting = false
+            }
+        }
+    }
 
     val accountSyncManager: com.duo.remote.network.AndroidAccountSyncManager by lazy {
         com.duo.remote.network.AndroidAccountSyncManager(
@@ -346,6 +377,8 @@ class DuoClient(private val context: Context) {
             baseOkHttp = okHttp,
             presenceProvider = {
                 val (w, h) = getDeviceResolution()
+                val liveIroh = com.duo.remote.network.DuoIrohBridge.getHostAddr().ifBlank { localAndroidIrohAddr }
+                if (liveIroh.isNotBlank()) localAndroidIrohAddr = liveIroh
                 com.duo.remote.network.LocalAccountPresence(
                     deviceKey = stablePeerId,
                     deviceId = stablePeerId,
@@ -354,12 +387,18 @@ class DuoClient(private val context: Context) {
                     lanIp = DuoInstallerPush.getLocalIpv4(),
                     port = DuoProtocol.ANDROID_HUB_PORT,
                     screenWidth = w,
-                    screenHeight = h
+                    screenHeight = h,
+                    irohAddr = liveIroh,
+                    internetToken = if (liveIroh.isNotBlank()) androidInternetToken else ""
                 )
             }
         ).apply {
             onRemoteSettingsReceived = { remote ->
                 applyIncomingAccountSettings(remote)
+            }
+            onRemoteWakeReceived = {
+                wakeAndroidScreen()
+                ensureAndroidIrohHostStarted()
             }
         }
     }
@@ -372,6 +411,9 @@ class DuoClient(private val context: Context) {
         scope.launch {
             delay(400L)
             accountSyncManager.start()
+            if (accountSyncManager.snapshot.value.signedIn) {
+                ensureAndroidIrohHostStarted()
+            }
         }
     }
 
@@ -440,6 +482,7 @@ class DuoClient(private val context: Context) {
     fun signInAccount(type: String, identifier: String, syncPassword: String): Pair<Boolean, String?> {
         val res = accountSyncManager.signIn(type, identifier, syncPassword)
         if (res.first) {
+            ensureAndroidIrohHostStarted()
             pushAccountSettingsFromUi()
         }
         return res
@@ -447,9 +490,12 @@ class DuoClient(private val context: Context) {
 
     fun signOutAccount() {
         accountSyncManager.signOut()
+        com.duo.remote.network.DuoIrohBridge.stopHost()
+        localAndroidIrohAddr = ""
     }
 
     fun syncAccountNow() {
+        ensureAndroidIrohHostStarted()
         pushAccountSettingsFromUi()
         accountSyncManager.triggerSyncNow()
     }
@@ -580,40 +626,177 @@ class DuoClient(private val context: Context) {
         }
     }
 
+    fun wakeSuperDeviceNode(node: SuperDeviceNode) {
+        // Always wake the target device immediately in parallel whenever the user taps it!
+        node.hostClient?.let { hc ->
+            peerHubServer.sendWakeToPeer(hc.peerId)
+        }
+        if (node.isActiveHostConnection && _state.value.connected) {
+            sendControl(JSONObject().put("type", "wake_device"))
+        }
+        node.accountDevice?.let { acct ->
+            accountSyncManager.sendWakeCommand(acct.deviceKey)
+        }
+        val dh = node.discoveredHost
+        if (dh != null) {
+            wakeWindowsHost(dh, pushInstaller = false)
+        } else if (node.lanIp.isNotBlank() && node.lanIp != "127.0.0.1") {
+            wakeWindowsHost(
+                DiscoveredHost(
+                    name = node.name,
+                    ip = node.lanIp,
+                    port = node.lanPort,
+                    screenWidth = 1080,
+                    screenHeight = 1920,
+                    lastSeenMs = System.currentTimeMillis(),
+                    os = node.os,
+                    peerId = node.canonicalPeerId
+                ),
+                pushInstaller = false
+            )
+        }
+    }
+
     fun connectAccountDeviceDuo(dev: com.duo.remote.network.SyncedAccountDevice) {
-        if (dev.irohAddr.isNotBlank() && dev.internetToken.isNotBlank() && com.duo.remote.network.DuoIrohBridge.isAvailable()) {
-            scope.launch {
-                val irohPort = tryStartIrohProxy(dev.irohAddr, dev.internetToken, "hub")
+        // Wake target device immediately via E2EE MQTT so sleeping Android/Windows opens its hub + Iroh listener!
+        accountSyncManager.sendWakeCommand(dev.deviceKey)
+        scope.launch {
+            var activeDev = dev
+            if (activeDev.irohAddr.isBlank() && activeDev.tunnelUrl.isBlank()) {
+                // Ask peer to republish its fresh Iroh P2P address after waking up
+                accountSyncManager.triggerSyncNow()
+                repeat(10) {
+                    delay(350L)
+                    val refreshed = accountSyncManager.snapshot.value.devices.firstOrNull {
+                        it.deviceKey == dev.deviceKey || (dev.deviceId.isNotBlank() && it.deviceId == dev.deviceId)
+                    }
+                    if (refreshed != null && (refreshed.irohAddr.isNotBlank() || refreshed.tunnelUrl.isNotBlank())) {
+                        activeDev = refreshed
+                        return@repeat
+                    }
+                }
+            }
+
+            if (activeDev.irohAddr.isNotBlank() && activeDev.internetToken.isNotBlank() && com.duo.remote.network.DuoIrohBridge.isAvailable()) {
+                val irohPort = tryStartIrohProxy(activeDev.irohAddr, activeDev.internetToken, "hub")
                 if (irohPort > 0) {
                     if (activeIrohHubPort > 0) com.duo.remote.network.DuoIrohBridge.stopProxy(activeIrohHubPort)
                     activeIrohHubPort = irohPort
+                    // Fire immediate HTTP /api/wake over the freshly established P2P QUIC tunnel!
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val req = Request.Builder()
+                                .url("http://127.0.0.1:$irohPort/api/wake")
+                                .post("{}".toRequestBody("application/json".toMediaType()))
+                                .build()
+                            okHttp.newBuilder().connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS).build()
+                                .newCall(req).execute().close()
+                        }
+                    }
                     connectDirectUrl(
                         rawUrl = "http://127.0.0.1:$irohPort",
-                        internetToken = dev.internetToken,
-                        remoteDeviceId = dev.deviceId,
-                        remoteHostName = dev.deviceName
+                        internetToken = activeDev.internetToken,
+                        remoteDeviceId = activeDev.deviceId,
+                        remoteHostName = activeDev.deviceName
                     )
                     return@launch
                 }
-                if (dev.tunnelUrl.isNotBlank()) {
-                    connectDirectUrl(dev.tunnelUrl, dev.internetToken, dev.deviceId, dev.deviceName)
-                } else if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
-                    connectInternetRemote(dev.deviceId, dev.internetPassword, remember = true)
-                }
             }
-            return
+
+            if (activeDev.tunnelUrl.isNotBlank() && activeDev.internetToken.isNotBlank()) {
+                connectDirectUrl(
+                    rawUrl = activeDev.tunnelUrl,
+                    internetToken = activeDev.internetToken,
+                    remoteDeviceId = activeDev.deviceId,
+                    remoteHostName = activeDev.deviceName
+                )
+                return@launch
+            }
+
+            if (activeDev.deviceId.isNotBlank() && activeDev.internetPassword.isNotBlank()) {
+                connectInternetRemote(activeDev.deviceId, activeDev.internetPassword, remember = true)
+                return@launch
+            }
+
+            // Last resort: check if target is actually reachable on LAN
+            val lanPort = activeDev.port.takeIf { it > 0 }
+                ?: if (activeDev.os == "android") DuoProtocol.ANDROID_HUB_PORT else DuoProtocol.HUB_PORT
+            val lanOk = if (activeDev.lanIp.isNotBlank() && activeDev.lanIp != "127.0.0.1") {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        java.net.Socket().use { s ->
+                            s.connect(java.net.InetSocketAddress(activeDev.lanIp, lanPort), 600)
+                            true
+                        }
+                    }.getOrDefault(false)
+                }
+            } else false
+
+            if (lanOk) {
+                connect(activeDev.lanIp, lanPort)
+            } else {
+                pendingSmartAction = null
+                _internetError.value = "${activeDev.deviceName} khác mạng và chưa mở cầu nối P2P Iroh — hãy cập nhật DUO mới nhất trên ${activeDev.deviceName}."
+            }
         }
-        if (dev.tunnelUrl.isNotBlank() && dev.internetToken.isNotBlank()) {
-            connectDirectUrl(
-                rawUrl = dev.tunnelUrl,
-                internetToken = dev.internetToken,
-                remoteDeviceId = dev.deviceId,
-                remoteHostName = dev.deviceName
-            )
-        } else if (dev.deviceId.isNotBlank() && dev.internetPassword.isNotBlank()) {
-            connectInternetRemote(dev.deviceId, dev.internetPassword, remember = true)
-        } else if (dev.lanIp.isNotBlank()) {
-            connect(dev.lanIp, dev.port)
+    }
+
+    /** Switches live remote control protocol between DUO H.264 and Windows Embedded RDP in 1 tap! */
+    fun switchControlProtocol(targetProtocol: String, onOpenDisplay: () -> Unit = {}) {
+        val proto = targetProtocol.lowercase()
+        val activeAcct = findCurrentRemoteAccountDevice()
+        if (proto == "rdp") {
+            if (embeddedRdpState.value.active) return
+            val targetWin = activeAcct?.takeIf { it.os.equals("windows", ignoreCase = true) }
+            if (targetWin != null) {
+                stopAllStreams(notifyHost = false)
+                connectAccountDeviceRdp(targetWin)
+            } else if (_state.value.remoteOs.equals("windows", ignoreCase = true) && _state.value.hostIp.isNotBlank()) {
+                val lanIp = _state.value.hostIp
+                val hostName = _state.value.hostName
+                stopAllStreams(notifyHost = false)
+                embeddedRdpSession.connect(
+                    host = lanIp,
+                    port = 3389,
+                    username = "",
+                    deviceName = hostName,
+                    modeLabel = "Direct LAN RDP",
+                    targetWidth = 1280,
+                    targetHeight = 720,
+                    credKey = hostName
+                )
+            } else {
+                _internetError.value = "Chỉ thiết bị Windows hỗ trợ chuyển sang giao thức RDP."
+            }
+        } else {
+            if (!embeddedRdpState.value.active) return
+            val rdpName = embeddedRdpState.value.deviceName
+            disconnectEmbeddedRdp()
+            val targetWin = activeAcct ?: accountSyncManager.snapshot.value.devices.firstOrNull {
+                it.deviceName.equals(rdpName, ignoreCase = true)
+            }
+            if (targetWin != null) {
+                pendingSmartAction = "control" to onOpenDisplay
+                connectAccountDeviceDuo(targetWin)
+            } else if (_state.value.connected) {
+                startControlWindows()
+                onOpenDisplay()
+            }
+        }
+    }
+
+    private fun findCurrentRemoteAccountDevice(): com.duo.remote.network.SyncedAccountDevice? {
+        val devs = accountSyncManager.snapshot.value.devices
+        val st = _state.value
+        val rdp = embeddedRdpState.value
+        val matchId = st.remoteDeviceId
+        val matchName = if (rdp.active) rdp.deviceName else st.hostName
+        return devs.firstOrNull { d ->
+            !d.isSelf && (
+                (matchId.isNotBlank() && (d.deviceKey == matchId || d.deviceId == matchId)) ||
+                    (st.hostIp.isNotBlank() && st.hostIp != "127.0.0.1" && d.lanIp == st.hostIp) ||
+                    (matchName.isNotBlank() && d.deviceName.equals(matchName, ignoreCase = true))
+                )
         }
     }
 
@@ -640,6 +823,9 @@ class DuoClient(private val context: Context) {
 
         scope.launch {
             try {
+                // Always wake the clicked secondary device immediately so sleeping screens turn on right away!
+                wakeSuperDeviceNode(node)
+
                 // 1. Already connected Host Client (this Android is Host)
                 if (node.hostClient != null) {
                     if (action == "extend") {
@@ -6089,22 +6275,26 @@ class DuoClient(private val context: Context) {
                         // ALWAYS derive capture dimensions from THIS device's live orientation & exact aspect ratio
                         // (immune to stale remote orientation or mismatched presets across every aspect ratio!)
                         val maxLong = when (mode) {
-                            "4k" -> maxOf(safeW, safeH).coerceAtMost(3840)
-                            "high", "native", "1440p" -> maxOf(safeW, safeH).coerceAtMost(2560)
+                            "4k", "2160p" -> maxOf(safeW, safeH).coerceAtMost(3840)
+                            "high", "native", "2k", "1440p" -> maxOf(safeW, safeH).coerceAtMost(2560)
                             "1080p", "portrait_1080" -> maxOf(safeW, safeH).coerceAtMost(1920)
                             "medium", "720p", "portrait_720" -> maxOf(safeW, safeH).coerceAtMost(1280)
-                            "low" -> maxOf(safeW, safeH).coerceAtMost(854)
+                            "low", "480p" -> maxOf(safeW, safeH).coerceAtMost(854)
+                            "360p" -> maxOf(safeW, safeH).coerceAtMost(640)
                             else -> maxOf(safeW, safeH).coerceAtMost(1600) // auto
                         }
                         com.duo.remote.media.H264CodecSupport.fitAspectAligned(safeW, safeH, maxLong, alignment = 16)
                     }
-                    val fps = json.optInt("fps", if (mode == "low") 30 else 60)
+                    val fps = json.optInt("fps", if (mode in setOf("low", "360p", "480p")) 30 else 60)
                     val mbps = json.optDouble(
                         "bitrateMbps",
                         when (mode) {
-                            "high" -> 16.0
-                            "medium" -> 8.0
-                            "low" -> 4.0
+                            "high", "4k", "2160p" -> 20.0
+                            "2k", "1440p" -> 14.0
+                            "1080p" -> 10.0
+                            "medium", "720p" -> 6.0
+                            "low", "480p" -> 3.0
+                            "360p" -> 1.8
                             else -> 10.0
                         }
                     ).toFloat()

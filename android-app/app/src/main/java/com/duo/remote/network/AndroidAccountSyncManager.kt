@@ -88,7 +88,9 @@ data class LocalAccountPresence(
     val lanIp: String,
     val port: Int,
     val screenWidth: Int,
-    val screenHeight: Int
+    val screenHeight: Int,
+    val irohAddr: String = "",
+    val internetToken: String = ""
 )
 
 /**
@@ -269,6 +271,7 @@ class AndroidAccountSyncManager(
         .build()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    var onRemoteWakeReceived: (() -> Unit)? = null
     private val mqttBrokers = listOf(
         "wss://broker.emqx.io:8084/mqtt",
         "wss://broker.hivemq.com:8884/mqtt"
@@ -505,8 +508,9 @@ class AndroidAccountSyncManager(
                     if (pkt.type == 2) { // CONNACK
                         conn.ready = true
                         val pktId = (++packetIdCounter) and 0x7FFF
+                        val wakeTopic = "duo/acct/v1/$hash/wake/${presenceProvider().deviceKey}"
                         webSocket.send(
-                            buildMqttSubscribe(pktId, listOf(devWildcard, settingsTopic, pingTopic)).toByteString()
+                            buildMqttSubscribe(pktId, listOf(devWildcard, settingsTopic, pingTopic, wakeTopic)).toByteString()
                         )
                         conn.pingJob?.cancel()
                         conn.pingJob = scope.launch {
@@ -568,6 +572,21 @@ class AndroidAccountSyncManager(
         val settingsTopic = "duo/acct/v1/$hash/settings"
         val pingTopic = "duo/acct/v1/$hash/ping"
         val selfKey = presenceProvider().deviceKey
+        val wakeTopic = "duo/acct/v1/$hash/wake/$selfKey"
+
+        if (topic == wakeTopic && payload.isNotEmpty()) {
+            val (wakeObj, _) = AccountSyncCrypto.decryptEnvelope(
+                activeProfile.canonicalId,
+                activeProfile.syncPassword,
+                String(payload, Charsets.UTF_8)
+            )
+            if (wakeObj != null && wakeObj.optString("from") != selfKey) {
+                DuoLogger.info("network", "AccountSync remote wake received from ${wakeObj.optString("from")}")
+                onRemoteWakeReceived?.invoke()
+                publishSelfPresence(activeProfile)
+            }
+            return
+        }
 
         if (topic == pingTopic) {
             val from = runCatching { JSONObject(String(payload, Charsets.UTF_8)).optString("from", "") }.getOrDefault("")
@@ -674,6 +693,20 @@ class AndroidAccountSyncManager(
         }
     }
 
+    fun sendWakeCommand(targetDeviceKey: String) {
+        val p = profile ?: return
+        val target = targetDeviceKey.trim()
+        if (target.isBlank()) return
+        val selfKey = presenceProvider().deviceKey
+        val hash = AccountSyncCrypto.computeAccountTopicHash(p.canonicalId)
+        val payload = JSONObject()
+            .put("type", "wake")
+            .put("from", selfKey)
+            .put("ts", System.currentTimeMillis())
+        val env = AccountSyncCrypto.encryptEnvelope(p.canonicalId, p.syncPassword, payload)
+        publishToBrokers("duo/acct/v1/$hash/wake/$target", env.toByteArray(Charsets.UTF_8), retain = false)
+    }
+
     private fun publishSelfPresence(activeProfile: SavedProfile) {
         val self = presenceProvider()
         val now = System.currentTimeMillis()
@@ -687,6 +720,10 @@ class AndroidAccountSyncManager(
             .put("port", self.port)
             .put("screenWidth", self.screenWidth)
             .put("screenHeight", self.screenHeight)
+            .apply {
+                if (self.irohAddr.isNotBlank()) put("irohAddr", self.irohAddr)
+                if (self.internetToken.isNotBlank()) put("internetToken", self.internetToken)
+            }
             .put("rdpEnabled", false)
             .put("updatedAt", now)
         val env = AccountSyncCrypto.encryptEnvelope(activeProfile.canonicalId, activeProfile.syncPassword, obj)
@@ -703,6 +740,8 @@ class AndroidAccountSyncManager(
             port = self.port,
             screenWidth = self.screenWidth,
             screenHeight = self.screenHeight,
+            irohAddr = self.irohAddr,
+            internetToken = self.internetToken,
             updatedAt = now,
             online = true,
             isSelf = true

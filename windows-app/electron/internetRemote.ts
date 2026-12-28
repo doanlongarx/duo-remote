@@ -433,6 +433,7 @@ export class DuoInternetRemoteManager {
 
   private tunnelProc: ChildProcessWithoutNullStreams | null = null;
   private irohProc: ChildProcessWithoutNullStreams | null = null;
+  private irohDialProc: ChildProcessWithoutNullStreams | null = null;
   private irohRestartTimer: NodeJS.Timeout | null = null;
   private irohStdoutBuf = '';
   private tunnelRestartTimer: NodeJS.Timeout | null = null;
@@ -786,7 +787,97 @@ export class DuoInternetRemoteManager {
     }
   }
 
+  public stopIrohHubProxy(): void {
+    if (this.irohDialProc) {
+      try {
+        this.irohDialProc.stdin.write('QUIT\n');
+      } catch {
+        // ignore
+      }
+      try {
+        this.irohDialProc.kill();
+      } catch {
+        // ignore
+      }
+      this.irohDialProc = null;
+    }
+  }
+
+  public async startIrohHubProxy(
+    irohAddr: string,
+    token: string
+  ): Promise<{ ok: boolean; url?: string; port?: number; error?: string }> {
+    const cleanAddr = String(irohAddr || '').trim();
+    const cleanToken = String(token || '').trim();
+    if (!cleanAddr || !cleanToken) {
+      return { ok: false, error: 'Thiếu địa chỉ Iroh P2P hoặc mã truy cập.' };
+    }
+    const bin = this.findIrohBinary();
+    if (!bin) {
+      return { ok: false, error: 'Không tìm thấy duo-iroh.exe để kết nối P2P QUIC.' };
+    }
+    this.stopIrohHubProxy();
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (res: { ok: boolean; url?: string; port?: number; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      };
+
+      let proc: ChildProcessWithoutNullStreams;
+      try {
+        proc = spawn(
+          bin,
+          ['dial', '--addr', cleanAddr, '--token', cleanToken, '--target', 'hub', '--listen-port', '0'],
+          { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
+        );
+      } catch (err) {
+        done({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+
+      this.irohDialProc = proc;
+      let stdoutBuf = '';
+      const timer = setTimeout(() => {
+        if (this.irohDialProc === proc) this.stopIrohHubProxy();
+        done({ ok: false, error: 'Quá thời gian khởi tạo kênh P2P QUIC tới thiết bị.' });
+      }, 15_000);
+
+      proc.stdout.on('data', (chunk: Buffer) => {
+        stdoutBuf += chunk.toString('utf8');
+        let idx = stdoutBuf.indexOf('\n');
+        while (idx >= 0) {
+          const line = stdoutBuf.slice(0, idx).trim();
+          stdoutBuf = stdoutBuf.slice(idx + 1);
+          if (line.startsWith('IROH_LISTEN ')) {
+            const port = Number(line.slice('IROH_LISTEN '.length).trim());
+            if (port > 0) {
+              duoLogger.info('network', `Iroh P2P QUIC dial proxy ready on 127.0.0.1:${port}`);
+              done({ ok: true, url: `http://127.0.0.1:${port}`, port });
+            }
+          } else if (line.startsWith('IROH_ERR ')) {
+            done({ ok: false, error: line.slice('IROH_ERR '.length).trim() });
+          }
+          idx = stdoutBuf.indexOf('\n');
+        }
+      });
+
+      proc.on('exit', (code) => {
+        if (this.irohDialProc === proc) {
+          this.irohDialProc = null;
+        }
+        if (!settled) {
+          done({ ok: false, error: `Kênh Iroh P2P đã đóng (mã ${code ?? 'unknown'}).` });
+        }
+      });
+    });
+  }
+
   private killIrohProc(): void {
+    this.stopIrohHubProxy();
     if (this.irohRestartTimer) {
       clearTimeout(this.irohRestartTimer);
       this.irohRestartTimer = null;

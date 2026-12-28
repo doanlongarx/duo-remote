@@ -294,6 +294,14 @@ contextBridge.exposeInMainWorld('duo', {
   pushAccountSettings: (partial: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke('duo:pushAccountSettings', partial),
   triggerAccountSyncNow: (): Promise<unknown> => ipcRenderer.invoke('duo:triggerAccountSyncNow'),
+  wakeAccountDevice: (targetDeviceKey: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('duo:wakeAccountDevice', targetDeviceKey),
+  startIrohHubProxy: (
+    irohAddr: string,
+    token: string
+  ): Promise<{ ok: boolean; url?: string; port?: number; error?: string }> =>
+    ipcRenderer.invoke('duo:startIrohHubProxy', irohAddr, token),
+  stopIrohHubProxy: (): Promise<boolean> => ipcRenderer.invoke('duo:stopIrohHubProxy'),
   onAccountSyncSnapshot: (cb: (snap: unknown) => void): (() => void) => {
     const listener = (_ev: unknown, snap: unknown) => cb(snap);
     ipcRenderer.on('duo:accountSyncSnapshot', listener);

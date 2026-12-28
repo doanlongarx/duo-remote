@@ -43,6 +43,7 @@ import { PeerVolumeMap } from './components/DeviceVolumePanel';
 import { DisplayView } from './components/DisplayView';
 import { FilesView } from './components/FilesView';
 import { HubView } from './components/HubView';
+import { MinimalAudioView } from './components/MinimalAudioView';
 import { MusicView } from './components/MusicView';
 import { MinimalAccountModal, SuperDeviceView } from './components/SuperDeviceView';
 import { buildWindowsSuperDevices, SuperDeviceNode } from './utils/superDeviceEngine';
@@ -147,7 +148,7 @@ function computeTargetResolution(
   if (settings.mode === 'native' || settings.mode === 'high') {
     return fitAspectAligned16(srcW, srcH, direction === 'win_to_android' ? 3840 : 2560);
   }
-  if (settings.mode === '1440p') {
+  if (settings.mode === '1440p' || settings.mode === '2k') {
     return fitAspectAligned16(srcW, srcH, 2560);
   }
   if (settings.mode === '1080p') {
@@ -156,8 +157,11 @@ function computeTargetResolution(
   if (settings.mode === '720p' || settings.mode === 'medium') {
     return fitAspectAligned16(srcW, srcH, 1280);
   }
-  if (settings.mode === 'low') {
+  if (settings.mode === '480p' || settings.mode === 'low') {
     return fitAspectAligned16(srcW, srcH, 854);
+  }
+  if (settings.mode === '360p') {
+    return fitAspectAligned16(srcW, srcH, 640);
   }
   if (direction === 'win_to_android') {
     const peerLong = peer ? Math.max(peer.screenWidth, peer.screenHeight) : 1920;
@@ -3494,7 +3498,20 @@ export const App: React.FC = () => {
     action: 'control' | 'extend' = 'control'
   ) => {
     setSuperConnectingKey(node.key);
-    setSuperStatusHint(`Đang kết nối ${node.name}...`);
+    setSuperStatusHint(`Đang đánh thức & kết nối ${node.name}...`);
+    // ALWAYS wake ANY clicked secondary device immediately across every available transport!
+    try {
+      if (node.peer) {
+        void window.duo?.wakeDevice?.(node.peer.peerId, { pushInstaller: false });
+      } else if (node.lanIp && (node.route === 'lan' || Boolean(node.discovered))) {
+        void window.duo?.wakeDevice?.(node.lanIp, { pushInstaller: false });
+      }
+      if (node.accountDevice?.deviceKey) {
+        void window.duo?.wakeAccountDevice?.(node.accountDevice.deviceKey);
+      }
+    } catch {
+      // ignore non-fatal wake error
+    }
     try {
       // 1. Already connected peer (USB 0ms or LAN)
       if (node.peer) {
@@ -3542,6 +3559,26 @@ export const App: React.FC = () => {
         if (node.accountDevice) {
           if (node.route === 'internet_rdp' || node.route === 'direct_vpn') {
             await handleConnectAccountDeviceRdp(node.accountDevice);
+          } else if (node.accountDevice.irohAddr && node.accountDevice.internetToken && window.duo?.startIrohHubProxy) {
+            setSuperStatusHint(`Đang mở kênh P2P QUIC tới ${node.name}...`);
+            const dial = await window.duo.startIrohHubProxy(node.accountDevice.irohAddr, node.accountDevice.internetToken);
+            if (dial?.ok && dial.url) {
+              handleConnectInternetPeer({
+                url: dial.url,
+                token: node.accountDevice.internetToken,
+                deviceName: node.accountDevice.deviceName,
+                deviceId: node.accountDevice.deviceId,
+                os: 'windows',
+              });
+            } else if (node.accountDevice.tunnelUrl) {
+              handleConnectInternetPeer({
+                url: node.accountDevice.tunnelUrl,
+                token: node.accountDevice.internetToken,
+                deviceName: node.accountDevice.deviceName,
+                deviceId: node.accountDevice.deviceId,
+                os: 'windows',
+              });
+            }
           } else if (node.accountDevice.tunnelUrl && node.accountDevice.internetToken) {
             handleConnectInternetPeer({
               url: node.accountDevice.tunnelUrl,
@@ -3559,8 +3596,8 @@ export const App: React.FC = () => {
         }
       }
 
-      // 4. LAN-discovered Android device -> silently invite/wake & auto-enter control the moment it joins!
-      if (node.lanIp) {
+      // 4. LAN-discovered Android device -> ONLY use LAN invite when discovered on THIS local network!
+      if (node.lanIp && (node.route === 'lan' || Boolean(node.discovered))) {
         const discoveredPeerId = node.discovered?.id || node.discovered?.peerId || node.canonicalPeerId || '';
         pendingSmartControlRef.current = {
           matchName: node.name,
@@ -3569,12 +3606,8 @@ export const App: React.FC = () => {
           action,
           expiresAt: Date.now() + 14_000,
         };
-        if (node.online) {
-          await window.duo?.inviteDevice?.(node.lanIp, discoveredPeerId || undefined);
-        } else {
-          await window.duo?.wakeDevice?.(node.lanIp, { pushInstaller: false });
-          await window.duo?.inviteDevice?.(node.lanIp, discoveredPeerId || undefined);
-        }
+        await window.duo?.wakeDevice?.(node.lanIp, { pushInstaller: false });
+        await window.duo?.inviteDevice?.(node.lanIp, discoveredPeerId || undefined);
         window.setTimeout(() => {
           if (pendingSmartControlRef.current) {
             pendingSmartControlRef.current = null;
@@ -3585,15 +3618,33 @@ export const App: React.FC = () => {
         return;
       }
 
-      // 5. Remote Internet Android device synced via Account
-      if (node.accountDevice && node.accountDevice.tunnelUrl && node.accountDevice.internetToken) {
-        handleConnectInternetPeer({
-          url: node.accountDevice.tunnelUrl,
-          token: node.accountDevice.internetToken,
-          deviceName: node.accountDevice.deviceName,
-          deviceId: node.accountDevice.deviceId,
-          os: 'android',
-        });
+      // 5. Remote Internet Android device synced via Account (Iroh P2P QUIC primary -> HTTPS tunnel fallback!)
+      if (node.accountDevice) {
+        if (node.accountDevice.irohAddr && node.accountDevice.internetToken && window.duo?.startIrohHubProxy) {
+          setSuperStatusHint(`Đang mở kênh P2P QUIC qua 4G/Internet tới ${node.name}...`);
+          const dial = await window.duo.startIrohHubProxy(node.accountDevice.irohAddr, node.accountDevice.internetToken);
+          if (dial?.ok && dial.url) {
+            handleConnectInternetPeer({
+              url: dial.url,
+              token: node.accountDevice.internetToken,
+              deviceName: node.accountDevice.deviceName,
+              deviceId: node.accountDevice.deviceId,
+              os: 'android',
+            });
+            setSuperConnectingKey(null);
+            setSuperStatusHint('');
+            return;
+          }
+        }
+        if (node.accountDevice.tunnelUrl && node.accountDevice.internetToken) {
+          handleConnectInternetPeer({
+            url: node.accountDevice.tunnelUrl,
+            token: node.accountDevice.internetToken,
+            deviceName: node.accountDevice.deviceName,
+            deviceId: node.accountDevice.deviceId,
+            os: 'android',
+          });
+        }
       }
       setSuperConnectingKey(null);
       setSuperStatusHint('');
@@ -5056,7 +5107,7 @@ export const App: React.FC = () => {
         onEnded={() => skipTrack(1)}
       />
 
-      <main className="duo-main" style={uiMode === 'minimal' && section === 'connect' ? { padding: 0, overflow: 'hidden' } : undefined}>
+      <main className="duo-main" style={uiMode === 'minimal' && (section === 'connect' || section === 'music') ? { padding: 0, overflow: 'hidden' } : undefined}>
         <>
           {section === 'connect' && uiMode === 'minimal' && (
             <SuperDeviceView
@@ -5336,7 +5387,25 @@ export const App: React.FC = () => {
                 onSendControl={sendControl}
                 onSendRemotePcControl={(msg) => remotePcClientRef.current?.send(msg)}
                 onRemotePcProjectMode={(m) => remotePcClientRef.current?.requestProjectMode(m, projectPosition)}
-                onDisconnectRemotePc={handleDisconnectRemotePc}
+                onDisconnectRemotePc={() => {
+                  void window.duo?.stopIrohHubProxy?.();
+                  handleDisconnectRemotePc();
+                }}
+                networkSpeedMbps={networkSpeed.downloadMbps}
+                onSwitchRemoteToRdp={
+                  remotePcSession?.hostOs === 'windows'
+                    ? () => {
+                        const target = (accountSync?.devices || []).find(
+                          (d) =>
+                            d.os === 'windows' &&
+                            (d.deviceName === remotePcSession.hostName || d.lanIp === remotePcSession.hostIp)
+                        );
+                        if (target) {
+                          void handleConnectAccountDeviceRdp(target);
+                        }
+                      }
+                    : undefined
+                }
                 sourceWinVolume={sourceWinVolume}
                 sourceWinMuted={sourceWinMuted}
                 peerVolumes={peerVolumes}
@@ -5492,7 +5561,32 @@ export const App: React.FC = () => {
               />
             )}
 
-            {section === 'music' && (
+            {section === 'music' && uiMode === 'minimal' && (
+              <MinimalAudioView
+                hostName={host?.deviceName || 'Windows PC'}
+                peers={peers}
+                windowsTracks={windowsTracks}
+                androidTracks={[...androidTracks, ...(remotePcSession?.remoteTracks || [])]}
+                currentTrack={currentTrack}
+                isPlaying={isPlaying}
+                sourceWinVolume={sourceWinVolume}
+                sourceWinMuted={sourceWinMuted}
+                peerVolumes={peerVolumes}
+                liveBridgeDirection={liveBridgeDirection}
+                onPlayTrack={(tr) => void playTrack(tr)}
+                onTogglePlay={togglePlay}
+                onNext={() => skipTrack(1)}
+                onPrev={() => skipTrack(-1)}
+                onSetSourceWinVolume={handleSetSourceWinVolume}
+                onToggleSourceWinMute={handleToggleSourceWinMute}
+                onSetPeerVolume={handleSetPeerVolume}
+                onTogglePeerMute={handleTogglePeerMute}
+                onTogglePeerAudioSync={(pid, en) => void window.duo.setPeerAudioSync(pid, en)}
+                onToggleLiveBridge={(d) => void handleToggleLiveBridge(d)}
+              />
+            )}
+
+            {section === 'music' && uiMode === 'advanced' && (
               <MusicView
                 t={t}
                 hostName={host?.deviceName || 'Windows PC'}

@@ -231,20 +231,40 @@ class H264HardwareEncoder(
         }
     }
 
-    @Synchronized
     fun stop() {
         ActiveScreenEncoderGuard.release(this)
-        running = false
-        watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
-        watchdogRunnable = null
-        drainThread?.interrupt()
-        drainThread = null
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        runCatching { codec?.stop() }
-        runCatching { codec?.release() }
-        codec = null
-        runCatching { inputSurface?.release() }
-        inputSurface = null
+        val dt: Thread?
+        val vd: VirtualDisplay?
+        val c: MediaCodec?
+        val surf: Surface?
+        synchronized(this) {
+            running = false
+            watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+            watchdogRunnable = null
+            dt = drainThread
+            drainThread = null
+            vd = virtualDisplay
+            virtualDisplay = null
+            c = codec
+            codec = null
+            surf = inputSurface
+            inputSurface = null
+        }
+        if (dt == null && vd == null && c == null && surf == null) return
+        val teardown = Thread({
+            dt?.interrupt()
+            runCatching { vd?.release() }
+            runCatching { dt?.join(180L) }
+            runCatching { c?.stop() }
+            runCatching { c?.release() }
+            runCatching { surf?.release() }
+        }, "duo-h264-enc-stop").apply {
+            isDaemon = true
+            start()
+        }
+        // NEVER block Android UI Main Thread on Qualcomm/OEM MediaCodec.stop() (prevents ANR!)
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runCatching { teardown.join(550L) }
+        }
     }
 }

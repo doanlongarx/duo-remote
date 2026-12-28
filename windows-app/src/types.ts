@@ -67,8 +67,11 @@ export type ResolutionMode =
   | 'high'
   | 'medium'
   | 'low'
+  | '360p'
+  | '480p'
   | '720p'
   | '1080p'
+  | '2k'
   | '1440p'
   | '4k'
   | 'portrait_720'
@@ -1034,6 +1037,12 @@ export interface DuoBridgeApi {
   signOutAccountSync?: () => Promise<AccountSyncSnapshot | null>;
   pushAccountSettings?: (partial: Omit<SyncedAppSettings, 'updatedAt' | 'updatedBy'>) => Promise<AccountSyncSnapshot | null>;
   triggerAccountSyncNow?: () => Promise<AccountSyncSnapshot | null>;
+  wakeAccountDevice?: (targetDeviceKey: string) => Promise<{ ok: boolean }>;
+  startIrohHubProxy?: (
+    irohAddr: string,
+    token: string
+  ) => Promise<{ ok: boolean; url?: string; port?: number; error?: string }>;
+  stopIrohHubProxy?: () => Promise<boolean>;
   onAccountSyncSnapshot?: (cb: (snap: AccountSyncSnapshot) => void) => () => void;
   onAccountSettingsSynced?: (cb: (settings: SyncedAppSettings) => void) => () => void;
   onInternetRemoteStatus?: (cb: (status: InternetRemoteStatus) => void) => () => void;

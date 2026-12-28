@@ -255,6 +255,11 @@ struct ActiveProxy {
     shared_conn: Arc<tokio::sync::Mutex<Option<Connection>>>,
 }
 
+struct ActiveHost {
+    router: Router,
+    cfg: HostBridgeConfig,
+}
+
 static RUNTIME: Lazy<tokio::runtime::Runtime> = Lazy::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -265,6 +270,7 @@ static RUNTIME: Lazy<tokio::runtime::Runtime> = Lazy::new(|| {
 
 static ACTIVE_PROXIES: Lazy<Mutex<HashMap<u16, ActiveProxy>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static ACTIVE_HOST: Lazy<Mutex<Option<ActiveHost>>> = Lazy::new(|| Mutex::new(None));
 static LAST_ERROR: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
 
 fn set_last_error(msg: impl Into<String>) {
@@ -489,6 +495,77 @@ pub fn stop_all_proxies() {
     }
 }
 
+/// Starts (or updates token/port of) an in-process Iroh 1.7.0 P2P QUIC Host Router on Android
+/// so ANY Android device can accept direct P2P / Relay connections from other Android or Windows
+/// devices across 4G/5G/different Wi-Fi networks with zero VPS or port forwarding!
+pub fn start_host_blocking(hub_port: u16, token: String) -> String {
+    set_last_error("");
+    if token.trim().is_empty() || hub_port == 0 {
+        set_last_error("Invalid hub_port or empty token");
+        return String::new();
+    }
+
+    // If host router is already running, just update token/port and return fresh EndpointAddr JSON!
+    if let Ok(guard) = ACTIVE_HOST.lock() {
+        if let Some(existing) = guard.as_ref() {
+            let cfg = existing.cfg.clone();
+            let ep = existing.router.endpoint().clone();
+            let tok = token.clone();
+            drop(guard);
+            RUNTIME.block_on(async move {
+                *cfg.token.write().await = tok;
+                *cfg.hub_port.write().await = hub_port;
+            });
+            let addr = ep.addr();
+            if let Ok(json) = serde_json::to_string(&addr) {
+                return json;
+            }
+        }
+    }
+
+    let cfg = HostBridgeConfig {
+        token: Arc::new(RwLock::new(token)),
+        rdp_port: Arc::new(RwLock::new(3389)),
+        hub_port: Arc::new(RwLock::new(hub_port)),
+    };
+    let res = RUNTIME.block_on(start_host_router(cfg.clone()));
+    match res {
+        Ok((router, addr)) => {
+            let json = serde_json::to_string(&addr).unwrap_or_default();
+            if let Ok(mut guard) = ACTIVE_HOST.lock() {
+                *guard = Some(ActiveHost { router, cfg });
+            }
+            json
+        }
+        Err(err) => {
+            set_last_error(err);
+            String::new()
+        }
+    }
+}
+
+pub fn get_host_addr() -> String {
+    let ep = {
+        let Ok(guard) = ACTIVE_HOST.lock() else {
+            return String::new();
+        };
+        guard.as_ref().map(|h| h.router.endpoint().clone())
+    };
+    let Some(ep) = ep else {
+        return String::new();
+    };
+    serde_json::to_string(&ep.addr()).unwrap_or_default()
+}
+
+pub fn stop_host() {
+    let prev = ACTIVE_HOST.lock().ok().and_then(|mut g| g.take());
+    if let Some(host) = prev {
+        RUNTIME.spawn(async move {
+            let _ = host.router.shutdown().await;
+        });
+    }
+}
+
 // ===== Android JNI Bindings (com.duo.remote.network.DuoIrohBridge) =====
 #[cfg(target_os = "android")]
 mod android_jni {
@@ -574,5 +651,42 @@ mod android_jni {
         _class: JClass,
     ) {
         stop_all_proxies();
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_duo_remote_network_DuoIrohBridge_nativeStartHost<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        hub_port: jint,
+        token: JString<'local>,
+    ) -> jstring {
+        let Ok(tok) = env.get_string(&token).map(|s| s.to_string_lossy().into_owned()) else {
+            set_last_error("Invalid token string");
+            return env.new_string("").map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut());
+        };
+        let port = if hub_port > 0 && hub_port <= 65535 { hub_port as u16 } else { 19843 };
+        let addr_json = start_host_blocking(port, tok);
+        env.new_string(addr_json)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_duo_remote_network_DuoIrohBridge_nativeGetHostAddr<'local>(
+        env: JNIEnv<'local>,
+        _class: JClass<'local>,
+    ) -> jstring {
+        let addr = get_host_addr();
+        env.new_string(addr)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_duo_remote_network_DuoIrohBridge_nativeStopHost(
+        _env: JNIEnv,
+        _class: JClass,
+    ) {
+        stop_host();
     }
 }

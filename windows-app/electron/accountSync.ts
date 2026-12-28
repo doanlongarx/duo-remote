@@ -306,6 +306,7 @@ export class DuoAccountSyncManager {
 
   private onSnapshotChanged?: (snap: AccountSyncSnapshot) => void;
   private onRemoteSettingsApplied?: (settings: SyncedAppSettings) => void;
+  private onRemoteWakeReceived?: (fromDevice: string) => void;
 
   constructor(opts: {
     dataDir: string;
@@ -313,6 +314,7 @@ export class DuoAccountSyncManager {
     selfDeviceProvider: () => Omit<SyncedAccountDevice, 'deviceKey' | 'updatedAt' | 'online' | 'isSelf'>;
     onSnapshotChanged?: (snap: AccountSyncSnapshot) => void;
     onRemoteSettingsApplied?: (settings: SyncedAppSettings) => void;
+    onRemoteWakeReceived?: (fromDevice: string) => void;
   }) {
     fs.mkdirSync(opts.dataDir, { recursive: true });
     this.profilePath = path.join(opts.dataDir, 'duo-account-sync.json');
@@ -320,6 +322,7 @@ export class DuoAccountSyncManager {
     this.selfDeviceProvider = opts.selfDeviceProvider;
     this.onSnapshotChanged = opts.onSnapshotChanged;
     this.onRemoteSettingsApplied = opts.onRemoteSettingsApplied;
+    this.onRemoteWakeReceived = opts.onRemoteWakeReceived;
     this.loadPersisted();
   }
 
@@ -524,6 +527,31 @@ export class DuoAccountSyncManager {
     return snap;
   }
 
+  public sendWakeToDevice(targetDeviceKey: string): boolean {
+    if (!this.profile) return false;
+    const cleanKey = String(targetDeviceKey || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+    if (!cleanKey) return false;
+    const hash = computeAccountTopicHash(this.profile.canonicalId);
+    const topic = `duo/acct/v1/${hash}/wake/${cleanKey}`;
+    const payload = encryptAccountEnvelope(this.profile.canonicalId, this.profile.syncPassword, {
+      action: 'wake',
+      from: this.selfDeviceKey,
+      ts: Date.now(),
+    });
+    let sent = false;
+    for (const link of this.brokers) {
+      if (link.connected && link.ws && link.ws.readyState === WebSocket.OPEN) {
+        try {
+          link.ws.send(buildMqttPublish(topic, payload, false));
+          sent = true;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return sent;
+  }
+
   public syncNow(): AccountSyncSnapshot {
     if (!this.profile) return this.getSnapshot();
     this.lastError = undefined;
@@ -583,6 +611,7 @@ export class DuoAccountSyncManager {
     const devWildcard = `duo/acct/v1/${hash}/dev/+`;
     const settingsTopic = `duo/acct/v1/${hash}/settings`;
     const pingTopic = `duo/acct/v1/${hash}/ping`;
+    const wakeTopic = `duo/acct/v1/${hash}/wake/${this.selfDeviceKey}`;
 
     try {
       const ws = new WebSocket(link.url, 'mqtt', {
@@ -608,7 +637,7 @@ export class DuoAccountSyncManager {
         for (const pkt of parsed.packets) {
           if (pkt.type === 2) {
             link.connected = true;
-            ws.send(buildMqttSubscribe(1, [devWildcard, settingsTopic, pingTopic]));
+            ws.send(buildMqttSubscribe(1, [devWildcard, settingsTopic, pingTopic, wakeTopic]));
             this.publishSelfPresenceNow();
             if (this.syncedSettings) {
               const env = encryptAccountEnvelope(this.profile.canonicalId, this.profile.syncPassword, this.syncedSettings);
@@ -656,6 +685,17 @@ export class DuoAccountSyncManager {
     const devPrefix = `duo/acct/v1/${hash}/dev/`;
     const settingsTopic = `duo/acct/v1/${hash}/settings`;
     const pingTopic = `duo/acct/v1/${hash}/ping`;
+    const wakeTopic = `duo/acct/v1/${hash}/wake/${this.selfDeviceKey}`;
+
+    if (topic === wakeTopic) {
+      const dec = decryptAccountEnvelope<{ from?: string }>(prof.canonicalId, prof.syncPassword, text);
+      if (dec.ok) {
+        duoLogger.info('system', `Account Sync remote WAKE received from ${dec.data.from || 'peer'}`);
+        this.onRemoteWakeReceived?.(dec.data.from || '');
+        this.publishSelfPresenceNow();
+      }
+      return;
+    }
 
     if (topic === pingTopic) {
       this.publishSelfPresenceNow();

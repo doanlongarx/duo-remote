@@ -1,9 +1,11 @@
 package com.duo.remote.ui
 
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -14,6 +16,7 @@ import android.os.Build
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
+import android.view.KeyEvent as AndroidKeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -22,6 +25,8 @@ import androidx.activity.compose.BackHandler
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +76,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +85,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -301,22 +313,61 @@ private class EmbeddedRdpCanvasView(
 @Composable
 fun EmbeddedRdpScreen(
     session: DuoEmbeddedRdpSession,
+    networkSpeedMbps: Double = 0.0,
+    onSwitchToDuo: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val rdpState by session.state.collectAsState()
-    var hudExpanded by remember { mutableStateOf(true) }
+    val isTvHost = remember(context) {
+        val ui = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        ui?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+    var hudCollapsed by remember { mutableStateOf(true) }
+    var hudToggleFocused by remember { mutableStateOf(false) }
+    var hudToggleDragX by remember { mutableFloatStateOf(0f) }
+    var hudToggleDragY by remember { mutableFloatStateOf(0f) }
     var viewOnlyLocked by remember { mutableStateOf(false) }
-    var trackpadMode by remember { mutableStateOf(false) }
+    var showViewOnlyBanner by remember { mutableStateOf(false) }
+    var inputMode by remember {
+        mutableStateOf(
+            if (!isTvHost && context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) "touch"
+            else "dpad_cursor"
+        )
+    }
+    val trackpadMode = inputMode == "trackpad"
+    val latestTrackpadMode by rememberUpdatedState(trackpadMode)
+    val latestInputMode by rememberUpdatedState(inputMode)
+    val latestViewOnlyLocked by rememberUpdatedState(viewOnlyLocked)
+    var activeResPresetId by remember { mutableStateOf("auto") }
     var hostImeOpen by remember { mutableStateOf(false) }
     var imeBridge by remember { mutableStateOf<RemoteHostImeBridge?>(null) }
     var canvasViewRef by remember { mutableStateOf<EmbeddedRdpCanvasView?>(null) }
     var holdRingPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var orientationOverride by remember { mutableIntStateOf(0) }
+    val stageFocusRequester = remember { FocusRequester() }
+    val hudToggleFocus = remember { FocusRequester() }
+    val hudPrimaryFocus = remember { FocusRequester() }
 
     var lockedZoom by remember { mutableFloatStateOf(1f) }
     var lockedPanX by remember { mutableFloatStateOf(0f) }
     var lockedPanY by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(viewOnlyLocked) {
+        if (viewOnlyLocked) {
+            showViewOnlyBanner = true
+            imeBridge?.hideSoftKeyboard()
+            hostImeOpen = false
+            kotlinx.coroutines.delay(3000L)
+            showViewOnlyBanner = false
+        } else {
+            showViewOnlyBanner = false
+            lockedZoom = 1f
+            lockedPanX = 0f
+            lockedPanY = 0f
+        }
+    }
 
     val hostActivity = remember(context) {
         var cur: Context? = context
@@ -348,19 +399,108 @@ fun EmbeddedRdpScreen(
     fun toggleRotation() {
         val act = hostActivity ?: return
         val currentlyPortrait = context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-        val (longSide, shortSide) = when (rdpState.qualityPreset) {
-            "720p" -> 1280 to 720
-            "900p" -> 1600 to 900
-            else -> 1920 to 1080
-        }
         if (currentlyPortrait) {
             orientationOverride = 1
             runCatching { act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
-            session.requestMonitorResize(longSide, shortSide)
+            session.setResolutionPreset(activeResPresetId, isPortrait = false)
         } else {
             orientationOverride = 2
             runCatching { act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
-            session.requestMonitorResize(shortSide, longSide)
+            session.setResolutionPreset(activeResPresetId, isPortrait = true)
+        }
+    }
+
+    fun handleRdpDpadKey(native: AndroidKeyEvent): Boolean {
+        val code = native.keyCode
+        val isDown = native.action == AndroidKeyEvent.ACTION_DOWN
+        val repeat = native.repeatCount
+        if (isDown && (code == AndroidKeyEvent.KEYCODE_INFO || code == AndroidKeyEvent.KEYCODE_SETTINGS ||
+                (code == AndroidKeyEvent.KEYCODE_MENU && latestInputMode != "dpad_cursor" && latestInputMode != "dpad_keys"))
+        ) {
+            runCatching { hudToggleFocus.requestFocus() }
+            return true
+        }
+        if (latestViewOnlyLocked || !rdpState.connected) return false
+        if (latestInputMode == "dpad_keys") {
+            if (!isDown) return true
+            when (code) {
+                AndroidKeyEvent.KEYCODE_DPAD_UP -> session.sendSpecialKey("ArrowUp")
+                AndroidKeyEvent.KEYCODE_DPAD_DOWN -> session.sendSpecialKey("ArrowDown")
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT -> session.sendSpecialKey("ArrowLeft")
+                AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> session.sendSpecialKey("ArrowRight")
+                AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER ->
+                    session.sendSpecialKey("Enter")
+                AndroidKeyEvent.KEYCODE_DEL -> session.sendSpecialKey("Backspace")
+                AndroidKeyEvent.KEYCODE_TAB -> session.sendSpecialKey("Tab")
+                AndroidKeyEvent.KEYCODE_ESCAPE -> session.sendSpecialKey("Escape")
+                AndroidKeyEvent.KEYCODE_MENU -> session.sendMouseClickAtCurrentCursor(rightButton = true)
+                else -> return false
+            }
+            return true
+        }
+        if (latestInputMode == "dpad_cursor") {
+            if (!isDown) return code in setOf(
+                AndroidKeyEvent.KEYCODE_DPAD_UP,
+                AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT,
+                AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
+                AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                AndroidKeyEvent.KEYCODE_ENTER,
+                AndroidKeyEvent.KEYCODE_BUTTON_A,
+                AndroidKeyEvent.KEYCODE_MENU,
+                AndroidKeyEvent.KEYCODE_BUTTON_B,
+                AndroidKeyEvent.KEYCODE_PAGE_UP,
+                AndroidKeyEvent.KEYCODE_PAGE_DOWN
+            )
+            val step = when {
+                repeat >= 12 -> 46f
+                repeat >= 5 -> 26f
+                else -> 14f
+            }
+            when (code) {
+                AndroidKeyEvent.KEYCODE_DPAD_UP -> session.sendMouseMoveRelative(0f, -step)
+                AndroidKeyEvent.KEYCODE_DPAD_DOWN -> session.sendMouseMoveRelative(0f, step)
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT -> session.sendMouseMoveRelative(-step, 0f)
+                AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> session.sendMouseMoveRelative(step, 0f)
+                AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_BUTTON_A ->
+                    session.sendMouseClickAtCurrentCursor(rightButton = false)
+                AndroidKeyEvent.KEYCODE_MENU, AndroidKeyEvent.KEYCODE_BUTTON_B, AndroidKeyEvent.KEYCODE_BUTTON_X ->
+                    session.sendMouseClickAtCurrentCursor(rightButton = true)
+                AndroidKeyEvent.KEYCODE_PAGE_UP, AndroidKeyEvent.KEYCODE_CHANNEL_UP ->
+                    session.sendMouseWheelAtCurrentCursor(180)
+                AndroidKeyEvent.KEYCODE_PAGE_DOWN, AndroidKeyEvent.KEYCODE_CHANNEL_DOWN ->
+                    session.sendMouseWheelAtCurrentCursor(-180)
+                AndroidKeyEvent.KEYCODE_DEL -> session.sendSpecialKey("Backspace")
+                AndroidKeyEvent.KEYCODE_ESCAPE -> session.sendSpecialKey("Escape")
+                else -> return false
+            }
+            return true
+        }
+        return false
+    }
+
+    val recommendedResPresetId = remember(rdpState.modeLabel, rdpState.netStats, networkSpeedMbps) {
+        val isUsb = rdpState.modeLabel.contains("USB", ignoreCase = true)
+        val parsedRtt = Regex("(\\d+)\\s*ms").find(rdpState.netStats)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        recommendResolutionPresetId(isUsb = isUsb, rttMs = parsedRtt, bandwidthMbps = networkSpeedMbps)
+    }
+
+    BackHandler(enabled = !rdpState.needsAuthPrompt) {
+        if (!hudCollapsed) {
+            hudCollapsed = true
+            runCatching { stageFocusRequester.requestFocus() }
+        } else if (!hudToggleFocused) {
+            runCatching { hudToggleFocus.requestFocus() }
+        } else {
+            hudCollapsed = false
+            runCatching { hudPrimaryFocus.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(rdpState.connected, rdpState.needsAuthPrompt) {
+        if (rdpState.connected && !rdpState.needsAuthPrompt) {
+            kotlinx.coroutines.delay(140L)
+            runCatching { stageFocusRequester.requestFocus() }
         }
     }
 
@@ -369,11 +509,27 @@ fun EmbeddedRdpScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // 1. Live Native FreeRDP Surface Canvas
+        // 1. Live Native FreeRDP Surface Canvas (D-Pad focusable stage supporting dpad_cursor & dpad_keys)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusRequester(stageFocusRequester)
+                .focusProperties {
+                    up = if (hudCollapsed) hudToggleFocus else hudPrimaryFocus
+                }
+                .onPreviewKeyEvent { keyEv ->
+                    if (keyEv.type == KeyEventType.KeyDown || keyEv.type == KeyEventType.KeyUp) {
+                        handleRdpDpadKey(keyEv.nativeKeyEvent)
+                    } else false
+                }
+                .focusable()
+        ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 EmbeddedRdpCanvasView(ctx, session).apply {
+                    isFocusable = false
+                    isFocusableInTouchMode = false
                     canvasViewRef = this
                     var downX = 0f
                     var downY = 0f
@@ -411,7 +567,7 @@ fun EmbeddedRdpScreen(
 
                     // Physical USB/BT mouse hover & wheel support
                     setOnGenericMotionListener { _, ev ->
-                        if (viewOnlyLocked) return@setOnGenericMotionListener false
+                        if (latestViewOnlyLocked) return@setOnGenericMotionListener false
                         if ((ev.source and InputDevice.SOURCE_CLASS_POINTER) == 0) return@setOnGenericMotionListener false
                         val pt = mapViewToRemote(ev.x, ev.y) ?: return@setOnGenericMotionListener false
                         when (ev.actionMasked) {
@@ -432,7 +588,7 @@ fun EmbeddedRdpScreen(
 
                     setOnTouchListener { v, ev ->
                         // Lock mode: 2-finger pinch zoom + 1-finger pan (Google Maps style!)
-                        if (viewOnlyLocked) {
+                        if (latestViewOnlyLocked) {
                             when (ev.actionMasked) {
                                 MotionEvent.ACTION_DOWN -> {
                                     prevX = ev.x; prevY = ev.y
@@ -513,7 +669,7 @@ fun EmbeddedRdpScreen(
                                 dragging = false
                                 twoFingerScrolling = false
                                 longPressArmed = false
-                                if (trackpadMode) {
+                                if (latestTrackpadMode) {
                                     tpDragging = (now - lastTapTs < 280L) && tpCursorRx >= 0
                                     tpAimStabilized = !tpDragging && tpCursorRx >= 0 && WindowsTrackpadMapper.shouldHoldAimedCursor(
                                         downX = ev.x,
@@ -543,7 +699,7 @@ fun EmbeddedRdpScreen(
                                     if (maxPointers == 1 && movedDist < 24f && !dragging && !tpDragging) {
                                         longPressArmed = true
                                         runCatching { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
-                                        holdRingPx = if (trackpadMode && tpCursorRx >= 0) {
+                                        holdRingPx = if (latestTrackpadMode && tpCursorRx >= 0) {
                                             tpCursorViewX to tpCursorViewY
                                         } else {
                                             downX to downY
@@ -578,7 +734,7 @@ fun EmbeddedRdpScreen(
                                     val dy = cy - prevY
                                     if (kotlin.math.abs(dy) > 3f) {
                                         twoFingerScrolling = true
-                                        if (trackpadMode && tpCursorRx >= 0) {
+                                        if (latestTrackpadMode && tpCursorRx >= 0) {
                                             session.sendMouseWheel(tpCursorRx, tpCursorRy, (dy * 4f).roundToInt())
                                         } else {
                                             mapViewToRemote(cx, cy)?.let { (rx, ry) ->
@@ -592,7 +748,7 @@ fun EmbeddedRdpScreen(
                                     val dy = ev.y - prevY
                                     val d = hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble()).toFloat()
                                     if (d > movedDist) movedDist = d
-                                    if (trackpadMode) {
+                                    if (latestTrackpadMode) {
                                         if (longPressArmed && !tpDragging && d > 16f) {
                                             cancelHold(v)
                                             longPressArmed = false
@@ -641,7 +797,7 @@ fun EmbeddedRdpScreen(
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                 cancelHold(v)
                                 val elapsed = System.currentTimeMillis() - downTs
-                                if (trackpadMode) {
+                                if (latestTrackpadMode) {
                                     if (ev.actionMasked != MotionEvent.ACTION_CANCEL && movedDist >= 12f) {
                                         tpLastLiftX = ev.x
                                         tpLastLiftY = ev.y
@@ -718,9 +874,10 @@ fun EmbeddedRdpScreen(
             },
             update = { view ->
                 canvasViewRef = view
+                val wantFallbackCursor = inputMode == "trackpad" || inputMode == "dpad_cursor"
                 val needsRedraw = view.zoomScale != lockedZoom || view.panX != lockedPanX ||
-                    view.panY != lockedPanY || view.showFallbackCursor != trackpadMode
-                view.showFallbackCursor = trackpadMode
+                    view.panY != lockedPanY || view.showFallbackCursor != wantFallbackCursor
+                view.showFallbackCursor = wantFallbackCursor
                 if (needsRedraw) {
                     view.zoomScale = lockedZoom
                     view.panX = lockedPanX
@@ -729,6 +886,27 @@ fun EmbeddedRdpScreen(
                 }
             }
         )
+        }
+
+        // View-only 3-second banner (identical to DUO)
+        if (showViewOnlyBanner) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 26.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xD9101014))
+                    .border(1.dp, DuoColors.Accent.copy(alpha = 0.6f), CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = "Đã khóa cảm ứng (chỉ xem)",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+            }
+        }
 
         // Hold ring for long-press right-click
         holdRingPx?.let { (rx, ry) ->
@@ -761,198 +939,123 @@ fun EmbeddedRdpScreen(
             update = { view -> imeBridge = view }
         )
 
-        // 3. Sleek DUO Floating Top HUD Pill (never leaves DUO!)
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 8.dp, start = 10.dp, end = 10.dp)
-                .clip(CircleShape)
-                .background(Color(0xD9121216))
-                .border(1.dp, Color(0x55EA6526), CircleShape)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            // Orange status dot (tap or D-Pad OK to collapse/expand pill; TV Back focuses/expands pill!)
-            val rdpHudDotFocus = remember { FocusRequester() }
-            BackHandler(enabled = !rdpState.needsAuthPrompt) {
-                if (hudExpanded) {
-                    hudExpanded = false
-                    runCatching { rdpHudDotFocus.requestFocus() }
-                } else {
-                    hudExpanded = true
-                    runCatching { rdpHudDotFocus.requestFocus() }
-                }
-            }
-            LaunchedEffect(Unit) {
-                kotlinx.coroutines.delay(120L)
-                runCatching { rdpHudDotFocus.requestFocus() }
-            }
+        // 3. Unified DUO / RDP Control HUD (1:1 identical to DUO Control HUD!)
+        val toggleDot: @Composable () -> Unit = {
             Box(
                 modifier = Modifier
-                    .size(26.dp)
+                    .offset { IntOffset(hudToggleDragX.roundToInt(), hudToggleDragY.roundToInt()) }
+                    .size(if (hudToggleFocused) 30.dp else 26.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF222228))
-                    .focusRequester(rdpHudDotFocus)
-                    .duoInteractive(CircleShape, focusColor = Color.White) { hudExpanded = !hudExpanded },
+                    .focusRequester(hudToggleFocus)
+                    .focusProperties {
+                        if (hudCollapsed) {
+                            down = stageFocusRequester
+                            left = stageFocusRequester
+                        } else {
+                            right = hudPrimaryFocus
+                            down = stageFocusRequester
+                        }
+                    }
+                    .onFocusChanged { hudToggleFocused = it.isFocused || it.hasFocus }
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            hudToggleDragX += dragAmount.x
+                            hudToggleDragY += dragAmount.y
+                        }
+                    }
+                    .duoInteractive(CircleShape, focusColor = Color.White) {
+                        hudCollapsed = !hudCollapsed
+                        hudToggleDragX = 0f
+                        hudToggleDragY = 0f
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .size(if (hudToggleFocused) 20.dp else 14.dp)
                         .clip(CircleShape)
                         .background(
-                            when {
-                                rdpState.connected -> Color(0xFF22C55E)
-                                rdpState.connecting || rdpState.reconnecting -> DuoColors.Accent
-                                else -> Color(0xFFEF4444)
-                            }
-                        )
-                )
-            }
-
-            if (hudExpanded) {
-                Text(
-                    text = "RDP · ${rdpState.deviceName}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (rdpState.connected) {
-                    Text(
-                        text = buildString {
-                            if (rdpState.fps > 0) append("${rdpState.fps}fps")
-                            if (rdpState.netStats.isNotBlank()) {
-                                if (isNotEmpty()) append(" · ")
-                                append(rdpState.netStats)
-                            }
-                        }.ifBlank { "H.264" },
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFFFFB285),
-                        maxLines = 1
-                    )
-                }
-
-                // 1-tap live resolution switcher (720p <-> 900p <-> 1080p) via /disp without reconnecting!
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color(0xFF24242C))
-                        .duoInteractive(CircleShape) {
-                            val isPortrait = context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-                            session.cycleResolutionPreset(isPortrait)
-                        }
-                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                            if (hudCollapsed) Color(0x66D95D24) else Color(0x4D8C8984)
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = rdpState.qualityPreset,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DuoColors.Accent
-                    )
-                }
-
-                // Trackpad / Direct Touch toggle (Trackpad offsets cursor diagonally up-left of finger!)
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(if (trackpadMode) DuoColors.Accent else Color(0xFF24242C))
-                        .duoInteractive(CircleShape) { trackpadMode = !trackpadMode },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (trackpadMode) Icons.Default.Mouse else Icons.Default.TouchApp,
-                        contentDescription = if (trackpadMode) "Trackpad" else "Cảm ứng",
-                        tint = if (trackpadMode) DuoColors.OnAccent else Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-
-                // Keyboard toggle
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(if (hostImeOpen) DuoColors.Accent else Color(0xFF24242C))
-                        .duoInteractive(CircleShape) {
-                            if (hostImeOpen) imeBridge?.hideSoftKeyboard()
-                            else imeBridge?.openSoftKeyboard()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.Keyboard,
-                        contentDescription = "Bàn phím",
-                        tint = if (hostImeOpen) DuoColors.OnAccent else Color.White,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-
-                // Rotate screen
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF24242C))
-                        .duoInteractive(CircleShape) { toggleRotation() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.ScreenRotation,
-                        contentDescription = "Xoay màn hình",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-
-                // Lock / Pinch-zoom toggle
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(if (viewOnlyLocked) DuoColors.Accent else Color(0xFF24242C))
-                        .duoInteractive(CircleShape) {
-                            viewOnlyLocked = !viewOnlyLocked
-                            if (!viewOnlyLocked) {
-                                lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (viewOnlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                        contentDescription = "Khóa / Zoom",
-                        tint = if (viewOnlyLocked) DuoColors.OnAccent else Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-
-                // Disconnect & exit RDP
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF3A1D1D))
-                        .duoInteractive(CircleShape) {
-                            imeBridge?.hideSoftKeyboard()
-                            onClose()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = "Ngắt RDP",
-                        tint = Color(0xFFFF7A7A),
-                        modifier = Modifier.size(15.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(if (hudToggleFocused) 10.dp else 7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (hudCollapsed) DuoColors.Accent else Color(0xFF8C8984)
+                            )
                     )
                 }
             }
+        }
+
+        if (hudCollapsed) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 12.dp, end = 12.dp)
+            ) {
+                toggleDot()
+            }
+        } else {
+            val isPortraitHud = LocalConfiguration.current.let {
+                it.screenWidthDp < 520 || it.screenHeightDp > it.screenWidthDp
+            }
+            val rdpTelemetry = buildString {
+                if (rdpState.fps > 0) append("${rdpState.fps}fps")
+                if (rdpState.netStats.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append(rdpState.netStats)
+                }
+            }.ifBlank { rdpState.deviceName }
+            DuoUnifiedControlToolbar(
+                isPortraitHud = isPortraitHud,
+                protocolLabel = "RDP",
+                canSwitchToRdp = true,
+                telemetryText = rdpTelemetry,
+                viewOnlyLocked = viewOnlyLocked,
+                rotatedActive = orientationOverride == 2,
+                activeResPresetId = activeResPresetId,
+                recommendedResPresetId = recommendedResPresetId,
+                activeInputMode = inputMode,
+                keyboardOpen = hostImeOpen,
+                primaryFocusRequester = hudPrimaryFocus,
+                toggleDot = toggleDot,
+                onSwitchProtocol = { proto ->
+                    if (proto == "duo") {
+                        imeBridge?.hideSoftKeyboard()
+                        onSwitchToDuo()
+                    }
+                },
+                onToggleLock = {
+                    viewOnlyLocked = !viewOnlyLocked
+                    if (!viewOnlyLocked) {
+                        lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                    }
+                },
+                onToggleRotate = { toggleRotation() },
+                onSelectResolution = { opt ->
+                    activeResPresetId = opt.id
+                    val isPortrait = context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+                    session.setResolutionPreset(opt.id, isPortrait = isPortrait)
+                },
+                onCycleInputMode = {
+                    val idx = DUO_UNIFIED_INPUT_MODES.indexOfFirst { it.first == inputMode }
+                    inputMode = DUO_UNIFIED_INPUT_MODES[(idx + 1) % DUO_UNIFIED_INPUT_MODES.size].first
+                },
+                onToggleKeyboard = {
+                    if (hostImeOpen) imeBridge?.hideSoftKeyboard()
+                    else imeBridge?.openSoftKeyboard()
+                },
+                onMinimizeOrExit = {
+                    imeBridge?.hideSoftKeyboard()
+                    onClose()
+                },
+                modifier = Modifier.align(if (isPortraitHud) Alignment.TopCenter else Alignment.TopEnd)
+            )
         }
 
         // 4. Compact Windows Shortcut Bar floating above Keyboard when keyboard is open

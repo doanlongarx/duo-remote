@@ -412,14 +412,20 @@ class AndroidPeerHubServer(
         }
         val maxLong = when (mode.lowercase()) {
             "high", "native" -> maxOf(safeW, safeH).coerceAtMost(2560)
-            "4k" -> maxOf(safeW, safeH).coerceAtMost(3840)
-            "1440p" -> maxOf(safeW, safeH).coerceAtMost(2560)
+            "4k", "2160p" -> maxOf(safeW, safeH).coerceAtMost(3840)
+            "2k", "1440p" -> maxOf(safeW, safeH).coerceAtMost(2560)
             "1080p" -> maxOf(safeW, safeH).coerceAtMost(1920)
             "medium", "720p" -> maxOf(safeW, safeH).coerceAtMost(1280)
-            "low" -> maxOf(safeW, safeH).coerceAtMost(854)
+            "low", "480p" -> maxOf(safeW, safeH).coerceAtMost(854)
+            "360p" -> maxOf(safeW, safeH).coerceAtMost(640)
             else -> maxOf(safeW, safeH).coerceAtMost(1280) // auto
         }
         return com.duo.remote.media.H264CodecSupport.fitAspectAligned(safeW, safeH, maxLong, alignment = 16)
+    }
+
+    fun sendWakeToPeer(peerId: String) {
+        val target = controlClients.firstOrNull { it.peerId == peerId } ?: return
+        target.sendText(JSONObject().put("type", "wake_device").toString())
     }
 
     fun broadcastVideoPacket(bytes: ByteArray) {
@@ -1187,11 +1193,14 @@ class AndroidPeerHubServer(
                 val reqW = json.optInt("width", 0)
                 val reqH = json.optInt("height", 0)
                 val (defW, defH) = resolveMirrorDimensions(reqMode, sw, sh, reqW, reqH)
-                val defaultFps = if (reqMode.equals("low", ignoreCase = true)) 30 else 60
+                val defaultFps = if (reqMode.lowercase() in setOf("low", "360p", "480p")) 30 else 60
                 val defaultMbps = when (reqMode.lowercase()) {
-                    "high", "native", "4k", "1440p" -> 16.0
-                    "medium", "720p" -> 8.0
-                    "low" -> 4.0
+                    "high", "native", "4k", "2160p" -> 20.0
+                    "2k", "1440p" -> 14.0
+                    "1080p" -> 10.0
+                    "medium", "720p" -> 6.0
+                    "low", "480p" -> 3.0
+                    "360p" -> 1.8
                     else -> 10.0
                 }
                 val fps = json.optInt("fps", defaultFps).coerceIn(15, 120)

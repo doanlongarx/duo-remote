@@ -1115,6 +1115,20 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('duo:triggerAccountSyncNow', () => accountSync?.syncNow() || null);
 
+  ipcMain.handle('duo:wakeAccountDevice', (_ev, targetDeviceKey: string) => ({
+    ok: Boolean(accountSync?.sendWakeToDevice(targetDeviceKey)),
+  }));
+
+  ipcMain.handle('duo:startIrohHubProxy', async (_ev, irohAddr: string, token: string) => {
+    if (!internetRemote) return { ok: false, error: 'Internet remote manager unavailable' };
+    return internetRemote.startIrohHubProxy(irohAddr, token);
+  });
+
+  ipcMain.handle('duo:stopIrohHubProxy', () => {
+    internetRemote?.stopIrohHubProxy();
+    return true;
+  });
+
   ipcMain.handle('duo:getDisplays', async () => {
     if (extendedDisplays) {
       const osDisplays = await extendedDisplays.getOsDisplays();
@@ -1847,6 +1861,17 @@ app.whenReady().then(async () => {
       }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('duo:accountSettingsSynced', settings);
+      }
+    },
+    onRemoteWakeReceived: () => {
+      try {
+        startSystemKeepAwake(true);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.showInactive();
+        }
+      } catch {
+        // ignore
       }
     },
   });

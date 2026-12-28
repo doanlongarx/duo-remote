@@ -94,6 +94,8 @@ interface DisplayViewProps {
   onSendRemotePcControl: (msg: Record<string, unknown>) => void;
   onRemotePcProjectMode: (mode: ProjectMode) => void;
   onDisconnectRemotePc: () => void;
+  networkSpeedMbps?: number;
+  onSwitchRemoteToRdp?: () => void;
   sourceWinVolume: number;
   sourceWinMuted: boolean;
   peerVolumes: PeerVolumeMap;
@@ -157,6 +159,8 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   onSendRemotePcControl,
   onRemotePcProjectMode,
   onDisconnectRemotePc,
+  networkSpeedMbps = 0,
+  onSwitchRemoteToRdp,
   sourceWinVolume,
   sourceWinMuted,
   peerVolumes,
@@ -183,17 +187,39 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
   const [selectedArrangeId, setSelectedArrangeId] = useState('windows-host');
   const [viewOnlyLocked, setViewOnlyLocked] = useState(false);
-  const [remoteScreenPreset, setRemoteScreenPreset] = useState<'auto' | 'high' | 'medium' | 'low'>('auto');
+  const [remoteScreenPreset, setRemoteScreenPreset] = useState<'auto' | '360p' | '480p' | '720p' | '1080p' | '2k' | '4k'>('auto');
   const [showRemoteScreenMenu, setShowRemoteScreenMenu] = useState(false);
+  const [showRemoteProtocolMenu, setShowRemoteProtocolMenu] = useState(false);
 
-  const REMOTE_SCREEN_PRESETS: Array<{ id: 'auto' | 'high' | 'medium' | 'low'; label: string; fps: number; bitrateMbps: number }> = [
-    { id: 'auto', label: 'Độ phân giải tự động (mặc định)', fps: 60, bitrateMbps: 10 },
-    { id: 'high', label: 'Độ phân giải cao nhất', fps: 60, bitrateMbps: 18 },
-    { id: 'medium', label: 'Độ phân giải trung bình', fps: 60, bitrateMbps: 8 },
-    { id: 'low', label: 'Độ phân giải thấp', fps: 30, bitrateMbps: 4 },
+  const REMOTE_SCREEN_PRESETS: Array<{
+    id: 'auto' | '360p' | '480p' | '720p' | '1080p' | '2k' | '4k';
+    label: string;
+    detail: string;
+    fps: number;
+    bitrateMbps: number;
+  }> = [
+    { id: 'auto', label: 'Tự động', detail: 'Mặc định', fps: 60, bitrateMbps: 10 },
+    { id: '360p', label: '360p', detail: '640×360', fps: 30, bitrateMbps: 2 },
+    { id: '480p', label: '480p', detail: '854×480', fps: 30, bitrateMbps: 3 },
+    { id: '720p', label: '720p', detail: '1280×720', fps: 60, bitrateMbps: 6 },
+    { id: '1080p', label: '1080p', detail: '1920×1080', fps: 60, bitrateMbps: 10 },
+    { id: '2k', label: '2K', detail: '2560×1440', fps: 60, bitrateMbps: 14 },
+    { id: '4k', label: '4K', detail: '3840×2160', fps: 60, bitrateMbps: 20 },
   ];
 
-  const applyRemoteScreenPreset = (presetId: 'auto' | 'high' | 'medium' | 'low') => {
+  const recommendedRemotePresetId = useMemo(() => {
+    const rtt = remotePcSession?.rttMs || 0;
+    if (networkSpeedMbps >= 60 && (rtt <= 0 || rtt < 20)) return '2k';
+    if (networkSpeedMbps >= 18 && (rtt <= 0 || rtt < 55)) return '1080p';
+    if (networkSpeedMbps >= 6 && (rtt <= 0 || rtt < 110)) return '720p';
+    if (networkSpeedMbps >= 2.5) return '480p';
+    if (rtt > 0 && rtt <= 18) return '2k';
+    if (rtt > 0 && rtt <= 48) return '1080p';
+    if (rtt > 110) return '720p';
+    return '1080p';
+  }, [networkSpeedMbps, remotePcSession?.rttMs]);
+
+  const applyRemoteScreenPreset = (presetId: 'auto' | '360p' | '480p' | '720p' | '1080p' | '2k' | '4k') => {
     const preset = REMOTE_SCREEN_PRESETS.find((p) => p.id === presetId) || REMOTE_SCREEN_PRESETS[0];
     setRemoteScreenPreset(preset.id);
     setShowRemoteScreenMenu(false);
@@ -804,13 +830,12 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               value={settings.mode}
               onChange={(e) => onUpdateSettings({ ...settings, mode: e.target.value as ResolutionMode }, telemetry.active)}
             >
-              <option value="auto">Độ phân giải tự động (mặc định)</option>
-              <option value="high">Độ phân giải cao nhất</option>
-              <option value="medium">Độ phân giải trung bình</option>
-              <option value="low">Độ phân giải thấp</option>
+              <option value="auto">Tự động (Mặc định)</option>
+              <option value="360p">360p (640×360)</option>
+              <option value="480p">480p (854×480)</option>
               <option value="720p">720p (1280×720)</option>
               <option value="1080p">1080p (1920×1080)</option>
-              <option value="1440p">1440p (2560×1440)</option>
+              <option value="2k">2K (2560×1440)</option>
               <option value="4k">4K (3840×2160)</option>
               <option value="portrait_720">Portrait 720×1280</option>
               <option value="portrait_1080">Portrait 1080×1920</option>
@@ -1112,6 +1137,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                   customName={node?.customName || cp.deviceName}
                   locked={Boolean(lockedScreens[cp.peerId])}
                   showBatteryOverlay={showBatteryOverlay}
+                  networkSpeedMbps={networkSpeedMbps}
                   t={t}
                   onToggleLock={(pid) =>
                     setLockedScreens((prev) => ({ ...prev, [pid]: !prev[pid] }))
@@ -1203,44 +1229,148 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <button
-                className="hud-pill"
-                style={{
-                  cursor: 'pointer',
-                  background: viewOnlyLocked ? 'rgba(217, 93, 36, 0.96)' : undefined,
-                  color: viewOnlyLocked ? '#FFFFFF' : undefined,
-                  fontWeight: viewOnlyLocked ? 700 : undefined,
-                }}
-                onClick={() => setViewOnlyLocked((v) => !v)}
-                title="Khóa chạm/chuột/phím để chỉ theo dõi màn hình đang xem"
-              >
-                {viewOnlyLocked ? <Lock size={13} /> : <LockOpen size={13} />}
-                <span>{viewOnlyLocked ? 'Đã khóa (Mở khóa)' : 'Chỉ xem'}</span>
-              </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {/* Protocol Switcher (DUO <-> Windows RDP) */}
               <div style={{ position: 'relative' }}>
                 <button
+                  type="button"
                   className="hud-pill"
                   style={{
                     cursor: 'pointer',
+                    background: 'rgba(217, 93, 36, 0.22)',
+                    border: '1px solid rgba(217, 93, 36, 0.85)',
+                    color: '#FF9A66',
+                    fontWeight: 800,
+                    padding: '0 10px',
+                    height: 30,
+                  }}
+                  onClick={() => setShowRemoteProtocolMenu((v) => !v)}
+                  title="Chọn giao thức điều khiển (DUO / Windows RDP)"
+                >
+                  <span>DUO ▾</span>
+                </button>
+                {showRemoteProtocolMenu && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 36,
+                      right: 0,
+                      zIndex: 65,
+                      minWidth: 215,
+                      background: '#18181C',
+                      border: '1px solid #383842',
+                      borderRadius: 12,
+                      padding: 5,
+                      boxShadow: '0 14px 36px rgba(0,0,0,0.58)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setShowRemoteProtocolMenu(false)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '7px 10px',
+                        borderRadius: 8,
+                        border: 'none',
+                        background: 'rgba(234, 101, 38, 0.16)',
+                        color: '#FF8B57',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span>DUO H.264</span>
+                      <Check size={13} color="#EA6526" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={remotePcSession?.hostOs !== 'windows' || !onSwitchRemoteToRdp}
+                      onClick={() => {
+                        setShowRemoteProtocolMenu(false);
+                        onSwitchRemoteToRdp?.();
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '7px 10px',
+                        borderRadius: 8,
+                        border: 'none',
+                        background: 'transparent',
+                        color: remotePcSession?.hostOs === 'windows' && onSwitchRemoteToRdp ? '#F4F2ED' : '#6A6A74',
+                        fontSize: 12,
+                        fontWeight: 500,
+                        cursor: remotePcSession?.hostOs === 'windows' && onSwitchRemoteToRdp ? 'pointer' : 'not-allowed',
+                      }}
+                    >
+                      <span>Windows RDP</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Icon-only Lock */}
+              <button
+                type="button"
+                className="hud-pill"
+                style={{
+                  cursor: 'pointer',
+                  width: 30,
+                  height: 30,
+                  padding: 0,
+                  justifyContent: 'center',
+                  background: viewOnlyLocked ? 'rgba(217, 93, 36, 0.96)' : undefined,
+                  color: viewOnlyLocked ? '#FFFFFF' : undefined,
+                }}
+                onClick={() => setViewOnlyLocked((v) => !v)}
+                title={viewOnlyLocked ? 'Đã khóa (Chỉ xem)' : 'Khóa cảm ứng (Chỉ xem)'}
+              >
+                {viewOnlyLocked ? <Lock size={13} /> : <LockOpen size={13} />}
+              </button>
+
+              {/* Icon-only Rotate */}
+              <button
+                type="button"
+                className="hud-pill"
+                style={{ cursor: 'pointer', width: 30, height: 30, padding: 0, justifyContent: 'center' }}
+                onClick={() => onSendRemotePcControl({ type: 'rotate_screen', rotation: 'next' })}
+                title={t.rotateBtn}
+              >
+                <RotateCw size={13} />
+              </button>
+
+              {/* Icon-only Screen Resolution Menu with Numeric Presets + Orange Recommendation Dot */}
+              <div style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  className="hud-pill"
+                  style={{
+                    cursor: 'pointer',
+                    width: 30,
+                    height: 30,
+                    padding: 0,
+                    justifyContent: 'center',
                     background: remoteScreenPreset !== 'auto' ? 'rgba(217, 93, 36, 0.96)' : undefined,
                     color: remoteScreenPreset !== 'auto' ? '#FFFFFF' : undefined,
-                    fontWeight: remoteScreenPreset !== 'auto' ? 700 : undefined,
                   }}
                   onClick={() => setShowRemoteScreenMenu((v) => !v)}
-                  title="Screen — Chọn độ phân giải hiển thị"
+                  title="Độ phân giải màn hình"
                 >
                   <Monitor size={13} />
-                  <span>Screen</span>
                 </button>
                 {showRemoteScreenMenu && (
                   <div
                     style={{
                       position: 'absolute',
-                      top: 38,
+                      top: 36,
                       right: 0,
                       zIndex: 60,
-                      minWidth: 228,
+                      minWidth: 195,
                       background: '#18181C',
                       border: '1px solid #383842',
                       borderRadius: 12,
@@ -1253,6 +1383,7 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                   >
                     {REMOTE_SCREEN_PRESETS.map((opt) => {
                       const active = remoteScreenPreset === opt.id;
+                      const recommended = recommendedRemotePresetId === opt.id;
                       return (
                         <button
                           key={opt.id}
@@ -1270,13 +1401,22 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                             background: active ? 'rgba(234, 101, 38, 0.16)' : 'transparent',
                             color: active ? '#FF8B57' : '#F4F2ED',
                             fontSize: 12,
-                            fontWeight: active ? 700 : 500,
+                            fontWeight: active || recommended ? 700 : 500,
                             textAlign: 'left',
                             cursor: 'pointer',
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          <span>{opt.label}</span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <span>{opt.label}</span>
+                            <span style={{ fontSize: 10.5, color: '#9C9A96', fontWeight: 400 }}>{opt.detail}</span>
+                            {recommended && (
+                              <span
+                                title="Khuyến nghị theo tốc độ mạng hiện tại"
+                                style={{ width: 6.5, height: 6.5, borderRadius: '50%', background: '#EA6526', display: 'inline-block' }}
+                              />
+                            )}
+                          </span>
                           {active && <Check size={13} color="#EA6526" />}
                         </button>
                       );
@@ -1284,9 +1424,16 @@ export const DisplayView: React.FC<DisplayViewProps> = ({
                   </div>
                 )}
               </div>
-              <button className="hud-pill" style={{ cursor: 'pointer' }} onClick={toggleFullscreen}>
+
+              {/* Icon-only Fullscreen / Minimize */}
+              <button
+                type="button"
+                className="hud-pill"
+                style={{ cursor: 'pointer', width: 30, height: 30, padding: 0, justifyContent: 'center' }}
+                onClick={toggleFullscreen}
+                title={isFullscreen ? t.exitBtn : t.fullscreenBtn}
+              >
                 {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-                <span>{isFullscreen ? t.exitBtn : t.fullscreenBtn}</span>
               </button>
             </div>
           </div>

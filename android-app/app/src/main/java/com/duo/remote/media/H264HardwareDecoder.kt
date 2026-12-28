@@ -438,11 +438,23 @@ class H264HardwareDecoder(
 
     private fun releaseCodecLocked() {
         running = false
-        drainThread?.interrupt()
+        val dt = drainThread
         drainThread = null
-        runCatching { codec?.stop() }
-        runCatching { codec?.release() }
+        val c = codec
         codec = null
+        if (dt == null && c == null) return
+        val teardown = Thread({
+            dt?.interrupt()
+            runCatching { dt?.join(150L) }
+            runCatching { c?.stop() }
+            runCatching { c?.release() }
+        }, "duo-h264-dec-stop").apply {
+            isDaemon = true
+            start()
+        }
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            runCatching { teardown.join(450L) }
+        }
     }
 
     fun reset() {

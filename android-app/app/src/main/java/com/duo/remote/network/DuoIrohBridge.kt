@@ -61,6 +61,27 @@ object DuoIrohBridge {
         return runCatching { nativeGetProxyStats(port) }.getOrDefault("")
     }
 
+    fun startHost(hubPort: Int, token: String): String {
+        if (!loaded || hubPort <= 0 || token.isBlank()) return ""
+        val addr = runCatching { nativeStartHost(hubPort, token) }.getOrDefault("")
+        if (addr.isNotBlank()) {
+            DuoLogger.info("network", "Android Iroh P2P QUIC Host ready (hubPort=$hubPort)")
+        } else {
+            DuoLogger.warn("network", "Android Iroh P2P QUIC Host start failed: ${getLastError()}")
+        }
+        return addr
+    }
+
+    fun getHostAddr(): String {
+        if (!loaded) return ""
+        return runCatching { nativeGetHostAddr() }.getOrDefault("")
+    }
+
+    fun stopHost() {
+        if (!loaded) return
+        runCatching { nativeStopHost() }
+    }
+
     fun version(): String = if (loaded) runCatching { nativeVersion() }.getOrDefault("iroh") else "unavailable"
 
     @JvmStatic
@@ -80,4 +101,13 @@ object DuoIrohBridge {
 
     @JvmStatic
     private external fun nativeStopAll()
+
+    @JvmStatic
+    private external fun nativeStartHost(hubPort: Int, token: String): String
+
+    @JvmStatic
+    private external fun nativeGetHostAddr(): String
+
+    @JvmStatic
+    private external fun nativeStopHost()
 }

@@ -30,6 +30,7 @@ interface AndroidScreenCellProps {
   customName: string;
   locked: boolean;
   showBatteryOverlay: boolean;
+  networkSpeedMbps?: number;
   t: DuoStrings;
   onToggleLock: (peerId: string) => void;
   onCloseScreen: (peerId: string) => void;
@@ -49,6 +50,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
   customName,
   locked,
   showBatteryOverlay,
+  networkSpeedMbps = 0,
   t,
   onToggleLock,
   onCloseScreen,
@@ -72,18 +74,40 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
 
   const [stats, setStats] = useState<{ w: number; h: number; fps: number }>({ w: 0, h: 0, fps: 0 });
   const [hudCollapsed, setHudCollapsed] = useState(true);
-  const [screenPreset, setScreenPreset] = useState<'auto' | 'high' | 'medium' | 'low'>('auto');
+  const [screenPreset, setScreenPreset] = useState<'auto' | '360p' | '480p' | '720p' | '1080p' | '2k' | '4k'>('auto');
   const [showScreenMenu, setShowScreenMenu] = useState(false);
   const [dotOffset, setDotOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  const SCREEN_PRESETS: Array<{ id: 'auto' | 'high' | 'medium' | 'low'; label: string; fps: number; bitrateMbps: number }> = [
-    { id: 'auto', label: 'Độ phân giải tự động (mặc định)', fps: 60, bitrateMbps: 8 },
-    { id: 'high', label: 'Độ phân giải cao nhất', fps: 60, bitrateMbps: 14 },
-    { id: 'medium', label: 'Độ phân giải trung bình', fps: 60, bitrateMbps: 6 },
-    { id: 'low', label: 'Độ phân giải thấp', fps: 30, bitrateMbps: 3 },
+  const SCREEN_PRESETS: Array<{
+    id: 'auto' | '360p' | '480p' | '720p' | '1080p' | '2k' | '4k';
+    label: string;
+    detail: string;
+    fps: number;
+    bitrateMbps: number;
+  }> = [
+    { id: 'auto', label: 'Tự động', detail: 'Mặc định', fps: 60, bitrateMbps: 8 },
+    { id: '360p', label: '360p', detail: '640×360', fps: 30, bitrateMbps: 2 },
+    { id: '480p', label: '480p', detail: '854×480', fps: 30, bitrateMbps: 3 },
+    { id: '720p', label: '720p', detail: '1280×720', fps: 60, bitrateMbps: 6 },
+    { id: '1080p', label: '1080p', detail: '1920×1080', fps: 60, bitrateMbps: 10 },
+    { id: '2k', label: '2K', detail: '2560×1440', fps: 60, bitrateMbps: 14 },
+    { id: '4k', label: '4K', detail: '3840×2160', fps: 60, bitrateMbps: 20 },
   ];
 
-  const applyCellScreenPreset = (presetId: 'auto' | 'high' | 'medium' | 'low') => {
+  const recommendedPresetId = (() => {
+    if (peer.transport === 'usb' || peer.remoteIp === '127.0.0.1') return '2k';
+    const bw = networkSpeedMbps > 0.5 ? networkSpeedMbps : peer.estimatedMbps || 0;
+    if (bw >= 60 && (peer.rttMs <= 0 || peer.rttMs < 20)) return '2k';
+    if (bw >= 18 && (peer.rttMs <= 0 || peer.rttMs < 55)) return '1080p';
+    if (bw >= 6 && (peer.rttMs <= 0 || peer.rttMs < 110)) return '720p';
+    if (bw >= 2.5) return '480p';
+    if (peer.rttMs > 0 && peer.rttMs <= 20) return '2k';
+    if (peer.rttMs > 0 && peer.rttMs <= 50) return '1080p';
+    if (peer.rttMs > 120) return '480p';
+    return '1080p';
+  })();
+
+  const applyCellScreenPreset = (presetId: 'auto' | '360p' | '480p' | '720p' | '1080p' | '2k' | '4k') => {
     const preset = SCREEN_PRESETS.find((p) => p.id === presetId) || SCREEN_PRESETS[0];
     setScreenPreset(preset.id);
     setShowScreenMenu(false);
@@ -462,21 +486,62 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+          <span
+            title="Giao thức điều khiển đang dùng"
+            style={{
+              height: 22,
+              borderRadius: 99,
+              border: '1px solid rgba(217, 93, 36, 0.55)',
+              background: 'rgba(217, 93, 36, 0.16)',
+              color: '#FF9A66',
+              padding: '0 7px',
+              fontSize: 9.5,
+              fontWeight: 800,
+              display: 'inline-flex',
+              alignItems: 'center',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            DUO
+          </span>
+
+          <button
+            type="button"
+            onClick={() => onToggleLock(peer.peerId)}
+            title={locked ? 'Mở khóa điều khiển chạm' : 'Khóa chạm màn hình này (Chỉ xem)'}
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: '50%',
+              border: locked ? '1px solid #D95D24' : '1px solid #353535',
+              background: locked ? '#D95D24' : '#222222',
+              color: '#FFFFFF',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            {locked ? <Lock size={11} /> : <LockOpen size={11} />}
+          </button>
+
           <button
             type="button"
             onClick={() => onRotateScreen(peer.peerId)}
             title={t.rotateBtn}
             style={{
+              width: 24,
               height: 24,
-              borderRadius: 99,
+              borderRadius: '50%',
               border: '1px solid #353535',
               background: '#222222',
               color: '#EAE7E1',
-              padding: '0 7px',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
+              padding: 0,
             }}
           >
             <RotateCw size={11} />
@@ -489,25 +554,22 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
                 e.stopPropagation();
                 setShowScreenMenu((v) => !v);
               }}
-              title="Screen — Chọn độ phân giải hiển thị"
+              title="Độ phân giải màn hình"
               style={{
+                width: 24,
                 height: 24,
-                borderRadius: 99,
+                borderRadius: '50%',
                 border: screenPreset !== 'auto' ? '1px solid #D95D24' : '1px solid #353535',
                 background: screenPreset !== 'auto' ? '#D95D24' : '#222222',
                 color: '#FFFFFF',
-                padding: '0 8px',
-                fontSize: 10.5,
-                fontWeight: 700,
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 4,
+                justifyContent: 'center',
                 cursor: 'pointer',
-                whiteSpace: 'nowrap',
+                padding: 0,
               }}
             >
               <Monitor size={11} />
-              <span>Screen</span>
             </button>
             {showScreenMenu && (
               <div
@@ -517,7 +579,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
                   top: 29,
                   right: 0,
                   zIndex: 60,
-                  minWidth: 224,
+                  minWidth: 185,
                   background: '#18181C',
                   border: '1px solid #383842',
                   borderRadius: 12,
@@ -530,6 +592,7 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
               >
                 {SCREEN_PRESETS.map((opt) => {
                   const active = screenPreset === opt.id;
+                  const recommended = recommendedPresetId === opt.id;
                   return (
                     <button
                       key={opt.id}
@@ -541,19 +604,28 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
                         justifyContent: 'space-between',
                         gap: 8,
                         width: '100%',
-                        padding: '7px 10px',
+                        padding: '6px 10px',
                         borderRadius: 8,
                         border: 'none',
                         background: active ? 'rgba(234, 101, 38, 0.16)' : 'transparent',
                         color: active ? '#FF8B57' : '#F4F2ED',
                         fontSize: 11.5,
-                        fontWeight: active ? 700 : 500,
+                        fontWeight: active || recommended ? 700 : 500,
                         textAlign: 'left',
                         cursor: 'pointer',
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      <span>{opt.label}</span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <span>{opt.label}</span>
+                        <span style={{ fontSize: 10, color: '#9C9A96', fontWeight: 400 }}>{opt.detail}</span>
+                        {recommended && (
+                          <span
+                            title="Khuyến nghị theo tốc độ mạng hiện tại"
+                            style={{ width: 6, height: 6, borderRadius: '50%', background: '#EA6526', display: 'inline-block' }}
+                          />
+                        )}
+                      </span>
                       {active && <Check size={13} color="#EA6526" />}
                     </button>
                   );
@@ -564,50 +636,23 @@ export const AndroidScreenCell: React.FC<AndroidScreenCellProps> = ({
 
           <button
             type="button"
-            onClick={() => onToggleLock(peer.peerId)}
-            title={locked ? 'Mở khóa điều khiển chạm' : 'Khóa chạm màn hình này (Chỉ xem)'}
-            style={{
-              height: 24,
-              borderRadius: 99,
-              border: locked ? '1px solid #D95D24' : '1px solid #353535',
-              background: locked ? '#D95D24' : '#222222',
-              color: '#FFFFFF',
-              padding: '0 8px',
-              fontSize: 10.5,
-              fontWeight: 700,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {locked ? <Lock size={11} /> : <LockOpen size={11} />}
-            <span>{locked ? 'Đã khóa' : 'Khóa chạm'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => onCloseScreen(peer.peerId)}
             title="Đóng màn hình này"
             style={{
+              width: 24,
               height: 24,
-              borderRadius: 99,
+              borderRadius: '50%',
               border: '1px solid #3A2525',
               background: '#2A1818',
               color: '#FF7B72',
-              padding: '0 8px',
-              fontSize: 10.5,
-              fontWeight: 700,
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 3,
+              justifyContent: 'center',
               cursor: 'pointer',
-              whiteSpace: 'nowrap',
+              padding: 0,
             }}
           >
             <X size={11} />
-            <span>Đóng</span>
           </button>
         </div>
       </div>

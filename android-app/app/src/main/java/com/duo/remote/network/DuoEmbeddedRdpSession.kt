@@ -561,21 +561,60 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         )
     }
 
-    fun cycleResolutionPreset(isPortrait: Boolean) {
-        val next = when (_state.value.qualityPreset) {
-            "720p" -> "900p"
-            "900p" -> "1080p"
-            else -> "720p"
-        }
-        val (longSide, shortSide) = when (next) {
-            "720p" -> 1280 to 720
-            "900p" -> 1600 to 900
-            else -> 1920 to 1080
+    fun setResolutionPreset(presetId: String, isPortrait: Boolean) {
+        val clean = presetId.lowercase()
+        val (longSide, shortSide, label) = when (clean) {
+            "360p" -> Triple(640, 360, "360p")
+            "480p" -> Triple(854, 480, "480p")
+            "720p" -> Triple(1280, 720, "720p")
+            "900p" -> Triple(1600, 900, "900p")
+            "1080p" -> Triple(1920, 1080, "1080p")
+            "2k", "1440p" -> Triple(2560, 1440, "2K")
+            "4k", "2160p" -> Triple(3840, 2160, "4K")
+            else -> Triple(1280, 720, "Tự động")
         }
         val targetW = if (isPortrait) shortSide else longSide
         val targetH = if (isPortrait) longSide else shortSide
-        _state.value = _state.value.copy(qualityPreset = next)
+        _state.value = _state.value.copy(qualityPreset = label)
         requestMonitorResize(targetW, targetH)
+    }
+
+    fun cycleResolutionPreset(isPortrait: Boolean) {
+        val next = when (_state.value.qualityPreset.lowercase()) {
+            "720p" -> "1080p"
+            "1080p" -> "2k"
+            else -> "720p"
+        }
+        setResolutionPreset(next, isPortrait)
+    }
+
+    fun sendMouseMoveRelative(dx: Float, dy: Float) {
+        val st = _state.value
+        val w = st.width.coerceAtLeast(1)
+        val h = st.height.coerceAtLeast(1)
+        val curX = if (cursorRemoteX in 0 until w) cursorRemoteX else w / 2
+        val curY = if (cursorRemoteY in 0 until h) cursorRemoteY else h / 2
+        val nx = (curX + dx.toInt()).coerceIn(0, w - 1)
+        val ny = (curY + dy.toInt()).coerceIn(0, h - 1)
+        sendMouseMove(nx, ny)
+    }
+
+    fun sendMouseClickAtCurrentCursor(rightButton: Boolean = false) {
+        val st = _state.value
+        val w = st.width.coerceAtLeast(1)
+        val h = st.height.coerceAtLeast(1)
+        val x = if (cursorRemoteX in 0 until w) cursorRemoteX else w / 2
+        val y = if (cursorRemoteY in 0 until h) cursorRemoteY else h / 2
+        sendMouseClick(x, y, rightButton)
+    }
+
+    fun sendMouseWheelAtCurrentCursor(delta: Int) {
+        val st = _state.value
+        val w = st.width.coerceAtLeast(1)
+        val h = st.height.coerceAtLeast(1)
+        val x = if (cursorRemoteX in 0 until w) cursorRemoteX else w / 2
+        val y = if (cursorRemoteY in 0 until h) cursorRemoteY else h / 2
+        sendMouseWheel(x, y, delta)
     }
 
     fun promptPasswordChange() {

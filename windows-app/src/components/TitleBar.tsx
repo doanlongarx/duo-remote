@@ -82,11 +82,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const [winSize, setWinSize] = useState<{ w: number; h: number }>(() =>
     typeof window !== 'undefined' ? { w: window.innerWidth, h: window.innerHeight } : { w: 1280, h: 800 }
   );
+  const [clockText, setClockText] = useState<string>(() => {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  });
 
   useEffect(() => {
     const onResize = () => setWinSize({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    const tickClock = () => {
+      const d = new Date();
+      setClockText(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
+    };
+    const timer = window.setInterval(tickClock, 15_000);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.clearInterval(timer);
+    };
   }, []);
 
   const isPortraitWin = winSize.h > winSize.w;
@@ -248,6 +260,42 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             />
           </div>
           <span className="duo-wordmark">DUO</span>
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              marginLeft: 2,
+              color: 'var(--ink-muted)',
+              fontFamily: 'var(--font-mono)',
+              userSelect: 'none',
+            }}
+          >
+            <span style={{ fontSize: 10, fontWeight: 500, lineHeight: 1 }}>
+              v{updateInfo?.currentVersion || '6.14.0'}
+            </span>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                justifyContent: 'center',
+                lineHeight: 1.08,
+                fontSize: 8.5,
+                fontWeight: 500,
+                gap: 1,
+                opacity: 0.92,
+              }}
+            >
+              <span>{clockText}</span>
+              {battery.hasBattery && (
+                <span>
+                  {battery.charging ? '⚡' : ''}
+                  {battery.percent}%
+                </span>
+              )}
+            </div>
+          </div>
         </div>
 
         <nav className="duo-nav" aria-label="Primary navigation" style={{ gap: 4 }}>

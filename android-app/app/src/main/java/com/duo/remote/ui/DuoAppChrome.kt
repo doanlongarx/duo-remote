@@ -91,9 +91,25 @@ fun DuoMinimalTopBar(
     isHost: Boolean,
     accountSync: AndroidAccountSyncSnapshot,
     updateAvailable: Boolean,
+    hasBattery: Boolean = false,
+    batteryPct: Int = 100,
+    batteryCharging: Boolean = false,
     onOpenAccount: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    var clockText by remember {
+        mutableStateOf(
+            java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+        )
+    }
+    LaunchedEffect(Unit) {
+        val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+        while (true) {
+            clockText = fmt.format(java.util.Date())
+            kotlinx.coroutines.delay(15_000L)
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -104,7 +120,7 @@ fun DuoMinimalTopBar(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             DuoLogoMark(isHost = isHost)
             Text(
@@ -114,6 +130,46 @@ fun DuoMinimalTopBar(
                 letterSpacing = 2.4.sp,
                 color = DuoColors.InkPrimary
             )
+            // Subtle muted light-grey version + tiny vertically stacked clock & battery % right next to it
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.padding(start = 1.dp)
+            ) {
+                Text(
+                    text = "v${AppUpdater.CURRENT_VERSION}",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = DuoColors.InkMuted,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    Text(
+                        text = clockText,
+                        fontSize = 8.sp,
+                        lineHeight = 9.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = DuoColors.InkMuted,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (hasBattery) {
+                        Text(
+                            text = if (batteryCharging) "⚡$batteryPct%" else "$batteryPct%",
+                            fontSize = 8.sp,
+                            lineHeight = 9.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = DuoColors.InkMuted,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1105,6 +1161,7 @@ fun DuoFilesTabHost(
 
 @Composable
 fun DuoMusicTabHost(
+    isMinimalMode: Boolean,
     client: DuoClient,
     state: DuoUiState,
     strings: DuoAndroidStrings,
@@ -1114,20 +1171,30 @@ fun DuoMusicTabHost(
 ) {
     val windowsTracks by client.windowsTracks.collectAsState()
     val androidTracks by client.androidTracks.collectAsState()
-    MusicScreen(
-        strings = strings,
-        client = client,
-        state = state,
-        windowsTracks = windowsTracks,
-        androidTracks = androidTracks,
-        spatialCardTransparencyPct = hostActions.spatialCardTransparencyPct,
-        hasExternalNetwork = hasExternalNetwork,
-        hotspotState = hotspotState,
-        onStartHotspotSync = { client.startHotspotSync() },
-        onStopHotspotSync = { client.stopHotspotSync() },
-        onOpenHotspotSettings = { ctxArg -> client.openSystemHotspotSettings(ctxArg) },
-        onRunInBackground = hostActions.onRunInBackground
-    )
+    if (isMinimalMode) {
+        MinimalAudioScreen(
+            client = client,
+            state = state,
+            windowsTracks = windowsTracks,
+            androidTracks = androidTracks,
+            onRunInBackground = hostActions.onRunInBackground
+        )
+    } else {
+        MusicScreen(
+            strings = strings,
+            client = client,
+            state = state,
+            windowsTracks = windowsTracks,
+            androidTracks = androidTracks,
+            spatialCardTransparencyPct = hostActions.spatialCardTransparencyPct,
+            hasExternalNetwork = hasExternalNetwork,
+            hotspotState = hotspotState,
+            onStartHotspotSync = { client.startHotspotSync() },
+            onStopHotspotSync = { client.stopHotspotSync() },
+            onOpenHotspotSettings = { ctxArg -> client.openSystemHotspotSettings(ctxArg) },
+            onRunInBackground = hostActions.onRunInBackground
+        )
+    }
 }
 
 @Composable

@@ -813,10 +813,18 @@ private fun DuoAndroidApp(
     }
 
     val state by client.state.collectAsState()
+    var speedSnapshot by remember { mutableStateOf(NetworkSpeedSnapshot(ratingLabel = "Đang đo...", testing = true)) }
     val embeddedRdpState by client.embeddedRdpState.collectAsState()
     if (embeddedRdpState.active) {
         EmbeddedRdpScreen(
             session = client.embeddedRdpSession,
+            networkSpeedMbps = speedSnapshot.downloadMbps,
+            onSwitchToDuo = {
+                client.switchControlProtocol("duo") {
+                    tab = 1
+                    isDisplayFullscreen = true
+                }
+            },
             onClose = { client.disconnectEmbeddedRdp() }
         )
         return
@@ -897,7 +905,6 @@ private fun DuoAndroidApp(
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateStatusText by remember { mutableStateOf("") }
     var downloadingUpdate by remember { mutableStateOf(false) }
-    var speedSnapshot by remember { mutableStateOf(NetworkSpeedSnapshot(ratingLabel = "Đang đo...", testing = true)) }
 
     val appCtx = LocalContext.current.applicationContext
     val isPortrait = LocalConfiguration.current.screenHeightDp > LocalConfiguration.current.screenWidthDp
@@ -1014,6 +1021,9 @@ private fun DuoAndroidApp(
                         isHost = state.isActingAsHost || hostClients.isNotEmpty(),
                         accountSync = accountSyncSnap,
                         updateAvailable = updateInfo?.updateAvailable == true,
+                        hasBattery = hasBattery,
+                        batteryPct = batteryPct,
+                        batteryCharging = batteryCharging,
                         onOpenAccount = { showMinimalAccountDialog = true },
                         onOpenSettings = {
                             settingsTab = 4
@@ -1118,6 +1128,7 @@ private fun DuoAndroidApp(
                             client = client,
                             state = state,
                             isFullscreen = isDisplayFullscreen,
+                            networkSpeedMbps = speedSnapshot.downloadMbps,
                             onToggleFullscreen = { isDisplayFullscreen = !isDisplayFullscreen }
                         )
                         2 -> DuoFilesTabHost(
@@ -1130,6 +1141,7 @@ private fun DuoAndroidApp(
                             onOpenSendInstaller = { showSendInstallerDialog = true }
                         )
                         3 -> DuoMusicTabHost(
+                            isMinimalMode = isMinimalMode,
                             client = client,
                             state = state,
                             strings = strings,
