@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 
-export const APP_VERSION = '6.14.4';
+export const APP_VERSION = '6.14.5';
 export const GITHUB_REPO = 'doanlongarx/duo-remote';
 
 export interface OnlineUpdateInfo {
