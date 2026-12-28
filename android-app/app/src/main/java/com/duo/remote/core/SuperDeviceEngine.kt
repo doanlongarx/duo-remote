@@ -350,7 +350,7 @@ object SuperDeviceEngine {
             SmartRouteKind.INTERNET_DUO to 4,
             SmartRouteKind.OFFLINE to 5
         )
-        return list.sortedWith(
+        val sorted = list.sortedWith(
             compareBy<SuperDeviceNode>(
                 { !it.connected },
                 { !it.online },
@@ -358,5 +358,16 @@ object SuperDeviceEngine {
                 { it.name.lowercase() }
             )
         )
+        val seenKeys = HashSet<String>(sorted.size)
+        return sorted.mapIndexed { idx, node ->
+            val baseKey = node.key.ifBlank { "node_$idx" }
+            if (seenKeys.add(baseKey)) {
+                if (baseKey == node.key) node else node.copy(key = baseKey)
+            } else {
+                val unique = "${baseKey}_$idx"
+                seenKeys.add(unique)
+                node.copy(key = unique)
+            }
+        }
     }
 }

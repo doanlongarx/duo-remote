@@ -6727,16 +6727,25 @@ class DuoClient(private val context: Context) {
     }
 
     fun getDeviceResolution(): Pair<Int, Int> {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Use maximumWindowMetrics (real full panel, immune to cutout/split-screen window resizing!)
-            val b = wm.maximumWindowMetrics.bounds
-            b.width() to b.height()
-        } else {
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay.getRealMetrics(dm)
-            dm.widthPixels to dm.heightPixels
+        return runCatching {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            if (wm != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    // Use maximumWindowMetrics (real full panel, immune to cutout/split-screen window resizing!)
+                    val b = wm.maximumWindowMetrics.bounds
+                    if (b.width() > 0 && b.height() > 0) return@runCatching b.width() to b.height()
+                } else {
+                    val dm = DisplayMetrics()
+                    @Suppress("DEPRECATION")
+                    wm.defaultDisplay?.getRealMetrics(dm)
+                    if (dm.widthPixels > 0 && dm.heightPixels > 0) return@runCatching dm.widthPixels to dm.heightPixels
+                }
+            }
+            val dm = context.resources.displayMetrics
+            dm.widthPixels.coerceAtLeast(320) to dm.heightPixels.coerceAtLeast(240)
+        }.getOrElse {
+            val dm = context.resources.displayMetrics
+            dm.widthPixels.coerceAtLeast(320) to dm.heightPixels.coerceAtLeast(240)
         }
     }
 

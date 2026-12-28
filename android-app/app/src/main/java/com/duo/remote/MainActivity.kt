@@ -136,30 +136,21 @@ import com.duo.remote.network.NetworkSpeedMonitor
 import com.duo.remote.network.NetworkSpeedSnapshot
 import com.duo.remote.network.speedColorForScore
 import com.duo.remote.ui.AuthScreen
-import com.duo.remote.ui.ConnectScreen
 import com.duo.remote.ui.DisplayScreen
+import com.duo.remote.ui.DuoAdvancedBottomBar
+import com.duo.remote.ui.DuoAdvancedTopBar
+import com.duo.remote.ui.DuoAppModalsHost
 import com.duo.remote.ui.DuoColors
+import com.duo.remote.ui.DuoConnectTabHost
+import com.duo.remote.ui.DuoFilesTabHost
 import com.duo.remote.ui.DuoHostUiActions
-import com.duo.remote.ui.DuoHotspotSyncModal
-import com.duo.remote.ui.DuoLogoMark
-import com.duo.remote.ui.DuoSecondaryModals
-import com.duo.remote.ui.DuoSettingsModal
-import com.duo.remote.ui.DuoSpeakerAndIdentifyOverlays
+import com.duo.remote.ui.DuoMinimalBottomBar
+import com.duo.remote.ui.DuoMinimalTopBar
+import com.duo.remote.ui.DuoMusicTabHost
+import com.duo.remote.ui.DuoStatusBanners
 import com.duo.remote.ui.DuoTheme
 import com.duo.remote.ui.EmbeddedRdpScreen
-import com.duo.remote.ui.FilesScreen
-import com.duo.remote.ui.LogsScreen
-import com.duo.remote.ui.MinimalAccountSyncDialog
-import com.duo.remote.ui.MusicScreen
-import com.duo.remote.ui.OnboardingOverlay
 import com.duo.remote.ui.PermissionGateScreen
-import com.duo.remote.ui.PermissionsPanelContent
-import com.duo.remote.ui.ProjectDialog
-import com.duo.remote.ui.SendInstallerDialog
-import com.duo.remote.ui.SuperDeviceScreen
-import com.duo.remote.ui.currentAndroidFormFactor
-import com.duo.remote.core.SuperDeviceEngine
-import com.duo.remote.ui.duoFocusRing
 import com.duo.remote.ui.duoInteractive
 import com.duo.remote.ui.inspectMandatoryPermissions
 import kotlinx.coroutines.launch
@@ -224,6 +215,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashBreadcrumbHandler()
         hideSystemStatusBars()
         // Never allow Android TV (MiTV-AFKR0) or EMUI/HarmonyOS (MNA-AL00) to sleep while DUO is open
         // unless the user explicitly enables Screen-Off Audio Mode!
@@ -671,6 +663,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun installCrashBreadcrumbHandler() {
+        runCatching {
+            val crashFile = java.io.File(applicationContext.filesDir, "duo_last_crash.log")
+            if (crashFile.exists()) {
+                val prev = crashFile.readText().trim()
+                if (prev.isNotBlank()) {
+                    DuoLogger.error("crash", "Previous crash detected:\n${prev.take(1600)}")
+                }
+                crashFile.delete()
+            }
+            val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+            if (prevHandler?.javaClass?.name?.startsWith("com.duo.remote.") != true) {
+                Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                    runCatching {
+                        val sw = java.io.StringWriter()
+                        throwable.printStackTrace(java.io.PrintWriter(sw))
+                        crashFile.writeText("Thread=${thread.name} Ver=${AppUpdater.CURRENT_VERSION}\n$sw")
+                    }
+                    prevHandler?.uncaughtException(thread, throwable)
+                }
+            }
+        }
+    }
+
     private fun hideSystemStatusBars() {
         runCatching {
             WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -769,17 +785,6 @@ private fun DuoAndroidApp(
     client: DuoClient,
     hostActions: DuoHostUiActions
 ) {
-    val spatialCardTransparencyPct = hostActions.spatialCardTransparencyPct
-    val onOpenAccessibility = hostActions.onOpenAccessibility
-    val onRequestRuntimePermissions = hostActions.onRequestRuntimePermissions
-    val onPickFiles = hostActions.onPickFiles
-    val onPickStorageFolder = hostActions.onPickStorageFolder
-    val onPickFolderToScanPackages = hostActions.onPickFolderToScanPackages
-    val onLaunchPackageInstallerForUris = hostActions.onLaunchPackageInstallerForUris
-    val onRunInBackground = hostActions.onRunInBackground
-    val screenOffMode = hostActions.screenOffMode
-    val onToggleScreenOffMode = hostActions.onToggleScreenOffMode
-    val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var tabFocusEpoch by remember { mutableIntStateOf(0) }
     val connectEntryFocus = remember { FocusRequester() }
@@ -797,7 +802,7 @@ private fun DuoAndroidApp(
         }
     }
     var isDisplayFullscreen by rememberSaveable { mutableStateOf(false) }
-    val hostActForTab = androidx.compose.ui.platform.LocalContext.current as? MainActivity
+    val hostActForTab = LocalContext.current as? MainActivity
     val reqTabEpoch = hostActForTab?.requestedTabEpoch?.intValue ?: 0
     val reqTabTarget = hostActForTab?.requestedTabState?.intValue ?: -1
     LaunchedEffect(reqTabEpoch) {
@@ -816,11 +821,52 @@ private fun DuoAndroidApp(
         )
         return
     }
-    val wifiDirectState by client.wifiDirect.state.collectAsState()
+    val authSession by client.authManager.session.collectAsState()
+    val savedRelayUrl by client.authManager.savedRelayUrl.collectAsState()
+    val discovered by client.discovery.hosts.collectAsState()
+    val logEntries by DuoLogger.entries.collectAsState()
+    val installerStatusBanner by client.installerStatusBanner.collectAsState()
+    val installerSendState by client.installerSendState.collectAsState()
+    val hostClients by client.hostClients.collectAsState()
+
+    LaunchedEffect(installerSendState.active, installerSendState.percent, installerSendState.completed) {
+        if (!installerSendState.active && (installerSendState.completed || installerSendState.percent >= 100)) {
+            kotlinx.coroutines.delay(1300L)
+            client.resetInstallerSendProgress()
+        }
+    }
+    val a11yCheckCtx = LocalContext.current.applicationContext
+    val accessibilityServiceBound by DuoAccessibilityService.isServiceEnabled.collectAsState()
+    val accessibilityInSettings by DuoAccessibilityService.isEnabledInSettings.collectAsState()
+    val lifecycleOwnerForA11y = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwnerForA11y) {
+        DuoAccessibilityService.startSettingsObserver(a11yCheckCtx)
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                DuoAccessibilityService.refreshSettingsEnabledState(a11yCheckCtx)
+                DuoAccessibilityService.attemptSelfHealRebind(a11yCheckCtx)
+            }
+        }
+        lifecycleOwnerForA11y.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwnerForA11y.lifecycle.removeObserver(obs) }
+    }
+    val accessibilityEnabled = accessibilityServiceBound || accessibilityInSettings
+    val langPref by client.prefsStore.langPref.collectAsState()
+    val onboardingDone by client.prefsStore.onboardingDone.collectAsState()
+    val strings = remember(langPref) { DuoPreferencesStore.stringsFor(langPref) }
+    val effectiveLangCode = remember(langPref) { DuoPreferencesStore.resolveEffectiveCode(langPref).uppercase() }
+
+    var showLangDialog by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showSendInstallerDialog by remember { mutableStateOf(false) }
+    var showMinimalAccountDialog by remember { mutableStateOf(false) }
+    val isMinimalMode = hostActions.uiModePref == "minimal"
+    var settingsTab by rememberSaveable { mutableIntStateOf(4) } // 4: Giao diện, 0: Quyền, 1: Cập nhật, 2: Nhật ký, 3: Ngôn ngữ, 5: Chuột KVM
+    val accountSyncSnap by client.accountSyncState.collectAsState()
     val hotspotState by client.hotspotState.collectAsState()
     val hasExternalNetwork by client.hasExternalNetwork.collectAsState()
     val usbCableActive by client.usbCableActive.collectAsState()
-    val usbHostLocked by client.usbHostLocked.collectAsState()
     val suppressHotspotPrompt by client.suppressOfflineHotspotPrompt.collectAsState()
     var hotspotPromptDismissed by rememberSaveable { mutableStateOf(false) }
     var hotspotPromptOpen by rememberSaveable { mutableStateOf(false) }
@@ -842,74 +888,9 @@ private fun DuoAndroidApp(
             if (!hotspotState.active) hotspotPromptOpen = false
         }
     }
-    val authSession by client.authManager.session.collectAsState()
-    val savedRelayUrl by client.authManager.savedRelayUrl.collectAsState()
-    val savedRemoteId by client.authManager.savedDeviceId.collectAsState()
-    val discovered by client.discovery.hosts.collectAsState()
-    val transfers by client.transfers.collectAsState()
-    val windowsTracks by client.windowsTracks.collectAsState()
-    val androidTracks by client.androidTracks.collectAsState()
-    val logEntries by DuoLogger.entries.collectAsState()
-    val incomingInstallerOffer by client.incomingInstallerOffer.collectAsState()
-    val installerProgress by client.installerProgress.collectAsState()
-    val installerStatusBanner by client.installerStatusBanner.collectAsState()
-    val installerSendState by client.installerSendState.collectAsState()
-    val bluetoothTargets by client.bluetoothTargets.collectAsState()
-
-    LaunchedEffect(installerSendState.active, installerSendState.percent, installerSendState.completed) {
-        if (!installerSendState.active && (installerSendState.completed || installerSendState.percent >= 100)) {
-            kotlinx.coroutines.delay(1300L)
-            client.resetInstallerSendProgress()
-        }
-    }
-    val identifyOverlay by client.identifyOverlay.collectAsState()
-    val displayLayout by client.displayLayout.collectAsState()
-    val hostClients by client.hostClients.collectAsState()
-    val pendingHostSecondOnly by client.pendingSecondOnlyConfirm.collectAsState()
-    val fileReceivedToast by client.fileReceivedToast.collectAsState()
-    val kvmCursor by client.kvmCursor.collectAsState()
-    val showKeymapGuide3s by client.showKeymapGuide3s.collectAsState()
-    val usbConnectPrompt by client.usbConnectPrompt.collectAsState()
-    val customKeyBindings by client.prefsStore.customKeyBindings.collectAsState()
-    val learningDpadSlot by client.learningDpadSlot.collectAsState()
-    val a11yCheckCtx = LocalContext.current.applicationContext
-    val accessibilityServiceBound by DuoAccessibilityService.isServiceEnabled.collectAsState()
-    val accessibilityInSettings by DuoAccessibilityService.isEnabledInSettings.collectAsState()
-    val lifecycleOwnerForA11y = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwnerForA11y) {
-        DuoAccessibilityService.startSettingsObserver(a11yCheckCtx)
-        val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                DuoAccessibilityService.refreshSettingsEnabledState(a11yCheckCtx)
-                DuoAccessibilityService.attemptSelfHealRebind(a11yCheckCtx)
-            }
-        }
-        lifecycleOwnerForA11y.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwnerForA11y.lifecycle.removeObserver(obs) }
-    }
-    val accessibilityEnabled = accessibilityServiceBound || accessibilityInSettings
-    val customDownloadLabel by client.prefsStore.customDownloadLabel.collectAsState()
-    val customDownloadTreeUri by client.prefsStore.customDownloadTreeUri.collectAsState()
-    val langPref by client.prefsStore.langPref.collectAsState()
-    val onboardingDone by client.prefsStore.onboardingDone.collectAsState()
-    val strings = remember(langPref) { DuoPreferencesStore.stringsFor(langPref) }
-    val effectiveLangCode = remember(langPref) { DuoPreferencesStore.resolveEffectiveCode(langPref).uppercase() }
-
-    var showLangDialog by remember { mutableStateOf(false) }
-    var showSpeedDialog by remember { mutableStateOf(false) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
-    var showSendInstallerDialog by remember { mutableStateOf(false) }
-    var showMinimalAccountDialog by remember { mutableStateOf(false) }
-    val isMinimalMode = hostActions.uiModePref == "minimal"
-    var settingsTab by rememberSaveable { mutableIntStateOf(4) } // 4: Giao diện, 0: Quyền, 1: Cập nhật, 2: Nhật ký, 3: Ngôn ngữ, 5: Chuột KVM
-    val accountSyncSnap by client.accountSyncState.collectAsState()
-    val smartConnectingKey by client.smartConnectingKey.collectAsState()
-    val smartStatusHint by client.smartStatusHint.collectAsState()
-    val internetErrMsg by client.internetError.collectAsState()
     var showProjectDialog by remember { mutableStateOf(false) }
     var showAndroidSecondOnlyConfirm by remember { mutableStateOf(false) }
     var pendingAndroidWakePrompt by remember { mutableStateOf<Pair<DiscoveredHost, Pair<Boolean, String>>?>(null) }
-    var prevProjectMode by remember { mutableStateOf("source_only") }
     var showAuthScreen by rememberSaveable { mutableStateOf(false) }
     var projectDirectionDraft by rememberSaveable { mutableStateOf("win_to_android") }
     var syncAllDevicesLang by rememberSaveable { mutableStateOf(true) }
@@ -976,8 +957,6 @@ private fun DuoAndroidApp(
         }
     }
 
-    // Automatically transform HTC 5G Hub into Monitor #2 fullscreen whenever Project Mode activates,
-    // AND automatically move secondary KVM devices to background with Recents task protection!
     LaunchedEffect(state.projectMode, state.projectDirection, state.streamActive, state.streamDirection) {
         if (state.projectDirection == "win_to_android" &&
             state.projectMode in listOf("duplicate", "extend", "second_only")
@@ -987,10 +966,6 @@ private fun DuoAndroidApp(
         } else if (state.projectMode == "source_only" && !state.streamActive) {
             isDisplayFullscreen = false
         }
-
-        // KVM background hide/restore is driven directly by DuoClient.onKvmActiveChanged so
-        // restore works immediately even when Compose is paused in the background.
-        prevProjectMode = state.projectMode
     }
 
     val showChrome = !(isDisplayFullscreen && tab == 1)
@@ -1005,7 +980,6 @@ private fun DuoAndroidApp(
         pendingAndroidWakePrompt != null
 
     val activeIntroOverlay by client.modeLoadingOverlay.collectAsState()
-    // Pure GPU-composited scale reveal (eliminates cold first-frame RenderEffect blur shader compilation lag on Android 12+!)
     val mainScreenIntroScale by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (activeIntroOverlay != null && !activeIntroOverlay!!.fadingOut) 0.985f else 1.0f,
         animationSpec = androidx.compose.animation.core.tween(
@@ -1036,986 +1010,195 @@ private fun DuoAndroidApp(
         ) {
             if (showChrome) {
                 if (isMinimalMode) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            DuoLogoMark(isHost = state.isActingAsHost || hostClients.isNotEmpty())
-                            Text(
-                                text = "DUO",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 2.4.sp,
-                                color = DuoColors.InkPrimary
-                            )
+                    DuoMinimalTopBar(
+                        isHost = state.isActingAsHost || hostClients.isNotEmpty(),
+                        accountSync = accountSyncSnap,
+                        updateAvailable = updateInfo?.updateAvailable == true,
+                        onOpenAccount = { showMinimalAccountDialog = true },
+                        onOpenSettings = {
+                            settingsTab = 4
+                            showSettingsDialog = true
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(DuoColors.Surface)
-                                    .border(
-                                        1.dp,
-                                        if (accountSyncSnap.signedIn) DuoColors.Accent.copy(alpha = 0.4f) else DuoColors.Hairline,
-                                        CircleShape
-                                    )
-                                    .duoInteractive(CircleShape) { showMinimalAccountDialog = true }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (accountSyncSnap.signedIn) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(DuoColors.Accent)
-                                    )
-                                    Text(
-                                        text = accountSyncSnap.identifier,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = DuoColors.InkPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 135.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Default.VerifiedUser,
-                                        contentDescription = null,
-                                        tint = DuoColors.Accent,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = "Đăng nhập",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = DuoColors.InkPrimary
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(if (updateInfo?.updateAvailable == true) DuoColors.Accent else DuoColors.Surface)
-                                    .border(1.dp, DuoColors.Hairline, CircleShape)
-                                    .duoInteractive(CircleShape) {
-                                        settingsTab = 4
-                                        showSettingsDialog = true
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.Settings,
-                                    contentDescription = "Cài đặt",
-                                    tint = if (updateInfo?.updateAvailable == true) DuoColors.OnAccent else DuoColors.InkPrimary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
+                    )
                 } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .padding(horizontal = if (isPortrait) 10.dp else 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (isPortrait) 5.dp else 8.dp)
-                    ) {
-                        val isLocalMusicHost = state.musicPlaying &&
-                            state.currentTrack?.source == "android" &&
-                            (!state.connected || state.currentTrack?.streamPath?.contains(client.stablePeerId) == true)
-                        val isDeviceHost = state.isActingAsHost ||
-                            state.actingAsAudioSyncHost ||
-                            hostClients.isNotEmpty() ||
-                            isLocalMusicHost
-                        DuoLogoMark(isHost = isDeviceHost)
-                        Text(
-                            text = "DUO",
-                            fontSize = if (isPortrait) 13.sp else 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = if (isPortrait) 1.6.sp else 2.6.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                            color = DuoColors.InkPrimary
-                        )
-                        val isHotspotIp: (String) -> Boolean = { ip ->
-                            val clean = ip.trim()
-                            clean.startsWith("192.168.137.") ||
-                                clean.startsWith("192.168.43.") ||
-                                clean.startsWith("192.168.49.")
-                        }
-                        var usbCount = 0
-                        var wifiCount = 0
-                        var hotspotCount = 0
-                        if (state.connected) {
-                            when {
-                                state.transport.contains("USB", ignoreCase = true) ||
-                                    state.hostIp == "127.0.0.1" ||
-                                    state.hostIp == "localhost" ||
-                                    state.hostIp.startsWith("192.168.42.") -> usbCount++
-                                state.transport.contains("Hotspot", ignoreCase = true) ||
-                                    state.transport.contains("Wi-Fi Direct", ignoreCase = true) ||
-                                    isHotspotIp(state.hostIp) ||
-                                    hotspotState.active ||
-                                    !hasExternalNetwork -> hotspotCount++
-                                else -> wifiCount++
-                            }
-                        }
-                        hostClients.forEach { hc ->
-                            val hip = hc.ip.trim()
-                            when {
-                                hip == "127.0.0.1" || hip == "localhost" || hip.startsWith("192.168.42.") -> usbCount++
-                                isHotspotIp(hip) || hotspotState.active || !hasExternalNetwork -> hotspotCount++
-                                else -> wifiCount++
-                            }
-                        }
-                        if (isPortrait) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(1.dp),
-                                horizontalAlignment = Alignment.Start
-                            ) {
-                                Text(
-                                    text = "v${AppUpdater.CURRENT_VERSION}",
-                                    fontSize = 9.sp,
-                                    lineHeight = 10.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    color = DuoColors.InkMuted
-                                )
-                                DuoTransportStatusIcons(
-                                    isHost = isDeviceHost,
-                                    isConnected = state.connected || hostClients.isNotEmpty(),
-                                    usbCount = usbCount,
-                                    wifiCount = wifiCount,
-                                    hotspotCount = hotspotCount,
-                                    compact = true
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = "v${AppUpdater.CURRENT_VERSION}",
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                color = DuoColors.InkMuted
-                            )
-                            DuoTransportStatusIcons(
-                                isHost = isDeviceHost,
-                                isConnected = state.connected || hostClients.isNotEmpty(),
-                                usbCount = usbCount,
-                                wifiCount = wifiCount,
-                                hotspotCount = hotspotCount,
-                                compact = false
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (isPortrait) 5.dp else 6.dp)
-                    ) {
-                        val topBarDownModifier = Modifier.focusProperties {
-                            when (tab) {
-                                0 -> down = connectEntryFocus
-                                2 -> down = filesEntryFocus
-                            }
-                        }
-                        // Windows Win+P Style Project Mode Button (icon-only on portrait)
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (state.projectMode != "source_only") DuoColors.ActivePillBg else DuoColors.Surface)
-                                .border(
-                                    1.dp,
-                                    if (state.projectMode != "source_only") DuoColors.Accent else DuoColors.Hairline,
-                                    CircleShape
-                                )
-                                .then(topBarDownModifier)
-                                .duoInteractive(CircleShape) {
-                                    projectDirectionDraft = state.projectDirection
-                                    showProjectDialog = true
-                                }
-                                .padding(horizontal = if (isPortrait) 7.dp else 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.Monitor,
-                                contentDescription = strings.projectTitle,
-                                tint = if (state.projectMode != "source_only") DuoColors.OnActivePill else DuoColors.Accent,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            if (!isPortrait) {
-                                Text(
-                                    text = strings.projectBtn,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (state.projectMode != "source_only") DuoColors.OnActivePill else DuoColors.InkPrimary
-                                )
-                            }
-                        }
-
-                        // Network Speedometer Button (Replaces Language Pill — icon turns Gray -> Orange with real speed/quality)
-                        val gaugeColor = speedColorForScore(speedSnapshot.score)
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(DuoColors.Surface)
-                                .border(1.2.dp, gaugeColor, CircleShape)
-                                .then(topBarDownModifier)
-                                .duoInteractive(CircleShape) { showSpeedDialog = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.Speed,
-                                contentDescription = "Kiểm tra tốc độ mạng",
-                                tint = gaugeColor,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-
-                        // Screen-Off Audio Mode Button (replaces (?) Guide which moved into Settings)
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(if (screenOffMode) Color(0xFF000000) else DuoColors.Surface)
-                                .border(
-                                    1.dp,
-                                    if (screenOffMode) DuoColors.Accent else DuoColors.Hairline,
-                                    CircleShape
-                                )
-                                .then(topBarDownModifier)
-                                .duoInteractive(CircleShape) { onToggleScreenOffMode(!screenOffMode) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.Bedtime,
-                                contentDescription = "Chế độ tắt màn hình (vẫn phát nhạc nền)",
-                                tint = if (screenOffMode) DuoColors.Accent else DuoColors.InkPrimary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-
-                        val hasUpdateOrError = (updateInfo?.updateAvailable == true) || logEntries.any { it.level == "ERROR" }
-                        // Settings Gear Button (On Portrait, Gear color shows connection status: Gray = Disconnected, Orange = Connected!)
-                        val portraitGearColor = when {
-                            updateInfo?.updateAvailable == true -> DuoColors.Accent
-                            isPortrait && state.connected -> DuoColors.Accent
-                            isPortrait && !state.connected -> Color(0xFF8E8A82)
-                            else -> DuoColors.Surface
-                        }
-                        val portraitGearIconColor = when {
-                            updateInfo?.updateAvailable == true || (isPortrait && state.connected) -> DuoColors.OnAccent
-                            isPortrait && !state.connected -> Color.White
-                            else -> DuoColors.InkPrimary
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(portraitGearColor)
-                                .border(1.dp, if (isPortrait) portraitGearColor else DuoColors.Hairline, CircleShape)
-                                .then(topBarDownModifier)
-                                .duoInteractive(CircleShape) { showSettingsDialog = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.Settings,
-                                contentDescription = if (state.connected) "Đã kết nối · Cài đặt" else "Chưa kết nối · Cài đặt",
-                                tint = portraitGearIconColor,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            if (hasUpdateOrError && updateInfo?.updateAvailable != true) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = (-3).dp, y = 3.dp)
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(DuoColors.Accent)
-                                )
-                            }
-                        }
-
-                        // Paper-Plane DUO Installer Share Button (shows live % during transfer, returns to Paper Plane on finish!)
-                        val sendingPct = when {
-                            installerSendState.active || (installerSendState.percent in 1..99) -> installerSendState.percent
-                            installerSendState.completed -> 100
-                            else -> null
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(width = if (sendingPct != null) 42.dp else 28.dp, height = 28.dp)
-                                .clip(CircleShape)
-                                .background(if (sendingPct != null) Color(0xFFFFF4EE) else DuoColors.Surface)
-                                .border(1.dp, if (sendingPct != null) DuoColors.Accent else DuoColors.Hairline, CircleShape)
-                                .then(topBarDownModifier)
-                                .duoInteractive(CircleShape) { showSendInstallerDialog = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (sendingPct != null) {
-                                Text(
-                                    text = "$sendingPct%",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = DuoColors.Accent
-                                )
-                            } else {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Gửi cài đặt DUO",
-                                    tint = DuoColors.InkPrimary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
-
-                        if (!isPortrait) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(DuoColors.Surface)
-                                    .border(1.dp, DuoColors.Hairline, CircleShape)
-                                    .duoInteractive(CircleShape) {
-                                        if (authSession == null) showAuthScreen = !showAuthScreen
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (state.connected) DuoColors.Accent else Color(0xFFC5C0B7))
-                                )
-                                Text(
-                                    text = if (state.connected) {
-                                        "#${state.displaySlot} · ${state.transport}${if (state.rttMs > 0) " · ${state.rttMs}ms" else ""}"
-                                    } else strings.standby,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = DuoColors.InkSecondary,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        // Local Device Battery % right after Connection Status at top-right (hidden on battery-less Android TVs)
-                        if (hasBattery) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(DuoColors.Surface)
-                                .border(1.dp, DuoColors.Hairline, CircleShape)
-                                .padding(horizontal = 7.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(
-                                if (batteryCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
-                                contentDescription = "Pin",
-                                tint = if (batteryCharging || batteryPct <= 20) DuoColors.Accent else DuoColors.InkPrimary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "$batteryPct%",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (batteryPct <= 20 && !batteryCharging) DuoColors.Accent else DuoColors.InkPrimary,
-                                maxLines = 1
-                            )
-                        }
-                        }
-                    }
-                }
-                }
-
-            if (!installerStatusBanner.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(DuoColors.Accent)
-                        .padding(horizontal = 18.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = installerStatusBanner.orEmpty(),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = DuoColors.OnAccent,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "✕",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DuoColors.OnAccent,
-                        modifier = Modifier
-                            .duoInteractive(CircleShape) { client.dismissInstallerStatusBanner() }
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            if (updateStatusText.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(DuoColors.InkPrimary)
-                        .padding(horizontal = 18.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(updateStatusText, fontSize = 11.sp, color = DuoColors.OnInkPrimary)
-                    Text(
-                        "Dismiss",
-                        fontSize = 11.sp,
-                        color = DuoColors.Accent,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.duoInteractive(CircleShape) { updateStatusText = "" }
-                    )
-                }
-            }
-
-            if (state.screenBlanked) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF0A0A0A))
-                        .duoInteractive(RoundedCornerShape(0.dp)) {
-                            client.restoreAndroidScreenBrightness()
-                            client.requestProjectMode("duplicate", "android_to_win")
-                        }
-                        .padding(horizontal = 18.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "${strings.projectSecondOnly} (Dimmed)",
-                        fontSize = 11.sp,
-                        color = Color(0xFF9C9993)
-                    )
-                    Text(
-                        "Tap to Restore",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DuoColors.Accent
-                    )
-                }
-            }
-
-            if (!isMinimalMode) {
-                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(DuoColors.Hairline))
-            }
-        }
-
-        if (showAuthScreen && authSession == null) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                AuthScreen(
-                    authManager = client.authManager,
-                    discoveredHosts = discovered,
-                    defaultRelayUrl = savedRelayUrl,
-                    onVerified = {
-                        showAuthScreen = false
-                        tab = 0
-                    },
-                    onSkipToLan = {
-                        showAuthScreen = false
-                        tab = 0
-                    }
-                )
-            }
-        } else {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when (tab) {
-                    0 -> {
-                        val showBatteryOverlayPref by client.prefsStore.showBatteryOverlay.collectAsState()
-                        LaunchedEffect(langPref, showBatteryOverlayPref, accountSyncSnap.signedIn) {
-                            if (accountSyncSnap.signedIn) {
-                                client.pushAccountSettingsFromUi(
-                                    language = langPref,
-                                    showBatteryOverlay = showBatteryOverlayPref
-                                )
-                            }
-                        }
-                        if (isMinimalMode) {
-                            val (selfW, selfH) = remember { client.getDeviceResolution() }
-                            val superDevices = remember(state, hostClients, discovered, accountSyncSnap.devices) {
-                                SuperDeviceEngine.buildAndroidSuperDevices(
-                                    state = state,
-                                    hostClients = hostClients,
-                                    discoveredHosts = discovered,
-                                    accountDevices = accountSyncSnap.devices,
-                                    localPeerId = client.stablePeerId,
-                                    localDeviceName = Build.MODEL ?: "Android"
-                                )
-                            }
-                            SuperDeviceScreen(
-                                selfName = Build.MODEL?.ifBlank { "Thiết bị này" } ?: "Thiết bị này",
-                                selfFormFactor = currentAndroidFormFactor(selfW, selfH),
-                                devices = superDevices,
-                                connectingKey = smartConnectingKey,
-                                statusHint = smartStatusHint,
-                                internetError = internetErrMsg,
-                                accountSync = accountSyncSnap,
-                                activeControlLabel = if (state.streamActive && state.streamDirection == "win_to_android") {
-                                    "Đang điều khiển ${state.hostName}"
-                                } else "",
-                                onReturnToControl = {
-                                    tab = 1
-                                    isDisplayFullscreen = false
-                                },
-                                onSmartConnect = { node ->
-                                    client.smartConnectDevice(node, action = "control") {
-                                        tab = 1
-                                        isDisplayFullscreen = false
-                                    }
-                                },
-                                onExtendScreen = { node ->
-                                    client.smartConnectDevice(node, action = "extend") {
-                                        tab = 1
-                                        isDisplayFullscreen = true
-                                    }
-                                },
-                                onSendFiles = { _ ->
-                                    tab = 2
-                                    isDisplayFullscreen = false
-                                },
-                                onDisconnectDevice = { node ->
-                                    if (node.isActiveHostConnection) {
-                                        client.disconnect()
-                                    } else if (node.hostClient != null) {
-                                        client.setHostClientMode(node.hostClient.peerId, "source_only")
-                                    }
-                                },
-                                onRefreshScan = {
-                                    client.discovery.sendProbe(clearDismissed = true)
-                                    if (accountSyncSnap.signedIn) client.syncAccountNow()
-                                },
-                                onOpenAccountDialog = { showMinimalAccountDialog = true }
-                            )
-                        } else {
-                        ConnectScreen(
-                            strings = strings,
-                            state = state,
-                            wifiDirectState = wifiDirectState,
-                            authSession = authSession,
-                            savedRelayUrl = savedRelayUrl,
-                            savedRemoteId = savedRemoteId,
-                            savedInternetPeers = client.savedInternetPeers.collectAsState().value,
-                            internetResolving = client.internetResolving.collectAsState().value,
-                            internetError = client.internetError.collectAsState().value,
-                            rdpStatusMessage = client.rdpStatusMessage.collectAsState().value,
-                            rdpNeedsViewer = client.rdpNeedsViewerPrompt.collectAsState().value,
-                            accountSync = accountSyncSnap,
-                            onSignInAccount = { type, id, pw -> client.signInAccount(type, id, pw) },
-                            onSignOutAccount = { client.signOutAccount() },
-                            onSyncAccountNow = { client.syncAccountNow() },
-                            onConnectAccountDeviceRdp = { dev -> client.connectAccountDeviceRdp(dev) },
-                            onConnectAccountDeviceDuo = { dev ->
-                                client.connectAccountDeviceDuo(dev)
-                                tab = 1
-                            },
-                            onConnectAccountDeviceLan = { dev -> client.connectAccountDeviceLan(dev) },
-                            discoveredHosts = discovered,
-                        displayNodes = displayLayout,
+                    DuoAdvancedTopBar(
+                        isPortrait = isPortrait,
+                        client = client,
+                        state = state,
+                        strings = strings,
                         hostClients = hostClients,
-                        localPeerId = client.stablePeerId,
-                        accessibilityEnabled = accessibilityEnabled,
-                        onConnect = { ip, port -> client.connect(ip, port) },
-                        onConnectInternetRdp = { devId, pass, rem ->
-                            client.connectWindowsRdpByCode(devId, pass, rem)
-                        },
-                        onConnectInternetRemote = { devId, pass, rem ->
-                            client.connectInternetRemote(devId, pass, rem)
-                        },
-                        onRemoveSavedInternetPeer = { devId ->
-                            client.removeSavedInternetPeer(devId)
-                        },
-                        onClearInternetError = { client.clearInternetError() },
-                        onOpenRdpStoreInstall = { client.openRdpViewerStore() },
-                        onConnectGlobalRelay = { url, devId -> client.connectViaRelay(url, devId) },
-                        onStartWifiDirectGroup = { client.wifiDirect.startDirectGroup() },
-                        onScanWifiDirect = { client.wifiDirect.discoverPeers() },
-                        onStopWifiDirect = { client.wifiDirect.stopGroup() },
-                        onToggleNetMesh = { en -> client.toggleLocalNetSharing(en) },
-                        onDisconnect = { client.disconnect() },
-                        onSignOut = {
-                            client.disconnect()
-                            client.authManager.signOut()
-                        },
-                        onRefreshDiscovery = { client.discovery.sendProbe(clearDismissed = true) },
-                        onRemoveHost = { ip -> client.removeDiscoveredHost(ip) },
-                        onOpenAccessibilitySettings = onOpenAccessibility,
-                        onGoToDisplayControlWin = {
-                            tab = 1
-                            if (!state.streamActive) client.startControlWindows()
-                        },
-                        onShareAndroidToWin = {
-                            tab = 1
-                            val (dw, dh) = client.getDeviceResolution()
-                            val aspect = dw.toFloat() / dh.coerceAtLeast(1).toFloat()
-                            val (tw, th) = if (dw >= dh) {
-                                val w = dw.coerceAtMost(1600)
-                                w to (w / aspect).toInt()
-                            } else {
-                                val h = dh.coerceAtMost(1600)
-                                (h * aspect).toInt() to h
-                            }
-                            client.startShareAndroidToWindows(
-                                PendingAndroidStreamReq(
-                                    width = tw,
-                                    height = th,
-                                    fps = 60,
-                                    bitrateMbps = 10f,
-                                    includeAudio = true
-                                )
-                            )
-                        },
-                        onOpenProjectDialog = {
+                        hotspotState = hotspotState,
+                        hasExternalNetwork = hasExternalNetwork,
+                        tab = tab,
+                        connectEntryFocus = connectEntryFocus,
+                        filesEntryFocus = filesEntryFocus,
+                        speedSnapshot = speedSnapshot,
+                        screenOffMode = hostActions.screenOffMode,
+                        updateInfo = updateInfo,
+                        logEntries = logEntries,
+                        installerSendState = installerSendState,
+                        signedInAuth = authSession != null,
+                        hasBattery = hasBattery,
+                        batteryPct = batteryPct,
+                        batteryCharging = batteryCharging,
+                        onOpenProject = {
                             projectDirectionDraft = state.projectDirection
                             showProjectDialog = true
                         },
-                        onWakeHost = { host ->
-                            // Send wake immediately on tap (zero probe latency) while probing version in background
-                            client.wakeWindowsHost(host, pushInstaller = false)
-                            scope.launch {
-                                val probed = client.probeHostVersion(host)
-                                val installed = probed.first
-                                val remoteVer = probed.second
-                                val cmp = if (remoteVer.isNotBlank()) AppUpdater.compareSemVer(remoteVer, AppUpdater.CURRENT_VERSION) else -1
-                                if (!installed || cmp < 0) {
-                                    pendingAndroidWakePrompt = host to probed
-                                }
-                            }
-                        },
-                        onClaimHostOver = { ip, port ->
-                            client.claimHostRoleOverPeer(ip, port)
-                        },
-                        onYieldHostToClient = { peerId ->
-                            client.yieldHostRoleToClient(peerId)
-                        },
-                        onHostClientMode = { peerId, mode ->
-                            client.setHostClientMode(peerId, mode)
-                        },
-                        onControlHostClient = { peerId ->
-                            client.controlHostClient(peerId)
-                            tab = 1
-                        },
-                        onOpenHostKvmStage = {
-                            tab = 1
-                        },
-                        onRunInBackground = onRunInBackground,
-                        contentEntryFocus = connectEntryFocus
-                    )
-                        }
-                    }
-                    1 -> DisplayScreen(
-                        client = client,
-                        state = state,
-                        isFullscreen = isDisplayFullscreen,
-                        onToggleFullscreen = { isDisplayFullscreen = !isDisplayFullscreen }
-                    )
-                    2 -> FilesScreen(
-                        strings = strings,
-                        state = state,
-                        transfers = transfers,
-                        discoveredHosts = discovered,
-                        btTargets = bluetoothTargets,
-                        downloadLocationLabel = customDownloadLabel,
-                        hasCustomDownloadFolder = customDownloadTreeUri.isNotBlank(),
-                        contentEntryFocus = filesEntryFocus,
-                        onPickFilesToSend = { onPickFiles(null) },
-                        onSendFilesToDuoTargets = { targets ->
-                            onPickFiles { uris -> client.sendFilesToDuoTargets(uris, targets) }
-                        },
-                        onSendAppsToDuoTargets = { apps, fmt, targets, onStatus, onDone ->
-                            client.sendInstalledAppsToDuoTargets(apps, fmt, targets, onStatus, onDone)
-                        },
-                        onScanBluetooth = {
-                            if (!com.duo.remote.core.BluetoothShareHelper.hasBluetoothPermissions(appCtx)) {
-                                onRequestRuntimePermissions()
-                            } else {
-                                client.scanBluetoothTargets()
-                            }
-                        },
-                        onPickFilesBluetooth = { btMac, preferQuickShare ->
-                            onPickFiles { uris ->
-                                uris.forEach { client.sendUriViaBluetoothOrQuickShare(it, btMac, preferQuickShare) }
-                            }
-                        },
+                        onOpenSpeed = { showSpeedDialog = true },
+                        onToggleScreenOff = { hostActions.onToggleScreenOffMode(!hostActions.screenOffMode) },
+                        onOpenSettings = { showSettingsDialog = true },
                         onOpenSendInstaller = { showSendInstallerDialog = true },
-                        onPickStorageFolder = onPickStorageFolder,
-                        onResetStorageFolder = { client.setCustomDownloadLocation(null, "Download/DUO") },
-                        onOpenTransfer = { record -> client.openTransferFile(record) },
-                        onInstallAppsBatch = { records -> client.installTransferAppsSequentially(records) },
-                        onPickPackagesFromStorage = {
-                            onPickFiles { uris -> onLaunchPackageInstallerForUris(uris) }
-                        },
-                        onScanFolderForPackages = { onScannedUri ->
-                            onPickFolderToScanPackages(onScannedUri)
-                        },
-                        onInstallPackageUrisBatch = { uris -> client.installPackageUrisSequentially(uris) },
-                        onShareTransfer = { record -> client.shareTransferWithApps(record) },
-                        onDeleteTransfers = { ids -> client.deleteTransferFiles(ids, deleteLocalFile = true) },
-                        onClearAllTransfers = { client.clearAllTransfers(deleteLocalFiles = true) }
+                        onToggleAuthScreen = { showAuthScreen = !showAuthScreen }
                     )
-                    3 -> MusicScreen(
-                        strings = strings,
-                        client = client,
-                        state = state,
-                        windowsTracks = windowsTracks,
-                        androidTracks = androidTracks,
-                        spatialCardTransparencyPct = spatialCardTransparencyPct,
-                        hasExternalNetwork = hasExternalNetwork,
-                        hotspotState = hotspotState,
-                        onStartHotspotSync = { client.startHotspotSync() },
-                        onStopHotspotSync = { client.stopHotspotSync() },
-                        onOpenHotspotSettings = { ctxArg -> client.openSystemHotspotSettings(ctxArg) },
-                        onRunInBackground = onRunInBackground
-                    )
+                }
+
+                DuoStatusBanners(
+                    installerStatusBanner = installerStatusBanner,
+                    updateStatusText = updateStatusText,
+                    screenBlanked = state.screenBlanked,
+                    projectSecondOnlyLabel = strings.projectSecondOnly,
+                    onDismissInstallerBanner = { client.dismissInstallerStatusBanner() },
+                    onDismissUpdateStatus = { updateStatusText = "" },
+                    onRestoreBlankedScreen = {
+                        client.restoreAndroidScreenBrightness()
+                        client.requestProjectMode("duplicate", "android_to_win")
+                    }
+                )
+
+                if (!isMinimalMode) {
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(DuoColors.Hairline))
                 }
             }
 
-            if (showChrome) {
-                if (isMinimalMode) {
-                    val minimalTabs = buildList {
-                        add(0 to "Thiết bị")
-                        if (state.streamActive || tab == 1) add(1 to "Màn hình")
-                        add(3 to "Âm thanh")
-                        add(2 to "Tệp tin")
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(DuoColors.Canvas)
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .widthIn(max = 420.dp)
-                                .fillMaxWidth()
-                                .clip(CircleShape)
-                                .background(DuoColors.Surface)
-                                .border(1.dp, DuoColors.Hairline, CircleShape)
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            minimalTabs.forEach { (idx, label) ->
-                                val active = tab == idx
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(CircleShape)
-                                        .background(if (active) DuoColors.ActivePillBg else Color.Transparent)
-                                        .duoInteractive(CircleShape) {
-                                            isDisplayFullscreen = false
-                                            tab = idx
-                                        }
-                                        .padding(vertical = 9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        color = if (active) DuoColors.OnActivePill else DuoColors.InkSecondary
-                                    )
-                                }
-                            }
+            if (showAuthScreen && authSession == null) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    AuthScreen(
+                        authManager = client.authManager,
+                        discoveredHosts = discovered,
+                        defaultRelayUrl = savedRelayUrl,
+                        onVerified = {
+                            showAuthScreen = false
+                            tab = 0
+                        },
+                        onSkipToLan = {
+                            showAuthScreen = false
+                            tab = 0
                         }
-                    }
-                } else {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(DuoColors.Surface)
-                        .border(1.dp, DuoColors.Hairline)
-                ) {
-                    val narrowPortrait = maxWidth < 560.dp
-                    val ultraCompact = maxWidth < 380.dp
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = if (narrowPortrait) 6.dp else 12.dp,
-                                vertical = if (narrowPortrait) 6.dp else 8.dp
-                            ),
-                        horizontalArrangement = if (narrowPortrait) Arrangement.spacedBy(4.dp) else Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        listOf(
-                            0 to ("01" to strings.navConnect),
-                            1 to ("02" to strings.navDisplay),
-                            2 to ("03" to strings.navFiles),
-                            3 to ("04" to if (narrowPortrait && strings.navMusic.length > 10) "Âm thanh" else strings.navMusic)
-                        ).forEach { (idx, pair) ->
-                            val active = tab == idx
-                            Row(
-                                modifier = (if (narrowPortrait) Modifier.weight(1f) else Modifier)
-                                    .clip(CircleShape)
-                                    .background(if (active) DuoColors.ActivePillBg else Color.Transparent)
-                                    .onPreviewKeyEvent { ev ->
-                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && (tab == 0 || tab == 2)) {
-                                            tabFocusEpoch++
-                                            true
-                                        } else false
-                                    }
-                                    .duoInteractive(CircleShape) {
-                                        isDisplayFullscreen = false
-                                        tab = idx
-                                        if (idx == 0 || idx == 2) tabFocusEpoch++
-                                    }
-                                    .padding(
-                                        horizontal = if (ultraCompact) 4.dp else if (narrowPortrait) 4.dp else 14.dp,
-                                        vertical = 8.dp
-                                    ),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (!narrowPortrait) {
-                                    Text(
-                                        text = pair.first,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        color = if (active) DuoColors.Accent else DuoColors.InkMuted
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                }
-                                Text(
-                                    text = pair.second,
-                                    fontSize = if (ultraCompact) 10.sp else if (narrowPortrait) 11.sp else 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = if (active) DuoColors.OnActivePill else DuoColors.InkSecondary
-                                )
-                            }
-                        }
+                    )
+                }
+            } else {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (tab) {
+                        0 -> DuoConnectTabHost(
+                            isMinimalMode = isMinimalMode,
+                            client = client,
+                            state = state,
+                            strings = strings,
+                            langPref = langPref,
+                            discovered = discovered,
+                            hostClients = hostClients,
+                            accountSyncSnap = accountSyncSnap,
+                            accessibilityEnabled = accessibilityEnabled,
+                            connectEntryFocus = connectEntryFocus,
+                            onOpenAccessibility = hostActions.onOpenAccessibility,
+                            onRunInBackground = hostActions.onRunInBackground,
+                            onSelectTab = { nextTab, fs ->
+                                tab = nextTab
+                                isDisplayFullscreen = fs
+                            },
+                            onOpenAccountDialog = { showMinimalAccountDialog = true },
+                            onOpenProjectDialog = { dir ->
+                                projectDirectionDraft = dir
+                                showProjectDialog = true
+                            },
+                            onPendingWakePrompt = { pendingAndroidWakePrompt = it }
+                        )
+                        1 -> DisplayScreen(
+                            client = client,
+                            state = state,
+                            isFullscreen = isDisplayFullscreen,
+                            onToggleFullscreen = { isDisplayFullscreen = !isDisplayFullscreen }
+                        )
+                        2 -> DuoFilesTabHost(
+                            client = client,
+                            state = state,
+                            strings = strings,
+                            discovered = discovered,
+                            filesEntryFocus = filesEntryFocus,
+                            hostActions = hostActions,
+                            onOpenSendInstaller = { showSendInstallerDialog = true }
+                        )
+                        3 -> DuoMusicTabHost(
+                            client = client,
+                            state = state,
+                            strings = strings,
+                            hasExternalNetwork = hasExternalNetwork,
+                            hotspotState = hotspotState,
+                            hostActions = hostActions
+                        )
                     }
                 }
+
+                if (showChrome) {
+                    if (isMinimalMode) {
+                        DuoMinimalBottomBar(
+                            tab = tab,
+                            streamActive = state.streamActive,
+                            onSelectTab = { idx ->
+                                isDisplayFullscreen = false
+                                tab = idx
+                            }
+                        )
+                    } else {
+                        DuoAdvancedBottomBar(
+                            tab = tab,
+                            strings = strings,
+                            onSelectTab = { idx ->
+                                isDisplayFullscreen = false
+                                tab = idx
+                                if (idx == 0 || idx == 2) tabFocusEpoch++
+                            },
+                            onFocusUpToContent = { tabFocusEpoch++ }
+                        )
+                    }
                 }
             }
         }
-        }
 
-        if (hotspotPromptOpen) {
-            DuoHotspotSyncModal(
-                client = client,
-                hotspotState = hotspotState,
-                onRequestRuntimePermissions = onRequestRuntimePermissions,
-                onDismiss = {
-                    hotspotPromptDismissed = true
-                    hotspotPromptOpen = false
-                }
-            )
-        }
-
-        if (showMinimalAccountDialog) {
-            MinimalAccountSyncDialog(
-                accountSync = accountSyncSnap,
-                onSignIn = { type, id, pw -> client.signInAccount(type, id, pw) },
-                onSignOut = { client.signOutAccount() },
-                onSyncNow = { client.syncAccountNow() },
-                onDismiss = { showMinimalAccountDialog = false }
-            )
-        }
-
-        if (showSettingsDialog) {
-            DuoSettingsModal(
-                client = client,
-                state = state,
-                strings = strings,
-                discovered = discovered,
-                logEntries = logEntries,
-                langPref = langPref,
-                effectiveLangCode = effectiveLangCode,
-                syncAllDevicesLang = syncAllDevicesLang,
-                onChangeSyncAllDevicesLang = { syncAllDevicesLang = it },
-                settingsTab = settingsTab,
-                onChangeSettingsTab = { settingsTab = it },
-                updateInfo = updateInfo,
-                onUpdateInfo = { updateInfo = it },
-                updateStatusText = updateStatusText,
-                onUpdateStatusText = { updateStatusText = it },
-                downloadingUpdate = downloadingUpdate,
-                onDownloadingUpdate = { downloadingUpdate = it },
-                hostActions = hostActions.copy(
-                    onOpenSpeedTest = { showSpeedDialog = true },
-                    onOpenSendInstaller = { showSendInstallerDialog = true }
-                ),
-                onDismiss = { showSettingsDialog = false }
-            )
-        }
-
-        if (showSpeedDialog) {
-            NetworkSpeedDialog(
-                snapshot = speedSnapshot,
-                onRetest = {
-                    if (!speedSnapshot.testing) {
-                        scope.launch {
-                            speedSnapshot = speedSnapshot.copy(testing = true)
-                            speedSnapshot = NetworkSpeedMonitor.runFullTest(appCtx)
-                        }
-                    }
-                },
-                onDismiss = { showSpeedDialog = false }
-            )
-        }
-
-        val modeLoadingOverlay by client.modeLoadingOverlay.collectAsState()
-        DuoSpeakerAndIdentifyOverlays(
-            state = state,
-            fileReceivedToast = fileReceivedToast,
-            identifyOverlay = identifyOverlay,
-            modeLoadingOverlay = modeLoadingOverlay,
-            screenOffMode = screenOffMode,
-            onToggleScreenOffMode = onToggleScreenOffMode,
-            kvmCursor = kvmCursor,
-            showKeymapGuide3s = showKeymapGuide3s,
-            onboardingDone = onboardingDone,
-            onDismissKeymapGuide = { client.dismissKeymapGuide3s() }
-        )
-
-        DuoSecondaryModals(
+        DuoAppModalsHost(
             client = client,
             state = state,
             strings = strings,
             discovered = discovered,
-            bluetoothTargets = bluetoothTargets,
-            incomingInstallerOffer = incomingInstallerOffer,
-            installerProgress = installerProgress,
-            installerSendState = installerSendState,
+            hotspotState = hotspotState,
+            accountSyncSnap = accountSyncSnap,
+            isMinimalMode = isMinimalMode,
+            onboardingDone = onboardingDone,
+            langPref = langPref,
+            effectiveLangCode = effectiveLangCode,
+            hostActions = hostActions,
+            hotspotPromptOpen = hotspotPromptOpen,
+            onDismissHotspotPrompt = {
+                hotspotPromptDismissed = true
+                hotspotPromptOpen = false
+            },
+            showMinimalAccountDialog = showMinimalAccountDialog,
+            onDismissMinimalAccountDialog = { showMinimalAccountDialog = false },
+            showSettingsDialog = showSettingsDialog,
+            onDismissSettingsDialog = { showSettingsDialog = false },
+            settingsTab = settingsTab,
+            onChangeSettingsTab = { settingsTab = it },
+            updateInfo = updateInfo,
+            onUpdateInfo = { updateInfo = it },
+            updateStatusText = updateStatusText,
+            onUpdateStatusText = { updateStatusText = it },
+            downloadingUpdate = downloadingUpdate,
+            onDownloadingUpdate = { downloadingUpdate = it },
+            showSpeedDialog = showSpeedDialog,
+            speedSnapshot = speedSnapshot,
+            onSpeedSnapshotChange = { speedSnapshot = it },
+            onDismissSpeedDialog = { showSpeedDialog = false },
             showProjectDialog = showProjectDialog,
             projectDirectionDraft = projectDirectionDraft,
             onChangeProjectDirection = { projectDirectionDraft = it },
@@ -2024,133 +1207,17 @@ private fun DuoAndroidApp(
             onDismissProjectDialog = { showProjectDialog = false },
             showAndroidSecondOnlyConfirm = showAndroidSecondOnlyConfirm,
             onDismissAndroidSecondOnlyConfirm = { showAndroidSecondOnlyConfirm = false },
-            pendingHostSecondOnly = pendingHostSecondOnly,
             pendingAndroidWakePrompt = pendingAndroidWakePrompt,
             onDismissPendingAndroidWakePrompt = { pendingAndroidWakePrompt = null },
-            usbConnectPrompt = if (isMinimalMode || usbHostLocked || state.isActingAsHost) null else usbConnectPrompt,
             showSendInstallerDialog = showSendInstallerDialog,
+            onOpenSendInstallerDialog = { showSendInstallerDialog = true },
             onDismissSendInstallerDialog = { showSendInstallerDialog = false },
-            onRequestRuntimePermissions = onRequestRuntimePermissions,
-            onboardingDone = onboardingDone || isMinimalMode,
-            langPref = langPref,
-            customKeyBindings = customKeyBindings,
-            learningDpadSlot = learningDpadSlot,
+            onOpenSpeedDialog = { showSpeedDialog = true },
             showLangDialog = showLangDialog,
             onOpenLangDialog = { showLangDialog = true },
             onDismissLangDialog = { showLangDialog = false },
             syncAllDevicesLang = syncAllDevicesLang,
             onChangeSyncAllDevicesLang = { syncAllDevicesLang = it }
         )
-    }
-}
-
-@Composable
-private fun DuoTransportStatusIcons(
-    isHost: Boolean,
-    isConnected: Boolean,
-    usbCount: Int,
-    wifiCount: Int,
-    hotspotCount: Int,
-    compact: Boolean
-) {
-    val total = usbCount + wifiCount + hotspotCount
-    val iconSize = if (compact) 9.5.dp else 12.dp
-    val fontSize = if (compact) 9.sp else 10.sp
-    val lineHeight = if (compact) 10.sp else 11.sp
-    val activeOrange = DuoColors.Accent
-    val disconnectedGray = Color(0xFF8E8A82)
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
-    ) {
-        if (!isHost) {
-            val (secIcon, secDesc) = when {
-                !isConnected -> Icons.Rounded.LinkOff to "Chưa có kết nối"
-                usbCount > 0 -> Icons.Rounded.Usb to "Đã kết nối với Host qua USB / Type-C"
-                hotspotCount > 0 -> Icons.Rounded.WifiTethering to "Đã kết nối với Host qua Hotspot"
-                else -> Icons.Rounded.Wifi to "Đã kết nối với Host qua Wi-Fi"
-            }
-            Icon(
-                imageVector = secIcon,
-                contentDescription = secDesc,
-                tint = if (isConnected) activeOrange else disconnectedGray,
-                modifier = Modifier.size(iconSize)
-            )
-        } else if (total == 0) {
-            Icon(
-                imageVector = Icons.Rounded.LinkOff,
-                contentDescription = "Chưa có kết nối",
-                tint = disconnectedGray,
-                modifier = Modifier.size(iconSize)
-            )
-        } else {
-            if (usbCount > 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Usb,
-                        contentDescription = "USB ($usbCount)",
-                        tint = activeOrange,
-                        modifier = Modifier.size(iconSize)
-                    )
-                    Text(
-                        text = "$usbCount",
-                        fontSize = fontSize,
-                        lineHeight = lineHeight,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        color = activeOrange
-                    )
-                }
-            }
-            if (wifiCount > 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Wifi,
-                        contentDescription = "Wi-Fi ($wifiCount)",
-                        tint = activeOrange,
-                        modifier = Modifier.size(iconSize)
-                    )
-                    Text(
-                        text = "$wifiCount",
-                        fontSize = fontSize,
-                        lineHeight = lineHeight,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        color = activeOrange
-                    )
-                }
-            }
-            if (hotspotCount > 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WifiTethering,
-                        contentDescription = "Hotspot ($hotspotCount)",
-                        tint = activeOrange,
-                        modifier = Modifier.size(iconSize)
-                    )
-                    Text(
-                        text = "$hotspotCount",
-                        fontSize = fontSize,
-                        lineHeight = lineHeight,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        color = activeOrange
-                    )
-                }
-            }
-        }
     }
 }

@@ -53,6 +53,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -150,6 +151,7 @@ fun SuperDeviceScreen(
         val density = LocalDensity.current
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
+        if (wPx < 2f || hPx < 2f) return@BoxWithConstraints
         val minDimPx = minOf(wPx, hPx)
 
         val cx = wPx * 0.5f
@@ -159,10 +161,9 @@ fun SuperDeviceScreen(
         val centerRadiusPx = with(density) { centerRadiusDp.toPx() }
         val orbRadiusPx = with(density) { orbRadiusDp.toPx() }
         val dockedOrbitPx = centerRadiusPx + orbRadiusPx - with(density) { 4.dp.toPx() }
-        val outerOrbitPx = (minDimPx * 0.36f).coerceIn(
-            centerRadiusPx + orbRadiusPx * 2.5f,
-            with(density) { 210.dp.toPx() }
-        )
+        val minOrbitPx = centerRadiusPx + orbRadiusPx * 2.5f
+        val maxOrbitPx = maxOf(minOrbitPx + 1f, with(density) { 210.dp.toPx() })
+        val outerOrbitPx = (minDimPx * 0.36f).coerceIn(minOrbitPx, maxOrbitPx)
 
         val accentColor = DuoColors.Accent
         val isDark = DuoColors.isDark
@@ -367,6 +368,7 @@ fun SuperDeviceScreen(
         }
 
         allPositioned.forEach { (node, targetX, targetY) ->
+            key(node.key) {
             val docked = node.connected
             val isDragging = draggingKey == node.key
             val isConnecting = connectingKey == node.key
@@ -525,6 +527,7 @@ fun SuperDeviceScreen(
                     textAlign = TextAlign.Center,
                     lineHeight = 14.5.sp
                 )
+            }
             }
         }
 

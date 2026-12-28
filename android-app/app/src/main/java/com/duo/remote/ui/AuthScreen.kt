@@ -137,241 +137,56 @@ fun AuthScreen(
                 }
             }
 
-            val heroContent: @Composable () -> Unit = {
-                val d = metrics.circleDiameter
-                Box(
-                    modifier = Modifier
-                        .width(d * 1.82f)
-                        .height(d * 1.44f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .size(d)
-                            .aspectRatio(1f)
-                            .shadow(14.dp, CircleShape)
-                            .clip(CircleShape)
-                            .background(Color(0xFF080808))
-                            .padding(start = 22.dp, end = 42.dp, top = 20.dp, bottom = 24.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("TRUSTED ONCE", fontSize = 9.sp, letterSpacing = 1.4.sp, color = DuoColors.Accent)
-                            Text("4 Channels", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                            Text(
-                                "Verify via Email, Phone, Telegram, or Zalo to pair globally.",
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                color = Color(0xFFA29F99)
-                            )
+            val formModel = AuthFormModel(
+                channel = channel,
+                activePlaceholder = activeSpec.placeholder,
+                serverUrl = serverUrl,
+                target = target,
+                challengeId = challengeId,
+                otpCode = otpCode,
+                deliveryMsg = deliveryMsg,
+                sandboxCode = sandboxCode,
+                errorMsg = errorMsg,
+                busy = busy,
+                onSelectChannel = { id ->
+                    channel = id
+                    challengeId = ""
+                    otpCode = ""
+                    sandboxCode = ""
+                    deliveryMsg = ""
+                    errorMsg = null
+                },
+                onServerUrlChange = { serverUrl = it },
+                onTargetChange = { target = it },
+                onOtpChange = { otpCode = it },
+                onFillSandboxOtp = { otpCode = sandboxCode },
+                onSendOtp = {
+                    scope.launch {
+                        busy = true
+                        errorMsg = null
+                        deliveryMsg = ""
+                        sandboxCode = ""
+                        val res = authManager.requestOtp(serverUrl, channel, target)
+                        busy = false
+                        if (!res.ok) {
+                            errorMsg = res.error
+                        } else {
+                            challengeId = res.challengeId
+                            deliveryMsg = res.message
+                            sandboxCode = res.sandboxCode
                         }
                     }
-
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .offset(x = (-2).dp, y = (-2).dp)
-                            .size(d)
-                            .aspectRatio(1f)
-                            .shadow(12.dp, CircleShape)
-                            .clip(CircleShape)
-                            .background(pearlescentLightCircleBrush())
-                            .border(1.dp, Color.White, CircleShape)
-                            .padding(start = 28.dp, end = 20.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("WORLDWIDE WAN", fontSize = 9.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.Accent)
-                            Text("Any Network", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
-                            Text(
-                                "Works on Wi-Fi, 5G/4G, USB 0ms, or anywhere on Earth.",
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                color = DuoColors.InkSecondary
-                            )
-                        }
+                },
+                onVerifyOtp = {
+                    scope.launch {
+                        busy = true
+                        errorMsg = null
+                        val res = authManager.verifyOtp(serverUrl, challengeId, otpCode)
+                        busy = false
+                        if (res.ok) onVerified() else errorMsg = res.error
                     }
                 }
-            }
-
-            val formContent: @Composable () -> Unit = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(DuoColors.Surface)
-                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(20.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(11.dp)
-                ) {
-                    EditorialKicker("Select Verification Channel")
-
-                    // 4 Channel Chips (D-Pad, Mouse, Touch friendly!)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AUTH_CHANNELS.forEach { spec ->
-                            val selected = channel == spec.id
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(if (selected) DuoColors.InkPrimary else DuoColors.Canvas)
-                                    .border(1.dp, if (selected) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
-                                    .duoInteractive(CircleShape) {
-                                        channel = spec.id
-                                        challengeId = ""
-                                        otpCode = ""
-                                        sandboxCode = ""
-                                        deliveryMsg = ""
-                                        errorMsg = null
-                                    }
-                                    .padding(vertical = 9.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = spec.label,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (selected) DuoColors.Surface else DuoColors.InkPrimary
-                                )
-                            }
-                        }
-                    }
-
-                    // Auth Server (Cloud Relay or LAN PC)
-                    OutlinedTextField(
-                        value = serverUrl,
-                        onValueChange = { serverUrl = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Cloud Relay or Host URL", fontSize = 11.5.sp) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = DuoColors.InkPrimary,
-                            unfocusedBorderColor = DuoColors.Hairline
-                        )
-                    )
-
-                    // Target input + Request OTP button
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = target,
-                            onValueChange = { target = it },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            placeholder = { Text(activeSpec.placeholder, fontSize = 12.sp) },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = DuoColors.InkPrimary,
-                                unfocusedBorderColor = DuoColors.Hairline
-                            )
-                        )
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    busy = true
-                                    errorMsg = null
-                                    deliveryMsg = ""
-                                    sandboxCode = ""
-                                    val res = authManager.requestOtp(serverUrl, channel, target)
-                                    busy = false
-                                    if (!res.ok) {
-                                        errorMsg = res.error
-                                    } else {
-                                        challengeId = res.challengeId
-                                        deliveryMsg = res.message
-                                        sandboxCode = res.sandboxCode
-                                    }
-                                }
-                            },
-                            enabled = !busy && target.isNotBlank(),
-                            modifier = Modifier.height(50.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
-                        ) {
-                            Text(if (busy) "..." else "Send OTP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    if (deliveryMsg.isNotBlank()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(DuoColors.Canvas)
-                                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(deliveryMsg, fontSize = 11.5.sp, color = DuoColors.InkPrimary)
-                            if (sandboxCode.isNotBlank()) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(DuoColors.Surface)
-                                        .border(1.dp, DuoColors.Accent, CircleShape)
-                                        .duoInteractive(CircleShape) { otpCode = sandboxCode }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "OTP: $sandboxCode (Tap to fill)",
-                                        fontSize = 12.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        color = DuoColors.Accent
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (challengeId.isNotBlank()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = otpCode,
-                                onValueChange = { otpCode = it.filter(Char::isDigit).take(6) },
-                                modifier = Modifier.weight(1f),
-                                singleLine = true,
-                                placeholder = { Text("6-digit OTP code", fontSize = 12.sp) },
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        errorMsg = null
-                                        val res = authManager.verifyOtp(serverUrl, challengeId, otpCode)
-                                        busy = false
-                                        if (res.ok) onVerified() else errorMsg = res.error
-                                    }
-                                },
-                                enabled = !busy && otpCode.length == 6,
-                                modifier = Modifier.height(50.dp),
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
-                            ) {
-                                Text("Verify", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
-                            }
-                        }
-                    }
-
-                    if (errorMsg != null) {
-                        Text(errorMsg!!, fontSize = 11.5.sp, color = Color(0xFFB73A2B))
-                    }
-                }
-            }
+            )
 
             if (metrics.isWide) {
                 Row(
@@ -379,13 +194,247 @@ fun AuthScreen(
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) { heroContent() }
-                    Box(modifier = Modifier.weight(1.1f)) { formContent() }
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        AuthHeroVisual(circleDiameter = metrics.circleDiameter)
+                    }
+                    Box(modifier = Modifier.weight(1.1f)) {
+                        AuthOtpFormCard(model = formModel)
+                    }
                 }
             } else {
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { heroContent() }
-                formContent()
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    AuthHeroVisual(circleDiameter = metrics.circleDiameter)
+                }
+                AuthOtpFormCard(model = formModel)
             }
         }
+    }
+}
+
+private data class AuthFormModel(
+    val channel: String,
+    val activePlaceholder: String,
+    val serverUrl: String,
+    val target: String,
+    val challengeId: String,
+    val otpCode: String,
+    val deliveryMsg: String,
+    val sandboxCode: String,
+    val errorMsg: String?,
+    val busy: Boolean,
+    val onSelectChannel: (String) -> Unit,
+    val onServerUrlChange: (String) -> Unit,
+    val onTargetChange: (String) -> Unit,
+    val onOtpChange: (String) -> Unit,
+    val onFillSandboxOtp: () -> Unit,
+    val onSendOtp: () -> Unit,
+    val onVerifyOtp: () -> Unit
+)
+
+@Composable
+private fun AuthHeroVisual(circleDiameter: androidx.compose.ui.unit.Dp) {
+    Box(
+        modifier = Modifier
+            .width(circleDiameter * 1.82f)
+            .height(circleDiameter * 1.44f),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .size(circleDiameter)
+                .aspectRatio(1f)
+                .shadow(14.dp, CircleShape)
+                .clip(CircleShape)
+                .background(Color(0xFF080808))
+                .padding(start = 22.dp, end = 42.dp, top = 20.dp, bottom = 24.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("TRUSTED ONCE", fontSize = 9.sp, letterSpacing = 1.4.sp, color = DuoColors.Accent)
+                Text("4 Channels", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text(
+                    "Verify via Email, Phone, Telegram, or Zalo to pair globally.",
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = Color(0xFFA29F99)
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .offset(x = (-2).dp, y = (-2).dp)
+                .size(circleDiameter)
+                .aspectRatio(1f)
+                .shadow(12.dp, CircleShape)
+                .clip(CircleShape)
+                .background(pearlescentLightCircleBrush())
+                .border(1.dp, Color.White, CircleShape)
+                .padding(start = 28.dp, end = 20.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("WORLDWIDE WAN", fontSize = 9.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.Accent)
+                Text("Any Network", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
+                Text(
+                    "Works on Wi-Fi, 5G/4G, USB 0ms, or anywhere on Earth.",
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = DuoColors.InkSecondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthOtpFormCard(model: AuthFormModel) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(DuoColors.Surface)
+            .border(1.dp, DuoColors.Hairline, RoundedCornerShape(20.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp)
+    ) {
+        EditorialKicker("Select Verification Channel")
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AUTH_CHANNELS.forEach { spec ->
+                val selected = model.channel == spec.id
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .background(if (selected) DuoColors.InkPrimary else DuoColors.Canvas)
+                        .border(1.dp, if (selected) DuoColors.InkPrimary else DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) { model.onSelectChannel(spec.id) }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = spec.label,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (selected) DuoColors.Surface else DuoColors.InkPrimary
+                    )
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = model.serverUrl,
+            onValueChange = model.onServerUrlChange,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Cloud Relay or Host URL", fontSize = 11.5.sp) },
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = DuoColors.InkPrimary,
+                unfocusedBorderColor = DuoColors.Hairline
+            )
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = model.target,
+                onValueChange = model.onTargetChange,
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text(model.activePlaceholder, fontSize = 12.sp) },
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = DuoColors.InkPrimary,
+                    unfocusedBorderColor = DuoColors.Hairline
+                )
+            )
+            Button(
+                onClick = model.onSendOtp,
+                enabled = !model.busy && model.target.isNotBlank(),
+                modifier = Modifier.height(50.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.InkPrimary)
+            ) {
+                Text(if (model.busy) "..." else "Send OTP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        AuthOtpVerifySection(model = model)
+    }
+}
+
+@Composable
+private fun AuthOtpVerifySection(model: AuthFormModel) {
+    if (model.deliveryMsg.isNotBlank()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(DuoColors.Canvas)
+                .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(model.deliveryMsg, fontSize = 11.5.sp, color = DuoColors.InkPrimary)
+            if (model.sandboxCode.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(DuoColors.Surface)
+                        .border(1.dp, DuoColors.Accent, CircleShape)
+                        .duoInteractive(CircleShape) { model.onFillSandboxOtp() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "OTP: ${model.sandboxCode} (Tap to fill)",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.Accent
+                    )
+                }
+            }
+        }
+    }
+
+    if (model.challengeId.isNotBlank()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = model.otpCode,
+                onValueChange = { model.onOtpChange(it.filter(Char::isDigit).take(6)) },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text("6-digit OTP code", fontSize = 12.sp) },
+                shape = RoundedCornerShape(12.dp)
+            )
+            Button(
+                onClick = model.onVerifyOtp,
+                enabled = !model.busy && model.otpCode.length == 6,
+                modifier = Modifier.height(50.dp),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent)
+            ) {
+                Text("Verify", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
+            }
+        }
+    }
+
+    if (model.errorMsg != null) {
+        Text(model.errorMsg, fontSize = 11.5.sp, color = Color(0xFFB73A2B))
     }
 }
