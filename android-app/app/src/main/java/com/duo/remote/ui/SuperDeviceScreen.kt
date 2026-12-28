@@ -1,9 +1,17 @@
 package com.duo.remote.ui
 
 import android.os.Build
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -52,9 +60,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -84,6 +94,7 @@ import com.duo.remote.core.SuperDeviceEngine
 import com.duo.remote.core.SuperDeviceFormFactor
 import com.duo.remote.core.SuperDeviceNode
 import com.duo.remote.network.AndroidAccountSyncSnapshot
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -112,6 +123,7 @@ fun SuperDeviceScreen(
     selfFormFactor: SuperDeviceFormFactor,
     devices: List<SuperDeviceNode>,
     connectingKey: String?,
+    bulkBusy: Boolean = false,
     statusHint: String,
     internetError: String?,
     accountSync: AndroidAccountSyncSnapshot,
@@ -121,7 +133,7 @@ fun SuperDeviceScreen(
     onExtendScreen: (SuperDeviceNode) -> Unit,
     onSendFiles: (SuperDeviceNode) -> Unit,
     onDisconnectDevice: (SuperDeviceNode) -> Unit,
-    onRefreshScan: () -> Unit,
+    onToggleAllDevices: () -> Unit,
     onOpenAccountDialog: () -> Unit
 ) {
     var actionSheetKey by remember { mutableStateOf<String?>(null) }
@@ -129,6 +141,24 @@ fun SuperDeviceScreen(
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var nearCenter by remember { mutableStateOf(false) }
+    var hubPulseEpoch by remember { mutableIntStateOf(0) }
+
+    val hubRipple = remember { Animatable(0f) }
+    LaunchedEffect(hubPulseEpoch) {
+        hubRipple.snapTo(0f)
+        hubRipple.animateTo(1f, tween(860, easing = FastOutSlowInEasing))
+    }
+
+    val floatTransition = rememberInfiniteTransition(label = "superOrbFloat")
+    val floatPhase by floatTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "superOrbFloatPhase"
+    )
 
     val centerScale by animateFloatAsState(
         targetValue = if (nearCenter) 1.11f else 1.0f,
@@ -225,6 +255,17 @@ fun SuperDeviceScreen(
                 style = Stroke(width = 1.2f)
             )
 
+            // Expanding warm radar ripple emitted from center Host orb on open & tap
+            val rp = hubRipple.value
+            if (rp > 0.01f && rp < 0.99f) {
+                drawCircle(
+                    color = accentColor.copy(alpha = (1f - rp) * 0.55f),
+                    radius = centerRadiusPx + (outerOrbitPx * 1.45f) * rp,
+                    center = center,
+                    style = Stroke(width = 3f * (1f - rp * 0.5f))
+                )
+            }
+
             // Subtle glowing orbital dust dots
             drawCircle(
                 color = accentColor.copy(alpha = if (isDark) 0.36f else 0.26f),
@@ -275,7 +316,10 @@ fun SuperDeviceScreen(
             }
         }
 
-        // 3. Center Hub Orb: THIS DEVICE
+        val dockedDevices = remember(devices) { devices.filter { it.connected } }
+        val orbitalDevices = remember(devices) { devices.filter { !it.connected } }
+
+        // 3. Center Hub Orb: THIS DEVICE — 1st tap connects all secondary devices, 2nd tap disconnects all
         Box(
             modifier = Modifier
                 .offset {
@@ -299,16 +343,44 @@ fun SuperDeviceScreen(
                 .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                 .duoInteractive(CircleShape) {
                     actionSheetKey = null
-                    onRefreshScan()
+                    hubPulseEpoch++
+                    onToggleAllDevices()
                 },
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = iconForFormFactor(selfFormFactor),
-                contentDescription = selfName,
-                tint = Color.White,
-                modifier = Modifier.size(centerRadiusDp * 0.82f)
-            )
+            if (bulkBusy) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.6.dp,
+                    modifier = Modifier.size(centerRadiusDp * 0.72f)
+                )
+            } else {
+                Icon(
+                    imageVector = iconForFormFactor(selfFormFactor),
+                    contentDescription = selfName,
+                    tint = Color.White,
+                    modifier = Modifier.size(centerRadiusDp * 0.82f)
+                )
+            }
+            if (dockedDevices.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(DuoColors.Surface)
+                        .border(1.5.dp, DuoColors.Accent, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${dockedDevices.size}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = DuoColors.Accent
+                    )
+                }
+            }
         }
 
         // Center device name
@@ -334,10 +406,7 @@ fun SuperDeviceScreen(
             )
         }
 
-        // 4. Surrounding Device Orbs (Docked Connected + Outer Orbital Arc)
-        val dockedDevices = remember(devices) { devices.filter { it.connected } }
-        val orbitalDevices = remember(devices) { devices.filter { !it.connected } }
-
+        // 4. Surrounding Device Orbs (bloom radially outward from Host orb, then float weightlessly)
         val dockedAngles = listOf(-215.0, -325.0, -185.0, -355.0, -245.0, -295.0)
         val allPositioned = remember(dockedDevices, orbitalDevices, cx, cy, dockedOrbitPx, outerOrbitPx) {
             buildList {
@@ -367,28 +436,50 @@ fun SuperDeviceScreen(
             }
         }
 
-        allPositioned.forEach { (node, targetX, targetY) ->
+        allPositioned.forEachIndexed { orbIndex, (node, targetX, targetY) ->
             key(node.key) {
             val docked = node.connected
             val isDragging = draggingKey == node.key
             val isConnecting = connectingKey == node.key
 
+            // Radial burst outward from Host center orb (cx, cy) -> orbital position
+            val burstProgress = remember { Animatable(0f) }
+            LaunchedEffect(Unit) {
+                delay((orbIndex.coerceAtMost(9)) * 42L)
+                burstProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.74f,
+                        stiffness = Spring.StiffnessLow
+                    )
+                )
+            }
+
             val animX by animateDpAsState(
                 targetValue = with(density) { targetX.toDp() },
-                animationSpec = tween(380, easing = FastOutSlowInEasing),
+                animationSpec = tween(420, easing = FastOutSlowInEasing),
                 label = "orbX_${node.key}"
             )
             val animY by animateDpAsState(
                 targetValue = with(density) { targetY.toDp() },
-                animationSpec = tween(380, easing = FastOutSlowInEasing),
+                animationSpec = tween(420, easing = FastOutSlowInEasing),
                 label = "orbY_${node.key}"
             )
 
-            val drawX = if (isDragging) targetX + dragOffsetX else with(density) { animX.toPx() }
-            val drawY = if (isDragging) targetY + dragOffsetY else with(density) { animY.toPx() }
+            val p = burstProgress.value
+            val settledX = with(density) { animX.toPx() }
+            val settledY = with(density) { animY.toPx() }
+            val seedPhase = remember(node.key) { (node.key.hashCode() and 0xFF) * 0.085f }
+            val floatAmpPx = with(density) { (if (docked) 2.2.dp else 5.2.dp).toPx() } * p.coerceIn(0f, 1f)
+            val floatDx = if (isDragging) 0f else cos((floatPhase + seedPhase).toDouble()).toFloat() * floatAmpPx * 0.55f
+            val floatDy = if (isDragging) 0f else sin((floatPhase + seedPhase * 1.3f).toDouble()).toFloat() * floatAmpPx
+
+            val drawX = if (isDragging) targetX + dragOffsetX else cx + (settledX - cx) * p + floatDx
+            val drawY = if (isDragging) targetY + dragOffsetY else cy + (settledY - cy) * p + floatDy
             val diameterDp = if (docked) orbRadiusDp * 1.72f else orbRadiusDp * 2f
             val boxHalfW = with(density) { 58.dp.toPx() }
             val halfOrbPx = with(density) { (diameterDp / 2f).toPx() }
+            val orbScale = 0.30f + 0.70f * p.coerceIn(0f, 1.06f)
 
             Column(
                 modifier = Modifier
@@ -397,6 +488,11 @@ fun SuperDeviceScreen(
                             (drawX - boxHalfW).roundToInt(),
                             (drawY - halfOrbPx).roundToInt()
                         )
+                    }
+                    .graphicsLayer {
+                        scaleX = orbScale
+                        scaleY = orbScale
+                        alpha = p.coerceIn(0f, 1f)
                     }
                     .width(116.dp)
                     .pointerInput(node.key, targetX, targetY) {
@@ -723,7 +819,7 @@ fun SuperDeviceScreen(
                 }
                 else -> {
                     Text(
-                        text = "Chạm hoặc kéo vào tâm để kết nối · Nhấn giữ để chọn tác vụ",
+                        text = "Chạm tâm để kết nối / ngắt tất cả · Chạm thiết bị để điều khiển · Nhấn giữ chọn tác vụ",
                         fontSize = 11.sp,
                         color = DuoColors.InkMuted,
                         textAlign = TextAlign.Center

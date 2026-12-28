@@ -210,7 +210,10 @@ export const App: React.FC = () => {
   });
   const [minimalAccountModalOpen, setMinimalAccountModalOpen] = useState<boolean>(false);
   const [superConnectingKey, setSuperConnectingKey] = useState<string | null>(null);
+  const [superBulkBusy, setSuperBulkBusy] = useState<boolean>(false);
   const [superStatusHint, setSuperStatusHint] = useState<string>('');
+  const lastHubBulkActionRef = useRef<'connect' | 'disconnect' | null>(null);
+  const superHintTimerRef = useRef<number | null>(null);
   const pendingSmartControlRef = useRef<{
     matchName: string;
     matchIp: string;
@@ -3573,6 +3576,90 @@ export const App: React.FC = () => {
     }
   };
 
+  // Center Host orb 1-click toggle: 1st click connects ALL secondary devices, 2nd click disconnects ALL!
+  const handleToggleAllSuperDevices = async () => {
+    if (superBulkBusy) return;
+    if (superHintTimerRef.current !== null) {
+      window.clearTimeout(superHintTimerRef.current);
+      superHintTimerRef.current = null;
+    }
+
+    const connectedNodes = superDevices.filter((d) => d.connected);
+    const connectableNodes = superDevices.filter(
+      (d) => d.connected || d.online || Boolean(d.adbSerial) || Boolean(d.lanIp)
+    );
+    const shouldDisconnectAll =
+      connectedNodes.length > 0 &&
+      (connectedNodes.length >= Math.max(1, connectableNodes.length) ||
+        lastHubBulkActionRef.current === 'connect');
+
+    setSuperBulkBusy(true);
+    pendingSmartControlRef.current = null;
+    setSuperConnectingKey(null);
+
+    try {
+      if (shouldDisconnectAll) {
+        lastHubBulkActionRef.current = 'disconnect';
+        setSuperStatusHint(`Đang ngắt kết nối ${connectedNodes.length} thiết bị...`);
+        const activePeers = [...peersRef.current];
+        await Promise.allSettled(
+          activePeers.map((p) => window.duo?.disconnectPeer?.(p.peerId))
+        );
+        if (remotePcSession?.connected) {
+          handleDisconnectRemotePc();
+        }
+        setSuperStatusHint('Đã ngắt kết nối toàn bộ thiết bị');
+        superHintTimerRef.current = window.setTimeout(() => setSuperStatusHint(''), 2400);
+      } else {
+        lastHubBulkActionRef.current = 'connect';
+        const targets = superDevices.filter((d) => !d.connected);
+        void refreshAdb();
+        void window.duo?.triggerAccountSyncNow?.();
+
+        if (targets.length === 0) {
+          setSuperStatusHint('Đang quét thiết bị xung quanh...');
+          superHintTimerRef.current = window.setTimeout(() => setSuperStatusHint(''), 2200);
+          return;
+        }
+
+        setSuperStatusHint(`Đang kết nối toàn bộ thiết bị (${targets.length})...`);
+        await Promise.allSettled(
+          targets.map(async (node) => {
+            if (node.adbSerial) {
+              await window.duo?.enableUsbBridge?.(node.adbSerial);
+              return;
+            }
+            if (node.lanIp) {
+              if (!node.online) {
+                await window.duo?.wakeDevice?.(node.lanIp, {
+                  pushInstaller: false,
+                  targetOs: node.os,
+                });
+              }
+              await window.duo?.inviteDevice?.(node.lanIp, node.discovered?.peerId);
+              return;
+            }
+            if (node.accountDevice?.lanIp) {
+              if (!node.online) {
+                await window.duo?.wakeDevice?.(node.accountDevice.lanIp, {
+                  pushInstaller: false,
+                  targetOs: node.os,
+                });
+              }
+              await window.duo?.inviteDevice?.(
+                node.accountDevice.lanIp,
+                node.accountDevice.deviceKey
+              );
+            }
+          })
+        );
+        superHintTimerRef.current = window.setTimeout(() => setSuperStatusHint(''), 4200);
+      }
+    } finally {
+      setSuperBulkBusy(false);
+    }
+  };
+
   // Load persisted Spatial Audio configuration on mount
   useEffect(() => {
     void window.duo?.getSpatialAudioConfig?.().then((loaded) => {
@@ -4946,6 +5033,7 @@ export const App: React.FC = () => {
               selfName={host?.deviceName || 'Windows PC'}
               devices={superDevices}
               connectingKey={superConnectingKey}
+              bulkBusy={superBulkBusy}
               statusHint={superStatusHint}
               accountSync={accountSync}
               activeControlLabel={
@@ -4974,11 +5062,12 @@ export const App: React.FC = () => {
               }}
               onDisconnectDevice={(node) => {
                 if (node.peer) {
-                  void window.duo?.removeDevice?.(node.peer.peerId);
+                  void window.duo?.disconnectPeer?.(node.peer.peerId);
                 } else if (remotePcSession?.connected && node.os === 'windows') {
                   handleDisconnectRemotePc();
                 }
               }}
+              onToggleAllDevices={() => void handleToggleAllSuperDevices()}
               onRefreshScan={() => {
                 void refreshAdb();
                 void window.duo?.triggerAccountSyncNow?.();

@@ -331,9 +331,13 @@ class DuoClient(private val context: Context) {
     private val _smartConnectingKey = MutableStateFlow<String?>(null)
     val smartConnectingKey: StateFlow<String?> = _smartConnectingKey.asStateFlow()
 
+    private val _smartBulkBusy = MutableStateFlow(false)
+    val smartBulkBusy: StateFlow<Boolean> = _smartBulkBusy.asStateFlow()
+
     private val _smartStatusHint = MutableStateFlow("")
     val smartStatusHint: StateFlow<String> = _smartStatusHint.asStateFlow()
 
+    @Volatile private var lastHubBulkAction: String? = null // "connect" | "disconnect"
     @Volatile private var pendingSmartAction: Pair<String, () -> Unit>? = null // ("control"|"extend", onOpenDisplay)
 
     val accountSyncManager: com.duo.remote.network.AndroidAccountSyncManager by lazy {
@@ -722,6 +726,81 @@ class DuoClient(private val context: Context) {
                 }
             } finally {
                 _smartConnectingKey.value = null
+                _smartStatusHint.value = ""
+            }
+        }
+    }
+
+    /**
+     * Center Host orb 1-tap toggle on Android Super Device UI:
+     * - 1st tap: connects ALL reachable secondary devices (USB/LAN/Hotspot/Wake) to THIS Host
+     * - 2nd tap: cleanly disconnects ALL connected devices
+     */
+    fun toggleAllSuperDevices(nodes: List<SuperDeviceNode>) {
+        if (_smartBulkBusy.value) return
+        val connectedNodes = nodes.filter { it.connected }
+        val connectableNodes = nodes.filter {
+            it.connected || it.online || it.lanIp.isNotBlank() || it.discoveredHost != null
+        }
+        val shouldDisconnectAll = connectedNodes.isNotEmpty() &&
+            (connectedNodes.size >= connectableNodes.size.coerceAtLeast(1) || lastHubBulkAction == "connect")
+
+        _smartBulkBusy.value = true
+        pendingSmartAction = null
+        _smartConnectingKey.value = null
+        _internetError.value = null
+
+        scope.launch {
+            try {
+                if (shouldDisconnectAll) {
+                    lastHubBulkAction = "disconnect"
+                    _smartStatusHint.value = "Đang ngắt kết nối ${connectedNodes.size} thiết bị..."
+                    if (_hostClients.value.isNotEmpty()) {
+                        peerHubServer.disconnectAllClientsGracefully(exitSecondaryApp = true)
+                    }
+                    if (_state.value.connected) {
+                        disconnect()
+                    }
+                    if (embeddedRdpState.value.active) {
+                        disconnectEmbeddedRdp()
+                    }
+                    _state.value = _state.value.copy(isActingAsHost = false)
+                    _smartStatusHint.value = "Đã ngắt kết nối toàn bộ thiết bị"
+                    delay(2200L)
+                } else {
+                    lastHubBulkAction = "connect"
+                    discovery.sendProbe(clearDismissed = true)
+                    if (accountSyncManager.snapshot.value.signedIn) syncAccountNow()
+                    val targets = nodes.filter { !it.connected }
+                    if (targets.isEmpty()) {
+                        _smartStatusHint.value = "Đang quét thiết bị xung quanh..."
+                        delay(2000L)
+                        return@launch
+                    }
+                    _smartStatusHint.value = "Đang kết nối toàn bộ thiết bị (${targets.size})..."
+                    peerHubServer.start()
+                    targets.forEach { node ->
+                        val dh = node.discoveredHost
+                        val targetIp = dh?.ip?.takeIf { it.isNotBlank() }
+                            ?: node.lanIp.takeIf { it.isNotBlank() }
+                            ?: node.accountDevice?.lanIp.orEmpty()
+                        val targetPort = dh?.port?.takeIf { it > 0 }
+                            ?: node.lanPort.takeIf { it > 0 }
+                            ?: if (node.os == "windows") DuoProtocol.HUB_PORT else DuoProtocol.ANDROID_HUB_PORT
+                        if (targetIp.isNotBlank()) {
+                            if (dh != null && !node.online) {
+                                wakeWindowsHost(dh, pushInstaller = false)
+                            }
+                            if (node.os == "android") {
+                                discovery.sendWakeUdp(targetIp, dh?.peerId ?: node.accountDevice?.deviceKey.orEmpty(), autoConnect = true)
+                            }
+                            claimHostRoleOverPeer(targetIp, targetPort)
+                        }
+                    }
+                    delay(3500L)
+                }
+            } finally {
+                _smartBulkBusy.value = false
                 _smartStatusHint.value = ""
             }
         }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Eye,
@@ -26,6 +26,7 @@ interface SuperDeviceViewProps {
   selfName: string;
   devices: SuperDeviceNode[];
   connectingKey: string | null;
+  bulkBusy?: boolean;
   statusHint?: string;
   accountSync: AccountSyncSnapshot | null;
   activeControlLabel?: string;
@@ -35,6 +36,7 @@ interface SuperDeviceViewProps {
   onToggleAudioSpeaker: (node: SuperDeviceNode) => void;
   onSendFileToDevice: (node: SuperDeviceNode) => void;
   onDisconnectDevice: (node: SuperDeviceNode) => void;
+  onToggleAllDevices: () => void;
   onRefreshScan: () => void;
   onOpenAccountModal: () => void;
 }
@@ -54,10 +56,143 @@ function renderDeviceIcon(form: SuperDeviceFormFactor, size: number, color: stri
   }
 }
 
+function orbSeedFromKey(key: string): number {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) {
+    h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return h;
+}
+
+interface SuperDeviceOrbItemProps {
+  node: SuperDeviceNode;
+  index: number;
+  cx: number;
+  cy: number;
+  x: number;
+  y: number;
+  docked: boolean;
+  size: number;
+  isDragging: boolean;
+  isConnecting: boolean;
+  dragDelta: { x: number; y: number };
+  onPointerDown: (e: React.PointerEvent<HTMLDivElement>, node: SuperDeviceNode, baseX: number, baseY: number) => void;
+  onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onPointerUp: (e: React.PointerEvent<HTMLDivElement>, node: SuperDeviceNode) => void;
+  onPointerCancel: () => void;
+  onContextMenu: (e: React.MouseEvent<HTMLDivElement>, node: SuperDeviceNode) => void;
+}
+
+const SuperDeviceOrbItem: React.FC<SuperDeviceOrbItemProps> = ({
+  node,
+  index,
+  cx,
+  cy,
+  x,
+  y,
+  docked,
+  size,
+  isDragging,
+  isConnecting,
+  dragDelta,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+  onContextMenu,
+}) => {
+  const [emerged, setEmerged] = useState(false);
+  const [settled, setSettled] = useState(false);
+
+  useEffect(() => {
+    let raf1 = 0;
+    let raf2 = 0;
+    const delayMs = Math.min(index, 10) * 42;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        setEmerged(true);
+      });
+    });
+    const timer = window.setTimeout(() => setSettled(true), delayMs + 720);
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+    // Run radial burst once on mount (from center Host orb outward to orbital position)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const seed = useMemo(() => orbSeedFromKey(node.key), [node.key]);
+  const floatDurationSec = 4.8 + (seed % 19) * 0.1; // 4.8s - 6.6s organic period
+  const floatDelaySec = -((seed % 47) * 0.13); // staggered out-of-phase levitation
+  const staggerMs = !settled ? Math.min(index, 10) * 42 : 0;
+
+  const drawX = !emerged ? cx : isDragging ? x + dragDelta.x : x;
+  const drawY = !emerged ? cy : isDragging ? y + dragDelta.y : y;
+
+  return (
+    <div
+      className={`duo-super-node-wrap ${docked ? 'is-docked' : ''} ${isDragging ? 'is-dragging' : ''} ${
+        !emerged ? 'is-pre-burst' : settled ? 'is-settled' : 'is-bursting'
+      }`}
+      style={{
+        left: drawX,
+        top: drawY,
+        zIndex: isDragging ? 40 : docked ? 22 : 15,
+        transitionDelay: isDragging ? '0ms' : `${staggerMs}ms`,
+      }}
+      onPointerDown={(e) => onPointerDown(e, node, x, y)}
+      onPointerMove={onPointerMove}
+      onPointerUp={(e) => onPointerUp(e, node)}
+      onPointerCancel={onPointerCancel}
+      onContextMenu={(e) => onContextMenu(e, node)}
+    >
+      <div
+        className={`duo-super-float-body ${settled && !isDragging ? 'is-floating' : ''} ${
+          docked ? 'is-docked-float' : ''
+        }`}
+        style={
+          {
+            animationDuration: `${floatDurationSec.toFixed(2)}s`,
+            animationDelay: `${floatDelaySec.toFixed(2)}s`,
+          } as React.CSSProperties
+        }
+      >
+        <div
+          className={`duo-super-orb ${docked ? 'is-docked' : ''} ${!node.online ? 'is-standby' : ''}`}
+          style={{ width: size, height: size }}
+          title={`${node.name} · Nhấn hoặc kéo vào tâm để điều khiển · Chuột phải để chọn tác vụ`}
+        >
+          {isConnecting ? (
+            <Loader2
+              size={Math.round(size * 0.38)}
+              className="duo-spin"
+              color={docked ? '#FFFFFF' : 'var(--accent)'}
+            />
+          ) : (
+            renderDeviceIcon(
+              node.formFactor,
+              Math.round(size * 0.42),
+              docked ? '#FFFFFF' : 'var(--ink-primary)'
+            )
+          )}
+
+          {/* Ultra-subtle availability dot */}
+          {!docked && <span className={`duo-super-node-dot ${node.online ? 'online' : ''}`} />}
+        </div>
+
+        <div className="duo-super-node-name">{node.name}</div>
+      </div>
+    </div>
+  );
+};
+
 export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   selfName,
   devices,
   connectingKey,
+  bulkBusy = false,
   statusHint = '',
   accountSync,
   activeControlLabel = '',
@@ -67,11 +202,12 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   onToggleAudioSpeaker,
   onSendFileToDevice,
   onDisconnectDevice,
-  onRefreshScan,
+  onToggleAllDevices,
+  onRefreshScan: _onRefreshScan,
   onOpenAccountModal,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const [stageSize, setStageSize] = useState({ w: 960, h: 600 });
+  const [stageSize, setStageSize] = useState<{ w: number; h: number } | null>(null);
   const [pulseEpoch, setPulseEpoch] = useState(0);
   const [selectedMenuNode, setSelectedMenuNode] = useState<SuperDeviceNode | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
@@ -87,13 +223,17 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
     moved: boolean;
   } | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = stageRef.current;
     if (!el) return;
     const update = () => {
       const r = el.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
-        setStageSize({ w: r.width, h: r.height });
+        setStageSize((prev) =>
+          prev && Math.abs(prev.w - r.width) < 0.5 && Math.abs(prev.h - r.height) < 0.5
+            ? prev
+            : { w: r.width, h: r.height }
+        );
       }
     };
     update();
@@ -102,9 +242,11 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  const cx = stageSize.w / 2;
-  const cy = stageSize.h * 0.56;
-  const minDim = Math.min(stageSize.w, stageSize.h);
+  const measuredW = stageSize?.w ?? 960;
+  const measuredH = stageSize?.h ?? 600;
+  const cx = measuredW / 2;
+  const cy = measuredH * 0.56;
+  const minDim = Math.min(measuredW, measuredH);
   const centerRadius = Math.max(46, Math.min(58, minDim * 0.1));
   const orbRadius = Math.max(32, Math.min(39, minDim * 0.068));
   const dockedOrbitR = centerRadius + orbRadius - 6;
@@ -244,9 +386,9 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
       {/* Concentric Huawei-Super-Device-inspired orbital rings in DUO warm terracotta aesthetic */}
       <svg
         className="duo-super-rings"
-        width={stageSize.w}
-        height={stageSize.h}
-        viewBox={`0 0 ${stageSize.w} ${stageSize.h}`}
+        width={measuredW}
+        height={measuredH}
+        viewBox={`0 0 ${measuredW} ${measuredH}`}
         aria-hidden="true"
       >
         <defs>
@@ -296,25 +438,52 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
         </button>
       )}
 
-      {/* Center Hub Orb: THIS DEVICE */}
+      {/* Expanding radar pulse ring when stage opens or Host hub is clicked */}
+      {stageSize && (
+        <div
+          key={`ripple-${pulseEpoch}`}
+          className="duo-super-host-ripple"
+          style={{
+            left: cx,
+            top: cy,
+            width: centerRadius * 2,
+            height: centerRadius * 2,
+          }}
+        />
+      )}
+
+      {/* Center Hub Orb: THIS DEVICE — 1st click connects all secondary devices, 2nd click disconnects all */}
       <button
         type="button"
-        className={`duo-super-center-orb ${nearCenter ? 'is-magnet' : ''} ${pulseEpoch > 0 ? 'is-pulsing' : ''}`}
+        className={`duo-super-center-orb ${nearCenter ? 'is-magnet' : ''} ${
+          dockedDevices.length > 0 ? 'has-connected' : ''
+        }`}
         style={{
           left: cx,
           top: cy,
           width: centerRadius * 2,
           height: centerRadius * 2,
         }}
-        title="Nhấn để quét lại thiết bị xung quanh"
+        title={
+          dockedDevices.length > 0
+            ? `Đang kết nối ${dockedDevices.length} thiết bị · Nhấn để ngắt kết nối toàn bộ`
+            : 'Nhấn để kết nối toàn bộ thiết bị phụ'
+        }
         onClick={(e) => {
           e.stopPropagation();
           setSelectedMenuNode(null);
           setPulseEpoch((n) => n + 1);
-          onRefreshScan();
+          onToggleAllDevices();
         }}
       >
-        <Laptop size={Math.round(centerRadius * 0.62)} strokeWidth={1.7} color="#FFFFFF" />
+        {bulkBusy ? (
+          <Loader2 size={Math.round(centerRadius * 0.56)} className="duo-spin" color="#FFFFFF" />
+        ) : (
+          <Laptop size={Math.round(centerRadius * 0.62)} strokeWidth={1.7} color="#FFFFFF" />
+        )}
+        {dockedDevices.length > 0 && (
+          <span className="duo-super-center-count">{dockedDevices.length}</span>
+        )}
       </button>
 
       {/* Clean center device label */}
@@ -325,69 +494,38 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
         {selfName || 'Máy tính này'}
       </div>
 
-      {/* Surrounding Device Orbs (Docked Connected + Outer Orbital Ring) */}
-      {positionedNodes.map(({ node, x, y, docked }) => {
-        const isDragging = draggingKey === node.key;
-        const isConnecting = connectingKey === node.key;
-        const drawX = isDragging ? x + dragDelta.x : x;
-        const drawY = isDragging ? y + dragDelta.y : y;
-        const size = docked ? Math.round(orbRadius * 1.72) : orbRadius * 2;
-
-        return (
-          <div
+      {/* Surrounding Device Orbs (bloom radially outward from Host orb, then float gently) */}
+      {stageSize &&
+        positionedNodes.map(({ node, x, y, docked }, index) => (
+          <SuperDeviceOrbItem
             key={node.key}
-            className={`duo-super-node-wrap ${docked ? 'is-docked' : ''} ${isDragging ? 'is-dragging' : ''}`}
-            style={{
-              left: drawX,
-              top: drawY,
-              zIndex: isDragging ? 40 : docked ? 22 : 15,
-            }}
-            onPointerDown={(e) => handlePointerDown(e, node, x, y)}
+            node={node}
+            index={index}
+            cx={cx}
+            cy={cy}
+            x={x}
+            y={y}
+            docked={docked}
+            size={docked ? Math.round(orbRadius * 1.72) : orbRadius * 2}
+            isDragging={draggingKey === node.key}
+            isConnecting={connectingKey === node.key}
+            dragDelta={dragDelta}
+            onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
-            onPointerUp={(e) => handlePointerUp(e, node)}
+            onPointerUp={handlePointerUp}
             onPointerCancel={() => {
               dragOriginRef.current = null;
               setDraggingKey(null);
               setDragDelta({ x: 0, y: 0 });
               setNearCenter(false);
             }}
-            onContextMenu={(e) => {
+            onContextMenu={(e, targetNode) => {
               e.preventDefault();
               e.stopPropagation();
-              setSelectedMenuNode(node);
+              setSelectedMenuNode(targetNode);
             }}
-          >
-            <div
-              className={`duo-super-orb ${docked ? 'is-docked' : ''} ${!node.online ? 'is-standby' : ''}`}
-              style={{ width: size, height: size }}
-              title={`${node.name} · Nhấn hoặc kéo vào tâm để điều khiển · Chuột phải để chọn tác vụ`}
-            >
-              {isConnecting ? (
-                <Loader2
-                  size={Math.round(size * 0.38)}
-                  className="duo-spin"
-                  color={docked ? '#FFFFFF' : 'var(--accent)'}
-                />
-              ) : (
-                renderDeviceIcon(
-                  node.formFactor,
-                  Math.round(size * 0.42),
-                  docked ? '#FFFFFF' : 'var(--ink-primary)'
-                )
-              )}
-
-              {/* Ultra-subtle availability dot */}
-              {!docked && (
-                <span
-                  className={`duo-super-node-dot ${node.online ? 'online' : ''}`}
-                />
-              )}
-            </div>
-
-            <div className="duo-super-node-name">{node.name}</div>
-          </div>
-        );
-      })}
+          />
+        ))}
 
       {/* Minimalist Floating Action Capsule (only on right-click of a device orb) */}
       {liveMenuNode && (
@@ -499,7 +637,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
           </div>
         ) : (
           <div className="duo-super-hint">
-            Chạm hoặc kéo thiết bị vào tâm để kết nối · Chuột phải để chọn tác vụ khác
+            Nhấn tâm để kết nối / ngắt tất cả · Chạm hoặc kéo thiết bị vào tâm · Chuột phải để chọn tác vụ
           </div>
         )}
       </div>

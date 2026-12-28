@@ -276,6 +276,37 @@ class AndroidPeerHubServer(
         controlClients.forEach { it.sendText(text) }
     }
 
+    fun disconnectAllClientsGracefully(exitSecondaryApp: Boolean = true) {
+        mirrorViewingPeerIds.clear()
+        DuoAccessibilityService.onEditableFocusChanged = null
+        DuoAccessibilityService.instance?.setSuppressLocalIme(false)
+        val ctrls = controlClients.toList()
+        val vids = videoClients.toList()
+        val auds = audioClients.toList()
+        val stopPayload = JSONObject()
+            .put("type", "stream_stop")
+            .put("exitSecondaryApp", exitSecondaryApp)
+            .toString()
+        val hideCursorPayload = JSONObject()
+            .put("type", "kvm_cursor")
+            .put("visible", false)
+            .toString()
+        ctrls.forEach {
+            runCatching { it.sendText(stopPayload) }
+            runCatching { it.sendText(hideCursorPayload) }
+        }
+        controlClients.clear()
+        videoClients.clear()
+        audioClients.clear()
+        onClientsChanged(emptyList())
+        Thread {
+            runCatching { Thread.sleep(80L) }
+            ctrls.forEach { runCatching { it.close() } }
+            vids.forEach { runCatching { it.close() } }
+            auds.forEach { runCatching { it.close() } }
+        }.start()
+    }
+
     fun disconnectAllClientsForRoleSwap() {
         mirrorViewingPeerIds.clear()
         DuoAccessibilityService.onEditableFocusChanged = null

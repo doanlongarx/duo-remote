@@ -823,6 +823,7 @@ fun DuoConnectTabHost(
 
     if (isMinimalMode) {
         val smartConnectingKey by client.smartConnectingKey.collectAsState()
+        val smartBulkBusy by client.smartBulkBusy.collectAsState()
         val smartStatusHint by client.smartStatusHint.collectAsState()
         val internetErrMsg by client.internetError.collectAsState()
         val cfg = LocalConfiguration.current
@@ -844,6 +845,7 @@ fun DuoConnectTabHost(
             selfFormFactor = currentAndroidFormFactor(selfW, selfH),
             devices = superDevices,
             connectingKey = smartConnectingKey,
+            bulkBusy = smartBulkBusy,
             statusHint = smartStatusHint,
             internetError = internetErrMsg,
             accountSync = accountSyncSnap,
@@ -869,9 +871,8 @@ fun DuoConnectTabHost(
                     client.setHostClientMode(node.hostClient.peerId, "source_only")
                 }
             },
-            onRefreshScan = {
-                client.discovery.sendProbe(clearDismissed = true)
-                if (accountSyncSnap.signedIn) client.syncAccountNow()
+            onToggleAllDevices = {
+                client.toggleAllSuperDevices(superDevices)
             },
             onOpenAccountDialog = onOpenAccountDialog
         )
