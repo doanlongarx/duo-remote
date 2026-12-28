@@ -565,7 +565,11 @@ class SampleAccurateAudioEngine(
                 if (written > 0) {
                     totalWrittenFrames += (written / 2)
                 } else {
-                    Thread.sleep(5L)
+                    try {
+                        Thread.sleep(5L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
                 }
 
                 val nowWall = System.currentTimeMillis()

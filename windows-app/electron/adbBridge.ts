@@ -424,9 +424,16 @@ export async function ensureAndroidAccessibilityViaAdb(
   try {
     const serial = await resolveSerialForPeer(remoteIpOrSerial);
     if (!serial) return { ok: false };
+    // Best-effort grant WRITE_SECURE_SETTINGS so Android 9 devices can self-heal CR FGSA DEAD offline
+    await runAdb(['-s', serial, 'shell', 'pm', 'grant', 'com.duo.remote', 'android.permission.WRITE_SECURE_SETTINGS'], 2500).catch(() => undefined);
     const isBoundNow = async (): Promise<boolean> => {
       const dump = await runAdb(['-s', serial, 'shell', 'dumpsys', 'accessibility'], 3000).catch(() => '');
-      return dump.includes('DUO Remote Touch Control') || dump.includes('DuoAccessibilityService');
+      return (
+        dump.includes('DUO Remote Touch Control') ||
+        dump.includes('DuoAccessibilityService') ||
+        dump.includes('DuoAccessibilityRecoveryService') ||
+        dump.includes('DuoAccessibilityStandbyService')
+      );
     };
     const cur = (
       await runAdb(['-s', serial, 'shell', 'settings', 'get', 'secure', 'enabled_accessibility_services'])
@@ -460,8 +467,20 @@ export async function ensureAndroidAccessibilityViaAdb(
     const next = [...withoutDuo, DUO_ACCESSIBILITY_COMPONENT].join(':');
     await runAdb(['-s', serial, 'shell', 'settings', 'put', 'secure', 'enabled_accessibility_services', next]);
     await runAdb(['-s', serial, 'shell', 'settings', 'put', 'secure', 'accessibility_enabled', '1']);
-    await new Promise((r) => setTimeout(r, 350));
-    const bound = await isBoundNow();
+    await new Promise((r) => setTimeout(r, 450));
+    let bound = await isBoundNow();
+    if (!bound) {
+      const sdkStr = (await runAdb(['-s', serial, 'shell', 'getprop', 'ro.build.version.sdk'], 2000).catch(() => '')).trim();
+      const sdk = parseInt(sdkStr, 10);
+      if (Number.isFinite(sdk) && sdk > 0 && sdk <= 28) {
+        const recoveryCmp = 'com.duo.remote/com.duo.remote.control.DuoAccessibilityRecoveryService';
+        const merged = [...withoutDuo, DUO_ACCESSIBILITY_COMPONENT, recoveryCmp].join(':');
+        await runAdb(['-s', serial, 'shell', 'settings', 'put', 'secure', 'enabled_accessibility_services', merged]);
+        await runAdb(['-s', serial, 'shell', 'settings', 'put', 'secure', 'accessibility_enabled', '1']);
+        await new Promise((r) => setTimeout(r, 600));
+        bound = await isBoundNow();
+      }
+    }
     return { ok: true, serial, bound };
   } catch {
     return { ok: false };

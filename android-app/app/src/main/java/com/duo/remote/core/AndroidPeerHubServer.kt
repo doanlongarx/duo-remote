@@ -267,7 +267,11 @@ class AndroidPeerHubServer(
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     runCatching {
                         val msg = if (settingsOn) {
-                            "Trợ năng DUO đang bị treo trên Android — hãy tắt rồi bật lại Trợ năng DUO để điều khiển"
+                            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                                "Trợ năng Android 9 đang bị treo sau cập nhật — khởi động lại thiết bị để điều khiển cảm ứng"
+                            } else {
+                                "Trợ năng DUO đang bị treo trên Android — hãy tắt rồi bật lại Trợ năng DUO để điều khiển"
+                            }
                         } else {
                             "Hãy bật Trợ năng DUO để cho phép điều khiển cảm ứng từ xa"
                         }

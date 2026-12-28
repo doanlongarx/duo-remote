@@ -350,6 +350,9 @@ class AppUpdater(private val context: Context) {
         }
 
     private suspend fun launchApkInstaller(apkFile: File) {
+        withContext(Dispatchers.IO) {
+            com.duo.remote.control.DuoAccessibilityService.prepareCleanUpgradeOnAndroid9(context)
+        }
         withContext(Dispatchers.Main) {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
             val intent = Intent(Intent.ACTION_VIEW).apply {

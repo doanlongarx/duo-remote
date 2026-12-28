@@ -29,6 +29,7 @@ class BootReceiver : BroadcastReceiver() {
             } else {
                 context.startService(svc)
             }
+            com.duo.remote.control.DuoAccessibilityService.restoreAfterUpgradeIfNeeded(context)
             DuoLogger.info("system", "BootReceiver started DuoBackgroundService ($action)")
         } catch (t: Throwable) {
             DuoLogger.warn("system", "BootReceiver failed to start service: ${t.message}")

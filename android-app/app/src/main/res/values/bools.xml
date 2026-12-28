@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 8/9 (API <= 28) AOSP AccessibilityManagerService can deadlock a component in
+         CR FGSA DEAD (mBindingServices) across APK upgrades. Keeping recovery slots enabled
+         at manifest parse time ONLY on API <= 28 guarantees immediate self-heal without reboot. -->
+    <bool name="enable_android9_a11y_recovery">true</bool>
+</resources>

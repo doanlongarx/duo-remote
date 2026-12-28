@@ -44,7 +44,7 @@ import kotlin.math.hypot
  *   endpoint tracking (`strokeLastX/Y == exact Path end`) so Android 9 never rejects continuations.
  * - Automatic one-shot fallback if a continuous stroke is ever cancelled mid-gesture.
  */
-class DuoAccessibilityService : AccessibilityService() {
+open class DuoAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "DuoAccessibility"
@@ -146,18 +146,26 @@ class DuoAccessibilityService : AccessibilityService() {
         @Volatile
         private var settingsObserverRegistered: Boolean = false
 
+        private val DUO_A11Y_CLASS_KEYWORDS = listOf(
+            "duoaccessibilityservice",
+            "duoaccessibilityrecoveryservice",
+            "duoaccessibilitystandbyservice"
+        )
+
+        private fun isDuoAccessibilityEntry(entry: String, packageName: String): Boolean {
+            val prefix = "${packageName.lowercase(java.util.Locale.ROOT)}/"
+            val trimmed = entry.trim().lowercase(java.util.Locale.ROOT)
+            return trimmed.startsWith(prefix) && DUO_A11Y_CLASS_KEYWORDS.any { trimmed.contains(it) }
+        }
+
         /**
          * Pure helper for parsing `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` across all OEMs
          * (supports full `pkg/pkg.control.DuoAccessibilityService`, short `pkg/.control.DuoAccessibilityService`,
-         * and case-insensitive HarmonyOS / MIUI / HyperOS / ColorOS component entries).
+         * Android 9 recovery slots, and case-insensitive HarmonyOS / MIUI / HyperOS / ColorOS component entries).
          */
         fun isComponentListedInEnabledServices(rawEnabledServices: String?, packageName: String): Boolean {
             if (rawEnabledServices.isNullOrBlank() || packageName.isBlank()) return false
-            val prefix = "${packageName.lowercase(java.util.Locale.ROOT)}/"
-            return rawEnabledServices.split(':').any { entry ->
-                val trimmed = entry.trim().lowercase(java.util.Locale.ROOT)
-                trimmed.startsWith(prefix) && trimmed.contains("duoaccessibilityservice")
-            }
+            return rawEnabledServices.split(':').any { entry -> isDuoAccessibilityEntry(entry, packageName) }
         }
 
         /**
@@ -257,20 +265,81 @@ class DuoAccessibilityService : AccessibilityService() {
         }
 
         /**
+         * Cleanly unbinds DUO's AccessibilityService on Android 9 (API <= 28) right BEFORE an APK upgrade
+         * installs so AOSP Pie's AccessibilityManagerService never traps the component in `CR FGSA DEAD`
+         * (`userState.mBindingServices` deadlock). `restoreAfterUpgradeIfNeeded()` re-enables it cleanly
+         * after `ACTION_MY_PACKAGE_REPLACED`.
+         */
+        fun prepareCleanUpgradeOnAndroid9(context: Context) {
+            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return
+            val appCtx = context.applicationContext
+            val hasSecurePerm = appCtx.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!hasSecurePerm) return
+            if (instance == null && !isEnabledInOsSettings(appCtx)) return
+            runCatching {
+                val cr = appCtx.contentResolver
+                val fullList = Settings.Secure.getString(
+                    cr,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ).orEmpty()
+                val entries = fullList.split(':').map { it.trim() }.filter { it.isNotEmpty() }
+                val activeDuoEntry = entries.lastOrNull { isDuoAccessibilityEntry(it, appCtx.packageName) }
+                    ?: "${appCtx.packageName}/${DuoAccessibilityService::class.java.name}"
+                val withoutSelf = entries.filterNot { isDuoAccessibilityEntry(it, appCtx.packageName) }
+                appCtx.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("a11y_restore_after_update", true)
+                    .putString("a11y_restore_component", activeDuoEntry)
+                    .apply()
+                Settings.Secure.putString(
+                    cr,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    withoutSelf.joinToString(":")
+                )
+                Log.i(TAG, "Android 9 pre-upgrade clean unbind prepared (saved=$activeDuoEntry)")
+                Thread.sleep(320L)
+            }.onFailure { err ->
+                Log.w(TAG, "prepareCleanUpgradeOnAndroid9 failed: ${err.message}")
+            }
+        }
+
+        /**
+         * Restores DUO AccessibilityService after an APK upgrade or device boot on Android 9,
+         * waiting briefly so PackageManager's `pkg removed` force-stop finishes before binding.
+         */
+        fun restoreAfterUpgradeIfNeeded(context: Context) {
+            val appCtx = context.applicationContext
+            val prefs = appCtx.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
+            val pendingRestore = prefs.getBoolean("a11y_restore_after_update", false)
+            if (!pendingRestore && (Build.VERSION.SDK_INT > Build.VERSION_CODES.P || instance != null)) {
+                return
+            }
+            Handler(Looper.getMainLooper()).postDelayed({
+                attemptSelfHealRebind(appCtx)
+            }, 950L)
+        }
+
+        /**
          * Revives a stuck AccessibilityService binding (e.g. Android 9 `CR FGSA DEAD` after an APK update)
-         * WITHOUT EVER disabling the component in PackageManager!
-         * - When `WRITE_SECURE_SETTINGS` is granted (persists forever across updates), cycles ONLY our
-         *   component string inside `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` for 220ms so Android's
-         *   AccessibilityManagerService immediately drops the DEAD record and binds a live instance.
+         * WITHOUT EVER disabling the primary `DuoAccessibilityService` component in PackageManager!
+         * - Phase 1: When `WRITE_SECURE_SETTINGS` is granted, cycles DUO's entry inside
+         *   `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` and waits up to 900ms for binding.
+         * - Phase 2 (Android 9 / API <= 28 ONLY): If the primary component is permanently trapped in
+         *   system_server's `userState.mBindingServices` (`CR FGSA DEAD` AOSP Pie bug), promotes a
+         *   fresh disabled-by-default recovery subclass (`DuoAccessibilityRecoveryService` /
+         *   `DuoAccessibilityStandbyService`) so native 0ms touch/key control works immediately without reboot!
          */
         fun attemptSelfHealRebind(context: Context): Boolean {
             val appCtx = context.applicationContext
             ensureComponentEnabled(appCtx)
             refreshSettingsEnabledState(appCtx)
             if (instance != null) return true
-            if (!isEnabledInOsSettings(appCtx)) return false
+            val prefs = appCtx.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
+            val pendingRestore = prefs.getBoolean("a11y_restore_after_update", false)
+            if (!pendingRestore && !isEnabledInOsSettings(appCtx)) return false
             val now = System.currentTimeMillis()
-            if (now - lastSelfHealMs < 8_000L) return false
+            if (now - lastSelfHealMs < 10_000L) return false
             val hasSecurePerm = appCtx.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED
             if (!hasSecurePerm) return false
@@ -279,36 +348,96 @@ class DuoAccessibilityService : AccessibilityService() {
             Thread({
                 runCatching {
                     val cr = appCtx.contentResolver
+                    val pm = appCtx.packageManager
                     val fullList = Settings.Secure.getString(
                         cr,
                         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
                     ).orEmpty()
-                    val pkgPrefix = "${appCtx.packageName.lowercase(java.util.Locale.ROOT)}/"
-                    val canonicalSelf = "${appCtx.packageName}/${DuoAccessibilityService::class.java.name}"
+                    val canonicalPrimary = "${appCtx.packageName}/${DuoAccessibilityService::class.java.name}"
                     val entries = fullList.split(':').map { it.trim() }.filter { it.isNotEmpty() }
-                    val withoutSelf = entries.filterNot {
-                        val lower = it.lowercase(java.util.Locale.ROOT)
-                        lower.startsWith(pkgPrefix) && lower.contains("duoaccessibilityservice")
-                    }
-                    val restoredEntries = if (entries.any {
-                            val lower = it.lowercase(java.util.Locale.ROOT)
-                            lower.startsWith(pkgPrefix) && lower.contains("duoaccessibilityservice")
-                        }
-                    ) entries else (withoutSelf + canonicalSelf)
+                    val withoutSelf = entries.filterNot { isDuoAccessibilityEntry(it, appCtx.packageName) }
+                    val savedRestoreCmp = prefs.getString("a11y_restore_component", null)
+                        ?.takeIf { it.isNotBlank() && isDuoAccessibilityEntry(it, appCtx.packageName) }
+                    val primaryRestore = savedRestoreCmp ?: canonicalPrimary
 
-                    Log.i(TAG, "Self-healing stuck AccessibilityService binding via WRITE_SECURE_SETTINGS...")
+                    Log.i(TAG, "Self-healing stuck AccessibilityService binding via WRITE_SECURE_SETTINGS (sdk=${Build.VERSION.SDK_INT})...")
                     Settings.Secure.putString(
                         cr,
                         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
                         withoutSelf.joinToString(":")
                     )
-                    Thread.sleep(240L)
+                    Thread.sleep(260L)
                     Settings.Secure.putString(
                         cr,
                         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                        restoredEntries.joinToString(":")
+                        (withoutSelf + primaryRestore).joinToString(":")
                     )
                     Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+
+                    // Wait up to 900ms for normal bind
+                    var waited = 0L
+                    while (instance == null && waited < 900L) {
+                        Thread.sleep(100L)
+                        waited += 100L
+                    }
+
+                    // Phase 2: Android 9 (API <= 28) CR FGSA DEAD permanent mBindingServices deadlock recovery!
+                    if (instance == null && Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                        val recoveryCandidates = listOf(
+                            DuoAccessibilityRecoveryService::class.java,
+                            DuoAccessibilityStandbyService::class.java
+                        )
+                        for (candidateCls in recoveryCandidates) {
+                            if (instance != null) break
+                            val cmp = android.content.ComponentName(appCtx, candidateCls)
+                            val candidateFlat = "${appCtx.packageName}/${candidateCls.name}"
+                            Log.w(
+                                TAG,
+                                "Android 9 CR FGSA DEAD detected — promoting recovery service ${candidateCls.simpleName}"
+                            )
+                            val curState = runCatching { pm.getComponentEnabledSetting(cmp) }
+                                .getOrDefault(android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+                            if (curState == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                                curState == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                            ) {
+                                runCatching {
+                                    pm.setComponentEnabledSetting(
+                                        cmp,
+                                        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                                        android.content.pm.PackageManager.DONT_KILL_APP
+                                    )
+                                }
+                                Thread.sleep(350L)
+                            }
+                            val freshList = Settings.Secure.getString(
+                                cr,
+                                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                            ).orEmpty()
+                            val freshOthers = freshList.split(':').map { it.trim() }
+                                .filter { it.isNotEmpty() && !isDuoAccessibilityEntry(it, appCtx.packageName) }
+                            val merged = (freshOthers + canonicalPrimary + candidateFlat).distinct()
+                            Settings.Secure.putString(
+                                cr,
+                                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                                merged.joinToString(":")
+                            )
+                            Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+
+                            var recWait = 0L
+                            while (instance == null && recWait < 1400L) {
+                                Thread.sleep(100L)
+                                recWait += 100L
+                            }
+                            if (instance != null) {
+                                Log.i(TAG, "Android 9 CR FGSA DEAD recovered cleanly via ${candidateCls.simpleName}!")
+                                break
+                            }
+                        }
+                    }
+
+                    if (instance != null) {
+                        prefs.edit().putBoolean("a11y_restore_after_update", false).apply()
+                    }
                     refreshSettingsEnabledState(appCtx)
                 }.onFailure { err ->
                     Log.w(TAG, "WRITE_SECURE_SETTINGS self-heal failed: ${err.message}")
@@ -411,9 +540,29 @@ class DuoAccessibilityService : AccessibilityService() {
             getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean("a11y_granted_once", true)
+                .putBoolean("a11y_restore_after_update", false)
                 .apply()
         }
-        Log.i(TAG, "DuoAccessibilityService connected and ready")
+        Log.i(TAG, "${this::class.java.simpleName} connected and ready")
+        // If primary DuoAccessibilityService bound cleanly (e.g. after reboot), retire any old Android 9 recovery slots
+        if (this::class.java == DuoAccessibilityService::class.java &&
+            checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching {
+                val cr = contentResolver
+                val raw = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+                val entries = raw.split(':').map { it.trim() }.filter { it.isNotEmpty() }
+                val filtered = entries.filterNot {
+                    val lower = it.lowercase(java.util.Locale.ROOT)
+                    lower.startsWith("${packageName.lowercase(java.util.Locale.ROOT)}/") &&
+                        (lower.contains("duoaccessibilityrecoveryservice") || lower.contains("duoaccessibilitystandbyservice"))
+                }
+                if (filtered.size != entries.size) {
+                    Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, filtered.joinToString(":"))
+                }
+            }
+        }
     }
 
     override fun onRebind(intent: Intent?) {
@@ -639,8 +788,8 @@ class DuoAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacksAndMessages(null)
         removeKvmCursorView()
         if (instance === this) instance = null
-        _enabled.value = false
-        Log.i(TAG, "DuoAccessibilityService unbound cleanly")
+        _enabled.value = instance != null
+        Log.i(TAG, "${this::class.java.simpleName} unbound cleanly")
         return false
     }
 
@@ -653,8 +802,8 @@ class DuoAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacksAndMessages(null)
         removeKvmCursorView()
         if (instance === this) instance = null
-        _enabled.value = false
-        Log.i(TAG, "DuoAccessibilityService destroyed")
+        _enabled.value = instance != null
+        Log.i(TAG, "${this::class.java.simpleName} destroyed")
     }
 
     fun hideOverlayNow() {

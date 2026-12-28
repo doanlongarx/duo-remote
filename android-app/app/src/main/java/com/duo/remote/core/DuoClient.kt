@@ -1906,6 +1906,7 @@ class DuoClient(private val context: Context) {
     private var keymap3sDismissJob: Job? = null
     private var lastA11yAlertMs: Long = 0L
     private var lastStuckA11yNoticeMs: Long = 0L
+    private var lastRemoteA11yToastMs: Long = 0L
     @Volatile
     private var kvmAdbFallbackActiveMs: Long = 0L
 
@@ -6798,6 +6799,28 @@ class DuoClient(private val context: Context) {
             }
             "open_accessibility_settings" -> {
                 onOpenAccessibilityRequested?.invoke()
+            }
+            "accessibility_status" -> {
+                val enabled = json.optBoolean("enabled", true)
+                val settingsEnabled = json.optBoolean("settingsEnabled", false)
+                val rebinding = json.optBoolean("rebinding", false)
+                val devName = json.optString("deviceName", _state.value.hostName.ifBlank { "Android" })
+                if (!enabled && !rebinding) {
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastRemoteA11yToastMs > 20_000L) {
+                        lastRemoteA11yToastMs = nowMs
+                        val hint = if (settingsEnabled) {
+                            "Trợ năng trên $devName đang tự phục hồi (nếu vẫn chưa bấm được, hãy khởi động lại $devName)"
+                        } else {
+                            "Hãy bật Trợ năng DUO trên $devName để điều khiển cảm ứng"
+                        }
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            runCatching {
+                                android.widget.Toast.makeText(context.applicationContext, hint, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
             }
             "text" -> ensureAccessibilityServiceOrNotify()?.handleTextInput(json.optString("text"))
             "text_delta" -> ensureAccessibilityServiceOrNotify()?.handleTextDelta(

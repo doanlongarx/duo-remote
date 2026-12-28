@@ -22,6 +22,14 @@ class DuoAccessibilityServiceTest {
     }
 
     @Test
+    fun matchesAndroid9RecoveryAndStandbySlots() {
+        val rec = "com.xda.nobar/.services.Actions:com.duo.remote/com.duo.remote.control.DuoAccessibilityRecoveryService"
+        val standby = "com.duo.remote/.control.DuoAccessibilityStandbyService"
+        assertTrue(DuoAccessibilityService.isComponentListedInEnabledServices(rec, "com.duo.remote"))
+        assertTrue(DuoAccessibilityService.isComponentListedInEnabledServices(standby, "com.duo.remote"))
+    }
+
+    @Test
     fun rejectsUnrelatedPackagesAndBlankValues() {
         assertFalse(DuoAccessibilityService.isComponentListedInEnabledServices(null, "com.duo.remote"))
         assertFalse(DuoAccessibilityService.isComponentListedInEnabledServices("", "com.duo.remote"))
