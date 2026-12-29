@@ -170,6 +170,7 @@ fun DisplayScreen(
     val latestHostImeOpen by rememberUpdatedState(hostImeOpen)
     val latestRemoteImeActive by rememberUpdatedState(remoteImeSignal.active)
     var lastHandledImeSeq by remember { mutableIntStateOf(0) }
+    var lastManualKbOpenMs by remember { mutableStateOf(0L) }
     var batteryPct by remember {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val initial = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: -1
@@ -277,12 +278,15 @@ fun DisplayScreen(
         if (state.remoteOs == "windows") {
             // Target is Windows -> always use DUO's built-in Windows Virtual Keyboard (never Android system IME!)
             if (inputAssistEnabled && !remoteImeSignal.textOnly) {
-                hostImeOpen = remoteImeSignal.active
-                if (remoteImeSignal.active && latestTouchpadSettings.portraitAutoZoomInput) {
-                    lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
-                    portraitAutoZoomActive = true
-                } else if (!remoteImeSignal.active) {
-                    portraitAutoZoomActive = false
+                val justOpenedManually = !remoteImeSignal.active && (System.currentTimeMillis() - lastManualKbOpenMs < 1500L)
+                if (!justOpenedManually) {
+                    hostImeOpen = remoteImeSignal.active
+                    if (remoteImeSignal.active && latestTouchpadSettings.portraitAutoZoomInput) {
+                        lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                        portraitAutoZoomActive = true
+                    } else if (!remoteImeSignal.active) {
+                        portraitAutoZoomActive = false
+                    }
                 }
             }
         } else {
@@ -2295,11 +2299,7 @@ fun DisplayScreen(
                             if (state.remoteOs == "windows") {
                                 hostImeOpen = !hostImeOpen
                                 if (hostImeOpen) {
-                                    client.queryRemoteImeState()
-                                    if (isPortraitStage && touchpadSettings.portraitAutoZoomInput) {
-                                        lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
-                                        portraitAutoZoomActive = true
-                                    }
+                                    lastManualKbOpenMs = System.currentTimeMillis()
                                 } else {
                                     portraitAutoZoomActive = false
                                 }
@@ -2310,9 +2310,6 @@ fun DisplayScreen(
                             }
                         },
                         onMinimizeOrExit = { onToggleFullscreen() },
-                        showInputAssistToggle = state.remoteOs == "windows",
-                        inputAssistEnabled = inputAssistEnabled,
-                        onToggleInputAssist = { client.prefsStore.setInputAssistEnabled(!inputAssistEnabled) },
                         modifier = Modifier.align(if (isPortraitHud) Alignment.TopCenter else Alignment.TopEnd)
                     )
                 } else {
@@ -2448,6 +2445,8 @@ fun DisplayScreen(
                     onUndo = { client.sendUndoToRemote() },
                     onRedo = { client.sendRawKeyToWindows("press", "KeyY", "y", ctrl = true) },
                     onClose = { hostImeOpen = false },
+                    autoShowHideKeyboard = inputAssistEnabled,
+                    onToggleAutoShowHideKeyboard = { client.prefsStore.setInputAssistEnabled(!inputAssistEnabled) },
                     onHeightChangedPx = { h -> if (h > 0) winKbHeightPx = h.toFloat() }
                 )
             }

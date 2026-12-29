@@ -253,6 +253,8 @@ fun DuoWindowsVirtualKeyboard(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onClose: () -> Unit,
+    autoShowHideKeyboard: Boolean = true,
+    onToggleAutoShowHideKeyboard: (() -> Unit)? = null,
     onHeightChangedPx: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -419,6 +421,8 @@ fun DuoWindowsVirtualKeyboard(
     if (showKbTouchpadSettings) {
         DuoKeyboardAndTouchpadSettingsDialog(
             onDismiss = { showKbTouchpadSettings = false },
+            autoShowHideKeyboard = autoShowHideKeyboard,
+            onToggleAutoShowHideKeyboard = onToggleAutoShowHideKeyboard,
             voiceLangLabel = voiceState.shortLangLabel,
             onToggleVoiceLang = { voiceState.toggleLocale() },
             onWindowsVoiceTyping = {

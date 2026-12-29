@@ -1931,9 +1931,6 @@ fun EmbeddedRdpScreen(
                     hostImeOpen = false
                     onClose()
                 },
-                showInputAssistToggle = true,
-                inputAssistEnabled = inputAssistEnabled,
-                onToggleInputAssist = onToggleInputAssist,
                 modifier = Modifier.align(if (isPortraitHud) Alignment.TopCenter else Alignment.TopEnd)
             )
         }
@@ -1990,6 +1987,8 @@ fun EmbeddedRdpScreen(
                     session.sendSpecialKey("Ctrl+Y")
                 },
                 onClose = { hostImeOpen = false },
+                autoShowHideKeyboard = inputAssistEnabled,
+                onToggleAutoShowHideKeyboard = onToggleInputAssist,
                 onHeightChangedPx = { h -> if (h > 0) winKbHeightPx = h.toFloat() }
             )
         }
@@ -2146,6 +2145,8 @@ fun EmbeddedRdpScreen(
         if (showKbTouchpadSettingsDialog) {
             DuoKeyboardAndTouchpadSettingsDialog(
                 onDismiss = { showKbTouchpadSettingsDialog = false },
+                autoShowHideKeyboard = inputAssistEnabled,
+                onToggleAutoShowHideKeyboard = onToggleInputAssist,
                 onWindowsVoiceTyping = {
                     session.sendWindowsShortcutCombo(0x48, meta = true)
                 },

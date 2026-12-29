@@ -342,38 +342,6 @@ fun DuoUnifiedControlToolbar(
         }
     }
 
-    val inputAssistChip: @Composable () -> Unit = {
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(if (inputAssistEnabled) Color(0x33D95D24) else Color(0xFF1E1E24))
-                .border(
-                    1.dp,
-                    if (inputAssistEnabled) DuoColors.Accent else Color(0x28FFFFFF),
-                    CircleShape
-                )
-                .duoInteractive(CircleShape, focusColor = Color.White) { onToggleInputAssist() }
-                .padding(horizontal = 7.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = if (inputAssistEnabled) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
-                contentDescription = "Hỗ trợ nhập",
-                tint = if (inputAssistEnabled) DuoColors.Accent else Color(0xFFB5B2AC),
-                modifier = Modifier.size(13.dp)
-            )
-            Text(
-                text = "Hỗ trợ nhập",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (inputAssistEnabled) DuoColors.Accent else Color(0xFFEAE7E0),
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-    }
-
     val keyboardBtn: @Composable () -> Unit = {
         Box(
             modifier = Modifier
@@ -462,7 +430,6 @@ fun DuoUnifiedControlToolbar(
                 rotateIconBtn()
                 screenIconBtn()
                 inputModeChip()
-                if (showInputAssistToggle) inputAssistChip()
             }
         }
     } else {
@@ -494,7 +461,6 @@ fun DuoUnifiedControlToolbar(
                 rotateIconBtn()
                 screenIconBtn()
                 inputModeChip()
-                if (showInputAssistToggle) inputAssistChip()
                 keyboardBtn()
                 exitBtn()
             }

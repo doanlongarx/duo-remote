@@ -59,6 +59,8 @@ import androidx.compose.ui.window.DialogProperties
 @Composable
 fun DuoKeyboardAndTouchpadSettingsDialog(
     onDismiss: () -> Unit,
+    autoShowHideKeyboard: Boolean = true,
+    onToggleAutoShowHideKeyboard: (() -> Unit)? = null,
     voiceLangLabel: String? = null,
     onToggleVoiceLang: (() -> Unit)? = null,
     onWindowsVoiceTyping: (() -> Unit)? = null,
@@ -125,6 +127,13 @@ fun DuoKeyboardAndTouchpadSettingsDialog(
                 // Section 1: Keyboard & Portrait Auto-Zoom
                 SettingsSectionHeader("Bàn phím & Thu phóng nhập liệu")
                 SettingsCard {
+                    if (onToggleAutoShowHideKeyboard != null) {
+                        TouchpadCheckRow(
+                            label = "Bàn phím tự ẩn/hiện",
+                            checked = autoShowHideKeyboard,
+                            onToggle = onToggleAutoShowHideKeyboard
+                        )
+                    }
                     TouchpadCheckRow(
                         label = "Bàn phím thu gọn làm mặc định",
                         checked = settings.compactKeyboardDefault,
@@ -207,7 +216,10 @@ fun DuoKeyboardAndTouchpadSettingsDialog(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xFF2B2B34))
                                 .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(8.dp))
-                                .duoInteractive(RoundedCornerShape(8.dp)) { DuoTouchpadPrefs.reset(context) }
+                                .duoInteractive(RoundedCornerShape(8.dp)) {
+                                    DuoTouchpadPrefs.reset(context)
+                                    if (!autoShowHideKeyboard) onToggleAutoShowHideKeyboard?.invoke()
+                                }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
