@@ -48,6 +48,8 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     private val prefs = context.getSharedPreferences("duo_embedded_rdp_creds", Context.MODE_PRIVATE)
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val inputExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    private val imePollExecutor = Executors.newSingleThreadExecutor()
+    private val imePollInFlight = AtomicBoolean(false)
     private val sessionGen = AtomicLong(0L)
 
     @Volatile private var instancePtr: Long = 0L
@@ -107,6 +109,96 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
     private val _state = MutableStateFlow(EmbeddedRdpUiState())
     val state: StateFlow<EmbeddedRdpUiState> = _state.asStateFlow()
+
+    data class RdpRemoteImeField(
+        val active: Boolean = false,
+        val hasText: Boolean = false,
+        val isPassword: Boolean = false,
+        val text: String = "",
+        val selStart: Int = -1,
+        val selEnd: Int = -1,
+        val forceSync: Boolean = false,
+        val seq: Int = 0
+    )
+
+    private val _remoteImeField = MutableStateFlow(RdpRemoteImeField())
+    val remoteImeField: StateFlow<RdpRemoteImeField> = _remoteImeField.asStateFlow()
+    private val imeFieldSeq = AtomicInteger(0)
+    @Volatile private var hubImeBaseUrl: String = ""
+    @Volatile private var lastImePollMs: Long = 0L
+
+    fun setHubImeBaseUrl(baseUrl: String) {
+        hubImeBaseUrl = baseUrl.trim().trimEnd('/')
+    }
+
+    /**
+     * Queries the DUO Windows Hub `/api/ime-focus` endpoint (when on Direct LAN or Hub proxy)
+     * to read the live text & caret position of the focused Windows input box for true 2-way
+     * keyboard mirroring in Embedded RDP mode!
+     */
+    fun queryWindowsImeFocusNow(forceSync: Boolean = false) {
+        if (!_state.value.active) return
+        val now = System.currentTimeMillis()
+        if (!forceSync && now - lastImePollMs < 260L) return
+        lastImePollMs = now
+
+        val targetBase = hubImeBaseUrl.ifBlank {
+            val h = currentHost.trim()
+            if (h.isNotBlank() && h != "127.0.0.1" && h != "localhost") "http://$h:19840" else ""
+        }
+        if (targetBase.isBlank()) return
+        if (!imePollInFlight.compareAndSet(false, true)) return
+
+        imePollExecutor.execute {
+            try {
+                runCatching {
+                    val url = java.net.URL("$targetBase/api/ime-focus")
+                    val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 450
+                        readTimeout = 550
+                        requestMethod = "GET"
+                        setRequestProperty("Accept", "application/json")
+                    }
+                    try {
+                        if (conn.responseCode != 200) return@runCatching
+                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                        val j = org.json.JSONObject(body)
+                        if (!j.optBoolean("ok", false)) return@runCatching
+                        val active = j.optBoolean("active", false)
+                        val hasText = j.optBoolean("hasText", false)
+                        val isPassword = j.optBoolean("isPassword", false)
+                        val txt = if (isPassword) "" else j.optString("text", "")
+                        val sStart = j.optInt("selStart", txt.length)
+                        val sEnd = j.optInt("selEnd", sStart)
+                        val prev = _remoteImeField.value
+                        val changed = forceSync ||
+                            prev.active != active ||
+                            prev.hasText != hasText ||
+                            prev.isPassword != isPassword ||
+                            prev.text != txt ||
+                            prev.selStart != sStart ||
+                            prev.selEnd != sEnd
+                        if (changed) {
+                            _remoteImeField.value = RdpRemoteImeField(
+                                active = active,
+                                hasText = hasText,
+                                isPassword = isPassword,
+                                text = txt,
+                                selStart = sStart,
+                                selEnd = sEnd,
+                                forceSync = forceSync,
+                                seq = imeFieldSeq.incrementAndGet()
+                            )
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+            } finally {
+                imePollInFlight.set(false)
+            }
+        }
+    }
 
     private val listenerRegistered = AtomicBoolean(false)
 
@@ -866,26 +958,83 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         }
     }
 
+    companion object {
+        // Windows Virtual-Key (VK_*) codes expected by libfreerdp-android.so's
+        // Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_send_key_event ->
+        // GetVirtualScanCodeFromVirtualKeyCode(vkCode, KBD_TYPE_IBM_ENHANCED=4)!
+        const val VK_BACK = 0x08
+        const val VK_TAB = 0x09
+        const val VK_RETURN = 0x0D
+        const val VK_ESCAPE = 0x1B
+        const val VK_SPACE = 0x20
+        const val VK_PRIOR = 0x21
+        const val VK_NEXT = 0x22
+        const val VK_END = 0x23
+        const val VK_HOME = 0x24
+        const val VK_LEFT = 0x25
+        const val VK_UP = 0x26
+        const val VK_RIGHT = 0x27
+        const val VK_DOWN = 0x28
+        const val VK_DELETE = 0x2E
+        const val VK_A = 0x41
+        const val VK_C = 0x43
+        const val VK_V = 0x56
+        const val VK_X = 0x58
+        const val VK_Y = 0x59
+        const val VK_Z = 0x5A
+        const val VK_LWIN = 0x5B
+        const val VK_F4 = 0x73
+        const val VK_LSHIFT = 0xA0
+        const val VK_LCONTROL = 0xA2
+        const val VK_LMENU = 0xA4
+
+        fun resolveWindowsVk(key: String): Int = when (key) {
+            "Enter" -> VK_RETURN
+            "Backspace" -> VK_BACK
+            "Tab" -> VK_TAB
+            "Escape" -> VK_ESCAPE
+            "Space" -> VK_SPACE
+            "PageUp" -> VK_PRIOR
+            "PageDown" -> VK_NEXT
+            "ArrowLeft" -> VK_LEFT
+            "ArrowUp" -> VK_UP
+            "ArrowRight" -> VK_RIGHT
+            "ArrowDown" -> VK_DOWN
+            "Delete" -> VK_DELETE
+            "Home" -> VK_HOME
+            "End" -> VK_END
+            "Win" -> VK_LWIN
+            else -> 0
+        }
+    }
+
     fun sendTextDelta(deleteBefore: Int, text: String) {
         val inst = instancePtr
         if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
         inputExecutor.execute {
-            runCatching {
-                repeat(deleteBefore.coerceIn(0, 64)) {
-                    LibFreeRDP.sendKeyEvent(inst, 0x0E, true)  // Backspace scancode
-                    LibFreeRDP.sendKeyEvent(inst, 0x0E, false)
+            val ok = runCatching {
+                var anyOk = false
+                repeat(deleteBefore.coerceIn(0, 256)) {
+                    val d = LibFreeRDP.sendKeyEvent(inst, VK_BACK, true)
+                    val u = LibFreeRDP.sendKeyEvent(inst, VK_BACK, false)
+                    if (d || u) anyOk = true
                 }
                 for (ch in text) {
+                    if (ch == '\r') continue
                     if (ch == '\n') {
-                        LibFreeRDP.sendKeyEvent(inst, 0x1C, true)
-                        LibFreeRDP.sendKeyEvent(inst, 0x1C, false)
+                        val d = LibFreeRDP.sendKeyEvent(inst, VK_RETURN, true)
+                        val u = LibFreeRDP.sendKeyEvent(inst, VK_RETURN, false)
+                        if (d || u) anyOk = true
                     } else {
                         val cp = ch.code
-                        LibFreeRDP.sendUnicodeKeyEvent(inst, cp, true)
-                        LibFreeRDP.sendUnicodeKeyEvent(inst, cp, false)
+                        val d = LibFreeRDP.sendUnicodeKeyEvent(inst, cp, true)
+                        val u = LibFreeRDP.sendUnicodeKeyEvent(inst, cp, false)
+                        if (d || u) anyOk = true
                     }
                 }
-            }
+                anyOk
+            }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
         }
     }
 
@@ -893,47 +1042,48 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         val inst = instancePtr
         if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
         inputExecutor.execute {
-            runCatching {
-                fun tap(sc: Int) {
-                    LibFreeRDP.sendKeyEvent(inst, sc, true)
-                    LibFreeRDP.sendKeyEvent(inst, sc, false)
+            val ok = runCatching {
+                fun tap(vk: Int): Boolean {
+                    val a = LibFreeRDP.sendKeyEvent(inst, vk, true)
+                    val b = LibFreeRDP.sendKeyEvent(inst, vk, false)
+                    return a || b
                 }
-                fun ctrlTap(sc: Int) {
-                    LibFreeRDP.sendKeyEvent(inst, 0x1D, true) // LCtrl
-                    tap(sc)
-                    LibFreeRDP.sendKeyEvent(inst, 0x1D, false)
+                fun ctrlTap(vk: Int): Boolean {
+                    LibFreeRDP.sendKeyEvent(inst, VK_LCONTROL, true)
+                    val r = tap(vk)
+                    LibFreeRDP.sendKeyEvent(inst, VK_LCONTROL, false)
+                    return r
                 }
                 when (key) {
-                    "Enter" -> tap(0x1C)
-                    "Backspace" -> tap(0x0E)
-                    "Tab" -> tap(0x0F)
-                    "Escape" -> tap(0x01)
-                    "Space" -> tap(0x39)
-                    "ArrowUp" -> tap(0x148)
-                    "ArrowDown" -> tap(0x150)
-                    "ArrowLeft" -> tap(0x14B)
-                    "ArrowRight" -> tap(0x14D)
-                    "Delete" -> tap(0x153)
-                    "Home" -> tap(0x147)
-                    "End" -> tap(0x14F)
-                    "Win" -> tap(0x15B)
-                    "Ctrl+C" -> ctrlTap(0x2E)
-                    "Ctrl+V" -> ctrlTap(0x2F)
-                    "Ctrl+X" -> ctrlTap(0x2D)
-                    "Ctrl+A" -> ctrlTap(0x1E)
-                    "Ctrl+Z" -> ctrlTap(0x2C)
+                    "Ctrl+C", "Copy" -> ctrlTap(VK_C)
+                    "Ctrl+V", "Paste" -> ctrlTap(VK_V)
+                    "Ctrl+X", "Cut" -> ctrlTap(VK_X)
+                    "Ctrl+A", "SelectAll" -> ctrlTap(VK_A)
+                    "Ctrl+Z", "Undo" -> ctrlTap(VK_Z)
+                    "Ctrl+Y", "Redo" -> ctrlTap(VK_Y)
+                    "ClearAll" -> {
+                        ctrlTap(VK_A)
+                        tap(VK_BACK)
+                    }
                     "Alt+Tab" -> {
-                        LibFreeRDP.sendKeyEvent(inst, 0x38, true)
-                        tap(0x0F)
-                        LibFreeRDP.sendKeyEvent(inst, 0x38, false)
+                        LibFreeRDP.sendKeyEvent(inst, VK_LMENU, true)
+                        val r = tap(VK_TAB)
+                        LibFreeRDP.sendKeyEvent(inst, VK_LMENU, false)
+                        r
                     }
                     "Alt+F4" -> {
-                        LibFreeRDP.sendKeyEvent(inst, 0x38, true)
-                        tap(0x3E)
-                        LibFreeRDP.sendKeyEvent(inst, 0x38, false)
+                        LibFreeRDP.sendKeyEvent(inst, VK_LMENU, true)
+                        val r = tap(VK_F4)
+                        LibFreeRDP.sendKeyEvent(inst, VK_LMENU, false)
+                        r
+                    }
+                    else -> {
+                        val vk = resolveWindowsVk(key)
+                        if (vk != 0) tap(vk) else false
                     }
                 }
-            }
+            }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
         }
     }
 

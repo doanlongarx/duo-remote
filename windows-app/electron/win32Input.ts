@@ -958,6 +958,15 @@ export interface SystemVolumeState {
   ok: boolean;
 }
 
+export interface WindowsFocusedTextSnapshot {
+  active: boolean;
+  hasText: boolean;
+  isPassword: boolean;
+  text: string;
+  selStart: number;
+  selEnd: number;
+}
+
 const CORE_AUDIO_PS_SCRIPT = `
 Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue
 Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue
@@ -990,8 +999,21 @@ public static class DuoGuiCaret {
   private static extern bool ClientToScreen(IntPtr hWnd, ref DUO_POINT pt);
   [DllImport("user32.dll")]
   private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  private static extern IntPtr SendMessageW(IntPtr hWnd, uint Msg, ref int wParam, ref int lParam);
   public static void EnablePerMonitorDpi() {
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+  }
+  public static int[] GetWin32EditSelection() {
+    try {
+      var info = new DUO_GUITHREADINFO();
+      info.cbSize = Marshal.SizeOf(typeof(DUO_GUITHREADINFO));
+      if (!GetGUIThreadInfo(0, ref info) || info.hwndFocus == IntPtr.Zero) return null;
+      int s = 0, e = 0;
+      SendMessageW(info.hwndFocus, 0x00B0, ref s, ref e); // EM_GETSEL
+      if (s >= 0 && e >= s && e <= 65535) return new int[] { s, e };
+    } catch {}
+    return null;
   }
   public static DUO_POINT CursorPos() {
     DUO_POINT pt;
@@ -1248,6 +1270,109 @@ function Test-DuoTabletModeTextInput([int]$px, [int]$py) {
     return $false
   }
 }
+function Get-DuoFocusedTextSnapshot([int]$px, [int]$py) {
+  $res = [ordered]@{
+    active = $false
+    hasText = $false
+    isPassword = $false
+    text = ""
+    selStart = -1
+    selEnd = -1
+  }
+  try {
+    $isCheckAtPoint = ($px -gt -90000 -and $py -gt -90000)
+    $focEl = $null
+    try { $focEl = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
+
+    if ($isCheckAtPoint) {
+      $res.active = [bool](Test-DuoTabletModeTextInput $px $py)
+    } else {
+      if ($null -ne $focEl) {
+        $curPt = [DuoGuiCaret]::CursorPos()
+        $res.active = [bool](Test-DuoElementIsEditable $focEl $curPt.X $curPt.Y 0)
+      }
+      if (-not $res.active -and [DuoGuiCaret]::HasActiveCaret()) {
+        $res.active = $true
+      }
+    }
+
+    if (-not $res.active -or $null -eq $focEl) {
+      return ($res | ConvertTo-Json -Compress)
+    }
+
+    try {
+      if ($focEl.Current.IsPassword) {
+        $res.isPassword = $true
+        return ($res | ConvertTo-Json -Compress)
+      }
+    } catch {}
+
+    $txt = $null
+    $sStart = -1
+    $sEnd = -1
+
+    # 1. ValuePattern works cleanly on Win32 Edit, Chrome/Edge URL/input, Electron/VS Code/Antigravity inputs
+    $vp = $null
+    if ($focEl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
+      try {
+        $v = [string]$vp.Current.Value
+        if ($null -ne $v -and $v.Length -le 2048) {
+          $txt = $v
+        }
+      } catch {}
+    }
+
+    # 2. TextPattern provides exact caret / selection range (and full text when ValuePattern is absent)
+    $tp = $null
+    if ($focEl.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp) -and $null -ne $tp) {
+      try {
+        $docRng = $tp.DocumentRange
+        if ($null -eq $txt -and $null -ne $docRng) {
+          $rawDoc = $docRng.GetText(1024)
+          if ($null -ne $rawDoc) {
+            $txt = $rawDoc.TrimEnd([char]13, [char]10)
+          }
+        }
+        $sels = $tp.GetSelection()
+        if ($null -ne $sels -and $sels.Length -gt 0 -and $null -ne $docRng -and $null -ne $txt) {
+          $sel0 = $sels[0]
+          $before = $docRng.Clone()
+          $before.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End, $sel0, [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
+          $prefix = $before.GetText(2048)
+          $selText = $sel0.GetText(2048)
+          if ($null -ne $prefix) {
+            $sStart = [Math]::Min($txt.Length, $prefix.Length)
+            $selLen = if ($null -ne $selText) { $selText.Length } else { 0 }
+            $sEnd = [Math]::Min($txt.Length, $sStart + $selLen)
+          }
+        }
+      } catch {}
+    }
+
+    # 3. Fallback EM_GETSEL for classic Win32 Edit controls when TextPattern isn't exposed
+    if ($null -ne $txt -and $sStart -lt 0) {
+      $winSel = [DuoGuiCaret]::GetWin32EditSelection()
+      if ($null -ne $winSel -and $winSel.Length -eq 2) {
+        $sStart = [Math]::Min($txt.Length, [Math]::Max(0, $winSel[0]))
+        $sEnd = [Math]::Min($txt.Length, [Math]::Max($sStart, $winSel[1]))
+      } else {
+        $sStart = $txt.Length
+        $sEnd = $txt.Length
+      }
+    }
+
+    if ($null -ne $txt) {
+      # Keep synced payload snappy (<= 512 chars) for instant 2-way keyboard mirroring
+      if ($txt.Length -le 512) {
+        $res.hasText = $true
+        $res.text = $txt
+        $res.selStart = if ($sStart -ge 0) { $sStart } else { $txt.Length }
+        $res.selEnd = if ($sEnd -ge $res.selStart) { $sEnd } else { $res.selStart }
+      }
+    }
+  } catch {}
+  return ($res | ConvertTo-Json -Compress)
+}
 [Console]::Out.WriteLine("READY")
 while ($true) {
   $line = [Console]::In.ReadLine()
@@ -1273,6 +1398,16 @@ while ($true) {
       }
       $active = Test-DuoTabletModeTextInput $qx $qy
       [Console]::Out.WriteLine("IME:" + $(if ($active) { "1" } else { "0" }))
+    } elseif ($cmd.StartsWith("GET_IME_TEXT")) {
+      $parts = $cmd.Split(' ')
+      $qx = -99999
+      $qy = -99999
+      if ($parts.Length -ge 3) {
+        [void][int]::TryParse($parts[1], [ref]$qx)
+        [void][int]::TryParse($parts[2], [ref]$qy)
+      }
+      $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes((Get-DuoFocusedTextSnapshot $qx $qy)))
+      [Console]::Out.WriteLine("IMETEXT:" + $b64)
     }
   } catch {
     [Console]::Out.WriteLine("ERR:" + $_.Exception.Message)
@@ -1282,10 +1417,29 @@ while ($true) {
 
 let volProc: ChildProcessWithoutNullStreams | null = null;
 let volReady = false;
-let volQueue: Array<{ cmd: string; resolve: (st: SystemVolumeState) => void; resolveIme?: (active: boolean) => void }> = [];
-let volPending: { resolve: (st: SystemVolumeState) => void; resolveIme?: (active: boolean) => void; timer: NodeJS.Timeout } | null = null;
+let volQueue: Array<{
+  cmd: string;
+  resolve: (st: SystemVolumeState) => void;
+  resolveIme?: (active: boolean) => void;
+  resolveImeSnap?: (snap: WindowsFocusedTextSnapshot) => void;
+}> = [];
+let volPending: {
+  resolve: (st: SystemVolumeState) => void;
+  resolveIme?: (active: boolean) => void;
+  resolveImeSnap?: (snap: WindowsFocusedTextSnapshot) => void;
+  timer: NodeJS.Timeout;
+} | null = null;
 let volLastState: SystemVolumeState = { level: 80, muted: false, ok: false };
 let volStdoutBuf = '';
+
+const EMPTY_IME_SNAPSHOT: WindowsFocusedTextSnapshot = {
+  active: false,
+  hasText: false,
+  isPassword: false,
+  text: '',
+  selStart: -1,
+  selEnd: -1,
+};
 
 function flushVolQueue(): void {
   if (!volReady || !volProc || volPending || volQueue.length === 0) return;
@@ -1293,18 +1447,25 @@ function flushVolQueue(): void {
   const timer = setTimeout(() => {
     if (volPending && volPending.resolve === next.resolve) {
       volPending = null;
-      if (next.resolveIme) next.resolveIme(false);
+      if (next.resolveImeSnap) next.resolveImeSnap({ ...EMPTY_IME_SNAPSHOT });
+      else if (next.resolveIme) next.resolveIme(false);
       else next.resolve({ ...volLastState, ok: false });
       flushVolQueue();
     }
   }, 1500);
-  volPending = { resolve: next.resolve, resolveIme: next.resolveIme, timer };
+  volPending = {
+    resolve: next.resolve,
+    resolveIme: next.resolveIme,
+    resolveImeSnap: next.resolveImeSnap,
+    timer,
+  };
   try {
     volProc.stdin.write(next.cmd + '\n');
   } catch {
     clearTimeout(timer);
     volPending = null;
-    if (next.resolveIme) next.resolveIme(false);
+    if (next.resolveImeSnap) next.resolveImeSnap({ ...EMPTY_IME_SNAPSHOT });
+    else if (next.resolveIme) next.resolveIme(false);
     else next.resolve({ ...volLastState, ok: false });
   }
 }
@@ -1330,12 +1491,36 @@ function ensureVolHelper(): boolean {
         if (line === 'READY') {
           volReady = true;
           flushVolQueue();
+        } else if (line.startsWith('IMETEXT:') && volPending) {
+          let snap: WindowsFocusedTextSnapshot = { ...EMPTY_IME_SNAPSHOT };
+          try {
+            const rawJson = Buffer.from(line.slice(8).trim(), 'base64').toString('utf8');
+            const parsed = JSON.parse(rawJson) as Partial<WindowsFocusedTextSnapshot>;
+            snap = {
+              active: Boolean(parsed.active),
+              hasText: Boolean(parsed.hasText),
+              isPassword: Boolean(parsed.isPassword),
+              text: typeof parsed.text === 'string' ? parsed.text : '',
+              selStart: typeof parsed.selStart === 'number' ? parsed.selStart : -1,
+              selEnd: typeof parsed.selEnd === 'number' ? parsed.selEnd : -1,
+            };
+          } catch {
+            // keep empty snapshot
+          }
+          const cur = volPending;
+          clearTimeout(cur.timer);
+          volPending = null;
+          if (cur.resolveImeSnap) cur.resolveImeSnap(snap);
+          else if (cur.resolveIme) cur.resolveIme(snap.active);
+          else cur.resolve(volLastState);
+          flushVolQueue();
         } else if (line.startsWith('IME:') && volPending) {
           const active = line.slice(4).trim() === '1';
           const cur = volPending;
           clearTimeout(cur.timer);
           volPending = null;
-          if (cur.resolveIme) cur.resolveIme(active);
+          if (cur.resolveImeSnap) cur.resolveImeSnap({ ...EMPTY_IME_SNAPSHOT, active });
+          else if (cur.resolveIme) cur.resolveIme(active);
           else cur.resolve(volLastState);
           flushVolQueue();
         } else if (line.startsWith('VOL:') && volPending) {
@@ -1346,14 +1531,16 @@ function ensureVolHelper(): boolean {
           const cur = volPending;
           clearTimeout(cur.timer);
           volPending = null;
-          if (cur.resolveIme) cur.resolveIme(false);
+          if (cur.resolveImeSnap) cur.resolveImeSnap({ ...EMPTY_IME_SNAPSHOT });
+          else if (cur.resolveIme) cur.resolveIme(false);
           else cur.resolve(volLastState);
           flushVolQueue();
         } else if (line.startsWith('ERR:') && volPending) {
           const cur = volPending;
           clearTimeout(cur.timer);
           volPending = null;
-          if (cur.resolveIme) cur.resolveIme(false);
+          if (cur.resolveImeSnap) cur.resolveImeSnap({ ...EMPTY_IME_SNAPSHOT });
+          else if (cur.resolveIme) cur.resolveIme(false);
           else cur.resolve({ ...volLastState, ok: false });
           flushVolQueue();
         }
@@ -1389,6 +1576,26 @@ export function getWindowsTextInputFocused(screenX?: number, screenY?: number): 
       cmd,
       resolve: () => resolve(false),
       resolveIme: resolve,
+    });
+    flushVolQueue();
+  });
+}
+
+export function getWindowsFocusedTextSnapshot(
+  screenX?: number,
+  screenY?: number
+): Promise<WindowsFocusedTextSnapshot> {
+  if (!ensureVolHelper()) return Promise.resolve({ ...EMPTY_IME_SNAPSHOT });
+  const cmd =
+    typeof screenX === 'number' && typeof screenY === 'number' && Number.isFinite(screenX) && Number.isFinite(screenY)
+      ? `GET_IME_TEXT ${Math.round(screenX)} ${Math.round(screenY)}`
+      : 'GET_IME_TEXT';
+  return new Promise((resolve) => {
+    volQueue = volQueue.filter((q) => !q.cmd.startsWith('GET_IME_TEXT'));
+    volQueue.push({
+      cmd,
+      resolve: () => resolve({ ...EMPTY_IME_SNAPSHOT }),
+      resolveImeSnap: resolve,
     });
     flushVolQueue();
   });

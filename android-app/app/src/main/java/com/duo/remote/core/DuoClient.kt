@@ -137,6 +137,12 @@ data class ModeLoadingOverlayState(
 data class RemoteImeSignal(
     val active: Boolean = false,
     val retrigger: Boolean = false,
+    val textOnly: Boolean = false,
+    val hasText: Boolean = false,
+    val isPassword: Boolean = false,
+    val text: String = "",
+    val selStart: Int = -1,
+    val selEnd: Int = -1,
     val seq: Int = 0,
     val tsMs: Long = 0L
 )
@@ -287,6 +293,12 @@ class DuoClient(private val context: Context) {
             val isRemoteTunnel = host == "127.0.0.1" || host == "localhost"
             val targetW = if (isRemoteTunnel) 1280 else 1600
             val targetH = if (isRemoteTunnel) 720 else 900
+            val hubBaseForIme = when {
+                !isRemoteTunnel && host.isNotBlank() -> "http://$host:${DuoProtocol.HUB_PORT}"
+                _state.value.httpBaseUrl.startsWith("http") -> _state.value.httpBaseUrl
+                else -> ""
+            }
+            embeddedRdpSession.setHubImeBaseUrl(hubBaseForIme)
             embeddedRdpSession.connect(
                 host = host,
                 port = port,
@@ -4426,8 +4438,12 @@ class DuoClient(private val context: Context) {
         )
     }
 
-    fun queryRemoteImeState() {
-        sendControl(JSONObject().put("type", "query_ime_state"))
+    fun queryRemoteImeState(textOnly: Boolean = false) {
+        sendControl(
+            JSONObject()
+                .put("type", "query_ime_state")
+                .put("textOnly", textOnly)
+        )
     }
 
     fun sendRemoteAndroidAction(action: String) {
@@ -6775,9 +6791,16 @@ class DuoClient(private val context: Context) {
                 applyIncomingClipboardPayload(json, _state.value.hostIp)
             }
             "remote_ime_state" -> {
+                val isPwd = json.optBoolean("isPassword", false)
                 _remoteImeSignal.value = RemoteImeSignal(
                     active = json.optBoolean("active", false),
                     retrigger = json.optBoolean("retrigger", false),
+                    textOnly = json.optBoolean("textOnly", false),
+                    hasText = json.optBoolean("hasText", false),
+                    isPassword = isPwd,
+                    text = if (isPwd) "" else json.optString("text", ""),
+                    selStart = json.optInt("selStart", -1),
+                    selEnd = json.optInt("selEnd", -1),
                     seq = json.optInt("seq", _remoteImeSignal.value.seq + 1),
                     tsMs = System.currentTimeMillis()
                 )

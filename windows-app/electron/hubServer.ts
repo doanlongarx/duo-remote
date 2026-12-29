@@ -60,6 +60,7 @@ import {
   getDisplayOrientation,
   getScreenBounds,
   getWin32CursorPos,
+  getWindowsFocusedTextSnapshot,
   getWindowsMasterVolume,
   getWindowsTextInputFocused,
   InputTargetRect,
@@ -711,7 +712,8 @@ export class DuoHubServer {
   private schedulePeerImeFocusCheck(
     peer: PeerConnection,
     retrigger = true,
-    tapPos?: { x: number; y: number } | null
+    tapPos?: { x: number; y: number } | null,
+    textOnly = false
   ): void {
     warmUpWin32Helper();
     const pid = peer.info.peerId;
@@ -719,26 +721,39 @@ export class DuoHubServer {
     if (prev) prev.forEach((t) => clearTimeout(t));
 
     // Capture exact physical cursor coordinate right after click for Windows Tablet Mode hit-testing
-    const pos = tapPos ?? getWin32CursorPos();
-    let t1Active: boolean | null = null;
+    const pos = textOnly ? null : (tapPos ?? getWin32CursorPos());
+    let t1Sig: string | null = null;
 
     const runCheck = async (isFollowUp: boolean) => {
       try {
-        const active = await getWindowsTextInputFocused(pos?.x, pos?.y);
-        // On follow-up (210ms), send ONLY if state actually changed (catches both late focus AND late blur!)
-        if (isFollowUp && t1Active !== null && active === t1Active) return;
-        if (!isFollowUp) t1Active = active;
+        const snap = await getWindowsFocusedTextSnapshot(pos?.x, pos?.y);
+        const sig = `${snap.active ? 1 : 0}|${snap.hasText ? 1 : 0}|${snap.isPassword ? 1 : 0}|${snap.selStart}:${snap.selEnd}|${snap.text}`;
+        // On follow-up (210ms), send ONLY if state or text actually changed (catches both late focus AND late blur!)
+        if (isFollowUp && t1Sig !== null && sig === t1Sig) return;
+        if (!isFollowUp) t1Sig = sig;
         this.imeSeq += 1;
         this.sendToSpecificPeer(peer, {
           type: 'remote_ime_state',
-          active,
-          retrigger: active && retrigger,
+          active: snap.active,
+          retrigger: snap.active && retrigger && !textOnly,
+          textOnly,
+          hasText: snap.hasText,
+          isPassword: snap.isPassword,
+          text: snap.isPassword ? '' : snap.text,
+          selStart: snap.selStart,
+          selEnd: snap.selEnd,
           seq: this.imeSeq,
         });
       } catch {
         // ignore
       }
     };
+
+    if (textOnly) {
+      const t = setTimeout(() => { void runCheck(false); }, 35);
+      this.imeCheckTimers.set(pid, [t]);
+      return;
+    }
 
     const t1 = setTimeout(() => { void runCheck(false); }, 65);
     const t2 = setTimeout(() => { void runCheck(true); }, 215);
@@ -4142,7 +4157,8 @@ export class DuoHubServer {
       }
 
       case 'query_ime_state': {
-        this.schedulePeerImeFocusCheck(peer, true);
+        const textOnly = Boolean(msg.textOnly);
+        this.schedulePeerImeFocusCheck(peer, !textOnly, textOnly ? null : undefined, textOnly);
         return;
       }
 
@@ -5130,6 +5146,31 @@ export class DuoHubServer {
     if (req.method === 'GET' && pathname === '/api/info') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(this.getHostInfo()));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ime-focus') {
+      warmUpWin32Helper();
+      void getWindowsFocusedTextSnapshot()
+        .then((snap) => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, ...snap, ts: Date.now() }));
+        })
+        .catch(() => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              active: false,
+              hasText: false,
+              isPassword: false,
+              text: '',
+              selStart: -1,
+              selEnd: -1,
+              ts: Date.now(),
+            })
+          );
+        });
       return;
     }
 

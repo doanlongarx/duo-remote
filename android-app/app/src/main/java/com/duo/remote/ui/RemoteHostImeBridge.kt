@@ -10,6 +10,8 @@ import android.text.TextWatcher
 import android.view.KeyEvent
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
@@ -21,55 +23,141 @@ import androidx.core.view.WindowInsetsControllerCompat
 data class ImeTextDiff(
     val deleteBefore: Int,
     val insertText: String,
-    val needsReset: Boolean = false
+    val needsReset: Boolean = false,
+    val caretMoveBefore: Int = 0,
+    val caretMoveAfter: Int = 0,
+    val clearAll: Boolean = false,
+    val newCaretInBody: Int = 0
 )
 
 /**
- * Pure, unit-testable IME composition diff engine.
- * Supports Vietnamese Telex/VNI live composing, English autocorrect, swipe-typing,
- * emoji surrogate pairs, and Backspace on empty buffer via a leading sentinel char.
+ * Pure, unit-testable IME composition & 2-way mirrored editor diff engine.
+ * Supports:
+ * - Vietnamese Telex/VNI live composing, English autocorrect, swipe-typing, emoji surrogate pairs
+ * - Backspace on empty buffer via a leading invisible sentinel char (`\u200B`)
+ * - 2-way mirrored Windows field mode (`mirroredMode = true`): preserves the live text of the
+ *   Windows input box inside the Android keyboard's edit strip ("Gõ nội dung tại đây"), computes
+ *   prefix+suffix mid-string edits with exact cursor movement deltas, and handles full-field Clear ("Xóa").
  */
 object RemoteImeDiffEngine {
     const val SENTINEL = "\u200B"
 
-    fun compute(previous: String, current: String, hasComposingSpan: Boolean = false): ImeTextDiff {
+    fun compute(
+        previous: String,
+        current: String,
+        hasComposingSpan: Boolean = false,
+        mirroredMode: Boolean = false,
+        prevCaretInBody: Int = -1,
+        currCaretInBody: Int = -1
+    ): ImeTextDiff {
+        val prevBody = if (previous.startsWith(SENTINEL)) previous.substring(SENTINEL.length) else previous
+        val effectivePrevCaret = if (prevCaretInBody in 0..prevBody.length) prevCaretInBody else prevBody.length
+
         if (current.isEmpty()) {
-            // User pressed Backspace and deleted the leading sentinel -> send single Backspace
+            // User pressed Backspace on empty sentinel OR tapped the keyboard's "Xóa" (Clear) button
+            if (mirroredMode && prevBody.length >= 2) {
+                return ImeTextDiff(
+                    deleteBefore = prevBody.length,
+                    insertText = "",
+                    needsReset = true,
+                    caretMoveBefore = 0,
+                    caretMoveAfter = 0,
+                    clearAll = true,
+                    newCaretInBody = 0
+                )
+            }
+            if (mirroredMode && prevBody.length == 1) {
+                return ImeTextDiff(
+                    deleteBefore = 1,
+                    insertText = "",
+                    needsReset = true,
+                    caretMoveBefore = 0,
+                    caretMoveAfter = 0,
+                    clearAll = false,
+                    newCaretInBody = 0
+                )
+            }
             val extraDeletes = (previous.length - SENTINEL.length).coerceAtLeast(0)
             return ImeTextDiff(
                 deleteBefore = extraDeletes + 1,
                 insertText = "",
-                needsReset = true
+                needsReset = true,
+                caretMoveBefore = 0,
+                caretMoveAfter = 0,
+                clearAll = false,
+                newCaretInBody = 0
             )
         }
 
-        // If the sentinel was somehow replaced/missing at index 0, treat entire current as replacement
-        if (!current.startsWith(SENTINEL)) {
-            val prevBody = if (previous.startsWith(SENTINEL)) previous.substring(SENTINEL.length) else previous
-            val clean = current.replace(SENTINEL, "")
+        // If the sentinel was somehow replaced/missing at index 0, diff bodies cleanly
+        val missingSentinel = !current.startsWith(SENTINEL)
+        val currBody = if (missingSentinel) current.replace(SENTINEL, "") else current.substring(SENTINEL.length)
+
+        // Keyboard's "Xóa" (Clear) button cleared all visible text while keeping sentinel
+        if (mirroredMode && currBody.isEmpty() && prevBody.length >= 2) {
             return ImeTextDiff(
                 deleteBefore = prevBody.length,
-                insertText = clean,
-                needsReset = !hasComposingSpan
+                insertText = "",
+                needsReset = missingSentinel,
+                caretMoveBefore = 0,
+                caretMoveAfter = 0,
+                clearAll = true,
+                newCaretInBody = 0
             )
         }
 
-        val prevBody = if (previous.startsWith(SENTINEL)) previous.substring(SENTINEL.length) else previous
-        val currBody = current.substring(SENTINEL.length)
+        if (missingSentinel && !mirroredMode) {
+            return ImeTextDiff(
+                deleteBefore = prevBody.length,
+                insertText = currBody,
+                needsReset = !hasComposingSpan,
+                caretMoveBefore = 0,
+                caretMoveAfter = 0,
+                clearAll = false,
+                newCaretInBody = currBody.length
+            )
+        }
 
-        var common = 0
+        // Longest common prefix (never split a UTF-16 surrogate pair)
+        var prefix = 0
         val minLen = minOf(prevBody.length, currBody.length)
-        while (common < minLen && prevBody[common] == currBody[common]) {
-            common++
+        while (prefix < minLen && prevBody[prefix] == currBody[prefix]) {
+            prefix++
         }
-        // Never split a UTF-16 surrogate pair (emoji / astral Unicode)
-        if (common > 0 && Character.isHighSurrogate(prevBody[common - 1])) {
-            common--
+        if (prefix > 0 && Character.isHighSurrogate(prevBody[prefix - 1])) {
+            prefix--
         }
 
-        val deleteBefore = prevBody.length - common
-        val insertText = currBody.substring(common)
-        val endedWord = !hasComposingSpan && currBody.isNotEmpty() && (
+        val hasCurrCaret = currCaretInBody in 0..currBody.length
+
+        // Longest common suffix (mirrored mode: capped to text AFTER currCaretInBody so mid-sentence
+        // Vietnamese Telex/VNI replaces cleanly at the caret with minimal keystrokes!)
+        var suffix = 0
+        if (mirroredMode) {
+            var maxSuffix = minLen - prefix
+            if (hasCurrCaret) {
+                maxSuffix = minOf(maxSuffix, currBody.length - currCaretInBody)
+            }
+            while (suffix < maxSuffix &&
+                prevBody[prevBody.length - 1 - suffix] == currBody[currBody.length - 1 - suffix]
+            ) {
+                suffix++
+            }
+            // Never split a UTF-16 surrogate pair at the suffix boundary
+            if (suffix > 0 && Character.isLowSurrogate(prevBody[prevBody.length - suffix])) {
+                suffix--
+            }
+        }
+
+        val editEndInPrev = prevBody.length - suffix
+        val deleteBefore = (editEndInPrev - prefix).coerceAtLeast(0)
+        val insertText = currBody.substring(prefix, (currBody.length - suffix).coerceAtLeast(prefix))
+        val caretMoveBefore = if (mirroredMode) (editEndInPrev - effectivePrevCaret) else 0
+        val postEditCaret = (prefix + insertText.length).coerceIn(0, currBody.length)
+        val caretMoveAfter = if (mirroredMode && hasCurrCaret) (currCaretInBody - postEditCaret) else 0
+        val newCaretInBody = if (mirroredMode && hasCurrCaret) currCaretInBody else postEditCaret
+
+        val endedWord = !mirroredMode && !hasComposingSpan && currBody.isNotEmpty() && (
             currBody.endsWith(' ') ||
                 currBody.endsWith('\n') ||
                 currBody.length >= 24
@@ -78,15 +166,21 @@ object RemoteImeDiffEngine {
         return ImeTextDiff(
             deleteBefore = deleteBefore,
             insertText = insertText,
-            needsReset = endedWord
+            needsReset = endedWord || (missingSentinel && !hasComposingSpan && !mirroredMode),
+            caretMoveBefore = caretMoveBefore,
+            caretMoveAfter = caretMoveAfter,
+            clearAll = false,
+            newCaretInBody = newCaretInBody
         )
     }
 }
 
 /**
- * Invisible native EditText bridge that lets the Android Host's OWN default system keyboard
- * (Gboard, Laban Key, Huawei Celia, Samsung Keyboard, etc.) type directly into any controlled
- * Android or Windows text box with full Vietnamese Telex/VNI, autocorrect, emoji, Backspace & Enter.
+ * Native Android EditText bridge that lets the Android Host's OWN default system keyboard
+ * (Gboard, Laban Key, Huawei Celia, Samsung Keyboard, etc.) act 1:1 like the remote Windows PC's
+ * own keyboard — including 2-way live mirroring between the Windows text field and Android's
+ * keyboard input bar ("Gõ nội dung tại đây"), full Vietnamese Telex/VNI, Backspace/Delete,
+ * mid-string editing, cursor movement, Clear ("Xóa"), and Enter/Tab/Arrow shortcuts.
  */
 class RemoteHostImeBridge(context: Context) : EditText(context) {
 
@@ -94,13 +188,25 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
     var onSpecialKey: ((key: String) -> Unit)? = null
     var onKeyboardVisibilityHint: ((visible: Boolean) -> Unit)? = null
 
+    /**
+     * When true (controlling Windows via RDP or DUO), keeps the live mirrored text of the focused
+     * Windows field inside this EditText instead of wiping after every word so both Windows and
+     * Android's keyboard input box always show the exact same text & caret!
+     */
+    var mirroredMode: Boolean = false
+
     private var lastSyncedText: String = RemoteImeDiffEngine.SENTINEL
+    private var lastCaretInBody: Int = 0
     private var suppressWatcher = false
+    private var monitoredExtractToken: Int = -1
+    @Volatile
+    private var lastLocalEditMs: Long = 0L
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
         setTextColor(Color.TRANSPARENT)
         setHintTextColor(Color.TRANSPARENT)
+        hint = "Gõ nội dung tại đây..."
         isCursorVisible = false
         setPadding(0, 0, 0, 0)
         isSingleLine = false
@@ -126,7 +232,8 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
                 actionId == EditorInfo.IME_ACTION_NEXT ||
                 (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
             ) {
-                resetComposingBuffer()
+                lastLocalEditMs = System.currentTimeMillis()
+                if (!mirroredMode) resetComposingBuffer()
                 onSpecialKey?.invoke("Enter")
                 true
             } else {
@@ -142,91 +249,287 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
                 if (suppressWatcher || s == null) return
                 val current = s.toString()
                 if (current == lastSyncedText) return
+                lastLocalEditMs = System.currentTimeMillis()
 
                 val composingStart = BaseInputConnection.getComposingSpanStart(s)
                 val composingEnd = BaseInputConnection.getComposingSpanEnd(s)
                 val hasComposing = composingStart >= 0 && composingEnd > composingStart
+                val prefixOffset = if (current.startsWith(RemoteImeDiffEngine.SENTINEL)) RemoteImeDiffEngine.SENTINEL.length else 0
+                val bodyLen = (current.length - prefixOffset).coerceAtLeast(0)
+                val rawSelEnd = selectionEnd
+                val currCaretInBody = if (rawSelEnd >= 0) (rawSelEnd - prefixOffset).coerceIn(0, bodyLen) else bodyLen
 
-                val diff = RemoteImeDiffEngine.compute(lastSyncedText, current, hasComposing)
+                val diff = RemoteImeDiffEngine.compute(
+                    previous = lastSyncedText,
+                    current = current,
+                    hasComposingSpan = hasComposing,
+                    mirroredMode = mirroredMode,
+                    prevCaretInBody = lastCaretInBody,
+                    currCaretInBody = currCaretInBody
+                )
 
-                if (diff.insertText == "\n" && diff.deleteBefore == 0) {
-                    onSpecialKey?.invoke("Enter")
+                if (diff.clearAll) {
+                    onSpecialKey?.invoke("ClearAll")
                     resetComposingBuffer()
                     return
                 }
 
-                if (diff.deleteBefore > 0 || diff.insertText.isNotEmpty()) {
-                    onTextDelta?.invoke(diff.deleteBefore, diff.insertText)
+                if (diff.insertText == "\n" && diff.deleteBefore == 0) {
+                    onSpecialKey?.invoke("Enter")
+                    if (!mirroredMode) {
+                        resetComposingBuffer()
+                    } else {
+                        // Strip the newline from single-line mirrored buffer so text stays clean
+                        val restored = lastSyncedText
+                        applyBufferSilently(restored, lastCaretInBody)
+                    }
+                    return
+                }
+
+                // Forward-delete optimization (caret stayed right before deleted 1 char)
+                if (diff.caretMoveBefore == 1 && diff.deleteBefore == 1 && diff.insertText.isEmpty() && diff.caretMoveAfter == 0) {
+                    onSpecialKey?.invoke("Delete")
+                } else {
+                    emitCaretShift(diff.caretMoveBefore)
+                    if (diff.deleteBefore > 0 || diff.insertText.isNotEmpty()) {
+                        onTextDelta?.invoke(diff.deleteBefore, diff.insertText)
+                    }
+                    emitCaretShift(diff.caretMoveAfter)
                 }
 
                 if (diff.needsReset) {
                     resetComposingBuffer()
+                } else if (mirroredMode && !current.startsWith(RemoteImeDiffEngine.SENTINEL) && !hasComposing) {
+                    val body = current.replace(RemoteImeDiffEngine.SENTINEL, "")
+                    applyBufferSilently(RemoteImeDiffEngine.SENTINEL + body, diff.newCaretInBody)
                 } else {
                     lastSyncedText = current
+                    lastCaretInBody = diff.newCaretInBody
                 }
             }
         })
     }
 
+    private fun emitCaretShift(delta: Int) {
+        if (delta == 0) return
+        val key = if (delta < 0) "ArrowLeft" else "ArrowRight"
+        repeat(kotlin.math.abs(delta).coerceAtMost(128)) {
+            onSpecialKey?.invoke(key)
+        }
+    }
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        if (suppressWatcher || !mirroredMode) return
+        val editable = text ?: return
+        val cur = editable.toString()
+        // Only emit explicit caret moves when the user moved the cursor WITHOUT modifying text
+        if (cur != lastSyncedText) return
+        val composingStart = BaseInputConnection.getComposingSpanStart(editable)
+        val composingEnd = BaseInputConnection.getComposingSpanEnd(editable)
+        if (composingStart >= 0 && composingEnd > composingStart) return
+
+        val offset = if (cur.startsWith(RemoteImeDiffEngine.SENTINEL)) RemoteImeDiffEngine.SENTINEL.length else 0
+        // Keep cursor from ever landing BEFORE the invisible sentinel
+        if (offset > 0 && selStart == 0 && selEnd == 0 && cur.isNotEmpty()) {
+            suppressWatcher = true
+            try {
+                setSelection(offset)
+            } finally {
+                suppressWatcher = false
+            }
+            return
+        }
+        val bodyLen = (cur.length - offset).coerceAtLeast(0)
+        val newCaret = (selEnd - offset).coerceIn(0, bodyLen)
+        if (selStart == selEnd && newCaret != lastCaretInBody) {
+            val delta = newCaret - lastCaretInBody
+            lastCaretInBody = newCaret
+            lastLocalEditMs = System.currentTimeMillis()
+            emitCaretShift(delta)
+        }
+    }
+
+    fun isRecentlyEditedLocally(windowMs: Long = 700L): Boolean =
+        System.currentTimeMillis() - lastLocalEditMs < windowMs
+
+    fun hasActiveComposingSpan(): Boolean {
+        val s = text ?: return false
+        val cs = BaseInputConnection.getComposingSpanStart(s)
+        val ce = BaseInputConnection.getComposingSpanEnd(s)
+        return cs >= 0 && ce > cs
+    }
+
+    /**
+     * 2-Way Windows -> Android sync: mirrors the focused Windows input box text & cursor directly
+     * into this EditText (and notifies Android IMM so landscape/floating keyboard input bars like
+     * "Gõ nội dung tại đây" immediately display the exact Windows text!).
+     */
+    fun applyRemoteTextSnapshot(
+        remoteText: String,
+        selStart: Int = remoteText.length,
+        selEnd: Int = selStart,
+        force: Boolean = false
+    ) {
+        if (!force && (hasActiveComposingSpan() || isRecentlyEditedLocally(700L))) return
+        val normalized = remoteText.replace("\r\n", "\n").replace('\r', '\n')
+        val clean = normalized.replace(RemoteImeDiffEngine.SENTINEL, "")
+        val targetFull = RemoteImeDiffEngine.SENTINEL + clean
+        val clampedStart = selStart.coerceIn(0, clean.length)
+        val clampedEnd = selEnd.coerceIn(clampedStart, clean.length)
+
+        val curFull = text?.toString().orEmpty()
+        val textChanged = curFull != targetFull
+        if (!textChanged && lastCaretInBody == clampedEnd) return
+
+        applyBufferSilently(targetFull, clampedEnd, clampedStart)
+        runCatching {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            val s = RemoteImeDiffEngine.SENTINEL.length + clampedStart
+            val e = RemoteImeDiffEngine.SENTINEL.length + clampedEnd
+            val token = monitoredExtractToken
+            if (token >= 0) {
+                val et = ExtractedText().apply {
+                    text = targetFull
+                    startOffset = 0
+                    partialStartOffset = -1
+                    partialEndOffset = -1
+                    selectionStart = s
+                    selectionEnd = e
+                }
+                imm?.updateExtractedText(this, token, et)
+            }
+            imm?.updateSelection(this, s, e, -1, -1)
+            // OEM landscape input bars (Huawei Celia / HarmonyOS / Laban Key "Gõ nội dung tại đây")
+            // frequently read initial text in onStartInputView without GET_EXTRACTED_TEXT_MONITOR;
+            // restartInput refreshes their text box live without closing or flickering the keyboard!
+            if (textChanged && token < 0 && imm?.isActive(this) == true) {
+                imm.restartInput(this)
+            }
+        }
+    }
+
+    private fun applyBufferSilently(fullText: String, caretEndInBody: Int, caretStartInBody: Int = caretEndInBody) {
+        suppressWatcher = true
+        try {
+            val prefixLen = if (fullText.startsWith(RemoteImeDiffEngine.SENTINEL)) RemoteImeDiffEngine.SENTINEL.length else 0
+            val bodyLen = (fullText.length - prefixLen).coerceAtLeast(0)
+            val s = prefixLen + caretStartInBody.coerceIn(0, bodyLen)
+            val e = prefixLen + caretEndInBody.coerceIn(caretStartInBody.coerceIn(0, bodyLen), bodyLen)
+            lastSyncedText = fullText
+            lastCaretInBody = (e - prefixLen).coerceIn(0, bodyLen)
+            setText(fullText)
+            setSelection(s.coerceIn(0, fullText.length), e.coerceIn(0, fullText.length))
+        } finally {
+            suppressWatcher = false
+        }
+    }
+
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        monitoredExtractToken = -1
         val base = super.onCreateInputConnection(outAttrs) ?: return null
         outAttrs.imeOptions = outAttrs.imeOptions or
             EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_FULLSCREEN
         return object : InputConnectionWrapper(base, true) {
-            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
+                if (request != null) {
+                    monitoredExtractToken = if ((flags and InputConnection.GET_EXTRACTED_TEXT_MONITOR) != 0) {
+                        request.token
+                    } else {
+                        -1
+                    }
+                }
+                return super.getExtractedText(request, flags)
+            }
+            private fun handleEmptyBoundaryDelete(beforeLength: Int, afterLength: Int): Boolean {
                 val cur = text?.toString().orEmpty()
-                if (beforeLength > 0 && (cur.isEmpty() || cur == RemoteImeDiffEngine.SENTINEL)) {
-                    for (i in 0 until beforeLength.coerceAtMost(8)) {
+                val atEmptySentinel = cur.isEmpty() || cur == RemoteImeDiffEngine.SENTINEL
+                if (beforeLength > 0 && atEmptySentinel) {
+                    lastLocalEditMs = System.currentTimeMillis()
+                    repeat(beforeLength.coerceAtMost(8)) {
                         onSpecialKey?.invoke("Backspace")
                     }
                     return true
                 }
+                if (afterLength > 0 && beforeLength == 0 && atEmptySentinel) {
+                    lastLocalEditMs = System.currentTimeMillis()
+                    repeat(afterLength.coerceAtMost(8)) {
+                        onSpecialKey?.invoke("Delete")
+                    }
+                    return true
+                }
+                return false
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (handleEmptyBoundaryDelete(beforeLength, afterLength)) return true
                 return super.deleteSurroundingText(beforeLength, afterLength)
+            }
+
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+                if (handleEmptyBoundaryDelete(beforeLength, afterLength)) return true
+                return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
             }
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     when (event.keyCode) {
                         KeyEvent.KEYCODE_DEL -> {
+                            lastLocalEditMs = System.currentTimeMillis()
                             val cur = text?.toString().orEmpty()
-                            if (cur.isEmpty() || cur == RemoteImeDiffEngine.SENTINEL) {
+                            if (cur.isEmpty() || cur == RemoteImeDiffEngine.SENTINEL || selectionEnd <= RemoteImeDiffEngine.SENTINEL.length) {
                                 onSpecialKey?.invoke("Backspace")
                                 return true
                             }
                         }
+                        KeyEvent.KEYCODE_FORWARD_DEL -> {
+                            lastLocalEditMs = System.currentTimeMillis()
+                            val cur = text?.toString().orEmpty()
+                            if (cur.isEmpty() || cur == RemoteImeDiffEngine.SENTINEL || selectionEnd >= cur.length) {
+                                onSpecialKey?.invoke("Delete")
+                                return true
+                            }
+                        }
                         KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                            resetComposingBuffer()
+                            lastLocalEditMs = System.currentTimeMillis()
+                            if (!mirroredMode) resetComposingBuffer()
                             onSpecialKey?.invoke("Enter")
                             return true
                         }
                         KeyEvent.KEYCODE_TAB -> {
-                            resetComposingBuffer()
+                            lastLocalEditMs = System.currentTimeMillis()
+                            if (!mirroredMode) resetComposingBuffer()
                             onSpecialKey?.invoke("Tab")
                             return true
                         }
                         KeyEvent.KEYCODE_ESCAPE -> {
-                            resetComposingBuffer()
+                            lastLocalEditMs = System.currentTimeMillis()
+                            if (!mirroredMode) resetComposingBuffer()
                             onSpecialKey?.invoke("Escape")
                             return true
                         }
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            resetComposingBuffer()
+                            lastLocalEditMs = System.currentTimeMillis()
+                            if (!mirroredMode) resetComposingBuffer()
                             onSpecialKey?.invoke("ArrowLeft")
                             return true
                         }
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            resetComposingBuffer()
+                            lastLocalEditMs = System.currentTimeMillis()
+                            if (!mirroredMode) resetComposingBuffer()
                             onSpecialKey?.invoke("ArrowRight")
                             return true
                         }
                         KeyEvent.KEYCODE_DPAD_UP -> {
-                            resetComposingBuffer()
+                            lastLocalEditMs = System.currentTimeMillis()
+                            if (!mirroredMode) resetComposingBuffer()
                             onSpecialKey?.invoke("ArrowUp")
                             return true
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            resetComposingBuffer()
+                            lastLocalEditMs = System.currentTimeMillis()
+                            if (!mirroredMode) resetComposingBuffer()
                             onSpecialKey?.invoke("ArrowDown")
                             return true
                         }
@@ -248,14 +551,7 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
     }
 
     fun resetComposingBuffer() {
-        suppressWatcher = true
-        try {
-            lastSyncedText = RemoteImeDiffEngine.SENTINEL
-            setText(RemoteImeDiffEngine.SENTINEL)
-            setSelection(RemoteImeDiffEngine.SENTINEL.length)
-        } finally {
-            suppressWatcher = false
-        }
+        applyBufferSilently(RemoteImeDiffEngine.SENTINEL, 0, 0)
     }
 
     private fun findHostActivity(): Activity? {
@@ -286,8 +582,10 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
         }
     }
 
-    fun openSoftKeyboard() {
-        resetComposingBuffer()
+    fun openSoftKeyboard(preserveMirroredBuffer: Boolean = mirroredMode) {
+        if (!preserveMirroredBuffer) {
+            resetComposingBuffer()
+        }
         val alreadyVisible = ViewCompat.getRootWindowInsets(this)
             ?.isVisible(WindowInsetsCompat.Type.ime()) == true
         if (alreadyVisible && hasFocus()) {

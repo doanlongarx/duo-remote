@@ -214,11 +214,36 @@ fun DisplayScreen(
         lastHandledImeSeq = remoteImeSignal.seq
         if (!state.streamActive || state.streamDirection != "win_to_android" || viewOnlyLocked) return@LaunchedEffect
         if (remoteImeSignal.active) {
-            imeBridge?.openSoftKeyboard()
-            hostImeOpen = true
-        } else {
+            if (state.remoteOs == "windows" && remoteImeSignal.hasText && !remoteImeSignal.isPassword) {
+                imeBridge?.applyRemoteTextSnapshot(
+                    remoteText = remoteImeSignal.text,
+                    selStart = remoteImeSignal.selStart,
+                    selEnd = remoteImeSignal.selEnd,
+                    force = !remoteImeSignal.textOnly
+                )
+            } else if (!remoteImeSignal.textOnly && (!remoteImeSignal.hasText || remoteImeSignal.isPassword)) {
+                imeBridge?.resetComposingBuffer()
+            }
+            if (!remoteImeSignal.textOnly) {
+                imeBridge?.openSoftKeyboard(preserveMirroredBuffer = state.remoteOs == "windows")
+                hostImeOpen = true
+            }
+        } else if (!remoteImeSignal.textOnly) {
             imeBridge?.hideSoftKeyboard()
             hostImeOpen = false
+        }
+    }
+    LaunchedEffect(hostImeOpen, state.streamActive, state.streamDirection, state.remoteOs, viewOnlyLocked) {
+        if (!hostImeOpen || !state.streamActive || state.streamDirection != "win_to_android" || state.remoteOs != "windows" || viewOnlyLocked) {
+            return@LaunchedEffect
+        }
+        client.queryRemoteImeState(textOnly = true)
+        while (hostImeOpen && state.streamActive && state.streamDirection == "win_to_android" && state.remoteOs == "windows" && !viewOnlyLocked) {
+            kotlinx.coroutines.delay(550L)
+            val bridge = imeBridge
+            if (bridge == null || (!bridge.isRecentlyEditedLocally(700L) && !bridge.hasActiveComposingSpan())) {
+                client.queryRemoteImeState(textOnly = true)
+            }
         }
     }
     DisposableEffect(hostActivity) {
@@ -2015,8 +2040,12 @@ fun DisplayScreen(
                         onSelectResolution = { opt -> applyScreenQualityPreset(opt) },
                         onCycleInputMode = { cycleInputMode() },
                         onToggleKeyboard = {
-                            if (hostImeOpen) imeBridge?.hideSoftKeyboard()
-                            else imeBridge?.openSoftKeyboard()
+                            if (hostImeOpen) {
+                                imeBridge?.hideSoftKeyboard()
+                            } else {
+                                if (state.remoteOs == "windows") client.queryRemoteImeState(textOnly = true)
+                                imeBridge?.openSoftKeyboard(preserveMirroredBuffer = state.remoteOs == "windows")
+                            }
                         },
                         onMinimizeOrExit = { onToggleFullscreen() },
                         modifier = Modifier.align(if (isPortraitHud) Alignment.TopCenter else Alignment.TopEnd)
@@ -2043,11 +2072,17 @@ fun DisplayScreen(
                         .alpha(0.01f),
                     factory = { ctx ->
                         RemoteHostImeBridge(ctx).apply {
+                            mirroredMode = state.remoteOs == "windows"
                             onTextDelta = { deleteBefore, text ->
                                 client.sendTextDeltaToRemote(deleteBefore, text)
                             }
                             onSpecialKey = { key ->
-                                client.sendKeyToWindows(key)
+                                if (key == "ClearAll") {
+                                    client.sendSelectAllToRemote()
+                                    client.sendKeyToWindows("Backspace")
+                                } else {
+                                    client.sendKeyToWindows(key)
+                                }
                             }
                             onKeyboardVisibilityHint = { visible ->
                                 hostImeOpen = visible
@@ -2056,6 +2091,7 @@ fun DisplayScreen(
                         }
                     },
                     update = { view ->
+                        view.mirroredMode = state.remoteOs == "windows"
                         imeBridge = view
                     }
                 )
@@ -2210,8 +2246,12 @@ fun DisplayScreen(
                         label = "Bàn phím",
                         active = hostImeOpen,
                         onClick = {
-                            if (hostImeOpen) imeBridge?.hideSoftKeyboard()
-                            else imeBridge?.openSoftKeyboard()
+                            if (hostImeOpen) {
+                                imeBridge?.hideSoftKeyboard()
+                            } else {
+                                client.queryRemoteImeState(textOnly = true)
+                                imeBridge?.openSoftKeyboard(preserveMirroredBuffer = true)
+                            }
                         }
                     )
                     QuickChip("Rotate PC ↻", false) { client.sendRotateWindows("next") }

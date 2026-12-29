@@ -319,6 +319,8 @@ fun EmbeddedRdpScreen(
 ) {
     val context = LocalContext.current
     val rdpState by session.state.collectAsState()
+    val remoteImeField by session.remoteImeField.collectAsState()
+    var lastHandledImeSeq by remember { mutableIntStateOf(0) }
     val isTvHost = remember(context) {
         val ui = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         ui?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -504,6 +506,37 @@ fun EmbeddedRdpScreen(
         }
     }
 
+    // 2-Way Windows -> Android IME sync for Embedded RDP: mirrors the focused Windows input box
+    // text & cursor straight into Android keyboard's "Gõ nội dung tại đây" edit strip!
+    LaunchedEffect(remoteImeField.seq, rdpState.connected, viewOnlyLocked) {
+        if (remoteImeField.seq <= 0 || remoteImeField.seq == lastHandledImeSeq) return@LaunchedEffect
+        lastHandledImeSeq = remoteImeField.seq
+        if (!rdpState.connected || viewOnlyLocked) return@LaunchedEffect
+        if (remoteImeField.active && remoteImeField.hasText && !remoteImeField.isPassword) {
+            imeBridge?.applyRemoteTextSnapshot(
+                remoteText = remoteImeField.text,
+                selStart = remoteImeField.selStart,
+                selEnd = remoteImeField.selEnd,
+                force = remoteImeField.forceSync
+            )
+        } else if (remoteImeField.forceSync && (!remoteImeField.active || remoteImeField.isPassword || !remoteImeField.hasText)) {
+            imeBridge?.resetComposingBuffer()
+        }
+    }
+
+    // Keep Android keyboard strip continuously synced with Windows while keyboard is open
+    LaunchedEffect(hostImeOpen, rdpState.connected, viewOnlyLocked) {
+        if (!hostImeOpen || !rdpState.connected || viewOnlyLocked) return@LaunchedEffect
+        session.queryWindowsImeFocusNow(forceSync = true)
+        while (hostImeOpen && rdpState.connected && !viewOnlyLocked) {
+            kotlinx.coroutines.delay(480L)
+            val bridge = imeBridge
+            if (bridge == null || (!bridge.isRecentlyEditedLocally(700L) && !bridge.hasActiveComposingSpan())) {
+                session.queryWindowsImeFocusNow(forceSync = false)
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -659,7 +692,6 @@ fun EmbeddedRdpScreen(
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 cancelHold(v)
-                                imeBridge?.resetComposingBuffer()
                                 downX = ev.x; downY = ev.y
                                 prevX = ev.x; prevY = ev.y
                                 val now = System.currentTimeMillis()
@@ -828,6 +860,7 @@ fun EmbeddedRdpScreen(
                                                 session.sendMouseClick(tpCursorRx, tpCursorRy, rightButton = false)
                                                 lastTapTs = now
                                             }
+                                            postDelayed({ session.queryWindowsImeFocusNow(forceSync = true) }, 140L)
                                         }
                                     }
                                 } else {
@@ -863,6 +896,7 @@ fun EmbeddedRdpScreen(
                                                 lastTapX = ev.x
                                                 lastTapY = ev.y
                                             }
+                                            postDelayed({ session.queryWindowsImeFocusNow(forceSync = true) }, 140L)
                                         }
                                     }
                                 }
@@ -922,7 +956,7 @@ fun EmbeddedRdpScreen(
             )
         }
 
-        // 2. Hidden native Android IME bridge for typing full Vietnamese/Unicode into Windows RDP
+        // 2. Native Android IME bridge (2-way mirrored with Windows text box!)
         AndroidView(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -930,13 +964,17 @@ fun EmbeddedRdpScreen(
                 .alpha(0.01f),
             factory = { ctx ->
                 RemoteHostImeBridge(ctx).apply {
+                    mirroredMode = true
                     onTextDelta = { del, txt -> session.sendTextDelta(del, txt) }
                     onSpecialKey = { key -> session.sendSpecialKey(key) }
                     onKeyboardVisibilityHint = { vis -> hostImeOpen = vis }
                     imeBridge = this
                 }
             },
-            update = { view -> imeBridge = view }
+            update = { view ->
+                view.mirroredMode = true
+                imeBridge = view
+            }
         )
 
         // 3. Unified DUO / RDP Control HUD (1:1 identical to DUO Control HUD!)
@@ -1047,8 +1085,12 @@ fun EmbeddedRdpScreen(
                     inputMode = DUO_UNIFIED_INPUT_MODES[(idx + 1) % DUO_UNIFIED_INPUT_MODES.size].first
                 },
                 onToggleKeyboard = {
-                    if (hostImeOpen) imeBridge?.hideSoftKeyboard()
-                    else imeBridge?.openSoftKeyboard()
+                    if (hostImeOpen) {
+                        imeBridge?.hideSoftKeyboard()
+                    } else {
+                        session.queryWindowsImeFocusNow(forceSync = true)
+                        imeBridge?.openSoftKeyboard(preserveMirroredBuffer = true)
+                    }
                 },
                 onMinimizeOrExit = {
                     imeBridge?.hideSoftKeyboard()
@@ -1072,11 +1114,13 @@ fun EmbeddedRdpScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 listOf(
+                    "←" to { session.sendSpecialKey("ArrowLeft") },
+                    "→" to { session.sendSpecialKey("ArrowRight") },
+                    "Del" to { session.sendSpecialKey("Delete") },
                     "Win" to { session.sendSpecialKey("Win") },
                     "Chép" to { session.sendSpecialKey("Ctrl+C") },
                     "Dán" to { session.sendSpecialKey("Ctrl+V") },
                     "Chọn hết" to { session.sendSpecialKey("Ctrl+A") },
-                    "Alt+Tab" to { session.sendSpecialKey("Alt+Tab") },
                     "Ẩn" to {
                         imeBridge?.hideSoftKeyboard()
                         hostImeOpen = false
