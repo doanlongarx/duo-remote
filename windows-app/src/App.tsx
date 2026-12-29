@@ -872,6 +872,7 @@ export const App: React.FC = () => {
     }
     if (!isCritical && ws.bufferedAmount > 393_216) {
       winTxDropUntilKeyRef.current = true;
+      screenSenderRef.current?.notifyBackpressureDrop();
       screenSenderRef.current?.requestKeyframe();
       return;
     }
@@ -901,6 +902,10 @@ export const App: React.FC = () => {
       const dim = computeTargetResolution(cfg, 'win_to_android', hostRef.current, peerRef.current);
 
       videoReceiverRef.current?.reset();
+      // Never allow a leaked secondary-role remoteClientSenderRef to capture screen:0:0 concurrently!
+      remoteClientSenderRef.current?.stop();
+      remoteClientSenderRef.current = null;
+      winTxDropUntilKeyRef.current = false;
       if (!screenSenderRef.current) screenSenderRef.current = new WindowsScreenSender();
       if (!audioBridgeRef.current) audioBridgeRef.current = new WindowsAudioBridge();
 
@@ -1670,6 +1675,10 @@ export const App: React.FC = () => {
           setUsbModeChooserPeer(null);
           setHotspotSyncPromptOpen(false);
           hotspotPromptDismissedRef.current = true;
+        } else if (!sess || (!sess.connected && !sess.connecting)) {
+          // Secondary session closed -> ALWAYS tear down remoteClientSenderRef so it never leaks WGC capture!
+          remoteClientSenderRef.current?.stop();
+          remoteClientSenderRef.current = null;
         }
       },
       onVideoBinary: (buf) => {
@@ -1738,6 +1747,7 @@ export const App: React.FC = () => {
           return;
         }
         if (type === 'touch') {
+          remoteClientSenderRef.current?.notifyControlActivity();
           const act = String(msg.action || 'up');
           const nx = Number(msg.x ?? 0.5);
           const ny = Number(msg.y ?? 0.5);
@@ -1753,12 +1763,14 @@ export const App: React.FC = () => {
             });
           }
         } else if (type === 'mouse_move') {
+          remoteClientSenderRef.current?.notifyControlActivity();
           void window.duo?.injectLocalInput?.({
             kind: 'mouse_move',
             x: Number(msg.x ?? 0.5),
             y: Number(msg.y ?? 0.5),
           });
         } else if (type === 'mouse_button') {
+          remoteClientSenderRef.current?.notifyControlActivity();
           void window.duo?.injectLocalInput?.({
             kind: 'mouse_button',
             button: String(msg.button || 'left'),
@@ -1775,6 +1787,7 @@ export const App: React.FC = () => {
             y: typeof msg.y === 'number' ? msg.y : undefined,
           });
         } else if (type === 'key') {
+          remoteClientSenderRef.current?.notifyControlActivity();
           void window.duo?.injectLocalInput?.({
             kind: 'key',
             action: String(msg.action || 'press'),
@@ -1801,10 +1814,12 @@ export const App: React.FC = () => {
           remoteClientSenderRef.current = null;
         } else if (type === 'stream_start') {
           // Android/Windows HOST wants to view & control THIS Windows Client screen!
+          // Stop any primary screenSenderRef first so two WindowsScreenSender instances NEVER fight over WGC capture!
+          screenSenderRef.current?.stop();
           const sender = remoteClientSenderRef.current || new WindowsScreenSender();
           remoteClientSenderRef.current = sender;
-          const rw = Number(msg.width || 1280);
-          const rh = Number(msg.height || 720);
+          const rw = Number(msg.width || 1920);
+          const rh = Number(msg.height || 1080);
           const rfps = Math.min(120, Math.max(15, Number(msg.fps || 60)));
           const rmbps = Math.min(30, Math.max(2, Number(msg.bitrateMbps || 10)));
           void sender
@@ -2150,6 +2165,7 @@ export const App: React.FC = () => {
             }
 
             case 'request_keyframe': {
+              screenSenderRef.current?.notifyControlActivity();
               screenSenderRef.current?.requestKeyframe();
               for (const entry of extendedSendersRef.current.values()) {
                 entry.sender.requestKeyframe();

@@ -37,13 +37,17 @@ class H264HardwareDecoder(
     private var cachedSps: ByteArray? = null
     private var cachedPps: ByteArray? = null
     private var cachedConfig: ByteArray? = null
+    private var configuredConfigBytes: ByteArray? = null
     private var cachedKeyPacket: DuoProtocol.VideoPacket? = null
     private var lastKeyframeReqMs = 0L
 
     private var usingSoftwareDecoder = false
     private var preferSoftwareForSession = false
+    private var midStreamStallCount = 0
     private var packetsFedSinceInit = 0
     private var firstInputAfterInitMs = 0L
+    private val packetsFedSinceLastRender = AtomicInteger(0)
+    private val firstFedWithoutRenderMs = AtomicLong(0L)
     private val framesRenderedSinceInit = AtomicInteger(0)
     private val lastRenderedAtMsAtomic = AtomicLong(0L)
 
@@ -111,7 +115,7 @@ class H264HardwareDecoder(
             val targetW = packet.width.coerceAtLeast(240)
             val targetH = packet.height.coerceAtLeast(240)
 
-            // Silent-Stall Watchdog: if HW decoder accepted >= 4 frames over 2.2s and rendered ZERO frames,
+            // Silent-Stall Watchdog #1 (Startup): if HW decoder accepted >= 4 frames over 2.2s and rendered ZERO frames,
             // seamlessly hot-swap to universal Google Software AVC decoder (eliminates Kirin/Exynos/MTK/Amlogic black screens!)
             val nowMs = System.currentTimeMillis()
             if (codec != null &&
@@ -129,9 +133,36 @@ class H264HardwareDecoder(
                 initCodecLocked(surface, targetW, targetH, forceSoftware = true, minInputSize = maxOf(packet.payload.size * 2, 2 * 1024 * 1024))
                 replayKeyAfterSwFallback = cachedKeyPacket
                 requestKeyframeThrottled(force = true)
+            } else if (codec != null &&
+                H264CodecSupport.shouldTriggerMidStreamStallRecovery(
+                    framesRenderedSinceInit = framesRenderedSinceInit.get(),
+                    packetsFedSinceLastRender = packetsFedSinceLastRender.get(),
+                    firstFedWithoutRenderMs = firstFedWithoutRenderMs.get(),
+                    nowMs = nowMs
+                )
+            ) {
+                // Silent-Stall Watchdog #2 (Mid-Stream Freeze): if decoder stops emitting output frames despite
+                // receiving >= 6 new packets over >= 2.6s, reinitialize decoder (and escalate to SW AVC on repeat!).
+                midStreamStallCount++
+                val escalateSw = !usingSoftwareDecoder && midStreamStallCount >= 2
+                if (escalateSw) preferSoftwareForSession = true
+                DuoLogger.warn(
+                    "video",
+                    "H264 decoder mid-stream freeze (#$midStreamStallCount: 0 output after ${packetsFedSinceLastRender.get()} packets in ${nowMs - firstFedWithoutRenderMs.get()}ms) — ${if (escalateSw) "switching to Software AVC" else "reinitializing decoder"}"
+                )
+                initCodecLocked(
+                    surface = surface,
+                    width = targetW,
+                    height = targetH,
+                    forceSoftware = preferSoftwareForSession,
+                    minInputSize = maxOf(packet.payload.size * 2, 2 * 1024 * 1024)
+                )
+                replayKeyAfterSwFallback = cachedKeyPacket
+                requestKeyframeThrottled(force = true)
             }
 
-            if (codec == null || targetW != configuredInputWidth || targetH != configuredInputHeight) {
+            val spsPpsChanged = hasBitStreamConfig && H264CodecSupport.hasSpsPpsChanged(configuredConfigBytes, cachedConfig)
+            if (codec == null || targetW != configuredInputWidth || targetH != configuredInputHeight || spsPpsChanged) {
                 if (!isKey && !isConfig) {
                     requestKeyframeThrottled()
                     return
@@ -179,9 +210,15 @@ class H264HardwareDecoder(
                         inputBuf.put(data)
                         val codecFlags = if (isConfig && !isKey) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
                         mc.queueInputBuffer(inputIndex, 0, data.size, packet.timestampUs, codecFlags)
-                        if (isKey || !isConfig) lastFedSeq = packet.seq
-                        if (firstInputAfterInitMs == 0L) firstInputAfterInitMs = System.currentTimeMillis()
-                        packetsFedSinceInit++
+                        if (isKey || !isConfig) {
+                            lastFedSeq = packet.seq
+                            val fedNow = System.currentTimeMillis()
+                            if (firstInputAfterInitMs == 0L) firstInputAfterInitMs = fedNow
+                            if (packetsFedSinceLastRender.getAndIncrement() == 0) {
+                                firstFedWithoutRenderMs.set(fedNow)
+                            }
+                            packetsFedSinceInit++
+                        }
                     } else {
                         // Oversized 2K/4K keyframe exceeded OEM decoder input buffer! Never drop silently:
                         // return empty buffer and immediately upgrade to Software AVC with larger KEY_MAX_INPUT_SIZE.
@@ -345,12 +382,16 @@ class H264HardwareDecoder(
         codec = activeCodec
         configuredInputWidth = width
         configuredInputHeight = height
+        configuredConfigBytes = cachedConfig?.copyOf()
         decodedDisplayWidth = width
         decodedDisplayHeight = height
         usingSoftwareDecoder = isSw
         packetsFedSinceInit = 0
         firstInputAfterInitMs = 0L
+        packetsFedSinceLastRender.set(0)
+        firstFedWithoutRenderMs.set(0L)
         framesRenderedSinceInit.set(0)
+        lastFedSeq = -1
         waitingForKeyframe = true
         running = true
         val codecLabel = runCatching { activeCodec.name }.getOrDefault(if (isSw) "sw-avc" else "hw-avc")
@@ -416,6 +457,8 @@ class H264HardwareDecoder(
                         }
                         active.releaseOutputBuffer(latestIdx, true)
                         framesRenderedSinceInit.incrementAndGet()
+                        packetsFedSinceLastRender.set(0)
+                        firstFedWithoutRenderMs.set(0L)
                         lastRenderedAtMsAtomic.set(System.currentTimeMillis())
                         val n = framesDecoded.incrementAndGet()
                         if (!firstFrameNotified && n >= 1) {
@@ -467,12 +510,17 @@ class H264HardwareDecoder(
             cachedSps = null
             cachedPps = null
             cachedConfig = null
+            configuredConfigBytes = null
             cachedKeyPacket = null
             waitingForKeyframe = true
+            lastFedSeq = -1
             preferSoftwareForSession = false
             usingSoftwareDecoder = false
+            midStreamStallCount = 0
             packetsFedSinceInit = 0
             firstInputAfterInitMs = 0L
+            packetsFedSinceLastRender.set(0)
+            firstFedWithoutRenderMs.set(0L)
             framesRenderedSinceInit.set(0)
             lastKeyframeReqMs = 0L
         }

@@ -1,6 +1,7 @@
 package com.duo.remote.media
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
@@ -82,5 +83,57 @@ class H264CodecSupportTest {
         ActiveScreenEncoderGuard.release(tokenA)
         ActiveScreenEncoderGuard.release(tokenB)
         assertEquals(0, stopsB.get())
+    }
+
+    @Test
+    fun midStreamStallRecoveryTriggersOnlyAfterSustainedZeroOutputFreeze() {
+        // Before any frame rendered, startup watchdog handles it (not mid-stream watchdog)
+        assertFalse(
+            H264CodecSupport.shouldTriggerMidStreamStallRecovery(
+                framesRenderedSinceInit = 0,
+                packetsFedSinceLastRender = 10,
+                firstFedWithoutRenderMs = 1000L,
+                nowMs = 5000L
+            )
+        )
+        // Normal low-motion desktop (only 2 packets fed over 3s) -> must NOT trigger false reset
+        assertFalse(
+            H264CodecSupport.shouldTriggerMidStreamStallRecovery(
+                framesRenderedSinceInit = 25,
+                packetsFedSinceLastRender = 2,
+                firstFedWithoutRenderMs = 1000L,
+                nowMs = 5000L
+            )
+        )
+        // Active burst still within < 2.6s -> must NOT trigger prematurely
+        assertFalse(
+            H264CodecSupport.shouldTriggerMidStreamStallRecovery(
+                framesRenderedSinceInit = 25,
+                packetsFedSinceLastRender = 12,
+                firstFedWithoutRenderMs = 3000L,
+                nowMs = 5000L
+            )
+        )
+        // Real freeze: >= 6 packets fed over >= 2.6s with 0 rendered output -> MUST recover!
+        assertTrue(
+            H264CodecSupport.shouldTriggerMidStreamStallRecovery(
+                framesRenderedSinceInit = 25,
+                packetsFedSinceLastRender = 6,
+                firstFedWithoutRenderMs = 1000L,
+                nowMs = 3600L
+            )
+        )
+    }
+
+    @Test
+    fun hasSpsPpsChangedDetectsMidStreamCodecConfigSwitch() {
+        val cfgA = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0xe0.toByte(), 0x2a, 0, 0, 0, 1, 0x68, 0xce.toByte())
+        val cfgASame = cfgA.copyOf()
+        val cfgB = byteArrayOf(0, 0, 0, 1, 0x67, 0x4d, 0x00, 0x33, 0, 0, 0, 1, 0x68, 0xce.toByte())
+
+        assertFalse(H264CodecSupport.hasSpsPpsChanged(null, cfgA))
+        assertFalse(H264CodecSupport.hasSpsPpsChanged(cfgA, null))
+        assertFalse(H264CodecSupport.hasSpsPpsChanged(cfgA, cfgASame))
+        assertTrue(H264CodecSupport.hasSpsPpsChanged(cfgA, cfgB))
     }
 }

@@ -208,16 +208,97 @@ export function alignEven(n: number, min = 320, max = 3840): number {
 }
 
 /**
- * Aligns a dimension to a 16-pixel H.264 macroblock boundary so every Android OEM decoder
- * (Huawei Kirin, Samsung Exynos, Xiaomi/MediaTek, Amlogic, Qualcomm) decodes cleanly across
- * all laptop/monitor resolutions including 1366x768, 1920x1080, 2560x1440, 3440x1440 & 4K.
+ * Aligns a dimension to a 16-pixel H.264 macroblock boundary (floor) so every hardware encoder
+ * (NVIDIA NVENC / Intel QuickSync / MediaFoundation) and Android OEM decoder (Huawei Kirin,
+ * Samsung Exynos, Xiaomi/MediaTek, Amlogic, Qualcomm) stays within standard H.264 level limits
+ * (e.g. 1920x1080 -> 1920x1072 instead of spilling over 1080p to 1920x1088 and forcing SW H.264!).
  */
 export function align16(n: number, min = 240, max = 3840): number {
   const clamped = Math.max(min, Math.min(max, Math.round(n)));
-  const nearest = Math.round(clamped / 16) * 16;
-  const bounded = Math.max(min, Math.min(max, nearest));
-  const aligned = Math.floor(bounded / 16) * 16;
+  const aligned = Math.floor(clamped / 16) * 16;
   return aligned >= min ? aligned : Math.ceil(min / 16) * 16;
+}
+
+export interface AdaptiveScaleInput {
+  scaleIdx: number;
+  maxScaleIdx: number;
+  capturedFps: number;
+  effectiveFps: number;
+  droppedCaptureFrames: number;
+  backpressureDrops: number;
+  targetMinFps: number;
+  lowFpsStreak: number;
+  highFpsStreak: number;
+  cooldownOk: boolean;
+}
+
+export interface AdaptiveScaleDecision {
+  nextScaleIdx: number;
+  lowFpsStreak: number;
+  highFpsStreak: number;
+}
+
+/**
+ * Congestion-aware adaptive resolution controller:
+ * - NEVER downscales merely because the Windows desktop is static/idle (low capture FPS).
+ * - Steps down ONLY when capture is actively delivering >= targetMinFps and output FPS lags,
+ *   OR when the encoder/WebSocket queue actually drops frames due to CPU/network congestion.
+ * - Recovers cleanly back toward native 100% resolution once congestion clears.
+ */
+export function decideAdaptiveScaleStep(input: AdaptiveScaleInput): AdaptiveScaleDecision {
+  if (!input.cooldownOk) {
+    return {
+      nextScaleIdx: input.scaleIdx,
+      lowFpsStreak: input.lowFpsStreak,
+      highFpsStreak: input.highFpsStreak,
+    };
+  }
+  const minTarget = input.targetMinFps > 0 ? input.targetMinFps : 20;
+  const desktopMoving = input.capturedFps >= minTarget;
+  const queueCongested = input.droppedCaptureFrames >= 4 || input.backpressureDrops >= 2;
+  const fpsLagging = desktopMoving && input.effectiveFps > 0 && input.effectiveFps < minTarget;
+
+  if (queueCongested || fpsLagging) {
+    const nextLow = input.lowFpsStreak + 1;
+    if (nextLow >= 3 && input.scaleIdx < input.maxScaleIdx) {
+      return {
+        nextScaleIdx: input.scaleIdx + 1,
+        lowFpsStreak: 0,
+        highFpsStreak: 0,
+      };
+    }
+    return {
+      nextScaleIdx: input.scaleIdx,
+      lowFpsStreak: nextLow,
+      highFpsStreak: 0,
+    };
+  }
+
+  const recoverThreshold = Math.max(minTarget + 8, Math.round(minTarget * 1.35));
+  const cleanHeadroom =
+    !queueCongested &&
+    ((desktopMoving && input.effectiveFps >= recoverThreshold) || (!desktopMoving && input.scaleIdx > 0));
+  if (cleanHeadroom && input.scaleIdx > 0) {
+    const nextHigh = input.highFpsStreak + 1;
+    if (nextHigh >= 6) {
+      return {
+        nextScaleIdx: input.scaleIdx - 1,
+        lowFpsStreak: 0,
+        highFpsStreak: 0,
+      };
+    }
+    return {
+      nextScaleIdx: input.scaleIdx,
+      lowFpsStreak: 0,
+      highFpsStreak: nextHigh,
+    };
+  }
+
+  return {
+    nextScaleIdx: input.scaleIdx,
+    lowFpsStreak: 0,
+    highFpsStreak: 0,
+  };
 }
 
 /**

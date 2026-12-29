@@ -4,6 +4,7 @@ import {
   concatUint8,
   containsIdr,
   containsSpsOrPps,
+  decideAdaptiveScaleStep,
   extractCodecFromSps,
   extractSpsPps,
   fitAspectAligned16,
@@ -34,24 +35,45 @@ export class WindowsScreenSender {
   private stream: MediaStream | null = null;
   private encoder: VideoEncoder | null = null;
   private running = false;
+  private startGen = 0;
+  private encoderGen = 0;
   private seq = 0;
   private forceNextKeyframe = true;
   private lastKeyframeTs = 0;
   private lastKeyframeReqTs = 0;
+  private streamStartTs = 0;
   private cachedSpsPps: Uint8Array | null = null;
   private frameCounter = 0;
+  private capturedFrameCounter = 0;
+  private droppedCaptureFrames = 0;
+  private backpressureDropCounter = 0;
   private byteCounter = 0;
   private statsTimer: number | null = null;
   private currentWidth = 1920;
-  private currentHeight = 1080;
+  private currentHeight = 1072;
   private encoderLabel = 'HW H.264';
   private reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
-  private lastFrame: VideoFrame | null = null;
+  // Detached offscreen snapshot canvas: NEVER retains capture-pool VideoFrame.clone() GPU buffers!
+  private keepaliveCanvas: HTMLCanvasElement | null = null;
+  private keepaliveCtx: CanvasRenderingContext2D | null = null;
+  private hasKeepaliveSnapshot = false;
+  private hiddenVideo: HTMLVideoElement | null = null;
   private tailFlushTimer: number | null = null;
   private keepaliveTimer: number | null = null;
+  private startupFallbackTimer: number | null = null;
+  private startupKeyframeTimer1: number | null = null;
+  private startupKeyframeTimer2: number | null = null;
   private lastEncodeTs = 0;
+  private lastCapturedFrameTs = 0;
+  private lastControlActivityTs = 0;
+  private mutedSinceTs = 0;
+  private captureRecovering = false;
+  private captureRecoveryAttempts = 0;
+  private encodedInputsSinceConfig = 0;
+  private encodedOutputsSinceConfig = 0;
+  private firstEncodeInputTs = 0;
   private nativeWidth = 1920;
-  private nativeHeight = 1080;
+  private nativeHeight = 1072;
   private targetFps = 60;
   private targetBitrate = 10_000_000;
   private minFps = 0; // 0 = Auto (target >= 20 FPS)
@@ -64,6 +86,7 @@ export class WindowsScreenSender {
   private lastReceiverTs = 0;
   private forceSoftwareEncoder = false;
   private encoderRecovering = false;
+  private reconfiguring = false;
   private activeSendBinary: ((buf: ArrayBuffer) => void) | null = null;
   private secureDesktopActive = false;
   private secureDesktopAgentReady = false;
@@ -89,24 +112,129 @@ export class WindowsScreenSender {
     this.lastReceiverTs = performance.now();
   }
 
+  public notifyBackpressureDrop(): void {
+    this.backpressureDropCounter++;
+  }
+
+  public notifyControlActivity(): void {
+    this.lastControlActivityTs = performance.now();
+  }
+
+  private ensureKeepaliveCanvas(w: number, h: number): CanvasRenderingContext2D | null {
+    const safeW = Math.max(240, Math.min(3840, w || this.currentWidth || 1280));
+    const safeH = Math.max(240, Math.min(3840, h || this.currentHeight || 720));
+    if (!this.keepaliveCanvas) {
+      this.keepaliveCanvas = document.createElement('canvas');
+      this.keepaliveCtx = this.keepaliveCanvas.getContext('2d', { alpha: false });
+    }
+    if (this.keepaliveCanvas.width !== safeW || this.keepaliveCanvas.height !== safeH) {
+      this.keepaliveCanvas.width = safeW;
+      this.keepaliveCanvas.height = safeH;
+    }
+    return this.keepaliveCtx;
+  }
+
+  private snapshotSourceToKeepalive(source: CanvasImageSource, w: number, h: number): boolean {
+    const ctx = this.ensureKeepaliveCanvas(w, h);
+    if (!ctx || !this.keepaliveCanvas) return false;
+    try {
+      ctx.drawImage(source, 0, 0, this.keepaliveCanvas.width, this.keepaliveCanvas.height);
+      this.hasKeepaliveSnapshot = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private grabHiddenVideoSnapshot(): boolean {
+    const hv = this.hiddenVideo;
+    if (!hv || hv.readyState < 2 || hv.videoWidth <= 0 || hv.videoHeight <= 0) return false;
+    return this.snapshotSourceToKeepalive(hv, this.currentWidth, this.currentHeight);
+  }
+
+  private encodeKeepaliveKeyframe(): boolean {
+    if (!this.running || !this.encoder || this.encoder.state !== 'configured' || this.reconfiguring) return false;
+    // Prefer freshest pixel buffer from hidden <video> consumer before falling back to last canvas snapshot
+    this.grabHiddenVideoSnapshot();
+    if (!this.hasKeepaliveSnapshot || !this.keepaliveCanvas) return false;
+    if (this.encoder.encodeQueueSize > 3) return false;
+    const now = performance.now();
+    try {
+      const vf = new VideoFrame(this.keepaliveCanvas, { timestamp: Math.round(now * 1000) });
+      try {
+        this.forceNextKeyframe = false;
+        this.lastKeyframeTs = now;
+        this.lastEncodeTs = now;
+        if (this.firstEncodeInputTs === 0) this.firstEncodeInputTs = now;
+        this.encodedInputsSinceConfig++;
+        this.encoder.encode(vf, { keyFrame: true });
+        return true;
+      } finally {
+        vf.close();
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  private scheduleCaptureRecovery(myGen: number, reason: string): void {
+    if (myGen !== this.startGen || !this.running || this.secureDesktopActive || this.captureRecovering) return;
+    if (!this.lastStartConfig || !this.activeSendBinary || !this.lastOnStats) return;
+    if (this.captureRecoveryAttempts >= 6) return;
+    this.captureRecovering = true;
+    this.captureRecoveryAttempts++;
+    const delayMs = Math.min(2000, 300 * this.captureRecoveryAttempts);
+    void window.duo?.addLog?.(
+      'warn',
+      'video',
+      `WindowsScreenSender capture recovery #${this.captureRecoveryAttempts} (${reason}) in ${delayMs}ms`
+    );
+    if (this.trackRecoveryTimer !== null) clearTimeout(this.trackRecoveryTimer);
+    this.trackRecoveryTimer = window.setTimeout(() => {
+      this.trackRecoveryTimer = null;
+      this.captureRecovering = false;
+      if (myGen !== this.startGen || !this.running || this.secureDesktopActive) return;
+      if (this.lastStartConfig && this.activeSendBinary && this.lastOnStats) {
+        void this.start(this.lastStartConfig, this.activeSendBinary, this.lastOnStats, this.lastOnAudioTrack);
+      }
+    }, delayMs);
+  }
+
   private async reconfigureScale(nextIdx: number): Promise<void> {
-    if (!this.running || !this.encoder || this.encoder.state === 'closed') return;
+    if (!this.running || !this.encoder || this.encoder.state === 'closed' || this.reconfiguring) return;
     const clamped = Math.max(0, Math.min(this.scaleLadder.length - 1, nextIdx));
     if (clamped === this.scaleIdx) return;
+    const myGen = this.startGen;
     // CRITICAL: Preserve exact native aspect ratio across EVERY adaptive scale step.
     // Never clamp width/height independently (which distorted portrait 1080x1920 into 640x806!).
     const minScale = Math.max(360 / Math.max(1, this.nativeWidth), 360 / Math.max(1, this.nativeHeight));
     const scale = Math.min(1.0, Math.max(this.scaleLadder[clamped], minScale));
     const targetLong = Math.round(Math.max(this.nativeWidth, this.nativeHeight) * scale);
     const { width: nextW, height: nextH } = fitAspectAligned16(this.nativeWidth, this.nativeHeight, targetLong, 240, 3840);
+    if (nextW === this.currentWidth && nextH === this.currentHeight) {
+      this.scaleIdx = clamped;
+      return;
+    }
+    this.reconfiguring = true;
     try {
       const scaledBitrate = Math.max(1_500_000, Math.round(this.targetBitrate * scale * scale + 500_000));
       const cfg = await this.pickBestEncoderConfig(nextW, nextH, this.targetFps, scaledBitrate, this.forceSoftwareEncoder);
-      if (!this.running || !this.encoder || this.encoder.state !== 'configured') return;
-      this.encoder.configure(cfg);
-      this.scaleIdx = clamped;
+      if (myGen !== this.startGen || !this.running || !this.encoder || this.encoder.state !== 'configured') return;
+      // Flush old-resolution frames BEFORE changing currentWidth/currentHeight so Android NEVER receives
+      // mismatched header dimensions or stale SPS/PPS!
+      await Promise.race([
+        this.encoder.flush().catch(() => undefined),
+        new Promise<void>((res) => setTimeout(res, 180)),
+      ]);
+      if (myGen !== this.startGen || !this.running || !this.encoder || this.encoder.state !== 'configured') return;
+      this.cachedSpsPps = null;
       this.currentWidth = nextW;
       this.currentHeight = nextH;
+      this.scaleIdx = clamped;
+      this.encodedInputsSinceConfig = 0;
+      this.encodedOutputsSinceConfig = 0;
+      this.firstEncodeInputTs = 0;
+      this.encoder.configure(cfg);
       this.forceNextKeyframe = true;
       this.lastAdaptTs = performance.now();
       void window.duo?.addLog?.(
@@ -114,8 +242,11 @@ export class WindowsScreenSender {
         'video',
         `Adaptive resolution -> ${nextW}x${nextH} (scale ${Math.round(scale * 100)}%, min ${this.minFps > 0 ? this.minFps : 20} FPS)`
       );
+      this.encodeKeepaliveKeyframe();
     } catch {
       // keep existing encoder config on transient failure
+    } finally {
+      this.reconfiguring = false;
     }
   }
 
@@ -126,17 +257,28 @@ export class WindowsScreenSender {
     onAudioTrack?: (track: MediaStreamTrack | null) => void
   ): Promise<void> {
     this.stop();
+    const myGen = ++this.startGen;
     this.running = true;
     this.seq = 0;
     this.forceNextKeyframe = true;
     this.cachedSpsPps = null;
     this.forceSoftwareEncoder = false;
     this.encoderRecovering = false;
+    this.reconfiguring = false;
+    this.captureRecovering = false;
+    this.hasKeepaliveSnapshot = false;
     this.activeSendBinary = sendBinary;
     this.lastStartConfig = config;
     this.lastOnStats = onStats;
     this.lastOnAudioTrack = onAudioTrack;
-    this.lastDisplayMediaFrameTs = performance.now();
+    this.streamStartTs = performance.now();
+    this.lastDisplayMediaFrameTs = this.streamStartTs;
+    this.lastCapturedFrameTs = 0;
+    this.lastControlActivityTs = 0;
+    this.mutedSinceTs = 0;
+    this.capturedFrameCounter = 0;
+    this.droppedCaptureFrames = 0;
+    this.backpressureDropCounter = 0;
 
     const targetW = align16(config.width, 320, 3840);
     const targetH = align16(config.height, 240, 3840);
@@ -154,6 +296,7 @@ export class WindowsScreenSender {
     } as MediaTrackConstraints;
 
     const initSecure = await window.duo?.getSecureDesktopState?.().catch(() => null);
+    if (myGen !== this.startGen || !this.running) return;
     const startingOnLockedDesktop = Boolean(initSecure?.active);
 
     let media: MediaStream | null = null;
@@ -181,6 +324,10 @@ export class WindowsScreenSender {
         media = null;
       }
     }
+    if (myGen !== this.startGen || !this.running) {
+      if (media) for (const t of media.getTracks()) t.stop();
+      return;
+    }
     this.stream = media;
 
     const audioTrack = media?.getAudioTracks()[0] || null;
@@ -194,13 +341,27 @@ export class WindowsScreenSender {
       } catch {
         // ignore unsupported contentHint
       }
+      // Keep a detached muted <video> consumer attached to the capture track:
+      // 1) Prevents Chromium from pausing desktop capture while DUO window is minimized/occluded
+      // 2) Provides instant static-desktop Frame #1 capture so Android NEVER starts on a black screen!
+      try {
+        const hv = document.createElement('video');
+        hv.muted = true;
+        hv.playsInline = true;
+        hv.autoplay = true;
+        hv.srcObject = new MediaStream([videoTrack]);
+        void hv.play().catch(() => undefined);
+        this.hiddenVideo = hv;
+      } catch {
+        this.hiddenVideo = null;
+      }
     }
 
     const trackSettings = videoTrack ? videoTrack.getSettings() : {};
     const rawCapW = trackSettings.width || initSecure?.width || 0;
     const rawCapH = trackSettings.height || initSecure?.height || 0;
     let encW = align16(targetW || rawCapW || 1920, 320, 3840);
-    let encH = align16(targetH || rawCapH || 1080, 240, 3840);
+    let encH = align16(targetH || rawCapH || 1072, 240, 3840);
     // CRITICAL: Match VideoEncoder aspect ratio to the ACTUAL captured VideoTrack aspect ratio
     // so Chromium WebCodecs never stretches landscape <-> portrait frames (e.g. Extend on portrait tablets)!
     if (rawCapW > 0 && rawCapH > 0) {
@@ -233,11 +394,16 @@ export class WindowsScreenSender {
     this.lastReceiverFps = null;
 
     await this.createAndConfigureEncoder(encW, encH, fps, bitrate, false);
+    if (myGen !== this.startGen || !this.running) return;
     void window.duo?.addLog?.('info', 'video', `WindowsScreenSender started ${encW}x${encH}@${fps}fps (${this.encoderLabel})`);
 
     this.statsTimer = window.setInterval(() => {
+      if (myGen !== this.startGen || !this.running) return;
       const mbps = Number(((this.byteCounter * 8) / 1_000_000).toFixed(1));
       const sentFps = this.frameCounter;
+      const capFps = this.capturedFrameCounter;
+      const capDrops = this.droppedCaptureFrames;
+      const bpDrops = this.backpressureDropCounter;
       const now = performance.now();
       const useRx = this.lastReceiverFps !== null && now - this.lastReceiverTs < 3500;
       const effectiveFps = useRx ? (this.lastReceiverFps as number) : sentFps;
@@ -249,37 +415,75 @@ export class WindowsScreenSender {
         encoderLabel: this.encoderLabel,
       });
       this.frameCounter = 0;
+      this.capturedFrameCounter = 0;
+      this.droppedCaptureFrames = 0;
+      this.backpressureDropCounter = 0;
       this.byteCounter = 0;
 
-      // Adaptive resolution controller: keep highest resolution sustaining >= minFps (default Auto = 20 FPS)
-      const targetMin = this.minFps > 0 ? this.minFps : 20;
-      const cooldownOk = now - this.lastAdaptTs > 2200;
-      if (cooldownOk && (sentFps > 0 || (useRx && effectiveFps > 0))) {
-        if (effectiveFps < targetMin) {
-          this.lowFpsStreak++;
-          this.highFpsStreak = 0;
-          if (this.lowFpsStreak >= 2 && this.scaleIdx < this.scaleLadder.length - 1) {
-            this.lowFpsStreak = 0;
-            void this.reconfigureScale(this.scaleIdx + 1);
-          }
-        } else if (effectiveFps >= Math.max(targetMin + 8, Math.round(targetMin * 1.35))) {
-          this.highFpsStreak++;
-          this.lowFpsStreak = 0;
-          if (this.highFpsStreak >= 5 && this.scaleIdx > 0) {
-            this.highFpsStreak = 0;
-            void this.reconfigureScale(this.scaleIdx - 1);
-          }
-        } else {
-          this.lowFpsStreak = 0;
-          this.highFpsStreak = 0;
-        }
+      // HW Encoder Silent-Stall Guard: if HW GPU encoder accepted >= 6 frames over >= 1.8s with 0 output chunks,
+      // seamlessly fall back to SW H.264 so broken GPU drivers never cause a black screen!
+      if (
+        !this.forceSoftwareEncoder &&
+        !this.encoderRecovering &&
+        this.encoderLabel.startsWith('HW') &&
+        this.encodedOutputsSinceConfig === 0 &&
+        this.encodedInputsSinceConfig >= 6 &&
+        this.firstEncodeInputTs > 0 &&
+        now - this.firstEncodeInputTs >= 1800
+      ) {
+        void window.duo?.addLog?.(
+          'warn',
+          'video',
+          `WindowsScreenSender HW H.264 produced 0 output chunks after ${this.encodedInputsSinceConfig} inputs — falling back to SW H.264`
+        );
+        this.encoderRecovering = true;
+        this.forceSoftwareEncoder = true;
+        void this.createAndConfigureEncoder(
+          this.currentWidth,
+          this.currentHeight,
+          Math.min(this.targetFps, 60),
+          Math.min(this.targetBitrate, 10_000_000),
+          true
+        ).finally(() => {
+          this.encoderRecovering = false;
+          this.encodeKeepaliveKeyframe();
+        });
+        return;
+      }
+
+      // Congestion-aware Adaptive Resolution: NEVER downscales a static/idle desktop!
+      const decision = decideAdaptiveScaleStep({
+        scaleIdx: this.scaleIdx,
+        maxScaleIdx: this.scaleLadder.length - 1,
+        capturedFps: capFps,
+        effectiveFps,
+        droppedCaptureFrames: capDrops,
+        backpressureDrops: bpDrops,
+        targetMinFps: this.minFps,
+        lowFpsStreak: this.lowFpsStreak,
+        highFpsStreak: this.highFpsStreak,
+        cooldownOk: now - this.lastAdaptTs > 3000 && !this.reconfiguring,
+      });
+      this.lowFpsStreak = decision.lowFpsStreak;
+      this.highFpsStreak = decision.highFpsStreak;
+      if (decision.nextScaleIdx !== this.scaleIdx) {
+        void this.reconfigureScale(decision.nextScaleIdx);
       }
     }, 1000);
 
-    if (!this.running || (!startingOnLockedDesktop && (!videoTrack || videoTrack.readyState === 'ended'))) {
-      this.stop();
+    if (myGen !== this.startGen || !this.running || (!startingOnLockedDesktop && (!videoTrack || videoTrack.readyState === 'ended'))) {
+      if (myGen === this.startGen) this.stop();
       return;
     }
+
+    if (videoTrack) {
+      videoTrack.onended = () => {
+        if (myGen === this.startGen && this.running && !this.secureDesktopActive) {
+          this.scheduleCaptureRecovery(myGen, 'videoTrack.onended');
+        }
+      };
+    }
+
     // Zero-copy MediaStreamTrackProcessor frame loop (optional when starting directly on Lock/Login Screen)
     const TrackProcessorCtor = (window as unknown as { MediaStreamTrackProcessor?: new (opts: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> } }).MediaStreamTrackProcessor;
     if (TrackProcessorCtor || startingOnLockedDesktop) {
@@ -290,9 +494,12 @@ export class WindowsScreenSender {
       this.reader = reader;
 
       const encodeVideoFrame = (vf: VideoFrame, forceKey: boolean) => {
-        if (!this.running || !this.encoder || this.encoder.state !== 'configured') return;
-        const queueLimit = forceKey ? 3 : 2;
-        if (this.encoder.encodeQueueSize > queueLimit) return;
+        if (myGen !== this.startGen || !this.running || !this.encoder || this.encoder.state !== 'configured' || this.reconfiguring) return;
+        const queueLimit = forceKey ? 4 : 2;
+        if (this.encoder.encodeQueueSize > queueLimit) {
+          this.droppedCaptureFrames++;
+          return;
+        }
         const now = performance.now();
         const keyFrame = forceKey || this.forceNextKeyframe || now - this.lastKeyframeTs > 5000;
         if (keyFrame) {
@@ -300,6 +507,8 @@ export class WindowsScreenSender {
           this.lastKeyframeTs = now;
         }
         try {
+          if (this.firstEncodeInputTs === 0) this.firstEncodeInputTs = now;
+          this.encodedInputsSinceConfig++;
           this.encoder.encode(vf, { keyFrame });
           this.lastEncodeTs = now;
         } catch {
@@ -307,21 +516,83 @@ export class WindowsScreenSender {
         }
       };
 
-      const scheduleTailFlush = () => {
-        // No redundant static re-encoding: keeps Wi-Fi bandwidth & decoder queue ultra-clean for 0-lag motion
+      // Instant Zero-Black-Screen Startup Burst:
+      // 1) If WGC hasn't emitted Frame #1 within 280ms (static desktop!), grab immediately from hiddenVideo / ImageCapture!
+      // 2) Send a second IDR at 550ms & 1200ms if peer hasn't reported rendered FPS yet (covers late SurfaceView attach!).
+      const grabInitialStaticFrame = async () => {
+        if (myGen !== this.startGen || !this.running || this.secureDesktopActive) return;
+        if (this.lastEncodeTs > 0) return;
+        if (this.encodeKeepaliveKeyframe()) return;
+        const ImageCaptureCtor = (window as unknown as { ImageCapture?: new (track: MediaStreamTrack) => { grabFrame: () => Promise<ImageBitmap> } }).ImageCapture;
+        if (videoTrack && videoTrack.readyState === 'live' && ImageCaptureCtor) {
+          try {
+            const bmp = await new ImageCaptureCtor(videoTrack).grabFrame();
+            try {
+              if (myGen === this.startGen && this.running && this.lastEncodeTs === 0) {
+                this.snapshotSourceToKeepalive(bmp, this.currentWidth, this.currentHeight);
+                this.encodeKeepaliveKeyframe();
+              }
+            } finally {
+              bmp.close();
+            }
+          } catch {
+            // fallback handled by keepaliveTimer
+          }
+        }
       };
+      this.startupFallbackTimer = window.setTimeout(() => {
+        void grabInitialStaticFrame();
+      }, 280);
+      this.startupKeyframeTimer1 = window.setTimeout(() => {
+        if (myGen !== this.startGen || !this.running || this.secureDesktopActive) return;
+        if (this.lastReceiverFps === null || this.lastReceiverFps === 0) {
+          this.encodeKeepaliveKeyframe();
+        }
+      }, 650);
+      this.startupKeyframeTimer2 = window.setTimeout(() => {
+        if (myGen !== this.startGen || !this.running || this.secureDesktopActive) return;
+        if (this.lastReceiverFps === null || this.lastReceiverFps === 0) {
+          this.encodeKeepaliveKeyframe();
+        }
+      }, 1450);
 
       this.keepaliveTimer = window.setInterval(() => {
-        if (!this.running || this.secureDesktopActive || !this.lastFrame) return;
+        if (myGen !== this.startGen || !this.running || this.secureDesktopActive) return;
         const now = performance.now();
-        if (this.forceNextKeyframe || now - this.lastEncodeTs > 4500) {
-          try {
-            const dup = this.lastFrame.clone();
-            encodeVideoFrame(dup, true);
-            dup.close();
-          } catch {
-            // ignore
+
+        // Capture-Track Health & Freeze Watchdog:
+        // Detects dead/muted tracks OR frozen WGC capture (control activity received with 0 new captured frames for >3.5s)
+        // and self-heals automatically instead of re-sending stale frozen frames forever!
+        const curTrack = this.stream?.getVideoTracks()?.[0] || null;
+        if (!curTrack || curTrack.readyState !== 'live') {
+          this.scheduleCaptureRecovery(myGen, 'track_not_live');
+          return;
+        }
+        if (curTrack.muted) {
+          if (this.mutedSinceTs === 0) this.mutedSinceTs = now;
+          else if (now - this.mutedSinceTs > 3500) {
+            this.scheduleCaptureRecovery(myGen, 'track_muted_3.5s');
+            return;
           }
+        } else {
+          this.mutedSinceTs = 0;
+        }
+        if (this.lastCapturedFrameTs === 0 && now - this.streamStartTs > 3200 && !this.hasKeepaliveSnapshot) {
+          this.scheduleCaptureRecovery(myGen, 'zero_initial_frames_3.2s');
+          return;
+        }
+        if (
+          this.lastControlActivityTs > 0 &&
+          this.lastControlActivityTs > this.lastCapturedFrameTs + 500 &&
+          now - this.lastCapturedFrameTs > 3500 &&
+          now - this.lastControlActivityTs < 5000
+        ) {
+          this.scheduleCaptureRecovery(myGen, 'capture_frozen_during_input');
+          return;
+        }
+
+        if (this.forceNextKeyframe || now - this.lastEncodeTs > 4500) {
+          this.encodeKeepaliveKeyframe();
         }
       }, 1000);
 
@@ -393,7 +664,7 @@ export class WindowsScreenSender {
         if (this.secureDesktopLoopTimer !== null) return;
         let firstSecureFrame = true;
         const tick = async () => {
-          if (!this.running || !this.secureDesktopActive || this.secureInFlight) return;
+          if (myGen !== this.startGen || !this.running || !this.secureDesktopActive || this.secureInFlight) return;
           this.secureInFlight = true;
           try {
             const w = this.currentWidth || 1280;
@@ -402,7 +673,7 @@ export class WindowsScreenSender {
             if (!ctx) return;
 
             const frameRes = await window.duo?.getSecureDesktopFrame?.(w, 72);
-            if (!this.running || !this.secureDesktopActive) return;
+            if (myGen !== this.startGen || !this.running || !this.secureDesktopActive) return;
 
             if (frameRes && frameRes.ok && frameRes.jpegBytes && frameRes.jpegBytes.byteLength > 64) {
               this.secureDesktopAgentReady = true;
@@ -476,79 +747,105 @@ export class WindowsScreenSender {
       }
 
       let lastAspectReconfigTs = 0;
-      let lastCloneTs = 0;
+      let lastSnapshotTs = 0;
       const pump = async () => {
         if (!reader) return;
-        while (this.running) {
-          const { value: frame, done } = await reader.read();
-          if (done || !frame) break;
-          if (!this.running || !this.encoder || this.encoder.state !== 'configured') {
-            frame.close();
+        let readerEndedUnexpectedly = false;
+        while (myGen === this.startGen && this.running) {
+          let readRes: ReadableStreamReadResult<VideoFrame>;
+          try {
+            readRes = await reader.read();
+          } catch {
+            readerEndedUnexpectedly = true;
             break;
           }
-          // While Windows is on Lock / Login / UAC Secure Desktop, ignore black getDisplayMedia frames!
-          if (this.secureDesktopActive) {
-            frame.close();
-            continue;
+          const { value: frame, done } = readRes;
+          if (done || !frame) {
+            readerEndedUnexpectedly = true;
+            break;
           }
-          this.lastDisplayMediaFrameTs = performance.now();
-          // Live aspect-ratio watchdog: if the Windows display rotates or changes aspect ratio mid-stream
-          // (e.g. 16:9 <-> 9:16, 4:3, 21:9, 32:9), immediately reconfigure VideoEncoder so it NEVER stretches!
-          const fw = frame.displayWidth || frame.codedWidth || 0;
-          const fh = frame.displayHeight || frame.codedHeight || 0;
-          const nowTs = performance.now();
-          if (fw > 0 && fh > 0 && this.currentWidth > 0 && this.currentHeight > 0) {
-            const frameAspect = fw / fh;
-            const encAspect = this.currentWidth / this.currentHeight;
-            const aspectDrift = Math.abs(frameAspect - encAspect) / Math.max(0.1, frameAspect);
-            if (aspectDrift > 0.035 && nowTs - lastAspectReconfigTs > 450) {
-              lastAspectReconfigTs = nowTs;
-              const maxLong = Math.max(this.nativeWidth, this.nativeHeight, 1280);
-              const fitted = fitAspectAligned16(fw, fh, maxLong, 240, 3840);
-              try {
-                const cfg = await this.pickBestEncoderConfig(
-                  fitted.width,
-                  fitted.height,
-                  this.targetFps,
-                  this.targetBitrate,
-                  this.forceSoftwareEncoder
-                );
-                if (this.running && this.encoder && this.encoder.state === 'configured') {
-                  this.encoder.configure(cfg);
-                  this.nativeWidth = fitted.width;
-                  this.nativeHeight = fitted.height;
-                  this.currentWidth = fitted.width;
-                  this.currentHeight = fitted.height;
-                  this.scaleIdx = 0;
-                  this.forceNextKeyframe = true;
-                  void window.duo?.addLog?.(
-                    'info',
-                    'video',
-                    `Live capture aspect changed (${fw}x${fh}) -> reconfigured encoder to ${fitted.width}x${fitted.height}`
+          try {
+            if (myGen !== this.startGen || !this.running) break;
+            // While Windows is on Lock / Login / UAC Secure Desktop, ignore black getDisplayMedia frames!
+            if (this.secureDesktopActive) continue;
+            // NEVER break out of pump() while VideoEncoder is recovering/reconfiguring — skip frame & keep loop alive!
+            if (!this.encoder || this.encoder.state !== 'configured' || this.reconfiguring) continue;
+
+            const nowTs = performance.now();
+            this.lastDisplayMediaFrameTs = nowTs;
+            this.lastCapturedFrameTs = nowTs;
+            this.capturedFrameCounter++;
+            this.captureRecoveryAttempts = 0;
+
+            // Live aspect-ratio watchdog: if the Windows display rotates or changes aspect ratio mid-stream
+            // (e.g. 16:9 <-> 9:16, 4:3, 21:9, 32:9), immediately reconfigure VideoEncoder so it NEVER stretches!
+            const fw = frame.displayWidth || frame.codedWidth || 0;
+            const fh = frame.displayHeight || frame.codedHeight || 0;
+            if (fw > 0 && fh > 0 && this.currentWidth > 0 && this.currentHeight > 0) {
+              const frameAspect = fw / fh;
+              const encAspect = this.currentWidth / this.currentHeight;
+              const aspectDrift = Math.abs(frameAspect - encAspect) / Math.max(0.1, frameAspect);
+              if (aspectDrift > 0.035 && nowTs - lastAspectReconfigTs > 450) {
+                lastAspectReconfigTs = nowTs;
+                const maxLong = Math.max(this.nativeWidth, this.nativeHeight, 1280);
+                const fitted = fitAspectAligned16(fw, fh, maxLong, 240, 3840);
+                this.reconfiguring = true;
+                try {
+                  const cfg = await this.pickBestEncoderConfig(
+                    fitted.width,
+                    fitted.height,
+                    this.targetFps,
+                    this.targetBitrate,
+                    this.forceSoftwareEncoder
                   );
+                  if (myGen === this.startGen && this.running && this.encoder && this.encoder.state === 'configured') {
+                    await Promise.race([
+                      this.encoder.flush().catch(() => undefined),
+                      new Promise<void>((res) => setTimeout(res, 150)),
+                    ]);
+                    if (myGen === this.startGen && this.running && this.encoder && this.encoder.state === 'configured') {
+                      this.cachedSpsPps = null;
+                      this.nativeWidth = fitted.width;
+                      this.nativeHeight = fitted.height;
+                      this.currentWidth = fitted.width;
+                      this.currentHeight = fitted.height;
+                      this.scaleIdx = 0;
+                      this.encodedInputsSinceConfig = 0;
+                      this.encodedOutputsSinceConfig = 0;
+                      this.firstEncodeInputTs = 0;
+                      this.encoder.configure(cfg);
+                      this.forceNextKeyframe = true;
+                      void window.duo?.addLog?.(
+                        'info',
+                        'video',
+                        `Live capture aspect changed (${fw}x${fh}) -> reconfigured encoder to ${fitted.width}x${fitted.height}`
+                      );
+                    }
+                  }
+                } catch {
+                  // keep existing encoder config on transient reconfigure failure
+                } finally {
+                  this.reconfiguring = false;
                 }
-              } catch {
-                // keep existing encoder config on transient reconfigure failure
               }
             }
-          }
-          // Clone keepalive frame at most 4x/sec instead of 60x/sec to eliminate per-frame GPU texture copy overhead
-          if (!this.lastFrame || nowTs - lastCloneTs >= 250) {
-            lastCloneTs = nowTs;
+            // Snapshot to detached 2D canvas at most 2x/sec — ZERO retained GPU VideoFrame capture-pool handles!
+            if (!this.hasKeepaliveSnapshot || nowTs - lastSnapshotTs >= 500) {
+              lastSnapshotTs = nowTs;
+              this.snapshotSourceToKeepalive(frame, this.currentWidth, this.currentHeight);
+            }
+            encodeVideoFrame(frame, false);
+          } finally {
+            // ALWAYS close captured VideoFrame immediately to return GPU capture buffer to Chromium pool!
             try {
-              this.lastFrame?.close();
+              frame.close();
             } catch {
               // ignore
             }
-            try {
-              this.lastFrame = frame.clone();
-            } catch {
-              this.lastFrame = null;
-            }
           }
-          encodeVideoFrame(frame, false);
-          frame.close();
-          scheduleTailFlush();
+        }
+        if (readerEndedUnexpectedly && myGen === this.startGen && this.running && !this.secureDesktopActive) {
+          this.scheduleCaptureRecovery(myGen, 'pump_reader_ended');
         }
       };
       void pump();
@@ -559,29 +856,38 @@ export class WindowsScreenSender {
 
   public requestKeyframe(): void {
     const now = performance.now();
-    // Throttle keyframe requests (min 750ms spacing) to prevent keyframe bitrate storms & flashing!
-    if (now - this.lastKeyframeReqTs < 750) return;
+    // Allow rapid keyframe recovery during first 4s of stream startup (200ms); 650ms steady-state throttle
+    const minSpacing = now - this.streamStartTs < 4000 ? 200 : 650;
+    if (now - this.lastKeyframeReqTs < minSpacing) return;
     this.lastKeyframeReqTs = now;
     this.forceNextKeyframe = true;
-    // Immediately re-encode cached frame even when desktop is 100% static so decoders never stall waiting for IDR!
-    if (this.running && this.lastFrame && this.encoder && this.encoder.state === 'configured') {
-      try {
-        const dup = this.lastFrame.clone();
-        this.forceNextKeyframe = false;
-        this.lastKeyframeTs = now;
-        this.lastEncodeTs = now;
-        this.encoder.encode(dup, { keyFrame: true });
-        dup.close();
-      } catch {
-        // will be picked up by pump/keepalive
-      }
+    // Immediately re-encode from detached snapshot / hiddenVideo even when desktop is 100% static!
+    if (this.running && !this.secureDesktopActive) {
+      this.encodeKeepaliveKeyframe();
     }
   }
 
   public stop(): void {
+    this.startGen++;
+    this.encoderGen++;
     this.running = false;
+    this.reconfiguring = false;
+    this.captureRecovering = false;
     this.secureDesktopActive = false;
     this.secureInFlight = false;
+    this.hasKeepaliveSnapshot = false;
+    if (this.startupFallbackTimer !== null) {
+      clearTimeout(this.startupFallbackTimer);
+      this.startupFallbackTimer = null;
+    }
+    if (this.startupKeyframeTimer1 !== null) {
+      clearTimeout(this.startupKeyframeTimer1);
+      this.startupKeyframeTimer1 = null;
+    }
+    if (this.startupKeyframeTimer2 !== null) {
+      clearTimeout(this.startupKeyframeTimer2);
+      this.startupKeyframeTimer2 = null;
+    }
     if (this.secureDesktopLoopTimer !== null) {
       clearInterval(this.secureDesktopLoopTimer);
       this.secureDesktopLoopTimer = null;
@@ -608,12 +914,15 @@ export class WindowsScreenSender {
       clearInterval(this.keepaliveTimer);
       this.keepaliveTimer = null;
     }
-    try {
-      this.lastFrame?.close();
-    } catch {
-      // ignore
+    if (this.hiddenVideo) {
+      try {
+        this.hiddenVideo.pause();
+        this.hiddenVideo.srcObject = null;
+      } catch {
+        // ignore
+      }
+      this.hiddenVideo = null;
     }
-    this.lastFrame = null;
     try {
       void this.reader?.cancel();
     } catch {
@@ -629,7 +938,10 @@ export class WindowsScreenSender {
     }
     this.encoder = null;
     if (this.stream) {
-      for (const t of this.stream.getTracks()) t.stop();
+      for (const t of this.stream.getTracks()) {
+        t.onended = null;
+        t.stop();
+      }
       this.stream = null;
     }
   }
@@ -641,6 +953,8 @@ export class WindowsScreenSender {
     bitrate: number,
     preferSoftware: boolean
   ): Promise<void> {
+    const myStartGen = this.startGen;
+    const myEncGen = ++this.encoderGen;
     try {
       if (this.encoder && this.encoder.state !== 'closed') {
         this.encoder.close();
@@ -649,13 +963,18 @@ export class WindowsScreenSender {
       // ignore
     }
     const chosenConfig = await this.pickBestEncoderConfig(width, height, fps, bitrate, preferSoftware);
+    if (myStartGen !== this.startGen || myEncGen !== this.encoderGen || !this.running) return;
     this.encoderLabel = chosenConfig.hardwareAcceleration === 'prefer-hardware' ? 'HW H.264 (GPU)' : 'SW H.264';
     this.cachedSpsPps = null;
     this.forceNextKeyframe = true;
+    this.encodedInputsSinceConfig = 0;
+    this.encodedOutputsSinceConfig = 0;
+    this.firstEncodeInputTs = 0;
 
     const enc = new VideoEncoder({
       output: (chunk) => {
-        if (!this.running) return;
+        if (!this.running || myStartGen !== this.startGen || myEncGen !== this.encoderGen) return;
+        this.encodedOutputsSinceConfig++;
         const raw = new Uint8Array(chunk.byteLength);
         chunk.copyTo(raw);
         let data: Uint8Array = raw;
@@ -684,6 +1003,7 @@ export class WindowsScreenSender {
         this.activeSendBinary?.(packet);
       },
       error: (err) => {
+        if (myStartGen !== this.startGen || myEncGen !== this.encoderGen) return;
         console.error('[WindowsScreenSender] VideoEncoder error:', err);
         void window.duo?.addLog?.('warn', 'video', `WindowsScreenSender VideoEncoder error (${err.message}) — auto-recovering with SW H.264`);
         if (this.running && !this.encoderRecovering) {
@@ -713,87 +1033,99 @@ export class WindowsScreenSender {
     bitrate: number,
     preferSoftware = false
   ): Promise<VideoEncoderConfig> {
-    const highRes = Math.max(width, height) > 1920 || Math.min(width, height) > 1088;
-    // Constrained Baseline FIRST across ALL resolutions (including 1440p/4K): 0 B-frames, 0 reorder delay,
-    // 100% compatible with EVERY Android OEM decoder (Huawei Kirin, Xiaomi/MTK, Samsung Exynos, HTC, Amlogic)!
+    const highRes = Math.max(width, height) > 1920 || Math.min(width, height) > 1080;
+    // Constrained Baseline FIRST across ALL resolutions (including 1080p/1440p/4K): 0 B-frames, 0 reorder delay,
+    // 100% compatible with EVERY Android OEM decoder (Huawei Kirin/QTI, Xiaomi/MTK, Samsung Exynos, HTC, Amlogic)!
+    // Always include Level 5.1 HW fallback before dropping to CPU SW H.264 so NVENC/QuickSync engages cleanly.
+    const level51Hw: VideoEncoderConfig[] = [
+      {
+        codec: 'avc1.42e033', // Constrained Baseline Level 5.1
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.4d0033', // Main Level 5.1
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.640033', // High Level 5.1
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+    ];
+    const level42Hw: VideoEncoderConfig[] = [
+      {
+        codec: 'avc1.42e02a', // Constrained Baseline Level 4.2
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.42002a', // Baseline Level 4.2
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.420028',
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.4d002a',
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+      {
+        codec: 'avc1.64002a',
+        width,
+        height,
+        bitrate,
+        framerate,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+        avc: { format: 'annexb' },
+      },
+    ];
     const hwCandidates: VideoEncoderConfig[] = preferSoftware
       ? []
-      : [
-          ...(highRes
-            ? [
-                {
-                  codec: 'avc1.42e033', // Constrained Baseline Level 5.1 FIRST!
-                  width,
-                  height,
-                  bitrate,
-                  framerate,
-                  latencyMode: 'realtime' as const,
-                  hardwareAcceleration: 'prefer-hardware' as const,
-                  avc: { format: 'annexb' as const },
-                },
-                {
-                  codec: 'avc1.4d0033', // Main Level 5.1 fallback
-                  width,
-                  height,
-                  bitrate,
-                  framerate,
-                  latencyMode: 'realtime' as const,
-                  hardwareAcceleration: 'prefer-hardware' as const,
-                  avc: { format: 'annexb' as const },
-                },
-                {
-                  codec: 'avc1.640033', // High Level 5.1 fallback
-                  width,
-                  height,
-                  bitrate,
-                  framerate,
-                  latencyMode: 'realtime' as const,
-                  hardwareAcceleration: 'prefer-hardware' as const,
-                  avc: { format: 'annexb' as const },
-                },
-              ]
-            : []),
-          {
-            codec: 'avc1.42e02a', // Constrained Baseline Level 4.2
-            width,
-            height,
-            bitrate,
-            framerate,
-            latencyMode: 'realtime',
-            hardwareAcceleration: 'prefer-hardware',
-            avc: { format: 'annexb' },
-          },
-          {
-            codec: 'avc1.420028',
-            width,
-            height,
-            bitrate,
-            framerate,
-            latencyMode: 'realtime',
-            hardwareAcceleration: 'prefer-hardware',
-            avc: { format: 'annexb' },
-          },
-          {
-            codec: 'avc1.4d002a',
-            width,
-            height,
-            bitrate,
-            framerate,
-            latencyMode: 'realtime',
-            hardwareAcceleration: 'prefer-hardware',
-            avc: { format: 'annexb' },
-          },
-          {
-            codec: 'avc1.64002a',
-            width,
-            height,
-            bitrate,
-            framerate,
-            latencyMode: 'realtime',
-            hardwareAcceleration: 'prefer-hardware',
-            avc: { format: 'annexb' },
-          },
-        ];
+      : highRes
+        ? [...level51Hw, ...level42Hw]
+        : [...level42Hw, ...level51Hw];
 
     const swCandidates: VideoEncoderConfig[] = [
       {

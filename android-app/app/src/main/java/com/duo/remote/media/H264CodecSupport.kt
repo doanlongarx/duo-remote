@@ -94,6 +94,34 @@ object H264CodecSupport {
     fun containsSpsOrPps(buf: ByteArray): Boolean = splitAnnexBNals(buf).any { it.type == 7 || it.type == 8 }
 
     /**
+     * Pure helper for [H264HardwareDecoder] mid-stream freeze detection:
+     * Returns true when a previously working decoder accepts >= [minPacketsWithoutRender] new packets
+     * over >= [stallWindowMs] ms without rendering a single new frame.
+     */
+    fun shouldTriggerMidStreamStallRecovery(
+        framesRenderedSinceInit: Int,
+        packetsFedSinceLastRender: Int,
+        firstFedWithoutRenderMs: Long,
+        nowMs: Long,
+        minPacketsWithoutRender: Int = 6,
+        stallWindowMs: Long = 2600L
+    ): Boolean {
+        if (framesRenderedSinceInit <= 0) return false
+        if (packetsFedSinceLastRender < minPacketsWithoutRender) return false
+        if (firstFedWithoutRenderMs <= 0L) return false
+        return (nowMs - firstFedWithoutRenderMs) >= stallWindowMs
+    }
+
+    /**
+     * Returns true when newly received SPS+PPS Annex-B config bytes meaningfully differ from the
+     * currently configured decoder CSD bytes (e.g. HW<->SW encoder switch at the same WxH).
+     */
+    fun hasSpsPpsChanged(previous: ByteArray?, current: ByteArray?): Boolean {
+        if (previous == null || current == null) return false
+        return !previous.contentEquals(current)
+    }
+
+    /**
      * Aligns a dimension to a multiple of [alignment] (default 16px H.264 macroblock),
      * clamping safely within [min]..[max].
      */
