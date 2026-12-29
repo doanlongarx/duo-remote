@@ -769,6 +769,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (::client.isInitialized && com.duo.remote.ui.WindowsKeyMapper.isPhysicalKeyboardEvent(event)) {
+            if (client.activeHardwareKeyHandler?.invoke(event) == true) {
+                return true
+            }
+        }
         return super.dispatchKeyEvent(event)
     }
 
@@ -816,9 +821,13 @@ private fun DuoAndroidApp(
     var speedSnapshot by remember { mutableStateOf(NetworkSpeedSnapshot(ratingLabel = "Đang đo...", testing = true)) }
     val embeddedRdpState by client.embeddedRdpState.collectAsState()
     if (embeddedRdpState.active) {
+        val inputAssistEnabled by client.prefsStore.inputAssistEnabled.collectAsState()
         EmbeddedRdpScreen(
             session = client.embeddedRdpSession,
             networkSpeedMbps = speedSnapshot.downloadMbps,
+            inputAssistEnabled = inputAssistEnabled,
+            onToggleInputAssist = { client.prefsStore.setInputAssistEnabled(!inputAssistEnabled) },
+            onRegisterHardwareKeyHandler = { handler -> client.activeHardwareKeyHandler = handler },
             onSwitchToDuo = {
                 client.switchControlProtocol("duo") {
                     tab = 1

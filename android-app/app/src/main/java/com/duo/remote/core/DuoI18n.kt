@@ -357,6 +357,9 @@ class DuoPreferencesStore(context: Context) {
     private val _showBatteryOverlay = MutableStateFlow(prefs.getBoolean("show_battery_overlay", true))
     val showBatteryOverlay: StateFlow<Boolean> = _showBatteryOverlay.asStateFlow()
 
+    private val _inputAssistEnabled = MutableStateFlow(prefs.getBoolean("windows_input_assist", true))
+    val inputAssistEnabled: StateFlow<Boolean> = _inputAssistEnabled.asStateFlow()
+
     private val _keymapGuideSeen = MutableStateFlow(prefs.getBoolean("keymap_guide_seen", false))
     val keymapGuideSeen: StateFlow<Boolean> = _keymapGuideSeen.asStateFlow()
 
@@ -425,6 +428,11 @@ class DuoPreferencesStore(context: Context) {
     fun setShowBatteryOverlay(enabled: Boolean) {
         prefs.edit().putBoolean("show_battery_overlay", enabled).apply()
         _showBatteryOverlay.value = enabled
+    }
+
+    fun setInputAssistEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("windows_input_assist", enabled).apply()
+        _inputAssistEnabled.value = enabled
     }
 
     fun setCustomDownloadLocation(uriStr: String, label: String) {

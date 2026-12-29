@@ -1,0 +1,112 @@
+package com.duo.remote.ui
+
+import android.view.KeyEvent
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WindowsKeyMapperTest {
+
+    @Test
+    fun `maps core letters, digits, F1-F12, modifiers and OEM symbols to Windows VK`() {
+        assertEquals(0x41, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_A)?.vk)
+        assertEquals(0x5A, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_Z)?.vk)
+        assertEquals(0x30, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_0)?.vk)
+        assertEquals(0x70, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_F1)?.vk)
+        assertEquals(0x7B, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_F12)?.vk)
+        assertEquals(0xA2, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_CTRL_LEFT)?.vk)
+        assertTrue(WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_CTRL_LEFT)?.isModifier == true)
+        assertEquals(0x5B, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_META_LEFT)?.vk)
+        assertEquals(0xBF, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_SLASH)?.vk)
+        assertEquals(0xC0, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_GRAVE)?.vk)
+        assertEquals(0x2E, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_FORWARD_DEL)?.vk)
+        assertEquals(0x2C, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_SYSRQ)?.vk)
+    }
+
+    @Test
+    fun `maps touch characters to Windows VK for sticky modifier shortcuts`() {
+        val s = WindowsKeyMapper.mapCharToWindowsKey('s')
+        assertNotNull(s)
+        assertEquals(0x53, s!!.first.vk)
+        assertFalse(s.second)
+
+        val slash = WindowsKeyMapper.mapCharToWindowsKey('/')
+        assertNotNull(slash)
+        assertEquals(0xBF, slash!!.first.vk)
+        assertFalse(slash.second)
+
+        val upperP = WindowsKeyMapper.mapCharToWindowsKey('P')
+        assertNotNull(upperP)
+        assertEquals(0x50, upperP!!.first.vk)
+        assertTrue(upperP.second)
+    }
+
+    @Test
+    fun `viewport lift returns zero when Windows input line is already visible above keyboard`() {
+        val shift = WindowsKeyMapper.computeImeViewportShiftPx(
+            viewportHeightPx = 1080f,
+            contentTopPx = 0f,
+            contentHeightPx = 1080f,
+            imeBottomPx = 540f,
+            accessoryBarPx = 88f,
+            clearanceMarginPx = 36f,
+            focusTopNorm = 0.20f,
+            focusBottomNorm = 0.26f
+        )
+        assertEquals(0f, shift, 0.01f)
+    }
+
+    @Test
+    fun `viewport lift shifts up by exact pixels needed to reveal bottom Windows input line`() {
+        // Screen 1080px, keyboard 540px + accessory 88px + margin 36px => visible safe bottom = 416px
+        // Input box bottom at 0.85 * 1080 = 918px => needed shift = 918 - 416 = 502px
+        val shift = WindowsKeyMapper.computeImeViewportShiftPx(
+            viewportHeightPx = 1080f,
+            contentTopPx = 0f,
+            contentHeightPx = 1080f,
+            imeBottomPx = 540f,
+            accessoryBarPx = 88f,
+            clearanceMarginPx = 36f,
+            focusTopNorm = 0.80f,
+            focusBottomNorm = 0.85f
+        )
+        assertEquals(502f, shift, 0.5f)
+    }
+
+    @Test
+    fun `viewport lift uses tapped Y fallback when giant editor rect covers whole window`() {
+        val shift = WindowsKeyMapper.computeImeViewportShiftPx(
+            viewportHeightPx = 1080f,
+            contentTopPx = 0f,
+            contentHeightPx = 1080f,
+            imeBottomPx = 500f,
+            accessoryBarPx = 80f,
+            clearanceMarginPx = 20f,
+            focusTopNorm = 0.05f,
+            focusBottomNorm = 0.95f, // giant editor container (height = 0.90 > 0.28)
+            fallbackTapNormY = 0.70f // user tapped at 70% down -> targetBottom = 0.745 * 1080 = 804.6
+        )
+        // safe bottom = 1080 - 500 - 80 - 20 = 480 => shift = 804.6 - 480 = 324.6
+        assertEquals(324.6f, shift, 1.0f)
+    }
+
+    @Test
+    fun `sticky modifier toggles one-shot and locked modes cleanly`() {
+        var mods = StickyWinMods()
+        mods = mods.toggleCtrl(lock = false)
+        assertEquals(1, mods.ctrl)
+        assertTrue(mods.hasCommandMod)
+        mods = mods.consumeOneShots()
+        assertEquals(0, mods.ctrl)
+        assertFalse(mods.hasCommandMod)
+
+        mods = mods.toggleShift(lock = true)
+        assertEquals(2, mods.shift)
+        mods = mods.consumeOneShots()
+        assertEquals(2, mods.shift) // locked stays active
+        mods = mods.toggleShift(lock = false)
+        assertEquals(0, mods.shift)
+    }
+}

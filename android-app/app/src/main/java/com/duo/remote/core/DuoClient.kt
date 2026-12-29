@@ -143,6 +143,10 @@ data class RemoteImeSignal(
     val text: String = "",
     val selStart: Int = -1,
     val selEnd: Int = -1,
+    val rectLeft: Float = -1f,
+    val rectTop: Float = -1f,
+    val rectRight: Float = -1f,
+    val rectBottom: Float = -1f,
     val seq: Int = 0,
     val tsMs: Long = 0L
 )
@@ -4407,8 +4411,44 @@ class DuoClient(private val context: Context) {
         }
     }
 
+    /** Active physical USB/Bluetooth keyboard interceptor registered by EmbeddedRdpScreen or DisplayScreen. */
+    @Volatile
+    var activeHardwareKeyHandler: ((android.view.KeyEvent) -> Boolean)? = null
+
     fun sendKeyToWindows(key: String, code: String = key) {
         sendControl(JSONObject().put("type", "key").put("action", "press").put("key", key).put("code", code))
+    }
+
+    /**
+     * Sends a raw physical or touch shortcut key event (down/up/press + full Ctrl/Alt/Shift/Win modifiers)
+     * straight to Windows so physical keyboards and touch shortcut combos behave 1:1 like Windows' own keyboard!
+     */
+    fun sendRawKeyToWindows(
+        action: String,
+        code: String,
+        key: String,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        shift: Boolean = false,
+        meta: Boolean = false
+    ) {
+        val obj = JSONObject()
+            .put("type", "key")
+            .put("action", action)
+            .put("code", code)
+            .put("key", key)
+            .put("ctrl", ctrl)
+            .put("alt", alt)
+            .put("shift", shift)
+            .put("meta", meta)
+        if (action != "up" && ctrl && !alt && !meta && (code == "KeyV" || key.equals("v", ignoreCase = true))) {
+            val clip = readLocalClipboardText()
+            if (clip.isNotEmpty()) {
+                pushClipboardTextToPeers(clip, force = true)
+                obj.put("text", clip)
+            }
+        }
+        sendControl(obj)
     }
 
     fun sendWinShortcut(shortcut: String) {
@@ -6801,6 +6841,10 @@ class DuoClient(private val context: Context) {
                     text = if (isPwd) "" else json.optString("text", ""),
                     selStart = json.optInt("selStart", -1),
                     selEnd = json.optInt("selEnd", -1),
+                    rectLeft = json.optDouble("rectLeft", -1.0).toFloat(),
+                    rectTop = json.optDouble("rectTop", -1.0).toFloat(),
+                    rectRight = json.optDouble("rectRight", -1.0).toFloat(),
+                    rectBottom = json.optDouble("rectBottom", -1.0).toFloat(),
                     seq = json.optInt("seq", _remoteImeSignal.value.seq + 1),
                     tsMs = System.currentTimeMillis()
                 )

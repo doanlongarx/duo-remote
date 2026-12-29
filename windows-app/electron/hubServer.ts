@@ -727,7 +727,7 @@ export class DuoHubServer {
     const runCheck = async (isFollowUp: boolean) => {
       try {
         const snap = await getWindowsFocusedTextSnapshot(pos?.x, pos?.y);
-        const sig = `${snap.active ? 1 : 0}|${snap.hasText ? 1 : 0}|${snap.isPassword ? 1 : 0}|${snap.selStart}:${snap.selEnd}|${snap.text}`;
+        const sig = `${snap.active ? 1 : 0}|${snap.hasText ? 1 : 0}|${snap.isPassword ? 1 : 0}|${snap.selStart}:${snap.selEnd}|${snap.rectTop}:${snap.rectBottom}|${snap.text}`;
         // On follow-up (210ms), send ONLY if state or text actually changed (catches both late focus AND late blur!)
         if (isFollowUp && t1Sig !== null && sig === t1Sig) return;
         if (!isFollowUp) t1Sig = sig;
@@ -742,6 +742,10 @@ export class DuoHubServer {
           text: snap.isPassword ? '' : snap.text,
           selStart: snap.selStart,
           selEnd: snap.selEnd,
+          rectLeft: snap.rectLeft,
+          rectTop: snap.rectTop,
+          rectRight: snap.rectRight,
+          rectBottom: snap.rectBottom,
           seq: this.imeSeq,
         });
       } catch {
@@ -5151,7 +5155,20 @@ export class DuoHubServer {
 
     if (req.method === 'GET' && pathname === '/api/ime-focus') {
       warmUpWin32Helper();
-      void getWindowsFocusedTextSnapshot()
+      const nxRaw = parsed.searchParams.get('nx');
+      const nyRaw = parsed.searchParams.get('ny');
+      let qx: number | undefined;
+      let qy: number | undefined;
+      if (nxRaw !== null && nyRaw !== null) {
+        const nx = Number(nxRaw);
+        const ny = Number(nyRaw);
+        if (Number.isFinite(nx) && Number.isFinite(ny) && nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1) {
+          const b = getScreenBounds();
+          qx = Math.round(nx * Math.max(1, b.width));
+          qy = Math.round(ny * Math.max(1, b.height));
+        }
+      }
+      void getWindowsFocusedTextSnapshot(qx, qy)
         .then((snap) => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, ...snap, ts: Date.now() }));
@@ -5167,6 +5184,10 @@ export class DuoHubServer {
               text: '',
               selStart: -1,
               selEnd: -1,
+              rectLeft: -1,
+              rectTop: -1,
+              rectRight: -1,
+              rectBottom: -1,
               ts: Date.now(),
             })
           );

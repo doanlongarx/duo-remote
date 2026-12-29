@@ -237,6 +237,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   const [pulseEpoch, setPulseEpoch] = useState(0);
   const [showOfflineDevices, setShowOfflineDevices] = useState(false);
   const [selectedMenuNode, setSelectedMenuNode] = useState<SuperDeviceNode | null>(null);
+  const [hoveredActionTip, setHoveredActionTip] = useState<{ title: string; desc: string } | null>(null);
   const [manageNode, setManageNode] = useState<SuperDeviceNode | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
@@ -264,6 +265,16 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
   };
 
   useEffect(() => () => clearLongPressTimer(), []);
+  useEffect(() => {
+    setHoveredActionTip(null);
+  }, [selectedMenuNode?.key]);
+
+  const bindActionTip = (title: string, desc: string) => ({
+    onMouseEnter: () => setHoveredActionTip({ title, desc }),
+    onMouseLeave: () => setHoveredActionTip((cur) => (cur?.title === title ? null : cur)),
+    onFocus: () => setHoveredActionTip({ title, desc }),
+    onBlur: () => setHoveredActionTip((cur) => (cur?.title === title ? null : cur)),
+  });
 
   const openManageDialog = (node: SuperDeviceNode) => {
     setSelectedMenuNode(null);
@@ -668,7 +679,14 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
         <div
           className="duo-super-action-sheet"
           onClick={(e) => e.stopPropagation()}
+          onMouseLeave={() => setHoveredActionTip(null)}
         >
+          {hoveredActionTip && (
+            <div className="duo-super-action-tooltip" role="tooltip">
+              <span className="duo-super-action-tooltip-title">{hoveredActionTip.title}</span>
+              <span className="duo-super-action-tooltip-desc">{hoveredActionTip.desc}</span>
+            </div>
+          )}
           <div className="duo-super-action-head">
             <div className="duo-super-action-title-wrap">
               <span className="duo-super-action-slot">#{liveMenuNode.displayIndex}</span>
@@ -685,6 +703,7 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
               type="button"
               className="duo-super-action-close"
               onClick={() => setSelectedMenuNode(null)}
+              {...bindActionTip('Đóng bảng công cụ', 'Ẩn thanh thao tác nhanh của thiết bị này.')}
             >
               <X size={13} />
             </button>
@@ -697,6 +716,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                 setSelectedMenuNode(null);
                 onSmartConnect(liveMenuNode);
               }}
+              {...bindActionTip(
+                'Điều khiển',
+                'Mở màn hình điều khiển từ xa thiết bị này. Tự động chọn kết nối nhanh nhất (USB / LAN / RDP / Internet P2P) để thao tác chuột, chạm và bàn phím.'
+              )}
             >
               <Monitor size={15} />
               <span>Điều khiển</span>
@@ -711,6 +734,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                     if (onProjectMode) onProjectMode(liveMenuNode, 'extend');
                     else onExtendScreen(liveMenuNode);
                   }}
+                  {...bindActionTip(
+                    'Mở rộng (Extend)',
+                    'Biến thiết bị phụ thành màn hình mở rộng độc lập của Windows. Có thể kéo cửa sổ và rê chuột mượt qua mép màn hình.'
+                  )}
                 >
                   <MonitorUp size={15} />
                   <span>Mở rộng</span>
@@ -724,6 +751,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                         setSelectedMenuNode(null);
                         onProjectMode(liveMenuNode, 'duplicate');
                       }}
+                      {...bindActionTip(
+                        'Nhân bản (Duplicate)',
+                        'Chiếu song song hình ảnh giống hệt màn hình máy tính lên thiết bị phụ, thuận tiện trình chiếu hoặc xem nội dung chung.'
+                      )}
                     >
                       <Copy size={14} />
                       <span>Nhân bản</span>
@@ -735,6 +766,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                         setSelectedMenuNode(null);
                         onProjectMode(liveMenuNode, 'second_only');
                       }}
+                      {...bindActionTip(
+                        'Chỉ màn phụ (Second screen only)',
+                        'Tắt tối màn hình máy tính chính và chỉ hiển thị hình ảnh Windows sang thiết bị phụ để tiết kiệm pin hoặc bảo vệ riêng tư.'
+                      )}
                     >
                       <MonitorOff size={14} />
                       <span>Chỉ màn phụ</span>
@@ -746,6 +781,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                         setSelectedMenuNode(null);
                         onProjectMode(liveMenuNode, 'kvm');
                       }}
+                      {...bindActionTip(
+                        'Chế độ KVM (Dùng chung chuột & phím)',
+                        'Dùng trực tiếp chuột và bàn phím của máy tính để điều khiển thiết bị phụ bằng cách rê con trỏ vượt qua mép màn hình.'
+                      )}
                     >
                       <Keyboard size={14} />
                       <span>KVM</span>
@@ -758,6 +797,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                           setSelectedMenuNode(null);
                           onProjectMode(liveMenuNode, 'source_only');
                         }}
+                        {...bindActionTip(
+                          'Tắt chiếu màn hình',
+                          'Dừng chế độ Mở rộng / Nhân bản / Chỉ màn phụ và khôi phục lại hiển thị bình thường trên máy tính chính.'
+                        )}
                       >
                         <X size={14} />
                         <span>Tắt chiếu</span>
@@ -775,6 +818,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                   setSelectedMenuNode(null);
                   onOpenDisplayArrangement();
                 }}
+                {...bindActionTip(
+                  'Sắp xếp màn hình',
+                  'Mở sơ đồ kéo thả để bố trí vị trí trái, phải, trên, dưới của các màn hình mở rộng và KVM khớp với vị trí đặt ngoài thực tế.'
+                )}
               >
                 <LayoutGrid size={14} />
                 <span>Sắp xếp</span>
@@ -788,6 +835,12 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                   setSelectedMenuNode(null);
                   onToggleAudioSpeaker(liveMenuNode);
                 }}
+                {...bindActionTip(
+                  liveMenuNode.peer.audioSyncEnabled ? 'Tắt loa đồng bộ' : 'Phát loa không gian',
+                  liveMenuNode.peer.audioSyncEnabled
+                    ? 'Ngừng phát âm thanh đồng bộ All-Sync qua loa của thiết bị này.'
+                    : 'Bật loa của thiết bị này vào cụm âm thanh đa loa không gian 2D đồng bộ cùng máy Host.'
+                )}
               >
                 <Volume2 size={15} />
                 <span>{liveMenuNode.peer.audioSyncEnabled ? 'Tắt loa' : 'Phát loa'}</span>
@@ -801,6 +854,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                   setSelectedMenuNode(null);
                   onSendFileToDevice(liveMenuNode);
                 }}
+                {...bindActionTip(
+                  'Gửi tệp tin',
+                  'Chọn tệp ảnh, video, tài liệu hoặc APK gửi thẳng sang thiết bị với tốc độ tối đa (hỗ trợ tự nối tiếp khi mất mạng giữa chừng).'
+                )}
               >
                 <FolderUp size={15} />
                 <span>Gửi tệp</span>
@@ -810,6 +867,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
               type="button"
               className="duo-super-act-btn"
               onClick={() => openManageDialog(liveMenuNode)}
+              {...bindActionTip(
+                'Đổi tên thiết bị',
+                'Đặt tên gợi nhớ riêng cho thiết bị (ví dụ: Phòng khách, Máy bảng) để dễ phân biệt khi có nhiều thiết bị cùng hãng.'
+              )}
             >
               <Pencil size={14} />
               <span>Đổi tên</span>
@@ -822,6 +883,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                   setSelectedMenuNode(null);
                   onDisconnectDevice(liveMenuNode);
                 }}
+                {...bindActionTip(
+                  'Ngắt kết nối',
+                  'Dừng ngay phiên điều khiển, chiếu màn hình và âm thanh với thiết bị này nhưng vẫn giữ trong danh sách.'
+                )}
               >
                 <Power size={15} />
                 <span>Ngắt</span>
@@ -834,6 +899,10 @@ export const SuperDeviceView: React.FC<SuperDeviceViewProps> = ({
                 setSelectedMenuNode(null);
                 onRemoveDevice(liveMenuNode);
               }}
+              {...bindActionTip(
+                'Xóa thiết bị',
+                'Gỡ thiết bị này khỏi danh sách đã lưu trên DUO. Thiết bị sẽ xuất hiện lại nếu kết nối cùng mạng hoặc đăng nhập lại.'
+              )}
             >
               <Trash2 size={14} />
               <span>Xóa</span>

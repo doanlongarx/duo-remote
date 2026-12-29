@@ -797,6 +797,36 @@ const KEY_TO_VK: Record<string, { vk: number; ext?: boolean }> = {
   F10: { vk: 0x79 },
   F11: { vk: 0x7a },
   F12: { vk: 0x7b },
+  NumLock: { vk: 0x90, ext: true },
+  ScrollLock: { vk: 0x91 },
+  ContextMenu: { vk: 0x5d, ext: true },
+  Semicolon: { vk: 0xba },
+  Equal: { vk: 0xbb },
+  Comma: { vk: 0xbc },
+  Minus: { vk: 0xbd },
+  Period: { vk: 0xbe },
+  Slash: { vk: 0xbf },
+  Backquote: { vk: 0xc0 },
+  BracketLeft: { vk: 0xdb },
+  Backslash: { vk: 0xdc },
+  BracketRight: { vk: 0xdd },
+  Quote: { vk: 0xde },
+  Numpad0: { vk: 0x60 },
+  Numpad1: { vk: 0x61 },
+  Numpad2: { vk: 0x62 },
+  Numpad3: { vk: 0x63 },
+  Numpad4: { vk: 0x64 },
+  Numpad5: { vk: 0x65 },
+  Numpad6: { vk: 0x66 },
+  Numpad7: { vk: 0x67 },
+  Numpad8: { vk: 0x68 },
+  Numpad9: { vk: 0x69 },
+  NumpadMultiply: { vk: 0x6a },
+  NumpadAdd: { vk: 0x6b },
+  NumpadSubtract: { vk: 0x6d },
+  NumpadDecimal: { vk: 0x6e },
+  NumpadDivide: { vk: 0x6f, ext: true },
+  NumpadEnter: { vk: 0x0d, ext: true },
   VolumeMute: { vk: 0xad },
   VolumeDown: { vk: 0xae },
   VolumeUp: { vk: 0xaf },
@@ -965,6 +995,10 @@ export interface WindowsFocusedTextSnapshot {
   text: string;
   selStart: number;
   selEnd: number;
+  rectLeft: number;
+  rectTop: number;
+  rectRight: number;
+  rectBottom: number;
 }
 
 const CORE_AUDIO_PS_SCRIPT = `
@@ -998,11 +1032,31 @@ public static class DuoGuiCaret {
   [DllImport("user32.dll")]
   private static extern bool ClientToScreen(IntPtr hWnd, ref DUO_POINT pt);
   [DllImport("user32.dll")]
+  private static extern int GetSystemMetrics(int nIndex);
+  [DllImport("user32.dll")]
   private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   private static extern IntPtr SendMessageW(IntPtr hWnd, uint Msg, ref int wParam, ref int lParam);
   public static void EnablePerMonitorDpi() {
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+  }
+  public static int[] GetScreenMetrics() {
+    int w = GetSystemMetrics(0);
+    int h = GetSystemMetrics(1);
+    return new int[] { 0, 0, w > 0 ? w : 1920, h > 0 ? h : 1080 };
+  }
+  public static int[] GetCaretScreenRect() {
+    try {
+      var info = new DUO_GUITHREADINFO();
+      info.cbSize = Marshal.SizeOf(typeof(DUO_GUITHREADINFO));
+      if (!GetGUIThreadInfo(0, ref info) || info.hwndCaret == IntPtr.Zero) return null;
+      if (info.rcCaret.Bottom <= info.rcCaret.Top) return null;
+      var tl = new DUO_POINT { X = info.rcCaret.Left, Y = info.rcCaret.Top };
+      var br = new DUO_POINT { X = Math.Max(info.rcCaret.Right, info.rcCaret.Left + 2), Y = info.rcCaret.Bottom };
+      if (!ClientToScreen(info.hwndCaret, ref tl) || !ClientToScreen(info.hwndCaret, ref br)) return null;
+      return new int[] { tl.X, tl.Y, br.X, br.Y };
+    } catch {}
+    return null;
   }
   public static int[] GetWin32EditSelection() {
     try {
@@ -1278,6 +1332,10 @@ function Get-DuoFocusedTextSnapshot([int]$px, [int]$py) {
     text = ""
     selStart = -1
     selEnd = -1
+    rectLeft = -1.0
+    rectTop = -1.0
+    rectRight = -1.0
+    rectBottom = -1.0
   }
   try {
     $isCheckAtPoint = ($px -gt -90000 -and $py -gt -90000)
@@ -1296,7 +1354,60 @@ function Get-DuoFocusedTextSnapshot([int]$px, [int]$py) {
       }
     }
 
-    if (-not $res.active -or $null -eq $focEl) {
+    if (-not $res.active) {
+      return ($res | ConvertTo-Json -Compress)
+    }
+
+    # Resolve normalized [0..1] screen bounding box of the exact active input line / caret
+    # Priority: TextPattern caret line -> Win32 GUI caret rect -> FocusedElement BoundingRectangle
+    $scr = [DuoGuiCaret]::GetScreenMetrics()
+    $sw = [double]$scr[2]
+    $sh = [double]$scr[3]
+    $rL = -1.0; $rT = -1.0; $rR = -1.0; $rB = -1.0
+
+    $tpForRect = $null
+    if ($null -ne $focEl -and $focEl.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tpForRect) -and $null -ne $tpForRect) {
+      try {
+        $selsR = $tpForRect.GetSelection()
+        if ($null -ne $selsR -and $selsR.Length -gt 0) {
+          $rects = $selsR[0].GetBoundingRectangles()
+          if ($null -ne $rects -and $rects.Length -gt 0) {
+            $cr = $rects[$rects.Length - 1]
+            if (-not $cr.IsEmpty -and $cr.Height -gt 0) {
+              $rL = $cr.Left; $rT = $cr.Top; $rR = [Math]::Max($cr.Right, $cr.Left + 8); $rB = $cr.Bottom
+            }
+          }
+        }
+      } catch {}
+    }
+    if ($rT -lt 0) {
+      $cRect = [DuoGuiCaret]::GetCaretScreenRect()
+      if ($null -ne $cRect -and $cRect.Length -eq 4) {
+        $rL = [double]$cRect[0]; $rT = [double]$cRect[1]; $rR = [double]$cRect[2]; $rB = [double]$cRect[3]
+      }
+    }
+    if ($rT -lt 0 -and $null -ne $focEl) {
+      try {
+        $br = $focEl.Current.BoundingRectangle
+        if (-not $br.IsEmpty -and $br.Width -gt 0 -and $br.Height -gt 0) {
+          $rL = $br.Left; $rT = $br.Top; $rR = $br.Right; $rB = $br.Bottom
+        }
+      } catch {}
+    }
+    if ($isCheckAtPoint -and $sh -gt 1 -and ($rT -lt 0 -or (($rB - $rT) -gt ($sh * 0.28)))) {
+      $rL = [Math]::Max(0.0, [double]$px - 40.0)
+      $rR = [Math]::Min($sw, [double]$px + 40.0)
+      $rT = [Math]::Max(0.0, [double]$py - 18.0)
+      $rB = [Math]::Min($sh, [double]$py + 24.0)
+    }
+    if ($rT -ge 0 -and $sw -gt 1 -and $sh -gt 1) {
+      $res.rectLeft = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $rL / $sw)), 4)
+      $res.rectTop = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $rT / $sh)), 4)
+      $res.rectRight = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $rR / $sw)), 4)
+      $res.rectBottom = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $rB / $sh)), 4)
+    }
+
+    if ($null -eq $focEl) {
       return ($res | ConvertTo-Json -Compress)
     }
 
@@ -1439,6 +1550,10 @@ const EMPTY_IME_SNAPSHOT: WindowsFocusedTextSnapshot = {
   text: '',
   selStart: -1,
   selEnd: -1,
+  rectLeft: -1,
+  rectTop: -1,
+  rectRight: -1,
+  rectBottom: -1,
 };
 
 function flushVolQueue(): void {
@@ -1503,6 +1618,10 @@ function ensureVolHelper(): boolean {
               text: typeof parsed.text === 'string' ? parsed.text : '',
               selStart: typeof parsed.selStart === 'number' ? parsed.selStart : -1,
               selEnd: typeof parsed.selEnd === 'number' ? parsed.selEnd : -1,
+              rectLeft: typeof parsed.rectLeft === 'number' ? parsed.rectLeft : -1,
+              rectTop: typeof parsed.rectTop === 'number' ? parsed.rectTop : -1,
+              rectRight: typeof parsed.rectRight === 'number' ? parsed.rectRight : -1,
+              rectBottom: typeof parsed.rectBottom === 'number' ? parsed.rectBottom : -1,
             };
           } catch {
             // keep empty snapshot

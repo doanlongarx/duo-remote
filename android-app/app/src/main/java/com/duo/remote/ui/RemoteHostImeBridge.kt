@@ -187,6 +187,10 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
     var onTextDelta: ((deleteBefore: Int, text: String) -> Unit)? = null
     var onSpecialKey: ((key: String) -> Unit)? = null
     var onKeyboardVisibilityHint: ((visible: Boolean) -> Unit)? = null
+    /** Optional sticky-modifier interceptor for touch keyboard shortcuts (Ctrl+S, Win+E, Alt+F4, etc.). */
+    var onModifiedChar: ((ch: Char) -> Boolean)? = null
+    /** Optional physical USB/Bluetooth keyboard interceptor so hardware keys never get mangled by EditText. */
+    var onHardwareKeyEvent: ((KeyEvent) -> Boolean)? = null
 
     /**
      * When true (controlling Windows via RDP or DUO), keeps the live mirrored text of the focused
@@ -284,6 +288,15 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
                         applyBufferSilently(restored, lastCaretInBody)
                     }
                     return
+                }
+
+                if (diff.deleteBefore == 0 && diff.insertText.length == 1 && onModifiedChar != null) {
+                    val ch = diff.insertText[0]
+                    if (ch != '\n' && ch != '\r' && onModifiedChar?.invoke(ch) == true) {
+                        // Sticky modifier consumed this touch key as a Windows shortcut combo; restore mirrored text cleanly!
+                        applyBufferSilently(lastSyncedText, lastCaretInBody)
+                        return
+                    }
                 }
 
                 // Forward-delete optimization (caret stayed right before deleted 1 char)
@@ -540,7 +553,17 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
         }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (onHardwareKeyEvent != null && WindowsKeyMapper.isPhysicalKeyboardEvent(event)) {
+            if (onHardwareKeyEvent?.invoke(event) == true) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && onHardwareKeyEvent != null && WindowsKeyMapper.isPhysicalKeyboardEvent(event)) {
+            if (onHardwareKeyEvent?.invoke(event) == true) return true
+        }
         if (keyCode == KeyEvent.KEYCODE_BACK && event?.action == KeyEvent.ACTION_UP) {
             clearFocus()
             isFocusable = false

@@ -117,6 +117,11 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         val text: String = "",
         val selStart: Int = -1,
         val selEnd: Int = -1,
+        val rectLeft: Float = -1f,
+        val rectTop: Float = -1f,
+        val rectRight: Float = -1f,
+        val rectBottom: Float = -1f,
+        val fromTap: Boolean = false,
         val forceSync: Boolean = false,
         val seq: Int = 0
     )
@@ -133,13 +138,18 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
     /**
      * Queries the DUO Windows Hub `/api/ime-focus` endpoint (when on Direct LAN or Hub proxy)
-     * to read the live text & caret position of the focused Windows input box for true 2-way
-     * keyboard mirroring in Embedded RDP mode!
+     * to read the live text, caret position, and exact screen bounding rect of the focused
+     * Windows input box for Input Assist ("Hỗ trợ nhập") viewport lift & 2-way keyboard sync!
      */
-    fun queryWindowsImeFocusNow(forceSync: Boolean = false) {
+    fun queryWindowsImeFocusNow(
+        forceSync: Boolean = false,
+        tapNx: Float = -1f,
+        tapNy: Float = -1f,
+        fromTap: Boolean = false
+    ) {
         if (!_state.value.active) return
         val now = System.currentTimeMillis()
-        if (!forceSync && now - lastImePollMs < 260L) return
+        if (!forceSync && !fromTap && now - lastImePollMs < 260L) return
         lastImePollMs = now
 
         val targetBase = hubImeBaseUrl.ifBlank {
@@ -147,12 +157,16 @@ class DuoEmbeddedRdpSession(private val context: Context) {
             if (h.isNotBlank() && h != "127.0.0.1" && h != "localhost") "http://$h:19840" else ""
         }
         if (targetBase.isBlank()) return
-        if (!imePollInFlight.compareAndSet(false, true)) return
+        if (!fromTap && !imePollInFlight.compareAndSet(false, true)) return
+        if (fromTap) imePollInFlight.set(true)
 
         imePollExecutor.execute {
             try {
                 runCatching {
-                    val url = java.net.URL("$targetBase/api/ime-focus")
+                    val qs = if (fromTap && tapNx in 0f..1f && tapNy in 0f..1f) {
+                        "?nx=${"%.4f".format(java.util.Locale.US, tapNx)}&ny=${"%.4f".format(java.util.Locale.US, tapNy)}"
+                    } else ""
+                    val url = java.net.URL("$targetBase/api/ime-focus$qs")
                     val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
                         connectTimeout = 450
                         readTimeout = 550
@@ -170,14 +184,20 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                         val txt = if (isPassword) "" else j.optString("text", "")
                         val sStart = j.optInt("selStart", txt.length)
                         val sEnd = j.optInt("selEnd", sStart)
+                        val rL = j.optDouble("rectLeft", -1.0).toFloat()
+                        val rT = j.optDouble("rectTop", -1.0).toFloat()
+                        val rR = j.optDouble("rectRight", -1.0).toFloat()
+                        val rB = j.optDouble("rectBottom", -1.0).toFloat()
                         val prev = _remoteImeField.value
-                        val changed = forceSync ||
+                        val changed = forceSync || fromTap ||
                             prev.active != active ||
                             prev.hasText != hasText ||
                             prev.isPassword != isPassword ||
                             prev.text != txt ||
                             prev.selStart != sStart ||
-                            prev.selEnd != sEnd
+                            prev.selEnd != sEnd ||
+                            kotlin.math.abs(prev.rectTop - rT) > 0.008f ||
+                            kotlin.math.abs(prev.rectBottom - rB) > 0.008f
                         if (changed) {
                             _remoteImeField.value = RdpRemoteImeField(
                                 active = active,
@@ -186,7 +206,12 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                                 text = txt,
                                 selStart = sStart,
                                 selEnd = sEnd,
-                                forceSync = forceSync,
+                                rectLeft = rL,
+                                rectTop = rT,
+                                rectRight = rR,
+                                rectBottom = rB,
+                                fromTap = fromTap,
+                                forceSync = forceSync || fromTap,
                                 seq = imeFieldSeq.incrementAndGet()
                             )
                         }
@@ -1003,8 +1028,69 @@ class DuoEmbeddedRdpSession(private val context: Context) {
             "Delete" -> VK_DELETE
             "Home" -> VK_HOME
             "End" -> VK_END
+            "Insert" -> 0x2D
+            "PrintScreen" -> 0x2C
             "Win" -> VK_LWIN
             else -> 0
+        }
+    }
+
+    private fun readLocalAndroidClipboardText(): String = runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+    }.getOrDefault("")
+
+    /**
+     * Sends a raw Windows Virtual-Key press/release directly to FreeRDP (for physical USB/BT keyboards
+     * so Alt+Tab hold, Ctrl+Shift+*, Win+*, F1..F12, and all Windows shortcuts work 1:1!).
+     */
+    fun sendWindowsVkEvent(vk: Int, down: Boolean, syncClipboardBeforePaste: Boolean = false) {
+        val inst = instancePtr
+        if (inst == 0L || vk == 0 || (!_state.value.connected && !_state.value.reconnecting)) return
+        val clip = if (down && syncClipboardBeforePaste) readLocalAndroidClipboardText() else ""
+        inputExecutor.execute {
+            val ok = runCatching {
+                if (clip.isNotEmpty()) {
+                    runCatching { LibFreeRDP.sendClipboardData(inst, clip) }
+                }
+                LibFreeRDP.sendKeyEvent(inst, vk, down)
+            }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
+        }
+    }
+
+    /**
+     * Sends a complete Windows shortcut combo (e.g., Ctrl+S, Ctrl+Shift+Esc, Win+E, Alt+F4, Ctrl+/)
+     * from either the touch shortcut bar or sticky modifiers on Android!
+     */
+    fun sendWindowsShortcutCombo(
+        vk: Int,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        shift: Boolean = false,
+        meta: Boolean = false
+    ) {
+        val inst = instancePtr
+        if (inst == 0L || vk == 0 || (!_state.value.connected && !_state.value.reconnecting)) return
+        val clip = if (ctrl && !alt && !meta && vk == VK_V) readLocalAndroidClipboardText() else ""
+        inputExecutor.execute {
+            val ok = runCatching {
+                if (clip.isNotEmpty()) {
+                    runCatching { LibFreeRDP.sendClipboardData(inst, clip) }
+                }
+                if (ctrl) LibFreeRDP.sendKeyEvent(inst, VK_LCONTROL, true)
+                if (alt) LibFreeRDP.sendKeyEvent(inst, VK_LMENU, true)
+                if (shift) LibFreeRDP.sendKeyEvent(inst, VK_LSHIFT, true)
+                if (meta) LibFreeRDP.sendKeyEvent(inst, VK_LWIN, true)
+                val d = LibFreeRDP.sendKeyEvent(inst, vk, true)
+                val u = LibFreeRDP.sendKeyEvent(inst, vk, false)
+                if (meta) LibFreeRDP.sendKeyEvent(inst, VK_LWIN, false)
+                if (shift) LibFreeRDP.sendKeyEvent(inst, VK_LSHIFT, false)
+                if (alt) LibFreeRDP.sendKeyEvent(inst, VK_LMENU, false)
+                if (ctrl) LibFreeRDP.sendKeyEvent(inst, VK_LCONTROL, false)
+                d || u
+            }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
         }
     }
 
@@ -1056,7 +1142,13 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 }
                 when (key) {
                     "Ctrl+C", "Copy" -> ctrlTap(VK_C)
-                    "Ctrl+V", "Paste" -> ctrlTap(VK_V)
+                    "Ctrl+V", "Paste" -> {
+                        val clip = readLocalAndroidClipboardText()
+                        if (clip.isNotEmpty()) {
+                            runCatching { LibFreeRDP.sendClipboardData(inst, clip) }
+                        }
+                        ctrlTap(VK_V)
+                    }
                     "Ctrl+X", "Cut" -> ctrlTap(VK_X)
                     "Ctrl+A", "SelectAll" -> ctrlTap(VK_A)
                     "Ctrl+Z", "Undo" -> ctrlTap(VK_Z)

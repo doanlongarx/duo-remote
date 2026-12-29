@@ -1,7 +1,9 @@
 package com.duo.remote.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +19,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
@@ -126,7 +130,10 @@ fun DuoUnifiedControlToolbar(
     onCycleInputMode: () -> Unit,
     onToggleKeyboard: () -> Unit,
     onMinimizeOrExit: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showInputAssistToggle: Boolean = false,
+    inputAssistEnabled: Boolean = true,
+    onToggleInputAssist: () -> Unit = {}
 ) {
     var showProtocolMenu by remember { mutableStateOf(false) }
     var showResMenu by remember { mutableStateOf(false) }
@@ -335,6 +342,38 @@ fun DuoUnifiedControlToolbar(
         }
     }
 
+    val inputAssistChip: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (inputAssistEnabled) Color(0x33D95D24) else Color(0xFF1E1E24))
+                .border(
+                    1.dp,
+                    if (inputAssistEnabled) DuoColors.Accent else Color(0x28FFFFFF),
+                    CircleShape
+                )
+                .duoInteractive(CircleShape, focusColor = Color.White) { onToggleInputAssist() }
+                .padding(horizontal = 7.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = if (inputAssistEnabled) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                contentDescription = "Hỗ trợ nhập",
+                tint = if (inputAssistEnabled) DuoColors.Accent else Color(0xFFB5B2AC),
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = "Hỗ trợ nhập",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (inputAssistEnabled) DuoColors.Accent else Color(0xFFEAE7E0),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+
     val keyboardBtn: @Composable () -> Unit = {
         Box(
             modifier = Modifier
@@ -423,6 +462,7 @@ fun DuoUnifiedControlToolbar(
                 rotateIconBtn()
                 screenIconBtn()
                 inputModeChip()
+                if (showInputAssistToggle) inputAssistChip()
             }
         }
     } else {
@@ -454,9 +494,165 @@ fun DuoUnifiedControlToolbar(
                 rotateIconBtn()
                 screenIconBtn()
                 inputModeChip()
+                if (showInputAssistToggle) inputAssistChip()
                 keyboardBtn()
                 exitBtn()
             }
         }
+    }
+}
+
+/**
+ * Full-featured Windows Keyboard Accessory Bar floating right above Android's soft keyboard!
+ * Provides sticky Ctrl / Alt / Shift / Win modifiers (tap = one-shot combo with next key,
+ * long-press = locked), full navigation/edit keys, instant Copy/Cut/Paste/SelectAll/Undo/Redo,
+ * and an F1..F12 + Windows System Shortcuts menu (Alt+Tab, Ctrl+Shift+Esc, Win+D/E/R/L, PrtSc).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun DuoWindowsKeyboardAccessoryBar(
+    ctrlMode: Int,   // 0 = off, 1 = one-shot, 2 = locked
+    altMode: Int,
+    shiftMode: Int,
+    winMode: Int,
+    onToggleCtrl: (lock: Boolean) -> Unit,
+    onToggleAlt: (lock: Boolean) -> Unit,
+    onToggleShift: (lock: Boolean) -> Unit,
+    onToggleWin: (lock: Boolean) -> Unit,
+    onSendKey: (String) -> Unit,
+    onSendCombo: (code: String, key: String, vk: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, meta: Boolean) -> Unit,
+    onSelectAll: () -> Unit,
+    onCopy: () -> Unit,
+    onCut: () -> Unit,
+    onPaste: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onHideKeyboard: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showFnMenu by remember { mutableStateOf(false) }
+
+    @Composable
+    fun ModPill(label: String, mode: Int, onTap: () -> Unit, onLongPress: () -> Unit) {
+        val active = mode > 0
+        val locked = mode == 2
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (active) DuoColors.Accent else Color(0xFF24242A))
+                .border(
+                    width = if (locked) 1.5.dp else 1.dp,
+                    color = if (locked) Color.White else if (active) DuoColors.Accent else Color(0x28FFFFFF),
+                    shape = CircleShape
+                )
+                .combinedClickable(
+                    onClick = onTap,
+                    onLongClick = onLongPress
+                )
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = if (locked) "$label●" else label,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (active) DuoColors.OnAccent else Color.White,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+
+    @Composable
+    fun ActionPill(label: String, accent: Boolean = false, onClick: () -> Unit) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (accent) DuoColors.Accent else Color(0xFF24242A))
+                .duoInteractive(CircleShape) { onClick() }
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (accent) DuoColors.OnAccent else Color.White,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color(0xEE121216))
+            .border(1.dp, Color(0x66EA6526), CircleShape)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ModPill("Ctrl", ctrlMode, { onToggleCtrl(false) }, { onToggleCtrl(true) })
+        ModPill("Alt", altMode, { onToggleAlt(false) }, { onToggleAlt(true) })
+        ModPill("Shift", shiftMode, { onToggleShift(false) }, { onToggleShift(true) })
+        ModPill("Win", winMode, { onToggleWin(false) }, { onToggleWin(true) })
+
+        ActionPill("Esc") { onSendKey("Escape") }
+        ActionPill("Tab") { onSendKey("Tab") }
+        ActionPill("←") { onSendKey("ArrowLeft") }
+        ActionPill("↑") { onSendKey("ArrowUp") }
+        ActionPill("↓") { onSendKey("ArrowDown") }
+        ActionPill("→") { onSendKey("ArrowRight") }
+        ActionPill("Del") { onSendKey("Delete") }
+        ActionPill("Home") { onSendKey("Home") }
+        ActionPill("End") { onSendKey("End") }
+
+        ActionPill("Chọn hết") { onSelectAll() }
+        ActionPill("Chép") { onCopy() }
+        ActionPill("Cắt") { onCut() }
+        ActionPill("Dán") { onPaste() }
+        ActionPill("Hoàn tác") { onUndo() }
+        ActionPill("Làm lại") { onRedo() }
+
+        Box {
+            ActionPill("Fn ▾") { showFnMenu = true }
+            DropdownMenu(
+                expanded = showFnMenu,
+                onDismissRequest = { showFnMenu = false },
+                containerColor = Color(0xF518181D)
+            ) {
+                listOf(
+                    "Alt+Tab (Chuyển cửa sổ)" to { onSendCombo("Tab", "Tab", 0x09, false, true, false, false) },
+                    "Alt+F4 (Đóng cửa sổ)" to { onSendCombo("F4", "F4", 0x73, false, true, false, false) },
+                    "Ctrl+Shift+Esc (Task Mgr)" to { onSendCombo("Escape", "Escape", 0x1B, true, false, true, false) },
+                    "Win+D (Màn hình chính)" to { onSendCombo("KeyD", "d", 0x44, false, false, false, true) },
+                    "Win+E (File Explorer)" to { onSendCombo("KeyE", "e", 0x45, false, false, false, true) },
+                    "Win+R (Run)" to { onSendCombo("KeyR", "r", 0x52, false, false, false, true) },
+                    "Win+V (Lịch sử Clipboard)" to { onSendCombo("KeyV", "v", 0x56, false, false, false, true) },
+                    "PrtSc (Chụp màn hình)" to { onSendCombo("PrintScreen", "PrintScreen", 0x2C, false, false, false, false) },
+                    "PageUp" to { onSendKey("PageUp") },
+                    "PageDown" to { onSendKey("PageDown") },
+                    "Insert" to { onSendKey("Insert") }
+                ).forEach { (title, act) ->
+                    DropdownMenuItem(
+                        text = { Text(title, fontSize = 12.sp, color = Color.White) },
+                        onClick = { showFnMenu = false; act() }
+                    )
+                }
+                for (fn in 1..12) {
+                    val fName = "F$fn"
+                    val vk = 0x70 + (fn - 1)
+                    DropdownMenuItem(
+                        text = { Text(fName, fontSize = 12.sp, color = DuoColors.Accent, fontWeight = FontWeight.SemiBold) },
+                        onClick = {
+                            showFnMenu = false
+                            onSendCombo(fName, fName, vk, ctrlMode > 0, altMode > 0, shiftMode > 0, winMode > 0)
+                        }
+                    )
+                }
+            }
+        }
+
+        ActionPill("Ẩn", accent = true) { onHideKeyboard() }
     }
 }
