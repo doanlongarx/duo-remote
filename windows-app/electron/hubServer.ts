@@ -64,6 +64,7 @@ import {
   getWindowsMasterVolume,
   getWindowsTextInputFocused,
   InputTargetRect,
+  isWin32CursorIBeam,
   keyEvent,
   mouseButton,
   mouseScroll,
@@ -253,6 +254,7 @@ export class DuoHubServer {
   private webViewers = new Set<WebSocket>();
   private pwaStreamConfig = { maxWidth: 1440, fps: 60, quality: 0.76 };
   private imeCheckTimers = new Map<string, NodeJS.Timeout[]>();
+  private cursorProbeTimers = new Map<string, NodeJS.Timeout>();
   private imeSeq = 0;
   private clipboardPollTimer: NodeJS.Timeout | null = null;
   private lastSyncedClipboardText = '';
@@ -4106,13 +4108,26 @@ export class DuoHubServer {
         const targetRect = this.extendedRectResolver?.(peer.info.peerId);
         if (msg.relative) moveMouseRelative(Number(msg.dx || 0), Number(msg.dy || 0));
         else moveMouseNormalized(Number(msg.x || 0), Number(msg.y || 0), targetRect);
+        if (msg.probeCursor) {
+          const pid = peer.info.peerId;
+          const prevT = this.cursorProbeTimers.get(pid);
+          if (prevT) clearTimeout(prevT);
+          const t = setTimeout(() => {
+            this.cursorProbeTimers.delete(pid);
+            this.sendToSpecificPeer(peer, {
+              type: 'cursor_state',
+              isIBeam: isWin32CursorIBeam(),
+            });
+          }, 45);
+          this.cursorProbeTimers.set(pid, t);
+        }
         return;
       }
 
       case 'mouse_button': {
         const targetRect = this.extendedRectResolver?.(peer.info.peerId);
         const btn = (msg.button as 'left' | 'right' | 'middle') || 'left';
-        const act = (msg.action as 'down' | 'up' | 'click' | 'dblclick') || 'click';
+        const act = (msg.action as 'down' | 'up' | 'click' | 'dblclick' | 'word_select_down') || 'click';
         mouseButton(
           btn,
           act,
@@ -4974,7 +4989,7 @@ export class DuoHubServer {
           case 'mouse_button':
             mouseButton(
               (msg.button as 'left' | 'right' | 'middle') || 'left',
-              (msg.action as 'down' | 'up' | 'click' | 'dblclick') || 'click',
+              (msg.action as 'down' | 'up' | 'click' | 'dblclick' | 'word_select_down') || 'click',
               typeof msg.x === 'number' ? msg.x : undefined,
               typeof msg.y === 'number' ? msg.y : undefined
             );

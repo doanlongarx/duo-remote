@@ -66,6 +66,20 @@ data class RdpTextSelectionOverlayState(
 )
 
 /**
+ * Resolution- and zoom-invariant normalized [0..1] text selection state for DUO Windows mode
+ * (stays pixel-aligned across pinch zoom, portrait auto-zoom, and virtual keyboard lift!).
+ */
+data class DuoNormalizedTextSelection(
+    val startNx: Float,
+    val startNy: Float,
+    val endNx: Float,
+    val endNy: Float,
+    val isSingleWordOrigin: Boolean = false,
+    val showHandles: Boolean = true,
+    val activeDraggingHandle: Boolean = false
+)
+
+/**
  * Pure, unit-testable gesture & positioning logic for Android-style long-press word highlighting,
  * teardrop drag handles (giọt nước kéo đầu/cuối bôi đen), and floating Copy/Cut/Paste bar in RDP.
  */
@@ -121,7 +135,7 @@ object RdpSelectionGestureHelper {
         viewportW: Float,
         density: Float
     ): Pair<Pair<Float, Float>, Pair<Float, Float>> {
-        val halfSpread = (19f * density.coerceIn(1f, 5f)).coerceIn(28f, 76f)
+        val halfSpread = (14f * density.coerceIn(1f, 5f)).coerceIn(22f, 56f)
         val margin = (8f * density.coerceIn(1f, 5f)).coerceIn(10f, 32f)
         val maxW = viewportW.coerceAtLeast(margin * 2f + 1f)
         val lx = (centerViewX - halfSpread).coerceIn(margin, maxW - margin)
@@ -193,6 +207,76 @@ object RdpSelectionGestureHelper {
                 isWordOrLineSelection = false
             )
         }
+    }
+
+    /**
+     * Builds cleanly separated normalized [0..1] start/end teardrop coordinates around a single
+     * long-pressed or double-tapped word in DUO Windows mode.
+     */
+    fun buildNormalizedWordSelection(
+        centerNx: Float,
+        centerNy: Float,
+        drawWidthPx: Float,
+        density: Float
+    ): DuoNormalizedTextSelection {
+        val safeW = drawWidthPx.coerceAtLeast(1f)
+        val halfSpreadPx = (14f * density.coerceIn(1f, 5f)).coerceIn(22f, 56f)
+        val halfSpreadNorm = (halfSpreadPx / safeW).coerceIn(0.008f, 0.12f)
+        val cy = centerNy.coerceIn(0.01f, 0.99f)
+        val lx = (centerNx - halfSpreadNorm).coerceIn(0.005f, 0.995f)
+        val rx = (centerNx + halfSpreadNorm).coerceIn(0.005f, 0.995f)
+        return DuoNormalizedTextSelection(
+            startNx = lx,
+            startNy = cy,
+            endNx = rx,
+            endNy = cy,
+            isSingleWordOrigin = true,
+            showHandles = true
+        )
+    }
+
+    /**
+     * Keeps start handle before end handle in reading order (top-to-bottom, left-to-right) in normalized [0..1] space.
+     */
+    fun normalizeNormalizedSelectionOrder(
+        sel: DuoNormalizedTextSelection,
+        drawHeightPx: Float,
+        density: Float
+    ): DuoNormalizedTextSelection {
+        val lineTolNorm = ((22f * density.coerceIn(1f, 5f)) / drawHeightPx.coerceAtLeast(1f)).coerceIn(0.01f, 0.12f)
+        val sameLine = abs(sel.startNy - sel.endNy) <= lineTolNorm
+        val inverted = if (sameLine) sel.startNx > sel.endNx else sel.startNy > sel.endNy
+        return if (inverted) {
+            sel.copy(
+                startNx = sel.endNx,
+                startNy = sel.endNy,
+                endNx = sel.startNx,
+                endNy = sel.startNy,
+                isSingleWordOrigin = false
+            )
+        } else {
+            sel
+        }
+    }
+
+    /**
+     * Projects a normalized Windows coordinate (nx, ny) into stage-local px coordinates inside
+     * DisplayScreen's BoxWithConstraints (accounting for zoom, pan, and virtual keyboard lift).
+     */
+    fun projectNormalizedToStage(
+        nx: Float,
+        ny: Float,
+        stageW: Float,
+        stageH: Float,
+        drawW: Float,
+        drawH: Float,
+        panX: Float,
+        panY: Float,
+        stageLiftPx: Float
+    ): Pair<Float, Float> {
+        val originX = (stageW - drawW) / 2f + panX
+        val originY = (stageH - drawH) / 2f + panY - stageLiftPx
+        return (originX + nx.coerceIn(0f, 1f) * drawW) to (originY + ny.coerceIn(0f, 1f) * drawH)
     }
 
     /**
@@ -271,8 +355,8 @@ fun RdpSelectionHandlesOverlay(
 ) {
     if (!selection.showHandles) return
     val density = LocalDensity.current
-    val hitSizePx = with(density) { 44.dp.toPx() }
-    val tipOffsetYPx = with(density) { 6.dp.toPx() }
+    val hitSizePx = with(density) { 40.dp.toPx() }
+    val tipOffsetYPx = with(density) { 4.dp.toPx() }
 
     Box(modifier = modifier.fillMaxSize()) {
         RdpTeardropHandle(
@@ -320,7 +404,7 @@ private fun RdpTeardropHandle(
         modifier = Modifier
             .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
             .onGloballyPositioned { boxCoords = it }
-            .size(44.dp)
+            .size(40.dp)
             .pointerInput(isStartHandle) {
                 var lastWinPos: Offset? = null
                 detectDragGestures(
@@ -361,9 +445,9 @@ private fun RdpTeardropHandle(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val tipX = if (isStartHandle) size.width * 0.72f else size.width * 0.28f
             val tipY = size.height * 0.08f
-            val bulbR = size.minDimension * 0.22f
+            val bulbR = size.minDimension * 0.15f
             val bulbCx = if (isStartHandle) (tipX - bulbR * 0.72f) else (tipX + bulbR * 0.72f)
-            val bulbCy = tipY + bulbR * 1.45f
+            val bulbCy = tipY + bulbR * 1.48f
 
             val path = Path().apply {
                 moveTo(tipX, tipY)
@@ -405,10 +489,10 @@ private fun RdpTeardropHandle(
 
             drawPath(path = path, color = Color(0x66000000))
             drawPath(path = path, color = DuoColors.Accent)
-            drawPath(path = path, color = Color.White, style = Stroke(width = 2.2f))
+            drawPath(path = path, color = Color.White, style = Stroke(width = 1.6f))
             drawCircle(
                 color = Color.White.copy(alpha = 0.85f),
-                radius = bulbR * 0.26f,
+                radius = bulbR * 0.24f,
                 center = Offset(bulbCx, bulbCy)
             )
         }
@@ -429,12 +513,12 @@ fun RdpFloatingSelectionActionBar(
     Row(
         modifier = modifier
             .offset { IntOffset(offsetX, offsetY) }
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xF217171C))
-            .border(1.dp, DuoColors.Accent.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+            .clip(CircleShape)
+            .background(Color(0xF017171C))
+            .border(1.dp, DuoColors.Accent.copy(alpha = 0.6f), CircleShape)
+            .padding(horizontal = 5.dp, vertical = 3.5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
     ) {
         SelectionBarChip(Icons.Outlined.ContentCopy, "Chép", accent = true, onClick = onCopy)
         SelectionBarChip(Icons.Outlined.ContentCut, "Cắt", accent = false, onClick = onCut)
@@ -442,7 +526,7 @@ fun RdpFloatingSelectionActionBar(
         SelectionBarChip(Icons.Outlined.SelectAll, "Chọn hết", accent = false, onClick = onSelectAll)
         Box(
             modifier = Modifier
-                .size(26.dp)
+                .size(22.dp)
                 .clip(CircleShape)
                 .background(Color(0xFF28282F))
                 .duoInteractive(CircleShape) { onDismiss() },
@@ -452,7 +536,164 @@ fun RdpFloatingSelectionActionBar(
                 imageVector = Icons.Outlined.Close,
                 contentDescription = "Đóng thanh chọn",
                 tint = Color(0xFFB5B5BE),
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Complete Android-style text selection overlay for DUO Windows mode:
+ * - Renders left & right orange teardrop handles projected cleanly across zoom, pan, and keyboard lift.
+ * - Renders floating Copy / Cut / Paste / Select All toolbar cleanly above (or below near top edge) the selection.
+ * - Extracted into its own composable so DisplayScreen stays compact and JIT-compiled cleanly.
+ */
+@Composable
+fun DuoWindowsSelectionOverlay(
+    selection: DuoNormalizedTextSelection,
+    stageW: Float,
+    stageH: Float,
+    drawW: Float,
+    drawH: Float,
+    panX: Float,
+    panY: Float,
+    stageLiftPx: Float,
+    hostImeOpen: Boolean,
+    onUpdateSelection: (DuoNormalizedTextSelection?) -> Unit,
+    onDragHintChanged: (active: Boolean, hint: String) -> Unit,
+    onBeginShiftDrag: (nx: Float, ny: Float) -> Unit,
+    onEndShiftDrag: (nx: Float, ny: Float) -> Unit,
+    onMouseButton: (button: String, action: String, nx: Float, ny: Float) -> Unit,
+    onMouseMove: (nx: Float, ny: Float) -> Unit,
+    onCopy: () -> Unit,
+    onCut: () -> Unit,
+    onPaste: () -> Unit,
+    onSelectAll: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val latestSel by rememberUpdatedState(selection)
+    val latestDrawW by rememberUpdatedState(drawW.coerceAtLeast(1f))
+    val latestDrawH by rememberUpdatedState(drawH.coerceAtLeast(1f))
+    var usedShiftDrag by remember { mutableStateOf(false) }
+
+    val (sx, sy) = RdpSelectionGestureHelper.projectNormalizedToStage(
+        selection.startNx, selection.startNy, stageW, stageH, drawW, drawH, panX, panY, stageLiftPx
+    )
+    val (ex, ey) = RdpSelectionGestureHelper.projectNormalizedToStage(
+        selection.endNx, selection.endNy, stageW, stageH, drawW, drawH, panX, panY, stageLiftPx
+    )
+    val projected = RdpTextSelectionOverlayState(
+        startViewX = sx,
+        startViewY = sy,
+        endViewX = ex,
+        endViewY = ey,
+        startRx = (selection.startNx * 10000f).roundToInt(),
+        startRy = (selection.startNy * 10000f).roundToInt(),
+        endRx = (selection.endNx * 10000f).roundToInt(),
+        endRy = (selection.endNy * 10000f).roundToInt(),
+        isSingleWordOrigin = selection.isSingleWordOrigin,
+        showHandles = selection.showHandles,
+        activeDraggingHandle = selection.activeDraggingHandle
+    )
+
+    Box(modifier = modifier.fillMaxSize()) {
+        RdpSelectionHandlesOverlay(
+            selection = projected,
+            imeShiftPx = 0f,
+            onHandleDragStart = { isStart ->
+                val cur = latestSel
+                onDragHintChanged(true, "Kéo giọt nước để chỉnh vùng bôi đen")
+                if (!isStart && cur.isSingleWordOrigin) {
+                    usedShiftDrag = true
+                    onUpdateSelection(cur.copy(activeDraggingHandle = true))
+                    onBeginShiftDrag(cur.endNx, cur.endNy)
+                } else {
+                    usedShiftDrag = false
+                    if (isStart) {
+                        onUpdateSelection(cur.copy(activeDraggingHandle = true, isSingleWordOrigin = false))
+                        onMouseButton("left", "down", cur.endNx, cur.endNy)
+                        onMouseMove(cur.startNx, cur.startNy)
+                    } else {
+                        onUpdateSelection(cur.copy(activeDraggingHandle = true))
+                        onMouseButton("left", "down", cur.startNx, cur.startNy)
+                        onMouseMove(cur.endNx, cur.endNy)
+                    }
+                }
+            },
+            onHandleDragDelta = { isStart, dx, dy ->
+                val cur = latestSel
+                val dw = latestDrawW
+                val dh = latestDrawH
+                if (isStart) {
+                    val nx = (cur.startNx + dx / dw).coerceIn(0f, 1f)
+                    val ny = (cur.startNy + dy / dh).coerceIn(0f, 1f)
+                    onMouseMove(nx, ny)
+                    onUpdateSelection(cur.copy(startNx = nx, startNy = ny))
+                } else {
+                    val nx = (cur.endNx + dx / dw).coerceIn(0f, 1f)
+                    val ny = (cur.endNy + dy / dh).coerceIn(0f, 1f)
+                    onMouseMove(nx, ny)
+                    onUpdateSelection(cur.copy(endNx = nx, endNy = ny))
+                }
+            },
+            onHandleDragEnd = { isStart ->
+                val cur = latestSel
+                onDragHintChanged(false, "")
+                if (usedShiftDrag) {
+                    usedShiftDrag = false
+                    onEndShiftDrag(cur.endNx, cur.endNy)
+                    onUpdateSelection(cur.copy(activeDraggingHandle = false))
+                } else {
+                    val fx = if (isStart) cur.startNx else cur.endNx
+                    val fy = if (isStart) cur.startNy else cur.endNy
+                    onMouseButton("left", "up", fx, fy)
+                    onUpdateSelection(
+                        RdpSelectionGestureHelper.normalizeNormalizedSelectionOrder(
+                            cur.copy(activeDraggingHandle = false, isSingleWordOrigin = false),
+                            drawHeightPx = latestDrawH,
+                            density = density.density
+                        )
+                    )
+                }
+            }
+        )
+
+        if (!selection.activeDraggingHandle && !hostImeOpen) {
+            val barW = with(density) { 244.dp.toPx() }
+            val barH = with(density) { 30.dp.toPx() }
+            val midX = (sx + ex) / 2f
+            val topY = minOf(sy, ey)
+            val (bx, by) = RdpSelectionGestureHelper.computeFloatingBarOffsetPx(
+                anchorScreenX = midX,
+                anchorScreenY = topY,
+                viewportW = stageW,
+                viewportH = stageH,
+                barWidthPx = barW,
+                barHeightPx = barH,
+                density = density.density
+            )
+            RdpFloatingSelectionActionBar(
+                offsetX = bx,
+                offsetY = by,
+                onCopy = {
+                    onCopy()
+                    onUpdateSelection(null)
+                },
+                onCut = {
+                    onCut()
+                    onUpdateSelection(null)
+                },
+                onPaste = {
+                    onPaste()
+                    onUpdateSelection(null)
+                },
+                onSelectAll = {
+                    onSelectAll()
+                    onUpdateSelection(selection.copy(showHandles = false))
+                },
+                onDismiss = { onUpdateSelection(null) },
+                modifier = Modifier.align(Alignment.TopStart)
             )
         }
     }
@@ -467,22 +708,22 @@ private fun SelectionBarChip(
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(CircleShape)
             .background(if (accent) DuoColors.Accent else Color(0xFF26262D))
-            .duoInteractive(RoundedCornerShape(10.dp)) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .duoInteractive(CircleShape) { onClick() }
+            .padding(horizontal = 7.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = if (accent) DuoColors.OnAccent else Color.White,
-            modifier = Modifier.size(13.dp)
+            modifier = Modifier.size(11.5.dp)
         )
         Text(
             text = label,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (accent) DuoColors.OnAccent else Color.White,
             maxLines = 1,

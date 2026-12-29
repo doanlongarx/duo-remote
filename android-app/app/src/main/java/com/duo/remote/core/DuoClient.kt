@@ -1348,6 +1348,8 @@ class DuoClient(private val context: Context) {
     val hasExternalNetwork: StateFlow<Boolean> = _hasExternalNetwork.asStateFlow()
     private val _remoteImeSignal = MutableStateFlow(RemoteImeSignal())
     val remoteImeSignal: StateFlow<RemoteImeSignal> = _remoteImeSignal.asStateFlow()
+    private val _remoteCursorIsIBeam = MutableStateFlow(false)
+    val remoteCursorIsIBeam: StateFlow<Boolean> = _remoteCursorIsIBeam.asStateFlow()
     private var networkMonitorJob: Job? = null
     private var externalNetCallback: android.net.ConnectivityManager.NetworkCallback? = null
     val netMesh = NetMeshEngine(context)
@@ -1625,6 +1627,9 @@ class DuoClient(private val context: Context) {
         },
         onRemoteClipboardReceived = { payload, fromIp ->
             applyIncomingClipboardPayload(payload, fromIp)
+        },
+        onRemoteCursorState = { isIBeam ->
+            _remoteCursorIsIBeam.value = isIBeam
         }
     )
 
@@ -4444,8 +4449,34 @@ class DuoClient(private val context: Context) {
     }
 
     // Remote Input -> Windows
-    fun sendMouseMoveAbsolute(nx: Float, ny: Float) {
-        sendControl(JSONObject().put("type", "mouse_move").put("x", nx.toDouble()).put("y", ny.toDouble()))
+    fun sendMouseMoveAbsolute(nx: Float, ny: Float, probeCursor: Boolean = false) {
+        sendControl(JSONObject().apply {
+            put("type", "mouse_move")
+            put("x", nx.toDouble())
+            put("y", ny.toDouble())
+            if (probeCursor) put("probeCursor", true)
+        })
+    }
+
+    /**
+     * Authentic Android-style Long-Press Word Selection (Windows Double-Click-and-Hold):
+     * Immediately highlights the word under the cursor AND holds Left Mouse Button down so dragging extends selection.
+     */
+    fun beginWordSelectionDragWindows(nx: Float, ny: Float) {
+        sendMouseButton("left", "word_select_down", nx, ny)
+    }
+
+    /**
+     * Extends an existing Windows word/text selection via Shift + Left-Button Drag (for Android teardrop handle drag).
+     */
+    fun beginShiftSelectionDragWindows(nx: Float, ny: Float) {
+        sendRawKeyToWindows("down", "ShiftLeft", "Shift", shift = true)
+        sendMouseButton("left", "down", nx, ny)
+    }
+
+    fun endShiftSelectionDragWindows(nx: Float, ny: Float) {
+        sendMouseButton("left", "up", nx, ny)
+        sendRawKeyToWindows("up", "ShiftLeft", "Shift", shift = false)
     }
 
     fun sendMouseMoveRelative(dx: Float, dy: Float) {
@@ -6933,6 +6964,9 @@ class DuoClient(private val context: Context) {
                     seq = json.optInt("seq", _remoteImeSignal.value.seq + 1),
                     tsMs = System.currentTimeMillis()
                 )
+            }
+            "cursor_state" -> {
+                _remoteCursorIsIBeam.value = json.optBoolean("isIBeam", false)
             }
             "touch_multi" -> ensureAccessibilityServiceOrNotify()?.handleMultiTouch(
                 json.optString("action", "up"),

@@ -1764,10 +1764,16 @@ export const App: React.FC = () => {
           }
         } else if (type === 'mouse_move') {
           remoteClientSenderRef.current?.notifyControlActivity();
+          const probe = Boolean(msg.probeCursor);
           void window.duo?.injectLocalInput?.({
             kind: 'mouse_move',
             x: Number(msg.x ?? 0.5),
             y: Number(msg.y ?? 0.5),
+            probeCursor: probe,
+          }).then((res) => {
+            if (probe) {
+              remoteClient.send({ type: 'cursor_state', isIBeam: Boolean(res) });
+            }
           });
         } else if (type === 'mouse_button') {
           remoteClientSenderRef.current?.notifyControlActivity();

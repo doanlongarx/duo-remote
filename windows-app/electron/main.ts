@@ -45,6 +45,7 @@ import {
 import { checkOnlineUpdate, downloadUpdateAsset } from './updater';
 import {
   getWindowsMasterVolume,
+  isWin32CursorIBeam,
   keyEvent,
   mouseButton,
   mouseScroll,
@@ -543,7 +544,7 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('duo:runNetworkSpeedTest', () => runWindowsNetworkSpeedTest());
   ipcMain.handle('duo:getBatteryStatus', () => getWindowsBatteryStatus());
-  ipcMain.handle('duo:injectLocalInput', (_ev, msg: Record<string, unknown>) => {
+  ipcMain.handle('duo:injectLocalInput', async (_ev, msg: Record<string, unknown>) => {
     const kind = String(msg.kind || '');
     if (kind === 'mouse_move') {
       if (msg.relative) {
@@ -551,10 +552,14 @@ function registerIpcHandlers(): void {
       } else {
         moveMouseNormalized(Number(msg.x || 0), Number(msg.y || 0));
       }
+      if (msg.probeCursor) {
+        await new Promise((r) => setTimeout(r, 45));
+        return isWin32CursorIBeam();
+      }
     } else if (kind === 'mouse_button') {
       mouseButton(
         (msg.button as 'left' | 'right' | 'middle') || 'left',
-        (msg.action as 'down' | 'up' | 'click' | 'dblclick') || 'click',
+        (msg.action as 'down' | 'up' | 'click' | 'dblclick' | 'word_select_down') || 'click',
         typeof msg.x === 'number' ? msg.x : undefined,
         typeof msg.y === 'number' ? msg.y : undefined
       );

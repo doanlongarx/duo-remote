@@ -67,6 +67,9 @@ let SendInputKeybd: ((cInputs: number, pInputs: unknown[], cbSize: number) => nu
 let GetSystemMetricsFn: ((nIndex: number) => number) | null = null;
 let SetCursorPosFn: ((x: number, y: number) => boolean) | null = null;
 let GetCursorPosFn: ((pt: Uint8Array) => boolean) | null = null;
+let GetCursorInfoFn: ((pci: Uint8Array) => boolean) | null = null;
+let LoadCursorWFn: ((hInstance: number, lpCursorName: number) => number | bigint) | null = null;
+let cachedIBeamCursorHandle: bigint | null = null;
 let EnumDisplayDevicesWFn:
   | ((lpDevice: string | null, iDevNum: number, lpDisplayDevice: Uint8Array, dwFlags: number) => number)
   | null = null;
@@ -99,6 +102,13 @@ function initWin32(): boolean {
       GetCursorPosFn = user32.func('bool __stdcall GetCursorPos(uint8_t *lpPoint)');
     } catch {
       GetCursorPosFn = null;
+    }
+    try {
+      GetCursorInfoFn = user32.func('bool __stdcall GetCursorInfo(uint8_t *pci)');
+      LoadCursorWFn = user32.func('uintptr __stdcall LoadCursorW(uintptr hInstance, uintptr lpCursorName)');
+    } catch {
+      GetCursorInfoFn = null;
+      LoadCursorWFn = null;
     }
     try {
       EnumDisplayDevicesWFn = user32.func(
@@ -704,9 +714,32 @@ export function moveMouseRelative(dx: number, dy: number): void {
   sendMouse(Math.round(dx), Math.round(dy), 0, MOUSEEVENTF_MOVE);
 }
 
+/**
+ * Ultra-fast (<0.02ms) Win32 cursor shape probe: returns true when the live Windows cursor under
+ * the pointer is IDC_IBEAM (selectable text in Chrome, Antigravity, VS Code, Notepad, Word, PDF, etc.).
+ */
+export function isWin32CursorIBeam(): boolean {
+  if (!initWin32() || !GetCursorInfoFn || !LoadCursorWFn) return false;
+  try {
+    if (cachedIBeamCursorHandle === null) {
+      const h = LoadCursorWFn(0, 32513); // IDC_IBEAM
+      cachedIBeamCursorHandle = typeof h === 'bigint' ? h : BigInt(h || 0);
+    }
+    if (!cachedIBeamCursorHandle || cachedIBeamCursorHandle === 0n) return false;
+    // x64 CURSORINFO layout: cbSize(4) + flags(4) + hCursor(8) + ptScreenPos(8) = 24 bytes
+    const buf = Buffer.alloc(24);
+    buf.writeUInt32LE(24, 0);
+    if (!GetCursorInfoFn(buf)) return false;
+    const hCursor = buf.readBigUInt64LE(8);
+    return hCursor !== 0n && hCursor === cachedIBeamCursorHandle;
+  } catch {
+    return false;
+  }
+}
+
 export function mouseButton(
   button: 'left' | 'right' | 'middle',
-  action: 'down' | 'up' | 'click' | 'dblclick',
+  action: 'down' | 'up' | 'click' | 'dblclick' | 'word_select_down',
   nx?: number,
   ny?: number,
   targetRect?: InputTargetRect
@@ -732,6 +765,12 @@ export function mouseButton(
     sendMouse(0, 0, 0, upFlag);
     sendMouse(0, 0, 0, downFlag);
     sendMouse(0, 0, 0, upFlag);
+  } else if (action === 'word_select_down') {
+    // Authentic Android-style Long-Press Word Selection (Windows Double-Click-and-Hold):
+    // Immediately highlights the word under the finger AND holds Left Mouse Button down so sliding expands selection!
+    sendMouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN);
+    sendMouse(0, 0, 0, MOUSEEVENTF_LEFTUP);
+    sendMouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN);
   }
 }
 

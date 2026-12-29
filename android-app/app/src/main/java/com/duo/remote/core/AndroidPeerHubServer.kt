@@ -91,7 +91,8 @@ class AndroidPeerHubServer(
     private val onBecomeClientForHost: (hostIp: String, hostPort: Int, hostName: String, hostOs: String) -> Unit = { _, _, _, _ -> },
     private val onSecondOnlyConfirmNeeded: (clientName: String) -> Unit = {},
     private val onHostDisconnectExitRequested: () -> Unit = {},
-    private val onRemoteClipboardReceived: (payload: JSONObject, fromIp: String) -> Unit = { _, _ -> }
+    private val onRemoteClipboardReceived: (payload: JSONObject, fromIp: String) -> Unit = { _, _ -> },
+    private val onRemoteCursorState: (isIBeam: Boolean) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "DuoAndroidHub"
@@ -1207,6 +1208,9 @@ class AndroidPeerHubServer(
             "clipboard_sync" -> {
                 onRemoteClipboardReceived(json, client.remoteIp)
                 broadcastClipboardPayload(json, excludePeerId = client.peerId)
+            }
+            "cursor_state" -> {
+                onRemoteCursorState(json.optBoolean("isIBeam", false))
             }
             "key" -> resolveAccessibilityForInput(client)?.handleSpecialKey(
                 json.optString("key"),

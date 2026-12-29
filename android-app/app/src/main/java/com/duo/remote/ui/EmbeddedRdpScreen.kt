@@ -1769,8 +1769,8 @@ fun EmbeddedRdpScreen(
 
             // Floating Copy / Cut / Paste / Select All action bar (hides while dragging handles or when keyboard strip is open)
             if (!sel.activeDraggingHandle && !hostImeOpen) {
-                val barW = with(density) { 296.dp.toPx() }
-                val barH = with(density) { 38.dp.toPx() }
+                val barW = with(density) { 244.dp.toPx() }
+                val barH = with(density) { 30.dp.toPx() }
                 val midX = (sel.startViewX + sel.endViewX) / 2f
                 val topY = minOf(sel.startViewY, sel.endViewY) - animatedImeShiftPx
                 val (bx, by) = RdpSelectionGestureHelper.computeFloatingBarOffsetPx(
