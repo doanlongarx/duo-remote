@@ -352,4 +352,86 @@ class WindowsKeyMapperTest {
         assertTrue(com.duo.remote.network.DuoEmbeddedRdpSession.isRdpAuthFailureError("ERRCONNECT_AUTHENTICATION_FAILED"))
         assertFalse(com.duo.remote.network.DuoEmbeddedRdpSession.isRdpAuthFailureError("Connection timed out"))
     }
+
+    @Test
+    fun `compact keyboard default, right newline key, portrait auto-zoom, pinch zoom and Windows 11 touchpad gestures`() {
+        // 1. Compact keyboard default + right Shift replaced with Newline (Shift+Enter)
+        val defaults = WindowsTouchpadSettings()
+        assertTrue(defaults.compactKeyboardDefault)
+        assertTrue(defaults.portraitAutoZoomInput)
+        assertTrue(defaults.autoTouchpadOnExternalDisplay)
+        assertTrue(defaults.pinchToZoom)
+        assertTrue(defaults.twoFingerScroll)
+        val rightKeyRow4 = WindowsVirtualKeyboardLayout.row4.last()
+        assertEquals("newline", rightKeyRow4.id)
+        assertEquals(WinVKeyKind.NEWLINE, rightKeyRow4.kind)
+        assertEquals(0x0D, rightKeyRow4.vk)
+        assertEquals(0xB3, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)?.vk)
+        assertEquals(0xAF, WindowsKeyMapper.mapAndroidKeyCode(KeyEvent.KEYCODE_VOLUME_UP)?.vk)
+
+        // 2. Portrait auto-zoom fits Windows input box width to ~92% of portrait phone screen
+        val portraitZoom = WindowsTouchpadEngine.computePortraitInputZoom(
+            viewportW = 1220f,
+            viewportH = 2700f,
+            rdpW = 1600f,
+            rdpH = 900f,
+            keyboardHeightPx = 620f,
+            rectLeft = 0.56f,
+            rectTop = 0.80f,
+            rectRight = 0.96f, // width = 0.40 -> 0.92 / 0.40 = 2.3x!
+            rectBottom = 0.88f,
+            fallbackTapNx = 0.76f,
+            fallbackTapNy = 0.84f,
+            density = 3f
+        )
+        assertEquals(2.3f, portraitZoom.zoom, 0.05f)
+        assertTrue(portraitZoom.panX < 0f) // pans left to center right-side Antigravity input box!
+        // Landscape stays 1.0x
+        val landscapeZoom = WindowsTouchpadEngine.computePortraitInputZoom(
+            viewportW = 2700f, viewportH = 1220f, rdpW = 1600f, rdpH = 900f,
+            keyboardHeightPx = 500f, rectLeft = 0.56f, rectTop = 0.80f, rectRight = 0.96f, rectBottom = 0.88f,
+            fallbackTapNx = 0.76f, fallbackTapNy = 0.84f, density = 3f
+        )
+        assertEquals(1f, landscapeZoom.zoom, 0.01f)
+
+        // 3. 2-finger pinch zoom vs 2-finger parallel scroll disambiguation
+        assertEquals(
+            TwoFingerGestureMode.PINCH_ZOOM,
+            WindowsTouchpadEngine.classifyTwoFingerGesture(spanDeltaPx = 95f, centroidMovePx = 12f, pinchEnabled = true, scrollEnabled = true, density = 3f)
+        )
+        assertEquals(
+            TwoFingerGestureMode.PARALLEL_SCROLL,
+            WindowsTouchpadEngine.classifyTwoFingerGesture(spanDeltaPx = 8f, centroidMovePx = 70f, pinchEnabled = true, scrollEnabled = true, density = 3f)
+        )
+        val zoomed = WindowsTouchpadEngine.computePinchZoomPan(
+            oldZoom = 1f, oldPanX = 0f, oldPanY = 0f,
+            spanRatio = 1.5f, focalX = 600f, focalY = 500f, dFocalX = 0f, dFocalY = 0f,
+            viewportW = 1200f, viewportH = 1000f, baseDrawW = 1200f, baseDrawH = 675f
+        )
+        assertEquals(1.5f, zoomed.zoom, 0.01f)
+
+        // 4. Scroll directions (down_scrolls_up vs down_scrolls_down)
+        assertTrue(WindowsTouchpadEngine.computeWheelDeltaUnits(20f, "down_scrolls_up") > 0)
+        assertTrue(WindowsTouchpadEngine.computeWheelDeltaUnits(20f, "down_scrolls_down") < 0)
+
+        // 5. Lower-right corner right-click & external mouse touchpad suppression
+        assertTrue(WindowsTouchpadEngine.isInLowerRightCorner(900f, 900f, 1000f, 1000f))
+        assertFalse(WindowsTouchpadEngine.isInLowerRightCorner(500f, 500f, 1000f, 1000f))
+        assertTrue(WindowsTouchpadEngine.isTouchpadActive(defaults, hasExternalMouse = true))
+        assertFalse(WindowsTouchpadEngine.isTouchpadActive(defaults.copy(leaveOnWithMouse = false), hasExternalMouse = true))
+
+        // 6. Windows 11 3-finger & 4-finger gestures (Swipes & Taps)
+        val sw3Up = WindowsTouchpadEngine.resolveMultiFingerSwipe(3, TouchpadSwipeDir.UP, defaults) as TouchpadGestureAction.KeyCombo
+        assertTrue(sw3Up.meta && sw3Up.vk == 0x09) // Win+Tab
+        val sw3Down = WindowsTouchpadEngine.resolveMultiFingerSwipe(3, TouchpadSwipeDir.DOWN, defaults) as TouchpadGestureAction.KeyCombo
+        assertTrue(sw3Down.meta && sw3Down.vk == 0x44) // Win+D
+        val sw3Right = WindowsTouchpadEngine.resolveMultiFingerSwipe(3, TouchpadSwipeDir.RIGHT, defaults) as TouchpadGestureAction.KeyCombo
+        assertTrue(sw3Right.alt && sw3Right.vk == 0x09) // Alt+Tab
+        val tap3 = WindowsTouchpadEngine.resolveMultiFingerTap(3, defaults) as TouchpadGestureAction.KeyCombo
+        assertTrue(tap3.meta && tap3.vk == 0x53) // Win+S
+        val sw4Right = WindowsTouchpadEngine.resolveMultiFingerSwipe(4, TouchpadSwipeDir.RIGHT, defaults) as TouchpadGestureAction.KeyCombo
+        assertTrue(sw4Right.ctrl && sw4Right.meta && sw4Right.vk == 0x27) // Ctrl+Win+Right
+        val tap4 = WindowsTouchpadEngine.resolveMultiFingerTap(4, defaults) as TouchpadGestureAction.KeyCombo
+        assertTrue(tap4.meta && tap4.vk == 0x4E) // Win+N
+    }
 }

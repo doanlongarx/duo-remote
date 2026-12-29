@@ -1,5 +1,6 @@
 package com.duo.remote.ui
 
+import android.os.Build
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -12,7 +13,7 @@ data class WindowsKeySpec(
 )
 
 /**
- * Full 1:1 Android Hardware & Touch Keyboard -> Windows Virtual-Key (VK_*) mapper
+ * Full 1:1 Android Hardware (USB / Bluetooth / 2.4GHz) & Touch Keyboard -> Windows Virtual-Key (VK_*) mapper
  * plus exact IME viewport-lift geometry calculator so the focused Windows input line
  * is ALWAYS pushed smoothly into view right above Android's keyboard & shortcut bar!
  */
@@ -20,11 +21,8 @@ object WindowsKeyMapper {
 
     fun isPhysicalKeyboardEvent(event: KeyEvent): Boolean {
         val kc = event.keyCode
-        // Never hijack Android system power/volume/camera hardware buttons
-        if (kc == KeyEvent.KEYCODE_VOLUME_UP ||
-            kc == KeyEvent.KEYCODE_VOLUME_DOWN ||
-            kc == KeyEvent.KEYCODE_VOLUME_MUTE ||
-            kc == KeyEvent.KEYCODE_POWER ||
+        // Never hijack phone power/camera/home/recents system hardware buttons
+        if (kc == KeyEvent.KEYCODE_POWER ||
             kc == KeyEvent.KEYCODE_HOME ||
             kc == KeyEvent.KEYCODE_APP_SWITCH ||
             kc == KeyEvent.KEYCODE_CAMERA
@@ -33,9 +31,36 @@ object WindowsKeyMapper {
         }
         if (event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD) return false
         val dev = event.device ?: return false
-        if ((event.source and InputDevice.SOURCE_KEYBOARD) != InputDevice.SOURCE_KEYBOARD) return false
-        // Must be a full alphabetic keyboard (USB / Bluetooth / tablet keyboard folio), NOT a TV D-pad remote
-        return dev.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+        val isExternal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) dev.isExternal else true
+        // Keep phone side volume buttons local; forward media/volume keys on external USB/BT/2.4GHz keyboards
+        if ((kc == KeyEvent.KEYCODE_VOLUME_UP || kc == KeyEvent.KEYCODE_VOLUME_DOWN || kc == KeyEvent.KEYCODE_VOLUME_MUTE) && !isExternal) {
+            return false
+        }
+        val src = event.source
+        // Some Bluetooth / 2.4GHz mice convert Right-Click / Side Back-Forward into KEYCODE_BACK / KEYCODE_FORWARD
+        if ((src and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE &&
+            (kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_FORWARD)
+        ) {
+            return true
+        }
+        if ((src and InputDevice.SOURCE_KEYBOARD) != InputDevice.SOURCE_KEYBOARD) return false
+        if (dev.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC) return true
+        // Support external standalone USB/BT/2.4GHz numpads & media keypads (non-TV D-pad remotes)
+        if (isExternal && kc in setOf(
+                KeyEvent.KEYCODE_NUMPAD_0, KeyEvent.KEYCODE_NUMPAD_1, KeyEvent.KEYCODE_NUMPAD_2,
+                KeyEvent.KEYCODE_NUMPAD_3, KeyEvent.KEYCODE_NUMPAD_4, KeyEvent.KEYCODE_NUMPAD_5,
+                KeyEvent.KEYCODE_NUMPAD_6, KeyEvent.KEYCODE_NUMPAD_7, KeyEvent.KEYCODE_NUMPAD_8,
+                KeyEvent.KEYCODE_NUMPAD_9, KeyEvent.KEYCODE_NUMPAD_ADD, KeyEvent.KEYCODE_NUMPAD_SUBTRACT,
+                KeyEvent.KEYCODE_NUMPAD_MULTIPLY, KeyEvent.KEYCODE_NUMPAD_DIVIDE, KeyEvent.KEYCODE_NUMPAD_DOT,
+                KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_NUMPAD_COMMA, KeyEvent.KEYCODE_NUMPAD_EQUALS,
+                KeyEvent.KEYCODE_NUM_LOCK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_NEXT,
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_STOP, KeyEvent.KEYCODE_MUTE,
+                KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE
+            )
+        ) {
+            return true
+        }
+        return false
     }
 
     fun mapAndroidKeyCode(keyCode: Int): WindowsKeySpec? = when (keyCode) {
@@ -109,6 +134,18 @@ object WindowsKeyMapper {
         KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> WindowsKeySpec(0x6D, "NumpadSubtract", "-")
         KeyEvent.KEYCODE_NUMPAD_DOT -> WindowsKeySpec(0x6E, "NumpadDecimal", ".")
         KeyEvent.KEYCODE_NUMPAD_DIVIDE -> WindowsKeySpec(0x6F, "NumpadDivide", "/")
+        KeyEvent.KEYCODE_NUMPAD_COMMA -> WindowsKeySpec(0xBC, "NumpadComma", ",")
+        KeyEvent.KEYCODE_NUMPAD_EQUALS -> WindowsKeySpec(0xBB, "NumpadEqual", "=")
+        // Media, audio & browser navigation keys on USB / Bluetooth / 2.4GHz keyboards
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> WindowsKeySpec(0xB3, "MediaPlayPause", "MediaPlayPause")
+        KeyEvent.KEYCODE_MEDIA_STOP -> WindowsKeySpec(0xB2, "MediaStop", "MediaStop")
+        KeyEvent.KEYCODE_MEDIA_NEXT -> WindowsKeySpec(0xB0, "MediaTrackNext", "MediaTrackNext")
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> WindowsKeySpec(0xB1, "MediaTrackPrevious", "MediaTrackPrevious")
+        KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_MUTE -> WindowsKeySpec(0xAD, "AudioVolumeMute", "AudioVolumeMute")
+        KeyEvent.KEYCODE_VOLUME_DOWN -> WindowsKeySpec(0xAE, "AudioVolumeDown", "AudioVolumeDown")
+        KeyEvent.KEYCODE_VOLUME_UP -> WindowsKeySpec(0xAF, "AudioVolumeUp", "AudioVolumeUp")
+        KeyEvent.KEYCODE_FORWARD -> WindowsKeySpec(0xA7, "BrowserForward", "BrowserForward")
+        KeyEvent.KEYCODE_SEARCH -> WindowsKeySpec(0xAA, "BrowserSearch", "BrowserSearch")
         else -> null
     }
 

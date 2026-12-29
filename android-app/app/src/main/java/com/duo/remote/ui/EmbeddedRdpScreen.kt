@@ -113,6 +113,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.duo.remote.network.DuoEmbeddedRdpSession
+import com.freerdp.freerdpcore.services.LibFreeRDP
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -121,7 +123,7 @@ import kotlin.math.roundToInt
  * dedicated Surface layer completely decoupled from Jetpack Compose's UI tree!
  * Eliminates 30x/frame postInvalidate() spam, software DITHER overhead, and UI thread stalls.
  */
-private class EmbeddedRdpCanvasView(
+internal class EmbeddedRdpCanvasView(
     context: Context,
     private val session: DuoEmbeddedRdpSession
 ) : SurfaceView(context), SurfaceHolder.Callback {
@@ -300,6 +302,24 @@ private class EmbeddedRdpCanvasView(
         return bmp.width to bmp.height
     }
 
+    fun getBaseDrawSize(): Pair<Float, Float>? {
+        val bmp = session.surfaceBitmap ?: return null
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
+        val vw = width.coerceAtLeast(1).toFloat()
+        val vh = height.coerceAtLeast(1).toFloat()
+        val baseScale = minOf(vw / bmp.width.toFloat(), vh / bmp.height.toFloat())
+        return (bmp.width * baseScale) to (bmp.height * baseScale)
+    }
+
+    fun remoteToView(rx: Int, ry: Int): Pair<Float, Float>? {
+        val bmp = session.surfaceBitmap ?: return null
+        if (bmp.isRecycled || bmp.width <= 1 || bmp.height <= 1) return null
+        val rect = computeDisplayRect(bmp.width, bmp.height, width, height)
+        val vx = rect.left + (rx.toFloat() / (bmp.width - 1).toFloat()) * rect.width()
+        val vy = rect.top + (ry.toFloat() / (bmp.height - 1).toFloat()) * rect.height()
+        return vx to vy
+    }
+
     private fun computeDisplayRect(bw: Int, bh: Int, surfaceW: Int, surfaceH: Int): RectF {
         val vw = surfaceW.coerceAtLeast(1).toFloat()
         val vh = surfaceH.coerceAtLeast(1).toFloat()
@@ -329,6 +349,17 @@ fun EmbeddedRdpScreen(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    remember(context) { DuoTouchpadPrefs.ensureLoaded(context) }
+    val touchpadSettings by DuoTouchpadPrefs.settings.collectAsState()
+    val latestTouchpadSettings by rememberUpdatedState(touchpadSettings)
+    val peripherals = rememberConnectedPeripherals(context)
+    val latestPeripherals by rememberUpdatedState(peripherals)
+    val externalDisplay = rememberExternalPresentationDisplay(context)
+    var forcePhoneMirror by remember { mutableStateOf(false) }
+    var showKbTouchpadSettingsDialog by remember { mutableStateOf(false) }
+    var gestureToastText by remember { mutableStateOf("") }
+    var gestureToastSeq by remember { mutableIntStateOf(0) }
+
     val rdpState by session.state.collectAsState()
     val remoteImeField by session.remoteImeField.collectAsState()
     var lastHandledImeSeq by remember { mutableIntStateOf(0) }
@@ -357,7 +388,9 @@ fun EmbeddedRdpScreen(
     val latestInputAssist by rememberUpdatedState(inputAssistEnabled)
     var activeResPresetId by remember { mutableStateOf("auto") }
     var hostImeOpen by remember { mutableStateOf(false) }
+    var portraitAutoZoomActive by remember { mutableStateOf(false) }
     var winKbHeightPx by remember { mutableFloatStateOf(0f) }
+    var lastTapNormX by remember { mutableFloatStateOf(-1f) }
     var lastTapNormY by remember { mutableFloatStateOf(-1f) }
     var lastTapWallMs by remember { mutableStateOf(0L) }
     var lastVirtualKeyMs by remember { mutableStateOf(0L) }
@@ -378,19 +411,47 @@ fun EmbeddedRdpScreen(
     var lockedPanX by remember { mutableFloatStateOf(0f) }
     var lockedPanY by remember { mutableFloatStateOf(0f) }
 
+    LaunchedEffect(gestureToastSeq) {
+        if (gestureToastSeq > 0) {
+            kotlinx.coroutines.delay(1450L)
+            gestureToastText = ""
+        }
+    }
+
+    fun executeTouchpadGestureAction(act: TouchpadGestureAction) {
+        when (act) {
+            is TouchpadGestureAction.None -> Unit
+            is TouchpadGestureAction.MiddleClick -> {
+                session.sendMouseMiddleClickAtCurrentCursor()
+                gestureToastText = act.label
+                gestureToastSeq++
+            }
+            is TouchpadGestureAction.KeyCombo -> {
+                session.sendWindowsShortcutCombo(act.vk, ctrl = act.ctrl, alt = act.alt, shift = act.shift, meta = act.meta)
+                gestureToastText = act.label
+                gestureToastSeq++
+            }
+        }
+    }
+    val latestExecuteGesture by rememberUpdatedState(::executeTouchpadGestureAction)
+
     LaunchedEffect(viewOnlyLocked) {
         if (viewOnlyLocked) {
             showViewOnlyBanner = true
             hostImeOpen = false
+            portraitAutoZoomActive = false
             dragSelectActive = false
             textSelectionOverlay = null
             kotlinx.coroutines.delay(3000L)
             showViewOnlyBanner = false
         } else {
             showViewOnlyBanner = false
-            lockedZoom = 1f
-            lockedPanX = 0f
-            lockedPanY = 0f
+        }
+    }
+
+    LaunchedEffect(hostImeOpen) {
+        if (!hostImeOpen) {
+            portraitAutoZoomActive = false
         }
     }
 
@@ -403,12 +464,33 @@ fun EmbeddedRdpScreen(
         cur as? Activity
     }
 
-    DisposableEffect(session, canvasViewRef) {
-        session.onFrameUpdated = {
-            canvasViewRef?.requestVSyncRender()
+    // External Display Projection (HDMI / USB-C DP Alt Mode / Wireless Cast):
+    // Shows crisp full-screen Windows desktop on the external display while phone serves as Precision Touchpad!
+    val externalProjectionActive = externalDisplay != null && rdpState.connected && !forcePhoneMirror &&
+        touchpadSettings.autoTouchpadOnExternalDisplay
+
+    DisposableEffect(externalDisplay, rdpState.connected, forcePhoneMirror, touchpadSettings.autoTouchpadOnExternalDisplay) {
+        val disp = externalDisplay
+        var pres: DuoExternalRdpPresentation? = null
+        if (disp != null && rdpState.connected && !forcePhoneMirror && touchpadSettings.autoTouchpadOnExternalDisplay) {
+            val mode = disp.mode
+            val extW = (mode?.physicalWidth ?: 1920).coerceIn(1280, 2560)
+            val extH = (mode?.physicalHeight ?: 1080).coerceIn(720, 1440)
+            session.requestMonitorResize(extW, extH)
+            runCatching {
+                pres = DuoExternalRdpPresentation(hostActivity ?: context, disp, session).also { it.show() }
+            }
         }
         onDispose {
-            session.onFrameUpdated = null
+            runCatching { pres?.dismiss() }
+        }
+    }
+
+    DisposableEffect(session, canvasViewRef) {
+        val listener: () -> Unit = { canvasViewRef?.requestVSyncRender() }
+        session.addFrameListener(listener)
+        onDispose {
+            session.removeFrameListener(listener)
         }
     }
 
@@ -532,7 +614,7 @@ fun EmbeddedRdpScreen(
     }
 
     // Input Assist ("Hỗ trợ nhập"): opens/closes DUO's built-in Windows Virtual Keyboard
-    // instantaneously whenever a Windows text field is tapped (zero Android IME conflict!).
+    // instantaneously whenever a Windows text field is tapped, and activates Portrait Auto-Zoom!
     LaunchedEffect(remoteImeField.seq, rdpState.connected, viewOnlyLocked, inputAssistEnabled) {
         if (remoteImeField.seq <= 0 || remoteImeField.seq == lastHandledImeSeq) return@LaunchedEffect
         lastHandledImeSeq = remoteImeField.seq
@@ -542,21 +624,36 @@ fun EmbeddedRdpScreen(
         if (remoteImeField.active) {
             if (inputAssistEnabled && (remoteImeField.fromTap || becameActive)) {
                 hostImeOpen = true
+                if (latestTouchpadSettings.portraitAutoZoomInput) {
+                    portraitAutoZoomActive = true
+                }
             }
         } else if (inputAssistEnabled && remoteImeField.fromTap && (remoteImeField.allowHide || remoteImeField.explicitReadOnly)) {
             // Only skip hiding if user pressed a virtual keyboard key AFTER this tap!
             if (lastVirtualKeyMs <= lastTapWallMs) {
                 hostImeOpen = false
+                portraitAutoZoomActive = false
             }
         }
     }
 
-    // Physical USB/Bluetooth keyboard 1:1 passthrough (all Windows keys & shortcuts including Alt+Tab hold!)
+    // Physical USB / Bluetooth / 2.4GHz keyboard & mouse-back-key 1:1 passthrough!
     val hwKeyHandler: (AndroidKeyEvent) -> Boolean = remember(session) {
         { ev ->
             val st = session.state.value
             if (!st.connected || st.needsAuthPrompt || latestViewOnlyLocked) {
                 false
+            } else if ((ev.source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE &&
+                (ev.keyCode == AndroidKeyEvent.KEYCODE_BACK || ev.keyCode == AndroidKeyEvent.KEYCODE_FORWARD)
+            ) {
+                if (ev.action == AndroidKeyEvent.ACTION_DOWN) {
+                    if (ev.keyCode == AndroidKeyEvent.KEYCODE_BACK) {
+                        session.sendWindowsShortcutCombo(DuoEmbeddedRdpSession.VK_LEFT, alt = true)
+                    } else {
+                        session.sendWindowsShortcutCombo(DuoEmbeddedRdpSession.VK_RIGHT, alt = true)
+                    }
+                }
+                true
             } else {
                 val spec = WindowsKeyMapper.mapAndroidKeyCode(ev.keyCode)
                 if (spec == null) {
@@ -567,6 +664,10 @@ fun EmbeddedRdpScreen(
                     if (isDown || isUp) {
                         val isPaste = isDown && ev.isCtrlPressed && !ev.isAltPressed && !ev.isMetaPressed && spec.vk == DuoEmbeddedRdpSession.VK_V
                         session.sendWindowsVkEvent(spec.vk, down = isDown, syncClipboardBeforePaste = isPaste)
+                        // Pressing plain Enter on physical keyboard also returns portrait auto-zoom to full screen!
+                        if (isDown && spec.vk == DuoEmbeddedRdpSession.VK_RETURN && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isAltPressed) {
+                            portraitAutoZoomActive = false
+                        }
                         true
                     } else false
                 }
@@ -587,15 +688,71 @@ fun EmbeddedRdpScreen(
     ) {
         val viewportW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val viewportH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val isPortraitScreen = viewportH > viewportW * 1.05f
         val rdpW = rdpState.width.coerceAtLeast(1).toFloat()
         val rdpH = rdpState.height.coerceAtLeast(1).toFloat()
         val fitScale = minOf(viewportW / rdpW, viewportH / rdpH)
         val fittedContentH = rdpH * fitScale
         val fittedContentTop = (viewportH - fittedContentH) / 2f
         val effectiveWinKbPx = if (hostImeOpen) {
-            if (winKbHeightPx > 1f) winKbHeightPx else with(density) { 248.dp.toPx() }
+            if (winKbHeightPx > 1f) winKbHeightPx else with(density) { 210.dp.toPx() }
         } else 0f
-        val targetImeShiftPx = if (inputAssistEnabled && hostImeOpen && !viewOnlyLocked && rdpState.connected) {
+
+        // Portrait Auto-Zoom into focused Windows input box width (returns to full screen on Enter!)
+        val usePortraitAutoZoom = isPortraitScreen &&
+            portraitAutoZoomActive &&
+            touchpadSettings.portraitAutoZoomInput &&
+            inputAssistEnabled &&
+            hostImeOpen &&
+            !viewOnlyLocked &&
+            rdpState.connected &&
+            !externalProjectionActive
+        val portraitTarget = remember(
+            usePortraitAutoZoom, viewportW, viewportH, rdpW, rdpH, effectiveWinKbPx,
+            remoteImeField.rectLeft, remoteImeField.rectTop, remoteImeField.rectRight, remoteImeField.rectBottom,
+            lastTapNormX, lastTapNormY, density.density
+        ) {
+            if (usePortraitAutoZoom) {
+                WindowsTouchpadEngine.computePortraitInputZoom(
+                    viewportW = viewportW,
+                    viewportH = viewportH,
+                    rdpW = rdpW,
+                    rdpH = rdpH,
+                    keyboardHeightPx = effectiveWinKbPx,
+                    rectLeft = remoteImeField.rectLeft,
+                    rectTop = remoteImeField.rectTop,
+                    rectRight = remoteImeField.rectRight,
+                    rectBottom = remoteImeField.rectBottom,
+                    fallbackTapNx = lastTapNormX,
+                    fallbackTapNy = lastTapNormY,
+                    density = density.density
+                )
+            } else {
+                PortraitZoomViewport(1f, 0f, 0f)
+            }
+        }
+        val animPortraitZoom by animateFloatAsState(
+            targetValue = portraitTarget.zoom,
+            animationSpec = tween(durationMillis = 220),
+            label = "rdpPortraitZoom"
+        )
+        val animPortraitPanX by animateFloatAsState(
+            targetValue = portraitTarget.panX,
+            animationSpec = tween(durationMillis = 220),
+            label = "rdpPortraitPanX"
+        )
+        val animPortraitPanY by animateFloatAsState(
+            targetValue = portraitTarget.panY,
+            animationSpec = tween(durationMillis = 220),
+            label = "rdpPortraitPanY"
+        )
+        val effectiveCanvasZoom = if (usePortraitAutoZoom || animPortraitZoom > 1.01f) {
+            if (lockedZoom > 1.03f) lockedZoom else animPortraitZoom
+        } else lockedZoom
+        val effectiveCanvasPanX = if (lockedZoom > 1.03f) lockedPanX else animPortraitPanX
+        val effectiveCanvasPanY = if (lockedZoom > 1.03f) lockedPanY else animPortraitPanY
+
+        val targetImeShiftPx = if (!usePortraitAutoZoom && inputAssistEnabled && hostImeOpen && !viewOnlyLocked && rdpState.connected) {
             WindowsKeyMapper.computeImeViewportShiftPx(
                 viewportHeightPx = viewportH,
                 contentTopPx = fittedContentTop,
@@ -615,7 +772,31 @@ fun EmbeddedRdpScreen(
         )
         val latestImeShiftPx by rememberUpdatedState(animatedImeShiftPx)
 
-        // 1. Live Native FreeRDP Surface Canvas (lifts smoothly up when Input Assist opens keyboard so Windows input line is 100% visible!)
+        // When plugged into an External Monitor (HDMI/USB-C/Cast), phone screen becomes a full Windows 11 Precision Touchpad!
+        val activeExtDisp = if (externalProjectionActive) externalDisplay else null
+        if (activeExtDisp != null) {
+            val mode = activeExtDisp.mode
+            DuoExternalMonitorTouchpadSurface(
+                session = session,
+                externalDisplayName = activeExtDisp.name?.ifBlank { "Màn hình ngoài" } ?: "Màn hình ngoài",
+                externalWidth = mode?.physicalWidth ?: rdpState.width,
+                externalHeight = mode?.physicalHeight ?: rdpState.height,
+                settings = touchpadSettings,
+                peripherals = peripherals,
+                keyboardOpen = hostImeOpen,
+                gestureFeedback = gestureToastText,
+                onGestureAction = { executeTouchpadGestureAction(it) },
+                onToggleKeyboard = { hostImeOpen = !hostImeOpen },
+                onOpenSettings = { showKbTouchpadSettingsDialog = true },
+                onSwitchBackToPhoneScreen = { forcePhoneMirror = true },
+                onExit = {
+                    hostImeOpen = false
+                    onClose()
+                }
+            )
+        } else {
+
+        // 1. Live Native FreeRDP Surface Canvas (lifts/zooms smoothly when Input Assist opens keyboard!)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -658,7 +839,14 @@ fun EmbeddedRdpScreen(
                     var movedDist = 0f
                     var maxPointers = 1
                     var dragging = false
-                    var twoFingerScrolling = false
+                    var twoFingerMode = TwoFingerGestureMode.UNDECIDED
+                    var tfStartSpan = 0f
+                    var tfStartCx = 0f
+                    var tfStartCy = 0f
+                    var mfStartCx = 0f
+                    var mfStartCy = 0f
+                    var mfSwipeFired = false
+                    var activePhysMouseBtn = 0
                     var longPressArmed = false
                     var pinchPrevSpan = 0f
                     var pinchPrevCx = 0f
@@ -680,6 +868,7 @@ fun EmbeddedRdpScreen(
                     fun scheduleTapImeProbe(view: View, nx: Float, ny: Float) {
                         tapImeShot1?.let { view.removeCallbacks(it) }
                         tapImeShot2?.let { view.removeCallbacks(it) }
+                        if (nx in 0f..1f) lastTapNormX = nx
                         if (ny in 0f..1f) lastTapNormY = ny
                         val tapTs = System.currentTimeMillis()
                         lastTapWallMs = tapTs
@@ -719,10 +908,12 @@ fun EmbeddedRdpScreen(
                         holdRingPx = null
                     }
 
-                    // Physical USB/BT mouse hover & wheel support
+                    // Physical USB / Bluetooth / 2.4GHz mouse hover, buttons (L/R/M/Back/Forward) & V+H wheel support!
                     setOnGenericMotionListener { _, ev ->
                         if (latestViewOnlyLocked) return@setOnGenericMotionListener false
-                        if ((ev.source and InputDevice.SOURCE_CLASS_POINTER) == 0) return@setOnGenericMotionListener false
+                        if ((ev.source and InputDevice.SOURCE_CLASS_POINTER) == 0 && !WindowsTouchpadEngine.isPhysicalMouseEvent(ev)) {
+                            return@setOnGenericMotionListener false
+                        }
                         val pt = mapViewToRemote(ev.x, ev.y) ?: return@setOnGenericMotionListener false
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_HOVER_MOVE -> {
@@ -731,8 +922,27 @@ fun EmbeddedRdpScreen(
                             }
                             MotionEvent.ACTION_SCROLL -> {
                                 val vScroll = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
-                                if (vScroll != 0f) {
-                                    session.sendMouseWheel(pt.first, pt.second, (vScroll * 120f).roundToInt())
+                                val hScroll = ev.getAxisValue(MotionEvent.AXIS_HSCROLL)
+                                if (vScroll != 0f) session.sendMouseWheel(pt.first, pt.second, (vScroll * 120f).roundToInt())
+                                if (hScroll != 0f) session.sendMouseHWheel(pt.first, pt.second, (hScroll * 120f).roundToInt())
+                                true
+                            }
+                            MotionEvent.ACTION_BUTTON_PRESS -> {
+                                when (ev.actionButton) {
+                                    MotionEvent.BUTTON_SECONDARY -> session.sendMouseButton(pt.first, pt.second, LibFreeRDP.PTRFLAGS_RBUTTON, true)
+                                    MotionEvent.BUTTON_TERTIARY -> session.sendMouseButton(pt.first, pt.second, LibFreeRDP.PTRFLAGS_MBUTTON, true)
+                                    MotionEvent.BUTTON_BACK -> session.sendWindowsShortcutCombo(DuoEmbeddedRdpSession.VK_LEFT, alt = true)
+                                    MotionEvent.BUTTON_FORWARD -> session.sendWindowsShortcutCombo(DuoEmbeddedRdpSession.VK_RIGHT, alt = true)
+                                    else -> session.sendMouseButton(pt.first, pt.second, LibFreeRDP.PTRFLAGS_LBUTTON, true)
+                                }
+                                true
+                            }
+                            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                                when (ev.actionButton) {
+                                    MotionEvent.BUTTON_SECONDARY -> session.sendMouseButton(pt.first, pt.second, LibFreeRDP.PTRFLAGS_RBUTTON, false)
+                                    MotionEvent.BUTTON_TERTIARY -> session.sendMouseButton(pt.first, pt.second, LibFreeRDP.PTRFLAGS_MBUTTON, false)
+                                    MotionEvent.BUTTON_BACK, MotionEvent.BUTTON_FORWARD -> Unit
+                                    else -> session.sendMouseButton(pt.first, pt.second, LibFreeRDP.PTRFLAGS_LBUTTON, false)
                                 }
                                 true
                             }
@@ -766,19 +976,26 @@ fun EmbeddedRdpScreen(
                                         val cx = (ev.getX(0) + ev.getX(1)) / 2f
                                         val cy = (ev.getY(0) + ev.getY(1)) / 2f
                                         if (pinchPrevSpan > 1f) {
-                                            lockedZoom = (lockedZoom * (span / pinchPrevSpan)).coerceIn(1f, 4.5f)
-                                            lockedPanX += (cx - pinchPrevCx)
-                                            lockedPanY += (cy - pinchPrevCy)
-                                            if (lockedZoom <= 1.02f) {
-                                                lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
-                                            }
+                                            val base = getBaseDrawSize() ?: (width.toFloat() to height.toFloat())
+                                            val next = WindowsTouchpadEngine.computePinchZoomPan(
+                                                oldZoom = lockedZoom, oldPanX = lockedPanX, oldPanY = lockedPanY,
+                                                spanRatio = span / pinchPrevSpan,
+                                                focalX = cx, focalY = cy,
+                                                dFocalX = cx - pinchPrevCx, dFocalY = cy - pinchPrevCy,
+                                                viewportW = width.toFloat(), viewportH = height.toFloat(),
+                                                baseDrawW = base.first, baseDrawH = base.second
+                                            )
+                                            lockedZoom = next.zoom; lockedPanX = next.panX; lockedPanY = next.panY
                                             zoomScale = lockedZoom; panX = lockedPanX; panY = lockedPanY
                                             requestVSyncRender()
                                         }
                                         pinchPrevSpan = span; pinchPrevCx = cx; pinchPrevCy = cy
                                     } else if (lockedZoom > 1.02f) {
-                                        lockedPanX += (ev.x - prevX)
-                                        lockedPanY += (ev.y - prevY)
+                                        val base = getBaseDrawSize() ?: (width.toFloat() to height.toFloat())
+                                        val maxX = ((base.first * lockedZoom - width) / 2f).coerceAtLeast(0f)
+                                        val maxY = ((base.second * lockedZoom - height) / 2f).coerceAtLeast(0f)
+                                        lockedPanX = (lockedPanX + (ev.x - prevX)).coerceIn(-maxX, maxX)
+                                        lockedPanY = (lockedPanY + (ev.y - prevY)).coerceIn(-maxY, maxY)
                                         zoomScale = lockedZoom; panX = lockedPanX; panY = lockedPanY
                                         requestVSyncRender()
                                     }
@@ -791,24 +1008,35 @@ fun EmbeddedRdpScreen(
                             return@setOnTouchListener true
                         }
 
-                        // Physical USB/BT mouse clicks
-                        if (ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) {
+                        // Physical USB / Bluetooth / 2.4GHz mouse clicks & dragging (Left, Right, Middle!)
+                        if (WindowsTouchpadEngine.isPhysicalMouseEvent(ev)) {
                             val pt = mapViewToRemote(ev.x, ev.y) ?: return@setOnTouchListener true
-                            val isRight = (ev.buttonState and MotionEvent.BUTTON_SECONDARY) != 0
                             when (ev.actionMasked) {
                                 MotionEvent.ACTION_DOWN -> {
-                                    if (isRight) session.sendMouseClick(pt.first, pt.second, rightButton = true)
-                                    else session.sendMouseLeft(pt.first, pt.second, true)
+                                    activePhysMouseBtn = when {
+                                        (ev.buttonState and MotionEvent.BUTTON_SECONDARY) != 0 -> LibFreeRDP.PTRFLAGS_RBUTTON
+                                        (ev.buttonState and MotionEvent.BUTTON_TERTIARY) != 0 -> LibFreeRDP.PTRFLAGS_MBUTTON
+                                        else -> LibFreeRDP.PTRFLAGS_LBUTTON
+                                    }
+                                    session.sendMouseButton(pt.first, pt.second, activePhysMouseBtn, true)
                                 }
                                 MotionEvent.ACTION_MOVE -> session.sendMouseMove(pt.first, pt.second)
                                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                    if (!isRight) session.sendMouseLeft(pt.first, pt.second, false)
+                                    val btn = if (activePhysMouseBtn != 0) activePhysMouseBtn else LibFreeRDP.PTRFLAGS_LBUTTON
+                                    session.sendMouseButton(pt.first, pt.second, btn, false)
+                                    activePhysMouseBtn = 0
                                 }
                             }
                             return@setOnTouchListener true
                         }
 
-                        // Native Windows Touchscreen / Offset Trackpad gestures inside DUO
+                        // Respect Windows Touchpad Master toggle & "Leave touchpad on when a mouse is connected"
+                        val tpCfg = latestTouchpadSettings
+                        if (!WindowsTouchpadEngine.isTouchpadActive(tpCfg, latestPeripherals.hasExternalMouse)) {
+                            return@setOnTouchListener true
+                        }
+
+                        // Native Windows Touchscreen / Windows 11 Precision Touchpad gestures inside DUO
                         if (ev.pointerCount > maxPointers) maxPointers = ev.pointerCount
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
@@ -824,10 +1052,12 @@ fun EmbeddedRdpScreen(
                                 dragMovedAfterStart = 0f
                                 maxPointers = 1
                                 dragging = false
-                                twoFingerScrolling = false
+                                twoFingerMode = TwoFingerGestureMode.UNDECIDED
+                                mfSwipeFired = false
                                 longPressArmed = false
                                 if (latestTrackpadMode) {
-                                    tpDragging = RdpSelectionGestureHelper.isTapAndDragWindow(now - lastTapTs) && tpCursorRx >= 0
+                                    tpDragging = tpCfg.tapTwiceDragSelect &&
+                                        RdpSelectionGestureHelper.isTapAndDragWindow(now - lastTapTs) && tpCursorRx >= 0
                                     tpAimStabilized = !tpDragging && tpCursorRx >= 0 && WindowsTrackpadMapper.shouldHoldAimedCursor(
                                         downX = ev.x,
                                         downY = ev.y,
@@ -867,9 +1097,6 @@ fun EmbeddedRdpScreen(
                                             remoteInputActive = latestRemoteImeActive
                                         )
                                         if (isTextCtx) {
-                                            // ANDROID-STYLE LONG-PRESS: immediately highlight the word under the finger
-                                            // via Double-Click-and-Hold so dragging expands selection & lifting shows
-                                            // Android teardrop handles + Copy/Cut/Paste bar!
                                             val pt = if (latestTrackpadMode && tpCursorRx >= 0) {
                                                 tpCursorRx to tpCursorRy
                                             } else {
@@ -924,27 +1151,96 @@ fun EmbeddedRdpScreen(
                                     tpDragging = false
                                 }
                                 if (ev.pointerCount == 2) {
-                                    prevX = (ev.getX(0) + ev.getX(1)) / 2f
-                                    prevY = (ev.getY(0) + ev.getY(1)) / 2f
+                                    tfStartSpan = hypot((ev.getX(0) - ev.getX(1)).toDouble(), (ev.getY(0) - ev.getY(1)).toDouble()).toFloat().coerceAtLeast(1f)
+                                    pinchPrevSpan = tfStartSpan
+                                    tfStartCx = (ev.getX(0) + ev.getX(1)) / 2f
+                                    tfStartCy = (ev.getY(0) + ev.getY(1)) / 2f
+                                    pinchPrevCx = tfStartCx; pinchPrevCy = tfStartCy
+                                    prevX = tfStartCx; prevY = tfStartCy
+                                    twoFingerMode = TwoFingerGestureMode.UNDECIDED
+                                } else if (ev.pointerCount >= 3) {
+                                    var sx = 0f; var sy = 0f
+                                    for (i in 0 until ev.pointerCount) { sx += ev.getX(i); sy += ev.getY(i) }
+                                    mfStartCx = sx / ev.pointerCount
+                                    mfStartCy = sy / ev.pointerCount
+                                    mfSwipeFired = false
                                 }
                             }
                             MotionEvent.ACTION_MOVE -> {
-                                if (ev.pointerCount >= 2) {
-                                    val cx = (ev.getX(0) + ev.getX(1)) / 2f
-                                    val cy = (ev.getY(0) + ev.getY(1)) / 2f
-                                    val dy = cy - prevY
-                                    if (kotlin.math.abs(dy) > 3f) {
-                                        twoFingerScrolling = true
-                                        if (latestTrackpadMode && tpCursorRx >= 0) {
-                                            session.sendMouseWheel(tpCursorRx, tpCursorRy, (dy * 4f).roundToInt())
-                                        } else {
-                                            mapViewToRemote(cx, cy)?.let { (rx, ry) ->
-                                                session.sendMouseWheel(rx, ry, (dy * 4f).roundToInt())
+                                if (ev.pointerCount >= 3) {
+                                    if (!mfSwipeFired) {
+                                        var sx = 0f; var sy = 0f
+                                        for (i in 0 until ev.pointerCount) { sx += ev.getX(i); sy += ev.getY(i) }
+                                        val dir = WindowsTouchpadEngine.classifySwipeDirection(
+                                            dx = (sx / ev.pointerCount) - mfStartCx,
+                                            dy = (sy / ev.pointerCount) - mfStartCy,
+                                            density = screenDensity,
+                                            sensitivity = tpCfg.sensitivity
+                                        )
+                                        if (dir != null) {
+                                            mfSwipeFired = true
+                                            val act = WindowsTouchpadEngine.resolveMultiFingerSwipe(ev.pointerCount.coerceIn(3, 4), dir, tpCfg)
+                                            if (act != TouchpadGestureAction.None) {
+                                                runCatching { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+                                                latestExecuteGesture(act)
                                             }
                                         }
                                     }
+                                } else if (ev.pointerCount == 2 && maxPointers == 2) {
+                                    val span = hypot((ev.getX(0) - ev.getX(1)).toDouble(), (ev.getY(0) - ev.getY(1)).toDouble()).toFloat().coerceAtLeast(1f)
+                                    val cx = (ev.getX(0) + ev.getX(1)) / 2f
+                                    val cy = (ev.getY(0) + ev.getY(1)) / 2f
+                                    if (twoFingerMode == TwoFingerGestureMode.UNDECIDED) {
+                                        twoFingerMode = WindowsTouchpadEngine.classifyTwoFingerGesture(
+                                            spanDeltaPx = span - tfStartSpan,
+                                            centroidMovePx = hypot((cx - tfStartCx).toDouble(), (cy - tfStartCy).toDouble()).toFloat(),
+                                            pinchEnabled = tpCfg.pinchToZoom,
+                                            scrollEnabled = tpCfg.twoFingerScroll,
+                                            density = screenDensity,
+                                            sensitivity = tpCfg.sensitivity
+                                        )
+                                    }
+                                    when (twoFingerMode) {
+                                        TwoFingerGestureMode.PINCH_ZOOM -> {
+                                            portraitAutoZoomActive = false
+                                            if (pinchPrevSpan > 1f) {
+                                                val base = getBaseDrawSize() ?: (width.toFloat() to height.toFloat())
+                                                val next = WindowsTouchpadEngine.computePinchZoomPan(
+                                                    oldZoom = if (lockedZoom > 1.01f) lockedZoom else zoomScale,
+                                                    oldPanX = if (lockedZoom > 1.01f) lockedPanX else panX,
+                                                    oldPanY = if (lockedZoom > 1.01f) lockedPanY else panY,
+                                                    spanRatio = span / pinchPrevSpan,
+                                                    focalX = cx, focalY = cy,
+                                                    dFocalX = cx - pinchPrevCx, dFocalY = cy - pinchPrevCy,
+                                                    viewportW = width.toFloat(), viewportH = height.toFloat(),
+                                                    baseDrawW = base.first, baseDrawH = base.second
+                                                )
+                                                lockedZoom = next.zoom; lockedPanX = next.panX; lockedPanY = next.panY
+                                                zoomScale = lockedZoom; panX = lockedPanX; panY = lockedPanY
+                                                requestVSyncRender()
+                                            }
+                                        }
+                                        TwoFingerGestureMode.PARALLEL_SCROLL -> {
+                                            val vUnits = WindowsTouchpadEngine.computeWheelDeltaUnits(cy - prevY, tpCfg.scrollDirection, tpCfg.sensitivity)
+                                            val hUnits = WindowsTouchpadEngine.computeWheelDeltaUnits(cx - prevX, tpCfg.scrollDirection, tpCfg.sensitivity)
+                                            val scrollTarget = if (latestTrackpadMode && tpCursorRx >= 0) {
+                                                tpCursorRx to tpCursorRy
+                                            } else {
+                                                mapViewToRemote(cx, cy)
+                                            }
+                                            if (scrollTarget != null) {
+                                                if (abs(vUnits) >= abs(hUnits)) {
+                                                    if (vUnits != 0) session.sendMouseWheel(scrollTarget.first, scrollTarget.second, vUnits)
+                                                } else if (hUnits != 0) {
+                                                    session.sendMouseHWheel(scrollTarget.first, scrollTarget.second, -hUnits)
+                                                }
+                                            }
+                                        }
+                                        TwoFingerGestureMode.UNDECIDED -> Unit
+                                    }
+                                    pinchPrevSpan = span; pinchPrevCx = cx; pinchPrevCy = cy
                                     prevX = cx; prevY = cy
-                                } else {
+                                } else if (maxPointers == 1) {
                                     val dx = ev.x - prevX
                                     val dy = ev.y - prevY
                                     val d = hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble()).toFloat()
@@ -969,16 +1265,34 @@ fun EmbeddedRdpScreen(
                                         } else if (d > 14f) {
                                             cancelHold(v)
                                         }
-                                        // CRITICAL: When tpDragging is active, ALWAYS move purely relatively from locked
-                                        // cursor anchor so the cursor NEVER teleports away from the text being highlighted!
-                                        if ((tpDragging || tpAimStabilized) && tpCursorRx >= 0) {
-                                            val scale = getRemoteScale()
+                                        // Smooth Precision Touchpad relative movement when dragging/aim-stabilized OR zoomed in
+                                        if ((tpDragging || tpAimStabilized || lockedZoom > 1.03f) && tpCursorRx >= 0) {
                                             val rSize = getRemoteSize()
-                                            if (scale != null && rSize != null) {
-                                                tpCursorRx = (tpCursorRx + (dx * scale.first).roundToInt()).coerceIn(0, rSize.first - 1)
-                                                tpCursorRy = (tpCursorRy + (dy * scale.second).roundToInt()).coerceIn(0, rSize.second - 1)
-                                                tpCursorViewX += dx
-                                                tpCursorViewY += dy
+                                            if (rSize != null) {
+                                                val (rdx, rdy) = WindowsTouchpadEngine.computeRelativeCursorDelta(
+                                                    dxPx = dx, dyPx = dy,
+                                                    cursorSpeed = tpCfg.cursorSpeed,
+                                                    density = screenDensity,
+                                                    remoteW = rSize.first, remoteH = rSize.second
+                                                )
+                                                tpCursorRx = (tpCursorRx + rdx.roundToInt()).coerceIn(0, rSize.first - 1)
+                                                tpCursorRy = (tpCursorRy + rdy.roundToInt()).coerceIn(0, rSize.second - 1)
+                                                remoteToView(tpCursorRx, tpCursorRy)?.let { (vx, vy) ->
+                                                    tpCursorViewX = vx; tpCursorViewY = vy
+                                                    if (lockedZoom > 1.03f) {
+                                                        val base = getBaseDrawSize() ?: (width.toFloat() to height.toFloat())
+                                                        val (npX, npY) = WindowsTouchpadEngine.nudgePanForCursor(
+                                                            lockedPanX, lockedPanY, vx, vy,
+                                                            width.toFloat(), height.toFloat(),
+                                                            base.first * lockedZoom, base.second * lockedZoom,
+                                                            screenDensity
+                                                        )
+                                                        if (npX != lockedPanX || npY != lockedPanY) {
+                                                            lockedPanX = npX; lockedPanY = npY
+                                                            panX = lockedPanX; panY = lockedPanY
+                                                        }
+                                                    }
+                                                }
                                                 if (tpDragging) {
                                                     dragMovedAfterStart = hypot(
                                                         (tpCursorViewX - dragStartViewX).toDouble(),
@@ -996,7 +1310,6 @@ fun EmbeddedRdpScreen(
                                         }
                                     } else {
                                         if (wordLongPressActive) {
-                                            // Already holding left button from long-press word highlight: drag smoothly expands!
                                             mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
                                                 session.sendMouseMove(rx, ry)
                                             }
@@ -1035,6 +1348,16 @@ fun EmbeddedRdpScreen(
                                 val elapsed = System.currentTimeMillis() - downTs
                                 val wasWordHold = wordLongPressActive
                                 wordLongPressActive = false
+
+                                if (!isCancel && maxPointers >= 3 && !mfSwipeFired && elapsed < 380L) {
+                                    val act = WindowsTouchpadEngine.resolveMultiFingerTap(maxPointers.coerceIn(3, 4), tpCfg)
+                                    if (act != TouchpadGestureAction.None) {
+                                        runCatching { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+                                        latestExecuteGesture(act)
+                                    }
+                                    return@setOnTouchListener true
+                                }
+
                                 if (latestTrackpadMode) {
                                     if (!isCancel && movedDist >= 12f) {
                                         tpLastLiftX = ev.x
@@ -1077,10 +1400,10 @@ fun EmbeddedRdpScreen(
                                                 }
                                             }
                                         }
-                                        twoFingerScrolling -> {
-                                            twoFingerScrolling = false
+                                        twoFingerMode != TwoFingerGestureMode.UNDECIDED -> {
+                                            twoFingerMode = TwoFingerGestureMode.UNDECIDED
                                         }
-                                        !isCancel && maxPointers >= 2 && elapsed < 450L -> {
+                                        !isCancel && maxPointers == 2 && elapsed < 400L && tpCfg.tapTwoFingerRightClick -> {
                                             if (tpCursorRx >= 0) session.sendMouseClick(tpCursorRx, tpCursorRy, rightButton = true)
                                         }
                                         !isCancel && longPressArmed -> {
@@ -1088,47 +1411,54 @@ fun EmbeddedRdpScreen(
                                             longPressArmed = false
                                         }
                                         !isCancel && movedDist < 20f && elapsed < 360L && tpCursorRx >= 0 -> {
-                                            val now = System.currentTimeMillis()
-                                            val res = RdpSelectionGestureHelper.resolveMultiTap(
-                                                tapViewX = tpCursorViewX,
-                                                tapViewY = tpCursorViewY,
-                                                remoteX = tpCursorRx,
-                                                remoteY = tpCursorRy,
-                                                nowMs = now,
-                                                lastTapMs = lastTapTs,
-                                                lastTapViewX = lastTapX,
-                                                lastTapViewY = lastTapY,
-                                                lastTapRemoteX = lastTapRx,
-                                                lastTapRemoteY = lastTapRy,
-                                                prevTapCount = lastTapCount,
-                                                density = screenDensity
-                                            )
-                                            session.sendMouseClick(res.clickX, res.clickY, rightButton = false)
-                                            lastTapTs = now
-                                            lastTapX = tpCursorViewX
-                                            lastTapY = tpCursorViewY
-                                            lastTapRx = res.clickX
-                                            lastTapRy = res.clickY
-                                            lastTapCount = res.tapCount
-                                            if (res.isWordOrLineSelection) {
-                                                val (lPt, rPt) = RdpSelectionGestureHelper.buildWordSelectionHandles(
-                                                    tpCursorViewX, tpCursorViewY, v.width.toFloat(), screenDensity
+                                            if (tpCfg.lowerRightCornerRightClick &&
+                                                WindowsTouchpadEngine.isInLowerRightCorner(downX, downY, v.width.toFloat(), v.height.toFloat())
+                                            ) {
+                                                runCatching { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+                                                session.sendMouseClick(tpCursorRx, tpCursorRy, rightButton = true)
+                                            } else if (tpCfg.tapSingleClick) {
+                                                val now = System.currentTimeMillis()
+                                                val res = RdpSelectionGestureHelper.resolveMultiTap(
+                                                    tapViewX = tpCursorViewX,
+                                                    tapViewY = tpCursorViewY,
+                                                    remoteX = tpCursorRx,
+                                                    remoteY = tpCursorRy,
+                                                    nowMs = now,
+                                                    lastTapMs = lastTapTs,
+                                                    lastTapViewX = lastTapX,
+                                                    lastTapViewY = lastTapY,
+                                                    lastTapRemoteX = lastTapRx,
+                                                    lastTapRemoteY = lastTapRy,
+                                                    prevTapCount = lastTapCount,
+                                                    density = screenDensity
                                                 )
-                                                val lRem = mapViewToRemote(lPt.first, lPt.second) ?: (res.clickX to res.clickY)
-                                                val rRem = mapViewToRemote(rPt.first, rPt.second) ?: (res.clickX to res.clickY)
-                                                textSelectionOverlay = RdpTextSelectionOverlayState(
-                                                    startViewX = lPt.first, startViewY = lPt.second,
-                                                    endViewX = rPt.first, endViewY = rPt.second,
-                                                    startRx = lRem.first, startRy = lRem.second,
-                                                    endRx = rRem.first, endRy = rRem.second,
-                                                    isSingleWordOrigin = true,
-                                                    showHandles = true
-                                                )
+                                                session.sendMouseClick(res.clickX, res.clickY, rightButton = false)
+                                                lastTapTs = now
+                                                lastTapX = tpCursorViewX
+                                                lastTapY = tpCursorViewY
+                                                lastTapRx = res.clickX
+                                                lastTapRy = res.clickY
+                                                lastTapCount = res.tapCount
+                                                if (res.isWordOrLineSelection) {
+                                                    val (lPt, rPt) = RdpSelectionGestureHelper.buildWordSelectionHandles(
+                                                        tpCursorViewX, tpCursorViewY, v.width.toFloat(), screenDensity
+                                                    )
+                                                    val lRem = mapViewToRemote(lPt.first, lPt.second) ?: (res.clickX to res.clickY)
+                                                    val rRem = mapViewToRemote(rPt.first, rPt.second) ?: (res.clickX to res.clickY)
+                                                    textSelectionOverlay = RdpTextSelectionOverlayState(
+                                                        startViewX = lPt.first, startViewY = lPt.second,
+                                                        endViewX = rPt.first, endViewY = rPt.second,
+                                                        startRx = lRem.first, startRy = lRem.second,
+                                                        endRx = rRem.first, endRy = rRem.second,
+                                                        isSingleWordOrigin = true,
+                                                        showHandles = true
+                                                    )
+                                                }
+                                                val rSz = getRemoteSize()
+                                                val nx = if (rSz != null && rSz.first > 0) (res.clickX / rSz.first.toFloat()).coerceIn(0f, 1f) else -1f
+                                                val ny = if (rSz != null && rSz.second > 0) (res.clickY / rSz.second.toFloat()).coerceIn(0f, 1f) else -1f
+                                                scheduleTapImeProbe(v, nx, ny)
                                             }
-                                            val rSz = getRemoteSize()
-                                            val nx = if (rSz != null && rSz.first > 0) (res.clickX / rSz.first.toFloat()).coerceIn(0f, 1f) else -1f
-                                            val ny = if (rSz != null && rSz.second > 0) (res.clickY / rSz.second.toFloat()).coerceIn(0f, 1f) else -1f
-                                            scheduleTapImeProbe(v, nx, ny)
                                         }
                                     }
                                 } else {
@@ -1169,10 +1499,10 @@ fun EmbeddedRdpScreen(
                                                 }
                                             }
                                         }
-                                        twoFingerScrolling -> {
-                                            twoFingerScrolling = false
+                                        twoFingerMode != TwoFingerGestureMode.UNDECIDED -> {
+                                            twoFingerMode = TwoFingerGestureMode.UNDECIDED
                                         }
-                                        !isCancel && maxPointers >= 2 && elapsed < 450L -> {
+                                        !isCancel && maxPointers == 2 && elapsed < 400L && tpCfg.tapTwoFingerRightClick -> {
                                             mapViewToRemote(downX, downY)?.let { (rx, ry) ->
                                                 session.sendMouseClick(rx, ry, rightButton = true)
                                             }
@@ -1236,19 +1566,20 @@ fun EmbeddedRdpScreen(
             },
             update = { view ->
                 canvasViewRef = view
-                val wantFallbackCursor = inputMode == "trackpad" || inputMode == "dpad_cursor"
-                val needsRedraw = view.zoomScale != lockedZoom || view.panX != lockedPanX ||
-                    view.panY != lockedPanY || view.showFallbackCursor != wantFallbackCursor
+                val wantFallbackCursor = inputMode == "trackpad" || inputMode == "dpad_cursor" || peripherals.hasExternalMouse
+                val needsRedraw = view.zoomScale != effectiveCanvasZoom || view.panX != effectiveCanvasPanX ||
+                    view.panY != effectiveCanvasPanY || view.showFallbackCursor != wantFallbackCursor
                 view.showFallbackCursor = wantFallbackCursor
                 if (needsRedraw) {
-                    view.zoomScale = lockedZoom
-                    view.panX = lockedPanX
-                    view.panY = lockedPanY
+                    view.zoomScale = effectiveCanvasZoom
+                    view.panX = effectiveCanvasPanX
+                    view.panY = effectiveCanvasPanY
                     view.requestVSyncRender()
                 }
             }
         )
         }
+        } // end else (phone display mode vs external monitor touchpad mode)
 
         // View-only 3-second banner (identical to DUO)
         if (showViewOnlyBanner) {
@@ -1271,31 +1602,71 @@ fun EmbeddedRdpScreen(
         }
 
         // Hold ring for long-press right-click / drag-select arming (shifted smoothly with keyboard viewport lift!)
-        holdRingPx?.let { (rx, ry) ->
-            val halfPx = with(density) { 23.dp.toPx() }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset { IntOffset((rx - halfPx).roundToInt(), (ry - animatedImeShiftPx - halfPx).roundToInt()) }
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x33EA6526))
-                    .border(2.dp, DuoColors.Accent, CircleShape)
-            )
+        if (!externalProjectionActive) {
+            holdRingPx?.let { (rx, ry) ->
+                val halfPx = with(density) { 23.dp.toPx() }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset { IntOffset((rx - halfPx).roundToInt(), (ry - animatedImeShiftPx - halfPx).roundToInt()) }
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x33EA6526))
+                        .border(2.dp, DuoColors.Accent, CircleShape)
+                )
+            }
         }
 
-        // Live indicator while dragging finger / teardrop handle to highlight text
-        if (dragSelectActive && rdpState.connected && !viewOnlyLocked) {
+        // Live indicator while dragging finger / teardrop handle to highlight text OR firing 3/4-finger gesture
+        if (!externalProjectionActive && dragSelectActive && rdpState.connected && !viewOnlyLocked) {
             RdpDragSelectionIndicatorPill(
                 label = dragSelectHintText,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 12.dp)
             )
+        } else if (!externalProjectionActive && gestureToastText.isNotBlank() && rdpState.connected) {
+            RdpDragSelectionIndicatorPill(
+                label = gestureToastText,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+            )
+        }
+
+        // Compact 1-tap Reset Zoom pill whenever zoomed in manually or auto-zoomed in portrait
+        if (!externalProjectionActive && effectiveCanvasZoom > 1.05f && rdpState.connected) {
+            RdpZoomResetBadge(
+                zoomScale = effectiveCanvasZoom,
+                isAutoPortrait = usePortraitAutoZoom && lockedZoom <= 1.03f,
+                onReset = {
+                    lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                    portraitAutoZoomActive = false
+                },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 12.dp, start = 12.dp)
+            )
+        }
+
+        // Quick 1-tap return to External Monitor Touchpad when user temporarily chose phone mirror
+        if (externalDisplay != null && forcePhoneMirror && rdpState.connected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 12.dp, bottom = 14.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xE0141418))
+                    .border(1.dp, DuoColors.Accent.copy(alpha = 0.7f), CircleShape)
+                    .duoInteractive(CircleShape) { forcePhoneMirror = false }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text("Chiếu màn ngoài + Touchpad", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+            }
         }
 
         // Authentic Android-style Left & Right Teardrop Drag Handles (works even while virtual keyboard is open!)
-        textSelectionOverlay?.takeIf { !viewOnlyLocked && rdpState.connected }?.let { sel ->
+        textSelectionOverlay?.takeIf { !externalProjectionActive && !viewOnlyLocked && rdpState.connected }?.let { sel ->
             RdpSelectionHandlesOverlay(
                 selection = sel,
                 imeShiftPx = animatedImeShiftPx,
@@ -1452,6 +1823,7 @@ fun EmbeddedRdpScreen(
             }
         }
 
+        if (!externalProjectionActive) {
         if (hudCollapsed) {
             Box(
                 modifier = Modifier
@@ -1510,6 +1882,11 @@ fun EmbeddedRdpScreen(
                     hostImeOpen = !hostImeOpen
                     if (hostImeOpen) {
                         session.queryWindowsImeFocusNow(forceSync = true)
+                        if (isPortraitScreen && touchpadSettings.portraitAutoZoomInput) {
+                            portraitAutoZoomActive = true
+                        }
+                    } else {
+                        portraitAutoZoomActive = false
                     }
                 },
                 onMinimizeOrExit = {
@@ -1522,6 +1899,7 @@ fun EmbeddedRdpScreen(
                 modifier = Modifier.align(if (isPortraitHud) Alignment.TopCenter else Alignment.TopEnd)
             )
         }
+        } // end if (!externalProjectionActive)
 
         // 3. Native Windows Virtual Keyboard built directly inside DUO (always used when target is Windows!)
         AnimatedVisibility(
@@ -1540,6 +1918,10 @@ fun EmbeddedRdpScreen(
                     lastVirtualKeyMs = System.currentTimeMillis()
                     textSelectionOverlay = null
                     session.sendTextDelta(0, txt)
+                },
+                onEnterSubmitted = {
+                    // When user finishes typing in Portrait orientation and presses Enter, auto-zoom back to full screen!
+                    portraitAutoZoomActive = false
                 },
                 onSelectAll = {
                     lastVirtualKeyMs = System.currentTimeMillis()
@@ -1722,6 +2104,50 @@ fun EmbeddedRdpScreen(
                 onSubmit = { user, pass, rem -> session.submitAuthCredentials(user, pass, rem) }
             )
         }
+
+        if (showKbTouchpadSettingsDialog) {
+            DuoKeyboardAndTouchpadSettingsDialog(
+                onDismiss = { showKbTouchpadSettingsDialog = false },
+                onWindowsVoiceTyping = {
+                    session.sendWindowsShortcutCombo(0x48, meta = true)
+                },
+                onSendPresetCombo = { _, _, vk, ctrl, alt, shift, meta ->
+                    session.sendWindowsShortcutCombo(vk, ctrl = ctrl, alt = alt, shift = shift, meta = meta)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun RdpZoomResetBadge(
+    zoomScale: Float,
+    isAutoPortrait: Boolean,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color(0xDC141418))
+            .border(1.dp, DuoColors.Accent.copy(alpha = 0.65f), CircleShape)
+            .duoInteractive(CircleShape) { onReset() }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = String.format(java.util.Locale.US, "%.1f×", zoomScale) + if (isAutoPortrait) " · Thu nhỏ" else " · 100%",
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White
+        )
+        Icon(
+            imageVector = Icons.Default.Close,
+            contentDescription = "Về 100%",
+            tint = DuoColors.Accent,
+            modifier = Modifier.size(13.dp)
+        )
     }
 }
 

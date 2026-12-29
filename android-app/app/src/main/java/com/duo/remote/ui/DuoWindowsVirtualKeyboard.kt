@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Keyboard
@@ -41,6 +42,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +78,7 @@ enum class WinVKeyKind {
     MOD_CAPS,
     MOD_FN,
     BACKSPACE,
+    NEWLINE,
     EMOJI,
     LANG,
     SPACE,
@@ -186,7 +190,10 @@ object WindowsVirtualKeyboardLayout {
             fnCode = "PageUp", fnKey = "PageUp", fnVk = 0x21,
             weight = 1.05f, kind = WinVKeyKind.ARROW_UP, isDarkKey = true, repeatable = true
         ),
-        WinVKey("rshift", "Shift", code = "ShiftRight", key = "Shift", vk = 0xA1, weight = 1.65f, kind = WinVKeyKind.MOD_SHIFT, isDarkKey = true)
+        WinVKey(
+            "newline", "Xuống dòng", fnLabel = "↵", code = "Enter", key = "Enter", vk = 0x0D,
+            weight = 1.65f, kind = WinVKeyKind.NEWLINE, isDarkKey = true, repeatable = true
+        )
     )
 
     val row5: List<WinVKey> = listOf(
@@ -238,6 +245,7 @@ private val WinKbSecondaryText = Color(0xFF9C9CA3)
 fun DuoWindowsVirtualKeyboard(
     onSendCombo: (code: String, key: String, vk: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, meta: Boolean) -> Unit,
     onSendText: (String) -> Unit = {},
+    onEnterSubmitted: () -> Unit = {},
     onSelectAll: () -> Unit,
     onCopy: () -> Unit,
     onCut: () -> Unit,
@@ -248,9 +256,13 @@ fun DuoWindowsVirtualKeyboard(
     onHeightChangedPx: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    remember(context) { DuoTouchpadPrefs.ensureLoaded(context) }
+    val touchpadSettings by DuoTouchpadPrefs.settings.collectAsState()
     val cfg = LocalConfiguration.current
     val isNarrow = cfg.screenWidthDp < 540
-    var compactHeight by remember { mutableStateOf(false) }
+    val compactHeight = touchpadSettings.compactKeyboardDefault
+    var showKbTouchpadSettings by remember { mutableStateOf(false) }
     var mods by remember { mutableStateOf(StickyWinMods()) }
     var capsOn by remember { mutableStateOf(false) }
     var fnOn by remember { mutableStateOf(false) }
@@ -258,6 +270,7 @@ fun DuoWindowsVirtualKeyboard(
 
     val latestOnSendCombo by rememberUpdatedState(onSendCombo)
     val latestOnSendText by rememberUpdatedState(onSendText)
+    val latestOnEnterSubmitted by rememberUpdatedState(onEnterSubmitted)
     val voiceState = rememberDuoVoiceInputState(
         onCommitText = { text -> latestOnSendText(text) },
         onWindowsFallback = { latestOnSendCombo("KeyH", "h", 0x48, false, false, false, true) }
@@ -312,6 +325,18 @@ fun DuoWindowsVirtualKeyboard(
                 langLabel = if (langLabel == "ENG") "VIE" else "ENG"
                 mods = mods.consumeOneShots()
             }
+            WinVKeyKind.NEWLINE -> {
+                if (voiceState.isListening || voiceState.isProcessing) {
+                    voiceState.flushPartialAndStop()
+                } else {
+                    voiceState.notifyNonVoiceInput()
+                }
+                // Dedicated newline key (Shift+Enter) — inserts line break without submitting or unzooming!
+                latestOnSendCombo("Enter", "Enter", 0x0D, false, false, true, false)
+                if (mods.hasAny) {
+                    mods = mods.consumeOneShots()
+                }
+            }
             else -> {
                 if (vkey.id == "enter" && (voiceState.isListening || voiceState.isProcessing)) {
                     voiceState.flushPartialAndStop()
@@ -322,6 +347,7 @@ fun DuoWindowsVirtualKeyboard(
                 val targetCode = if (useFn) vkey.fnCode else vkey.code
                 val targetKey = if (useFn) vkey.fnKey else vkey.key
                 val targetVk = if (useFn) vkey.fnVk else vkey.vk
+                val hadModifiers = mods.ctrl > 0 || mods.alt > 0 || mods.shift > 0 || mods.win > 0
                 if (targetVk != 0) {
                     latestOnSendCombo(
                         targetCode,
@@ -332,6 +358,9 @@ fun DuoWindowsVirtualKeyboard(
                         mods.shift > 0,
                         mods.win > 0
                     )
+                    if (vkey.id == "enter" && !hadModifiers) {
+                        latestOnEnterSubmitted()
+                    }
                     if (mods.hasAny) {
                         mods = mods.consumeOneShots()
                     }
@@ -357,20 +386,11 @@ fun DuoWindowsVirtualKeyboard(
     ) {
         WinKbTopStrip(
             isNarrow = isNarrow,
-            compactHeight = compactHeight,
             voiceState = voiceState,
-            onToggleCompact = { compactHeight = !compactHeight },
-            onWindowsVoiceTyping = {
-                // Native Windows PC Voice Typing (Win + H)
-                latestOnSendCombo("KeyH", "h", 0x48, false, false, false, true)
-            },
+            onOpenSettings = { showKbTouchpadSettings = true },
             onWinClipboardHistory = {
                 // Native Windows Clipboard History (Win + V)
                 latestOnSendCombo("KeyV", "v", 0x56, false, false, false, true)
-            },
-            onSendPresetCombo = { c, k, vk, ctrl, alt, shift, meta ->
-                voiceState.notifyNonVoiceInput()
-                latestOnSendCombo(c, k, vk, ctrl, alt, shift, meta)
             },
             onSelectAll = { voiceState.notifyNonVoiceInput(); onSelectAll() },
             onCopy = { voiceState.notifyNonVoiceInput(); onCopy() },
@@ -395,17 +415,29 @@ fun DuoWindowsVirtualKeyboard(
             )
         }
     }
+
+    if (showKbTouchpadSettings) {
+        DuoKeyboardAndTouchpadSettingsDialog(
+            onDismiss = { showKbTouchpadSettings = false },
+            voiceLangLabel = voiceState.shortLangLabel,
+            onToggleVoiceLang = { voiceState.toggleLocale() },
+            onWindowsVoiceTyping = {
+                latestOnSendCombo("KeyH", "h", 0x48, false, false, false, true)
+            },
+            onSendPresetCombo = { c, k, vk, ctrl, alt, shift, meta ->
+                voiceState.notifyNonVoiceInput()
+                latestOnSendCombo(c, k, vk, ctrl, alt, shift, meta)
+            }
+        )
+    }
 }
 
 @Composable
 private fun WinKbTopStrip(
     isNarrow: Boolean,
-    compactHeight: Boolean,
     voiceState: DuoVoiceInputState,
-    onToggleCompact: () -> Unit,
-    onWindowsVoiceTyping: () -> Unit,
+    onOpenSettings: () -> Unit,
     onWinClipboardHistory: () -> Unit,
-    onSendPresetCombo: (code: String, key: String, vk: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, meta: Boolean) -> Unit,
     onSelectAll: () -> Unit,
     onCopy: () -> Unit,
     onCut: () -> Unit,
@@ -414,7 +446,6 @@ private fun WinKbTopStrip(
     onRedo: () -> Unit,
     onClose: () -> Unit
 ) {
-    var showMenu by remember { mutableStateOf(false) }
     val voiceActive = voiceState.isListening || voiceState.isProcessing
 
     Row(
@@ -425,68 +456,18 @@ private fun WinKbTopStrip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Left Windows Touch Keyboard icons (Layout/Shortcuts, Mic Android STT, Clipboard Win+V)
+        // Left Windows Touch Keyboard icons (Unified Keyboard & Touchpad Settings, Mic Android STT, Clipboard Win+V)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 2.dp else 6.dp)
         ) {
-            Box {
-                WinKbTopIconBtn(
-                    onClick = { showMenu = true }
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Keyboard,
-                        contentDescription = "Tùy chọn bàn phím Windows",
-                        tint = Color(0xFFDCDCE0),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false },
-                    containerColor = Color(0xF51F1F24)
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (compactHeight) "Kích thước bàn phím: Tiêu chuẩn" else "Kích thước bàn phím: Thu gọn",
-                                fontSize = 12.sp,
-                                color = DuoColors.Accent,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        },
-                        onClick = { showMenu = false; onToggleCompact() }
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "Ngôn ngữ giọng nói: ${if (voiceState.shortLangLabel == "VI") "Tiếng Việt (đổi EN)" else "English (đổi VI)"}",
-                                fontSize = 12.sp,
-                                color = Color.White
-                            )
-                        },
-                        onClick = { showMenu = false; voiceState.toggleLocale() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Giọng nói Windows trên PC (Win+H)", fontSize = 12.sp, color = Color(0xFFC8C8D0)) },
-                        onClick = { showMenu = false; onWindowsVoiceTyping() }
-                    )
-                    listOf(
-                        "Alt+Tab (Chuyển cửa sổ)" to { onSendPresetCombo("Tab", "Tab", 0x09, false, true, false, false) },
-                        "Alt+F4 (Đóng cửa sổ)" to { onSendPresetCombo("F4", "F4", 0x73, false, true, false, false) },
-                        "Ctrl+Shift+Esc (Task Manager)" to { onSendPresetCombo("Escape", "Escape", 0x1B, true, false, true, false) },
-                        "Win+D (Hiện màn hình chính)" to { onSendPresetCombo("KeyD", "d", 0x44, false, false, false, true) },
-                        "Win+E (Mở File Explorer)" to { onSendPresetCombo("KeyE", "e", 0x45, false, false, false, true) },
-                        "Win+R (Mở hộp thoại Run)" to { onSendPresetCombo("KeyR", "r", 0x52, false, false, false, true) },
-                        "Win+L (Khóa máy tính)" to { onSendPresetCombo("KeyL", "l", 0x4C, false, false, false, true) },
-                        "PrtSc (Chụp màn hình)" to { onSendPresetCombo("PrintScreen", "PrintScreen", 0x2C, false, false, false, false) }
-                    ).forEach { (title, act) ->
-                        DropdownMenuItem(
-                            text = { Text(title, fontSize = 12.sp, color = Color.White) },
-                            onClick = { showMenu = false; act() }
-                        )
-                    }
-                }
+            WinKbTopIconBtn(onClick = onOpenSettings) {
+                Icon(
+                    imageVector = Icons.Outlined.Keyboard,
+                    contentDescription = "Cài đặt Bàn phím & Touchpad",
+                    tint = Color(0xFFDCDCE0),
+                    modifier = Modifier.size(16.dp)
+                )
             }
 
             // Mic button: Android Speech-to-Text -> direct Unicode injection into Windows!
@@ -851,6 +832,29 @@ private fun WinKbKeyCap(
                     tint = fgColor,
                     modifier = Modifier.size(if (isNarrow) 14.dp else 17.dp)
                 )
+            }
+            vkey.kind == WinVKeyKind.NEWLINE -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardReturn,
+                        contentDescription = "Xuống dòng (Shift+Enter)",
+                        tint = fgColor,
+                        modifier = Modifier.size(if (isNarrow) 13.dp else 15.dp)
+                    )
+                    if (!isNarrow) {
+                        Text(
+                            text = "Xuống",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = fgColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
             vkey.kind == WinVKeyKind.EMOJI -> {
                 Icon(
