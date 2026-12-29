@@ -154,4 +154,43 @@ class WindowsKeyMapperTest {
         }
         assertFalse(com.duo.remote.network.DuoEmbeddedRdpSession.classifyPointerIsIBeam(resizeNs, 32, 32, 15, 15))
     }
+
+    @Test
+    fun `Windows Virtual Keyboard layout matches standard 5-row Windows Touch Keyboard with valid VK codes`() {
+        val rows = WindowsVirtualKeyboardLayout.allRows
+        assertEquals(5, rows.size)
+        assertEquals(15, rows[0].size) // Esc, `, 1..0, -, =, Backspace
+        assertEquals(15, rows[1].size) // Tab, q..p, [, ], \, Del
+        assertEquals(13, rows[2].size) // Caps, a..l, ;, ', Enter
+        assertEquals(13, rows[3].size) // Shift, z..m, ,, ., /, Up, Shift
+        assertEquals(12, rows[4].size) // Fn, Emoji, Ctrl, Win, Alt, Space, Alt, Ctrl, Left, Down, Right, ENG
+
+        val allKeys = rows.flatten()
+        val ids = allKeys.map { it.id }.toSet()
+        assertEquals(allKeys.size, ids.size) // all key IDs unique
+
+        // Verify all 26 letters and all F1..F12 Fn mappings exist with true Windows VK codes
+        val letters = allKeys.filter { it.kind == WinVKeyKind.LETTER }
+        assertEquals(26, letters.size)
+        assertEquals(0x41, letters.first { it.id == "a" }.vk)
+        assertEquals(0x5A, letters.first { it.id == "z" }.vk)
+
+        val fnKeys = rows[0].filter { it.fnLabel.startsWith("F") }
+        assertEquals(12, fnKeys.size)
+        assertEquals(0x70, fnKeys.first { it.fnLabel == "F1" }.fnVk)
+        assertEquals(0x7B, fnKeys.first { it.fnLabel == "F12" }.fnVk)
+
+        // Verify critical Windows keys
+        assertEquals(0x1B, allKeys.first { it.id == "esc" }.vk)
+        assertEquals(0x08, allKeys.first { it.id == "backspace" }.vk)
+        assertEquals(0x2E, allKeys.first { it.id == "del" }.vk)
+        assertEquals(0x2D, allKeys.first { it.id == "del" }.fnVk)
+        assertEquals(0x14, allKeys.first { it.id == "caps" }.vk)
+        assertEquals(0x0D, allKeys.first { it.id == "enter" }.vk)
+        assertEquals(0x5B, allKeys.first { it.id == "win" }.vk)
+        assertEquals(0x24, allKeys.first { it.id == "left" }.fnVk)  // Home
+        assertEquals(0x23, allKeys.first { it.id == "right" }.fnVk) // End
+        assertEquals(0x21, allKeys.first { it.id == "up" }.fnVk)    // PgUp
+        assertEquals(0x22, allKeys.first { it.id == "down" }.fnVk)  // PgDn
+    }
 }

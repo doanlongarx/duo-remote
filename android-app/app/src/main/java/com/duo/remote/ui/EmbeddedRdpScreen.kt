@@ -22,8 +22,13 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,12 +40,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -355,10 +357,9 @@ fun EmbeddedRdpScreen(
     val latestInputAssist by rememberUpdatedState(inputAssistEnabled)
     var activeResPresetId by remember { mutableStateOf("auto") }
     var hostImeOpen by remember { mutableStateOf(false) }
-    var imeSeenOpen by remember { mutableStateOf(false) }
+    var winKbHeightPx by remember { mutableFloatStateOf(0f) }
     var lastTapNormY by remember { mutableFloatStateOf(-1f) }
-    var stickyMods by remember { mutableStateOf(StickyWinMods()) }
-    var imeBridge by remember { mutableStateOf<RemoteHostImeBridge?>(null) }
+    var lastVirtualKeyMs by remember { mutableStateOf(0L) }
     var canvasViewRef by remember { mutableStateOf<EmbeddedRdpCanvasView?>(null) }
     var holdRingPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var orientationOverride by remember { mutableIntStateOf(0) }
@@ -373,7 +374,6 @@ fun EmbeddedRdpScreen(
     LaunchedEffect(viewOnlyLocked) {
         if (viewOnlyLocked) {
             showViewOnlyBanner = true
-            imeBridge?.hideSoftKeyboard()
             hostImeOpen = false
             kotlinx.coroutines.delay(3000L)
             showViewOnlyBanner = false
@@ -502,7 +502,9 @@ fun EmbeddedRdpScreen(
     }
 
     BackHandler(enabled = !rdpState.needsAuthPrompt) {
-        if (!hudCollapsed) {
+        if (hostImeOpen) {
+            hostImeOpen = false
+        } else if (!hudCollapsed) {
             hudCollapsed = true
             runCatching { stageFocusRequester.requestFocus() }
         } else if (!hudToggleFocused) {
@@ -520,7 +522,8 @@ fun EmbeddedRdpScreen(
         }
     }
 
-    // 2-Way Windows -> Android IME sync + Input Assist ("Hỗ trợ nhập") auto-keyboard in Embedded RDP!
+    // Input Assist ("Hỗ trợ nhập"): opens/closes DUO's built-in Windows Virtual Keyboard
+    // instantaneously whenever a Windows text field is tapped (zero Android IME conflict!).
     LaunchedEffect(remoteImeField.seq, rdpState.connected, viewOnlyLocked, inputAssistEnabled) {
         if (remoteImeField.seq <= 0 || remoteImeField.seq == lastHandledImeSeq) return@LaunchedEffect
         lastHandledImeSeq = remoteImeField.seq
@@ -528,28 +531,12 @@ fun EmbeddedRdpScreen(
         val becameActive = remoteImeField.active && !lastRemoteImeWasActive
         lastRemoteImeWasActive = remoteImeField.active
         if (remoteImeField.active) {
-            if (remoteImeField.hasText && !remoteImeField.isPassword) {
-                imeBridge?.applyRemoteTextSnapshot(
-                    remoteText = remoteImeField.text,
-                    selStart = remoteImeField.selStart,
-                    selEnd = remoteImeField.selEnd,
-                    force = remoteImeField.forceSync
-                )
-            } else if (remoteImeField.forceSync) {
-                imeBridge?.resetComposingBuffer()
-            }
             if (inputAssistEnabled && (remoteImeField.fromTap || becameActive)) {
-                imeBridge?.openSoftKeyboard(preserveMirroredBuffer = true)
                 hostImeOpen = true
             }
-        } else {
-            if (remoteImeField.forceSync) {
-                imeBridge?.resetComposingBuffer()
-            }
-            if (inputAssistEnabled && remoteImeField.fromTap && remoteImeField.allowHide) {
-                imeBridge?.hideSoftKeyboard()
+        } else if (inputAssistEnabled && remoteImeField.fromTap && remoteImeField.allowHide) {
+            if (System.currentTimeMillis() - lastVirtualKeyMs > 500L) {
                 hostImeOpen = false
-                stickyMods = StickyWinMods()
             }
         }
     }
@@ -581,31 +568,7 @@ fun EmbeddedRdpScreen(
         onDispose { onRegisterHardwareKeyHandler(null) }
     }
 
-    // Keep Android keyboard strip continuously synced with Windows while keyboard is open
-    LaunchedEffect(hostImeOpen, rdpState.connected, viewOnlyLocked) {
-        if (!hostImeOpen || !rdpState.connected || viewOnlyLocked) return@LaunchedEffect
-        session.queryWindowsImeFocusNow(forceSync = true)
-        while (hostImeOpen && rdpState.connected && !viewOnlyLocked) {
-            kotlinx.coroutines.delay(480L)
-            val bridge = imeBridge
-            if (bridge == null || (!bridge.isRecentlyEditedLocally(700L) && !bridge.hasActiveComposingSpan())) {
-                session.queryWindowsImeFocusNow(forceSync = false)
-            }
-        }
-    }
-
     val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density).toFloat()
-    LaunchedEffect(imeBottomPx) {
-        if (imeBottomPx > 80f) {
-            imeSeenOpen = true
-            if (!hostImeOpen) hostImeOpen = true
-        } else if (imeSeenOpen && imeBottomPx <= 10f) {
-            imeSeenOpen = false
-            hostImeOpen = false
-            stickyMods = StickyWinMods()
-        }
-    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -619,13 +582,16 @@ fun EmbeddedRdpScreen(
         val fitScale = minOf(viewportW / rdpW, viewportH / rdpH)
         val fittedContentH = rdpH * fitScale
         val fittedContentTop = (viewportH - fittedContentH) / 2f
-        val targetImeShiftPx = if (inputAssistEnabled && (hostImeOpen || imeBottomPx > 80f) && !viewOnlyLocked && rdpState.connected) {
+        val effectiveWinKbPx = if (hostImeOpen) {
+            if (winKbHeightPx > 1f) winKbHeightPx else with(density) { 248.dp.toPx() }
+        } else 0f
+        val targetImeShiftPx = if (inputAssistEnabled && hostImeOpen && !viewOnlyLocked && rdpState.connected) {
             WindowsKeyMapper.computeImeViewportShiftPx(
                 viewportHeightPx = viewportH,
                 contentTopPx = fittedContentTop,
                 contentHeightPx = fittedContentH,
-                imeBottomPx = imeBottomPx,
-                accessoryBarPx = with(density) { 44.dp.toPx() },
+                imeBottomPx = effectiveWinKbPx,
+                accessoryBarPx = 0f,
                 clearanceMarginPx = with(density) { 18.dp.toPx() },
                 focusTopNorm = remoteImeField.rectTop,
                 focusBottomNorm = remoteImeField.rectBottom,
@@ -708,7 +674,7 @@ fun EmbeddedRdpScreen(
                         // Second-shot probe catches clicks over 4G/high-RTT, slow-focusing Electron/Web apps,
                         // and confirms blur before hiding an already-open keyboard!
                         val r2 = Runnable {
-                            if (wantAuto && !(imeBridge?.isRecentlyEditedLocally(400L) == true)) {
+                            if (wantAuto && (System.currentTimeMillis() - lastVirtualKeyMs > 400L)) {
                                 val alreadyActive = session.remoteImeField.value.active
                                 session.queryWindowsImeFocusNow(
                                     forceSync = !alreadyActive,
@@ -1095,65 +1061,7 @@ fun EmbeddedRdpScreen(
             )
         }
 
-        // 2. Native Android IME bridge (2-way mirrored + sticky shortcuts + physical keyboard passthrough!)
-        AndroidView(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .size(2.dp)
-                .alpha(0.01f),
-            factory = { ctx ->
-                RemoteHostImeBridge(ctx).apply {
-                    mirroredMode = true
-                    onTextDelta = { del, txt -> session.sendTextDelta(del, txt) }
-                    onSpecialKey = { key ->
-                        val mods = stickyMods
-                        val vk = DuoEmbeddedRdpSession.resolveWindowsVk(key)
-                        if (mods.hasAny && vk != 0) {
-                            session.sendWindowsShortcutCombo(
-                                vk = vk,
-                                ctrl = mods.ctrl > 0,
-                                alt = mods.alt > 0,
-                                shift = mods.shift > 0,
-                                meta = mods.win > 0
-                            )
-                            stickyMods = mods.consumeOneShots()
-                        } else {
-                            session.sendSpecialKey(key)
-                        }
-                    }
-                    onModifiedChar = { ch ->
-                        val mods = stickyMods
-                        if (!mods.hasCommandMod) {
-                            false
-                        } else {
-                            val mapped = WindowsKeyMapper.mapCharToWindowsKey(ch)
-                            if (mapped != null) {
-                                val (spec, charNeedsShift) = mapped
-                                session.sendWindowsShortcutCombo(
-                                    vk = spec.vk,
-                                    ctrl = mods.ctrl > 0,
-                                    alt = mods.alt > 0,
-                                    shift = mods.shift > 0 || charNeedsShift,
-                                    meta = mods.win > 0
-                                )
-                                stickyMods = mods.consumeOneShots()
-                                true
-                            } else false
-                        }
-                    }
-                    onHardwareKeyEvent = hwKeyHandler
-                    onKeyboardVisibilityHint = { vis -> hostImeOpen = vis }
-                    imeBridge = this
-                }
-            },
-            update = { view ->
-                view.mirroredMode = true
-                view.onHardwareKeyEvent = hwKeyHandler
-                imeBridge = view
-            }
-        )
-
-        // 3. Unified DUO / RDP Control HUD (1:1 identical to DUO Control HUD!)
+        // 2. Unified DUO / RDP Control HUD (1:1 identical to DUO Control HUD!)
         val toggleDot: @Composable () -> Unit = {
             Box(
                 modifier = Modifier
@@ -1240,7 +1148,7 @@ fun EmbeddedRdpScreen(
                 toggleDot = toggleDot,
                 onSwitchProtocol = { proto ->
                     if (proto == "duo") {
-                        imeBridge?.hideSoftKeyboard()
+                        hostImeOpen = false
                         onSwitchToDuo()
                     }
                 },
@@ -1261,15 +1169,13 @@ fun EmbeddedRdpScreen(
                     inputMode = DUO_UNIFIED_INPUT_MODES[(idx + 1) % DUO_UNIFIED_INPUT_MODES.size].first
                 },
                 onToggleKeyboard = {
+                    hostImeOpen = !hostImeOpen
                     if (hostImeOpen) {
-                        imeBridge?.hideSoftKeyboard()
-                    } else {
                         session.queryWindowsImeFocusNow(forceSync = true)
-                        imeBridge?.openSoftKeyboard(preserveMirroredBuffer = true)
                     }
                 },
                 onMinimizeOrExit = {
-                    imeBridge?.hideSoftKeyboard()
+                    hostImeOpen = false
                     onClose()
                 },
                 showInputAssistToggle = true,
@@ -1279,64 +1185,44 @@ fun EmbeddedRdpScreen(
             )
         }
 
-        // 4. Full Windows Keyboard Accessory Bar floating RIGHT ABOVE the Android soft keyboard!
-        if (hostImeOpen && rdpState.connected && !viewOnlyLocked) {
-            DuoWindowsKeyboardAccessoryBar(
-                ctrlMode = stickyMods.ctrl,
-                altMode = stickyMods.alt,
-                shiftMode = stickyMods.shift,
-                winMode = stickyMods.win,
-                onToggleCtrl = { stickyMods = stickyMods.toggleCtrl(it) },
-                onToggleAlt = { stickyMods = stickyMods.toggleAlt(it) },
-                onToggleShift = { stickyMods = stickyMods.toggleShift(it) },
-                onToggleWin = { stickyMods = stickyMods.toggleWin(it) },
-                onSendKey = { keyName ->
-                    val mods = stickyMods
-                    val vk = DuoEmbeddedRdpSession.resolveWindowsVk(keyName)
-                    if (mods.hasAny && vk != 0) {
-                        session.sendWindowsShortcutCombo(
-                            vk = vk,
-                            ctrl = mods.ctrl > 0,
-                            alt = mods.alt > 0,
-                            shift = mods.shift > 0,
-                            meta = mods.win > 0
-                        )
-                        stickyMods = mods.consumeOneShots()
-                    } else {
-                        session.sendSpecialKey(keyName)
-                    }
-                },
+        // 3. Native Windows Virtual Keyboard built directly inside DUO (always used when target is Windows!)
+        AnimatedVisibility(
+            visible = hostImeOpen && rdpState.connected && !viewOnlyLocked,
+            enter = slideInVertically(animationSpec = tween(170)) { it } + fadeIn(tween(130)),
+            exit = slideOutVertically(animationSpec = tween(150)) { it } + fadeOut(tween(110)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            DuoWindowsVirtualKeyboard(
                 onSendCombo = { _, _, vk, c, a, s, m ->
+                    lastVirtualKeyMs = System.currentTimeMillis()
                     session.sendWindowsShortcutCombo(vk, ctrl = c, alt = a, shift = s, meta = m)
-                    stickyMods = stickyMods.consumeOneShots()
                 },
-                onSelectAll = { session.sendSpecialKey("Ctrl+A") },
-                onCopy = { session.sendSpecialKey("Ctrl+C") },
+                onSelectAll = {
+                    lastVirtualKeyMs = System.currentTimeMillis()
+                    session.sendSpecialKey("Ctrl+A")
+                },
+                onCopy = {
+                    lastVirtualKeyMs = System.currentTimeMillis()
+                    session.sendSpecialKey("Ctrl+C")
+                },
                 onCut = {
+                    lastVirtualKeyMs = System.currentTimeMillis()
                     session.sendSpecialKey("Ctrl+X")
-                    session.queryWindowsImeFocusNow(forceSync = true)
                 },
                 onPaste = {
+                    lastVirtualKeyMs = System.currentTimeMillis()
                     session.sendSpecialKey("Ctrl+V")
-                    session.queryWindowsImeFocusNow(forceSync = true)
                 },
                 onUndo = {
+                    lastVirtualKeyMs = System.currentTimeMillis()
                     session.sendSpecialKey("Ctrl+Z")
-                    session.queryWindowsImeFocusNow(forceSync = true)
                 },
                 onRedo = {
+                    lastVirtualKeyMs = System.currentTimeMillis()
                     session.sendSpecialKey("Ctrl+Y")
-                    session.queryWindowsImeFocusNow(forceSync = true)
                 },
-                onHideKeyboard = {
-                    imeBridge?.hideSoftKeyboard()
-                    hostImeOpen = false
-                    stickyMods = StickyWinMods()
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .imePadding()
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                onClose = { hostImeOpen = false },
+                onHeightChangedPx = { h -> if (h > 0) winKbHeightPx = h.toFloat() }
             )
         }
 

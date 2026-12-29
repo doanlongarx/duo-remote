@@ -20,8 +20,13 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -150,8 +155,8 @@ fun DisplayScreen(
     val remoteImeSignal by client.remoteImeSignal.collectAsState()
     var imeBridge by remember { mutableStateOf<RemoteHostImeBridge?>(null) }
     var hostImeOpen by remember { mutableStateOf(false) }
+    var winKbHeightPx by remember { mutableFloatStateOf(0f) }
     var imeSeenOpen by remember { mutableStateOf(false) }
-    var stickyMods by remember { mutableStateOf(StickyWinMods()) }
     var holdRingPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var lastHandledImeSeq by remember { mutableIntStateOf(0) }
     var batteryPct by remember {
@@ -217,30 +222,32 @@ fun DisplayScreen(
             }
         }
     }
-    LaunchedEffect(remoteImeSignal.seq, state.streamActive, state.streamDirection, viewOnlyLocked, inputAssistEnabled) {
+    LaunchedEffect(remoteImeSignal.seq, state.streamActive, state.streamDirection, state.remoteOs, viewOnlyLocked, inputAssistEnabled) {
         if (remoteImeSignal.seq <= 0 || remoteImeSignal.seq == lastHandledImeSeq) return@LaunchedEffect
         lastHandledImeSeq = remoteImeSignal.seq
         if (!state.streamActive || state.streamDirection != "win_to_android" || viewOnlyLocked) return@LaunchedEffect
-        val allowAutoIme = state.remoteOs != "windows" || inputAssistEnabled
-        if (remoteImeSignal.active) {
-            if (state.remoteOs == "windows" && remoteImeSignal.hasText && !remoteImeSignal.isPassword) {
-                imeBridge?.applyRemoteTextSnapshot(
-                    remoteText = remoteImeSignal.text,
-                    selStart = remoteImeSignal.selStart,
-                    selEnd = remoteImeSignal.selEnd,
-                    force = !remoteImeSignal.textOnly
-                )
-            } else if (!remoteImeSignal.textOnly && (!remoteImeSignal.hasText || remoteImeSignal.isPassword)) {
-                imeBridge?.resetComposingBuffer()
+        if (state.remoteOs == "windows") {
+            // Target is Windows -> always use DUO's built-in Windows Virtual Keyboard (never Android system IME!)
+            if (inputAssistEnabled && !remoteImeSignal.textOnly) {
+                hostImeOpen = remoteImeSignal.active
             }
-            if (!remoteImeSignal.textOnly && allowAutoIme) {
-                imeBridge?.openSoftKeyboard(preserveMirroredBuffer = state.remoteOs == "windows")
-                hostImeOpen = true
+        } else {
+            // Target is Android -> always use the controlling device's default Android system keyboard!
+            if (remoteImeSignal.active) {
+                if (!remoteImeSignal.textOnly) {
+                    imeBridge?.openSoftKeyboard(preserveMirroredBuffer = false)
+                    hostImeOpen = true
+                }
+            } else if (!remoteImeSignal.textOnly) {
+                imeBridge?.hideSoftKeyboard()
+                hostImeOpen = false
             }
-        } else if (!remoteImeSignal.textOnly && allowAutoIme) {
+        }
+    }
+
+    LaunchedEffect(state.remoteOs) {
+        if (state.remoteOs == "windows") {
             imeBridge?.hideSoftKeyboard()
-            hostImeOpen = false
-            stickyMods = StickyWinMods()
         }
     }
 
@@ -280,19 +287,6 @@ fun DisplayScreen(
         onDispose {
             if (client.activeHardwareKeyHandler === winHwKeyHandler) {
                 client.activeHardwareKeyHandler = null
-            }
-        }
-    }
-    LaunchedEffect(hostImeOpen, state.streamActive, state.streamDirection, state.remoteOs, viewOnlyLocked) {
-        if (!hostImeOpen || !state.streamActive || state.streamDirection != "win_to_android" || state.remoteOs != "windows" || viewOnlyLocked) {
-            return@LaunchedEffect
-        }
-        client.queryRemoteImeState(textOnly = true)
-        while (hostImeOpen && state.streamActive && state.streamDirection == "win_to_android" && state.remoteOs == "windows" && !viewOnlyLocked) {
-            kotlinx.coroutines.delay(550L)
-            val bridge = imeBridge
-            if (bridge == null || (!bridge.isRecentlyEditedLocally(700L) && !bridge.hasActiveComposingSpan())) {
-                client.queryRemoteImeState(textOnly = true)
             }
         }
     }
@@ -810,6 +804,7 @@ fun DisplayScreen(
         val isViewingRemoteTop = state.streamActive && state.streamDirection == "win_to_android"
         BackHandler(enabled = isFullscreen || isViewingRemoteTop) {
             when {
+                state.remoteOs == "windows" && hostImeOpen -> hostImeOpen = false
                 showScreenQualityMenu -> showScreenQualityMenu = false
                 !hudCollapsed -> {
                     hudCollapsed = true
@@ -888,29 +883,33 @@ fun DisplayScreen(
 
             val stageDensity = LocalDensity.current
             val stageImeBottomPx = WindowInsets.ime.getBottom(stageDensity).toFloat()
-            LaunchedEffect(stageImeBottomPx) {
-                if (stageImeBottomPx > 80f) {
-                    imeSeenOpen = true
-                    if (!hostImeOpen) hostImeOpen = true
-                } else if (imeSeenOpen && stageImeBottomPx <= 10f) {
-                    imeSeenOpen = false
-                    hostImeOpen = false
-                    stickyMods = StickyWinMods()
+            LaunchedEffect(stageImeBottomPx, state.remoteOs) {
+                if (state.remoteOs == "android") {
+                    if (stageImeBottomPx > 80f) {
+                        imeSeenOpen = true
+                        if (!hostImeOpen) hostImeOpen = true
+                    } else if (imeSeenOpen && stageImeBottomPx <= 10f) {
+                        imeSeenOpen = false
+                        hostImeOpen = false
+                    }
                 }
             }
             val stageW = with(stageDensity) { maxWidth.toPx() }.coerceAtLeast(1f)
             val stageH = with(stageDensity) { maxHeight.toPx() }.coerceAtLeast(1f)
             val contentH = if (boxAspect > streamAspect) stageH else (stageW / streamAspect).coerceAtLeast(1f)
             val contentTop = (stageH - contentH) / 2f
+            val effectiveWinKbPx = if (state.remoteOs == "windows" && hostImeOpen) {
+                if (winKbHeightPx > 1f) winKbHeightPx else with(stageDensity) { 248.dp.toPx() }
+            } else 0f
             val targetStageLiftPx = if (state.remoteOs == "windows" && inputAssistEnabled &&
-                (hostImeOpen || stageImeBottomPx > 80f) && !viewOnlyLocked && state.streamActive && state.streamDirection == "win_to_android"
+                hostImeOpen && !viewOnlyLocked && state.streamActive && state.streamDirection == "win_to_android"
             ) {
                 WindowsKeyMapper.computeImeViewportShiftPx(
                     viewportHeightPx = stageH,
                     contentTopPx = contentTop,
                     contentHeightPx = contentH,
-                    imeBottomPx = stageImeBottomPx,
-                    accessoryBarPx = with(stageDensity) { 44.dp.toPx() },
+                    imeBottomPx = effectiveWinKbPx,
+                    accessoryBarPx = 0f,
                     clearanceMarginPx = with(stageDensity) { 18.dp.toPx() },
                     focusTopNorm = remoteImeSignal.rectTop,
                     focusBottomNorm = remoteImeSignal.rectBottom
@@ -2130,11 +2129,12 @@ fun DisplayScreen(
                         onSelectResolution = { opt -> applyScreenQualityPreset(opt) },
                         onCycleInputMode = { cycleInputMode() },
                         onToggleKeyboard = {
-                            if (hostImeOpen) {
+                            if (state.remoteOs == "windows") {
+                                hostImeOpen = !hostImeOpen
+                            } else if (hostImeOpen) {
                                 imeBridge?.hideSoftKeyboard()
                             } else {
-                                if (state.remoteOs == "windows") client.queryRemoteImeState(textOnly = true)
-                                imeBridge?.openSoftKeyboard(preserveMirroredBuffer = state.remoteOs == "windows")
+                                imeBridge?.openSoftKeyboard(preserveMirroredBuffer = false)
                             }
                         },
                         onMinimizeOrExit = { onToggleFullscreen() },
@@ -2155,9 +2155,9 @@ fun DisplayScreen(
                 }
             }
 
-            // Native Android Host IME Bridge (alpha 0.01f — NEVER 0f so Android IMM/WindowInsets never rejects keyboard popup!):
-            // Pops up the Host's OWN default keyboard automatically whenever the user selects an input field on controlled Android OR Windows!
-            if (state.streamActive && state.streamDirection == "win_to_android") {
+            // Native Android Host IME Bridge — ONLY used when controlling an Android device!
+            // (When controlling Windows, DUO's built-in Windows Virtual Keyboard is used instead.)
+            if (state.streamActive && state.streamDirection == "win_to_android" && state.remoteOs == "android") {
                 AndroidView(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -2165,7 +2165,7 @@ fun DisplayScreen(
                         .alpha(0.01f),
                     factory = { ctx ->
                         RemoteHostImeBridge(ctx).apply {
-                            mirroredMode = state.remoteOs == "windows"
+                            mirroredMode = false
                             onTextDelta = { deleteBefore, text ->
                                 client.sendTextDeltaToRemote(deleteBefore, text)
                             }
@@ -2173,45 +2173,10 @@ fun DisplayScreen(
                                 if (key == "ClearAll") {
                                     client.sendSelectAllToRemote()
                                     client.sendKeyToWindows("Backspace")
-                                } else if (state.remoteOs == "windows" && stickyMods.hasAny) {
-                                    val mods = stickyMods
-                                    client.sendRawKeyToWindows(
-                                        action = "press",
-                                        code = key,
-                                        key = key,
-                                        ctrl = mods.ctrl > 0,
-                                        alt = mods.alt > 0,
-                                        shift = mods.shift > 0,
-                                        meta = mods.win > 0
-                                    )
-                                    stickyMods = mods.consumeOneShots()
                                 } else {
                                     client.sendKeyToWindows(key)
                                 }
                             }
-                            onModifiedChar = { ch ->
-                                val mods = stickyMods
-                                if (state.remoteOs != "windows" || !mods.hasCommandMod) {
-                                    false
-                                } else {
-                                    val mapped = WindowsKeyMapper.mapCharToWindowsKey(ch)
-                                    if (mapped != null) {
-                                        val (spec, charNeedsShift) = mapped
-                                        client.sendRawKeyToWindows(
-                                            action = "press",
-                                            code = spec.code,
-                                            key = spec.key,
-                                            ctrl = mods.ctrl > 0,
-                                            alt = mods.alt > 0,
-                                            shift = mods.shift > 0 || charNeedsShift,
-                                            meta = mods.win > 0
-                                        )
-                                        stickyMods = mods.consumeOneShots()
-                                        true
-                                    } else false
-                                }
-                            }
-                            onHardwareKeyEvent = if (state.remoteOs == "windows") winHwKeyHandler else null
                             onKeyboardVisibilityHint = { visible ->
                                 hostImeOpen = visible
                             }
@@ -2219,100 +2184,75 @@ fun DisplayScreen(
                         }
                     },
                     update = { view ->
-                        view.mirroredMode = state.remoteOs == "windows"
-                        view.onHardwareKeyEvent = if (state.remoteOs == "windows") winHwKeyHandler else null
+                        view.mirroredMode = false
                         imeBridge = view
                     }
                 )
             }
 
-            // Keyboard accessory bar floating directly above Android Host keyboard!
-            if (hostImeOpen && state.streamActive && state.streamDirection == "win_to_android" && !viewOnlyLocked) {
-                if (state.remoteOs == "windows") {
-                    DuoWindowsKeyboardAccessoryBar(
-                        ctrlMode = stickyMods.ctrl,
-                        altMode = stickyMods.alt,
-                        shiftMode = stickyMods.shift,
-                        winMode = stickyMods.win,
-                        onToggleCtrl = { stickyMods = stickyMods.toggleCtrl(it) },
-                        onToggleAlt = { stickyMods = stickyMods.toggleAlt(it) },
-                        onToggleShift = { stickyMods = stickyMods.toggleShift(it) },
-                        onToggleWin = { stickyMods = stickyMods.toggleWin(it) },
-                        onSendKey = { keyName ->
-                            val mods = stickyMods
-                            if (mods.hasAny) {
-                                client.sendRawKeyToWindows(
-                                    action = "press",
-                                    code = keyName,
-                                    key = keyName,
-                                    ctrl = mods.ctrl > 0,
-                                    alt = mods.alt > 0,
-                                    shift = mods.shift > 0,
-                                    meta = mods.win > 0
-                                )
-                                stickyMods = mods.consumeOneShots()
-                            } else {
-                                client.sendKeyToWindows(keyName)
-                            }
-                        },
-                        onSendCombo = { code, key, _, c, a, s, m ->
-                            client.sendRawKeyToWindows("press", code, key, ctrl = c, alt = a, shift = s, meta = m)
-                            stickyMods = stickyMods.consumeOneShots()
-                        },
-                        onSelectAll = { client.sendSelectAllToRemote() },
-                        onCopy = { client.sendCopyToRemote() },
-                        onCut = { client.sendCutToRemote() },
-                        onPaste = { client.sendPasteToRemote() },
-                        onUndo = { client.sendUndoToRemote() },
-                        onRedo = { client.sendRawKeyToWindows("press", "KeyY", "y", ctrl = true) },
-                        onHideKeyboard = {
+            // Built-in Windows Virtual Keyboard (used whenever controlled target is Windows!)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = hostImeOpen && state.streamActive && state.streamDirection == "win_to_android" &&
+                    state.remoteOs == "windows" && !viewOnlyLocked,
+                enter = slideInVertically(animationSpec = tween(170)) { it } + fadeIn(tween(130)),
+                exit = slideOutVertically(animationSpec = tween(150)) { it } + fadeOut(tween(110)),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                DuoWindowsVirtualKeyboard(
+                    onSendCombo = { code, key, _, c, a, s, m ->
+                        client.sendRawKeyToWindows("press", code, key, ctrl = c, alt = a, shift = s, meta = m)
+                    },
+                    onSelectAll = { client.sendSelectAllToRemote() },
+                    onCopy = { client.sendCopyToRemote() },
+                    onCut = { client.sendCutToRemote() },
+                    onPaste = { client.sendPasteToRemote() },
+                    onUndo = { client.sendUndoToRemote() },
+                    onRedo = { client.sendRawKeyToWindows("press", "KeyY", "y", ctrl = true) },
+                    onClose = { hostImeOpen = false },
+                    onHeightChangedPx = { h -> if (h > 0) winKbHeightPx = h.toFloat() }
+                )
+            }
+
+            // Compact edit toolbar above Android Host's default keyboard when controlling an Android device!
+            if (hostImeOpen && state.streamActive && state.streamDirection == "win_to_android" &&
+                state.remoteOs == "android" && !viewOnlyLocked
+            ) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .imePadding()
+                        .padding(bottom = 8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xE8141418))
+                        .border(1.dp, Color(0x55EA6526), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        "Chọn hết" to { client.sendSelectAllToRemote() },
+                        "Chép" to { client.sendCopyToRemote() },
+                        "Cắt" to { client.sendCutToRemote() },
+                        "Dán" to { client.sendPasteToRemote() },
+                        "Hoàn tác" to { client.sendUndoToRemote() },
+                        "Ẩn phím" to {
                             imeBridge?.hideSoftKeyboard()
                             hostImeOpen = false
-                            stickyMods = StickyWinMods()
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .imePadding()
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .imePadding()
-                            .padding(bottom = 8.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xE8141418))
-                            .border(1.dp, Color(0x55EA6526), CircleShape)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        listOf(
-                            "Chọn hết" to { client.sendSelectAllToRemote() },
-                            "Chép" to { client.sendCopyToRemote() },
-                            "Cắt" to { client.sendCutToRemote() },
-                            "Dán" to { client.sendPasteToRemote() },
-                            "Hoàn tác" to { client.sendUndoToRemote() },
-                            "Ẩn phím" to {
-                                imeBridge?.hideSoftKeyboard()
-                                hostImeOpen = false
-                            }
-                        ).forEach { (label, action) ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (label == "Ẩn phím") DuoColors.Accent else Color(0xFF24242A))
-                                    .duoInteractive(CircleShape) { action() }
-                                    .padding(horizontal = 9.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (label == "Ẩn phím") DuoColors.OnAccent else Color.White
-                                )
-                            }
+                        }
+                    ).forEach { (label, action) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (label == "Ẩn phím") DuoColors.Accent else Color(0xFF24242A))
+                                .duoInteractive(CircleShape) { action() }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (label == "Ẩn phím") DuoColors.OnAccent else Color.White
+                            )
                         }
                     }
                 }
@@ -2425,12 +2365,7 @@ fun DisplayScreen(
                         label = "Bàn phím",
                         active = hostImeOpen,
                         onClick = {
-                            if (hostImeOpen) {
-                                imeBridge?.hideSoftKeyboard()
-                            } else {
-                                client.queryRemoteImeState(textOnly = true)
-                                imeBridge?.openSoftKeyboard(preserveMirroredBuffer = true)
-                            }
+                            hostImeOpen = !hostImeOpen
                         }
                     )
                     QuickChip("Rotate PC ↻", false) { client.sendRotateWindows("next") }
