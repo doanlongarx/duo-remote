@@ -244,4 +244,53 @@ class WindowsKeyMapperTest {
         assertFalse(DuoVoiceInputHelper.shouldFailoverEngine(android.speech.SpeechRecognizer.ERROR_AUDIO, true))
         assertTrue(DuoVoiceInputHelper.mapSpeechErrorToVietnamese(android.speech.SpeechRecognizer.ERROR_NO_MATCH).isNotBlank())
     }
+
+    @Test
+    fun `RDP selection gesture helper resolves genuine double-click, drag thresholds and clamped floating bar`() {
+        // After long-press drag starts earlier than immediate drag so short words select cleanly
+        assertTrue(RdpSelectionGestureHelper.dragThresholdPx(afterLongPress = true, density = 3f) <
+            RdpSelectionGestureHelper.dragThresholdPx(afterLongPress = false, density = 3f))
+        assertTrue(RdpSelectionGestureHelper.shouldStartDrag(14f, afterLongPress = true, density = 3f))
+        assertFalse(RdpSelectionGestureHelper.shouldStartDrag(6f, afterLongPress = false, density = 3f))
+        assertTrue(RdpSelectionGestureHelper.isTapAndDragWindow(320L))
+        assertFalse(RdpSelectionGestureHelper.isTapAndDragWindow(500L))
+
+        // Consecutive taps near same spot lock onto tap #1's exact remote pixel for true Windows Double/Triple-Click
+        val tap1 = RdpSelectionGestureHelper.resolveMultiTap(
+            tapViewX = 400f, tapViewY = 300f, remoteX = 800, remoteY = 500,
+            nowMs = 1000L, lastTapMs = 0L, lastTapViewX = 0f, lastTapViewY = 0f,
+            lastTapRemoteX = -1, lastTapRemoteY = -1, prevTapCount = 0, density = 3f
+        )
+        assertEquals(1, tap1.tapCount)
+        assertEquals(800, tap1.clickX)
+        assertFalse(tap1.isWordOrLineSelection)
+
+        val tap2 = RdpSelectionGestureHelper.resolveMultiTap(
+            tapViewX = 414f, tapViewY = 308f, remoteX = 825, remoteY = 515,
+            nowMs = 1220L, lastTapMs = 1000L, lastTapViewX = 400f, lastTapViewY = 300f,
+            lastTapRemoteX = 800, lastTapRemoteY = 500, prevTapCount = 1, density = 3f
+        )
+        assertEquals(2, tap2.tapCount)
+        assertEquals(800, tap2.clickX) // locked to exact anchor pixel so Windows SM_CXDOUBLECLK succeeds!
+        assertEquals(500, tap2.clickY)
+        assertTrue(tap2.isWordOrLineSelection)
+
+        val tap3 = RdpSelectionGestureHelper.resolveMultiTap(
+            tapViewX = 406f, tapViewY = 304f, remoteX = 812, remoteY = 508,
+            nowMs = 1450L, lastTapMs = 1220L, lastTapViewX = 414f, lastTapViewY = 308f,
+            lastTapRemoteX = 800, lastTapRemoteY = 500, prevTapCount = 2, density = 3f
+        )
+        assertEquals(3, tap3.tapCount)
+        assertEquals(800, tap3.clickX)
+        assertTrue(tap3.isWordOrLineSelection)
+
+        // Floating Copy/Cut/Paste bar clamps inside screen bounds even near top-left edge
+        val (bx, by) = RdpSelectionGestureHelper.computeFloatingBarOffsetPx(
+            anchorScreenX = 20f, anchorScreenY = 30f,
+            viewportW = 2400f, viewportH = 1080f,
+            barWidthPx = 880f, barHeightPx = 114f, density = 3f
+        )
+        assertTrue(bx >= 36)
+        assertTrue(by >= 100) // flips below selection when too close to top HUD
+    }
 }

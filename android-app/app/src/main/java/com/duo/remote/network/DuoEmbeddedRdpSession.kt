@@ -75,6 +75,9 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     private val pendingMoveY = AtomicInteger(-1)
     private val moveFlushScheduled = AtomicBoolean(false)
     @Volatile private var lastMoveSentNs: Long = 0L
+    @Volatile private var draggingActive: Boolean = false
+    @Volatile private var lastSyncedClipText: String = ""
+    @Volatile private var lastRemoteCopyWallMs: Long = 0L
 
     // VSync frame coalescing + live FPS telemetry
     val frameDirty = AtomicBoolean(false)
@@ -630,6 +633,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
                 override fun OnRemoteClipboardChanged(data: String?) {
                     if (data.isNullOrEmpty()) return
+                    lastSyncedClipText = data
                     runCatching {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("DUO RDP", data))
@@ -953,14 +957,15 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         onFrameUpdated?.invoke()
         pendingMoveX.set(x)
         pendingMoveY.set(y)
+        val intervalNs = if (draggingActive) 8_000_000L else 16_000_000L
         val nowNs = System.nanoTime()
         val elapsedNs = nowNs - lastMoveSentNs
-        if (elapsedNs >= 16_000_000L) {
+        if (elapsedNs >= intervalNs) {
             if (moveFlushScheduled.compareAndSet(false, true)) {
                 inputExecutor.execute { flushPendingMouseMove() }
             }
         } else if (moveFlushScheduled.compareAndSet(false, true)) {
-            val delayMs = ((16_000_000L - elapsedNs) / 1_000_000L).coerceIn(1L, 16L)
+            val delayMs = ((intervalNs - elapsedNs) / 1_000_000L).coerceIn(1L, 16L)
             inputExecutor.schedule({ flushPendingMouseMove() }, delayMs, TimeUnit.MILLISECONDS)
         }
     }
@@ -978,9 +983,40 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         }
     }
 
+    /**
+     * Atomically starts a left-button mouse drag (for finger text selection / window dragging):
+     * 1) Moves cursor to exact start anchor (startX, startY)
+     * 2) Presses Left Mouse Button down at (startX, startY)
+     * 3) Immediately drags to (curX, curY) with zero 16ms throttle stall!
+     */
+    fun beginMouseDrag(startX: Int, startY: Int, curX: Int, curY: Int) {
+        val inst = instancePtr
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
+        draggingActive = true
+        cursorRemoteX = curX
+        cursorRemoteY = curY
+        onFrameUpdated?.invoke()
+        pendingMoveX.set(-1)
+        pendingMoveY.set(-1)
+        val downFlags = LibFreeRDP.PTRFLAGS_LBUTTON or LibFreeRDP.PTRFLAGS_DOWN
+        inputExecutor.execute {
+            val ok = runCatching {
+                val m1 = LibFreeRDP.sendCursorEvent(inst, startX, startY, LibFreeRDP.PTRFLAGS_MOVE)
+                val d = LibFreeRDP.sendCursorEvent(inst, startX, startY, downFlags)
+                val m2 = if (curX != startX || curY != startY) {
+                    LibFreeRDP.sendCursorEvent(inst, curX, curY, LibFreeRDP.PTRFLAGS_MOVE)
+                } else false
+                lastMoveSentNs = System.nanoTime()
+                m1 || d || m2
+            }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
+        }
+    }
+
     fun sendMouseLeft(x: Int, y: Int, down: Boolean) {
         val inst = instancePtr
         if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
+        draggingActive = down
         cursorRemoteX = x
         cursorRemoteY = y
         onFrameUpdated?.invoke()
@@ -988,7 +1024,14 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         pendingMoveX.set(-1)
         pendingMoveY.set(-1)
         inputExecutor.execute {
-            val ok = runCatching { LibFreeRDP.sendCursorEvent(inst, x, y, flags) }.getOrDefault(false)
+            val ok = runCatching {
+                // ALWAYS flush PTRFLAGS_MOVE to (x, y) BEFORE pressing or releasing Left Button!
+                // Guarantees short/fast finger text selections reach exact end point before button release.
+                val m = LibFreeRDP.sendCursorEvent(inst, x, y, LibFreeRDP.PTRFLAGS_MOVE)
+                val b = LibFreeRDP.sendCursorEvent(inst, x, y, flags)
+                lastMoveSentNs = System.nanoTime()
+                m || b
+            }.getOrDefault(false)
             if (ok && _state.value.reconnecting) markSessionAlive()
         }
     }
@@ -996,12 +1039,16 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     fun sendMouseClick(x: Int, y: Int, rightButton: Boolean = false) {
         val inst = instancePtr
         if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
+        draggingActive = false
         cursorRemoteX = x
         cursorRemoteY = y
         onFrameUpdated?.invoke()
+        pendingMoveX.set(-1)
+        pendingMoveY.set(-1)
         val btn = if (rightButton) LibFreeRDP.PTRFLAGS_RBUTTON else LibFreeRDP.PTRFLAGS_LBUTTON
         inputExecutor.execute {
             val ok = runCatching {
+                LibFreeRDP.sendCursorEvent(inst, x, y, LibFreeRDP.PTRFLAGS_MOVE)
                 val a = LibFreeRDP.sendCursorEvent(inst, x, y, btn or LibFreeRDP.PTRFLAGS_DOWN)
                 val b = LibFreeRDP.sendCursorEvent(inst, x, y, btn)
                 a || b
@@ -1195,6 +1242,14 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
     }.getOrDefault("")
 
+    private fun syncAndroidClipboardIfChangedLocked(inst: Long, clip: String) {
+        val recentRemoteCopy = (System.currentTimeMillis() - lastRemoteCopyWallMs) < 1200L
+        if (clip.isNotEmpty() && clip != lastSyncedClipText && !recentRemoteCopy) {
+            runCatching { LibFreeRDP.sendClipboardData(inst, clip) }
+            lastSyncedClipText = clip
+        }
+    }
+
     /**
      * Sends a raw Windows Virtual-Key press/release directly to FreeRDP (for physical USB/BT keyboards
      * so Alt+Tab hold, Ctrl+Shift+*, Win+*, F1..F12, and all Windows shortcuts work 1:1!).
@@ -1206,7 +1261,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         inputExecutor.execute {
             val ok = runCatching {
                 if (clip.isNotEmpty()) {
-                    runCatching { LibFreeRDP.sendClipboardData(inst, clip) }
+                    syncAndroidClipboardIfChangedLocked(inst, clip)
                 }
                 LibFreeRDP.sendKeyEvent(inst, vk, down)
             }.getOrDefault(false)
@@ -1227,11 +1282,14 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     ) {
         val inst = instancePtr
         if (inst == 0L || vk == 0 || (!_state.value.connected && !_state.value.reconnecting)) return
+        if (ctrl && !alt && !meta && (vk == VK_C || vk == VK_X)) {
+            lastRemoteCopyWallMs = System.currentTimeMillis()
+        }
         val clip = if (ctrl && !alt && !meta && vk == VK_V) readLocalAndroidClipboardText() else ""
         inputExecutor.execute {
             val ok = runCatching {
                 if (clip.isNotEmpty()) {
-                    runCatching { LibFreeRDP.sendClipboardData(inst, clip) }
+                    syncAndroidClipboardIfChangedLocked(inst, clip)
                 }
                 if (ctrl) LibFreeRDP.sendKeyEvent(inst, VK_LCONTROL, true)
                 if (alt) LibFreeRDP.sendKeyEvent(inst, VK_LMENU, true)
@@ -1296,15 +1354,21 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                     return r
                 }
                 when (key) {
-                    "Ctrl+C", "Copy" -> ctrlTap(VK_C)
+                    "Ctrl+C", "Copy" -> {
+                        lastRemoteCopyWallMs = System.currentTimeMillis()
+                        ctrlTap(VK_C)
+                    }
                     "Ctrl+V", "Paste" -> {
                         val clip = readLocalAndroidClipboardText()
                         if (clip.isNotEmpty()) {
-                            runCatching { LibFreeRDP.sendClipboardData(inst, clip) }
+                            syncAndroidClipboardIfChangedLocked(inst, clip)
                         }
                         ctrlTap(VK_V)
                     }
-                    "Ctrl+X", "Cut" -> ctrlTap(VK_X)
+                    "Ctrl+X", "Cut" -> {
+                        lastRemoteCopyWallMs = System.currentTimeMillis()
+                        ctrlTap(VK_X)
+                    }
                     "Ctrl+A", "SelectAll" -> ctrlTap(VK_A)
                     "Ctrl+Z", "Undo" -> ctrlTap(VK_Z)
                     "Ctrl+Y", "Redo" -> ctrlTap(VK_Y)

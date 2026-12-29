@@ -363,6 +363,9 @@ fun EmbeddedRdpScreen(
     var lastVirtualKeyMs by remember { mutableStateOf(0L) }
     var canvasViewRef by remember { mutableStateOf<EmbeddedRdpCanvasView?>(null) }
     var holdRingPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var dragSelectActive by remember { mutableStateOf(false) }
+    var selectionBarAnchorPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    val latestHostImeOpen by rememberUpdatedState(hostImeOpen)
     var orientationOverride by remember { mutableIntStateOf(0) }
     val stageFocusRequester = remember { FocusRequester() }
     val hudToggleFocus = remember { FocusRequester() }
@@ -376,6 +379,8 @@ fun EmbeddedRdpScreen(
         if (viewOnlyLocked) {
             showViewOnlyBanner = true
             hostImeOpen = false
+            dragSelectActive = false
+            selectionBarAnchorPx = null
             kotlinx.coroutines.delay(3000L)
             showViewOnlyBanner = false
         } else {
@@ -384,6 +389,10 @@ fun EmbeddedRdpScreen(
             lockedPanX = 0f
             lockedPanY = 0f
         }
+    }
+
+    LaunchedEffect(hostImeOpen) {
+        if (hostImeOpen) selectionBarAnchorPx = null
     }
 
     val hostActivity = remember(context) {
@@ -605,6 +614,7 @@ fun EmbeddedRdpScreen(
             animationSpec = tween(durationMillis = 190),
             label = "rdpImeViewportLift"
         )
+        val latestImeShiftPx by rememberUpdatedState(animatedImeShiftPx)
 
         // 1. Live Native FreeRDP Surface Canvas (lifts smoothly up when Input Assist opens keyboard so Windows input line is 100% visible!)
         Box(
@@ -637,6 +647,12 @@ fun EmbeddedRdpScreen(
                     var lastTapTs = 0L
                     var lastTapX = 0f
                     var lastTapY = 0f
+                    var lastTapRx = -1
+                    var lastTapRy = -1
+                    var lastTapCount = 0
+                    var dragStartViewX = 0f
+                    var dragStartViewY = 0f
+                    var dragMovedAfterStart = 0f
                     var movedDist = 0f
                     var maxPointers = 1
                     var dragging = false
@@ -795,17 +811,20 @@ fun EmbeddedRdpScreen(
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 cancelHold(v)
+                                selectionBarAnchorPx = null
+                                dragSelectActive = false
                                 downX = ev.x; downY = ev.y
                                 prevX = ev.x; prevY = ev.y
                                 val now = System.currentTimeMillis()
                                 downTs = now
                                 movedDist = 0f
+                                dragMovedAfterStart = 0f
                                 maxPointers = 1
                                 dragging = false
                                 twoFingerScrolling = false
                                 longPressArmed = false
                                 if (latestTrackpadMode) {
-                                    tpDragging = (now - lastTapTs < 280L) && tpCursorRx >= 0
+                                    tpDragging = RdpSelectionGestureHelper.isTapAndDragWindow(now - lastTapTs) && tpCursorRx >= 0
                                     tpAimStabilized = !tpDragging && tpCursorRx >= 0 && WindowsTrackpadMapper.shouldHoldAimedCursor(
                                         downX = ev.x,
                                         downY = ev.y,
@@ -822,7 +841,10 @@ fun EmbeddedRdpScreen(
                                         }
                                     }
                                     if (tpDragging && tpCursorRx >= 0) {
-                                        session.sendMouseLeft(tpCursorRx, tpCursorRy, true)
+                                        session.beginMouseDrag(tpCursorRx, tpCursorRy, tpCursorRx, tpCursorRy)
+                                        dragSelectActive = true
+                                        dragStartViewX = tpCursorViewX
+                                        dragStartViewY = tpCursorViewY
                                     }
                                 } else {
                                     tpDragging = false
@@ -831,7 +853,7 @@ fun EmbeddedRdpScreen(
                                     }
                                 }
                                 val r = Runnable {
-                                    if (maxPointers == 1 && movedDist < 24f && !dragging && !tpDragging) {
+                                    if (maxPointers == 1 && movedDist < 22f && !dragging && !tpDragging) {
                                         longPressArmed = true
                                         runCatching { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
                                         holdRingPx = if (latestTrackpadMode && tpCursorRx >= 0) {
@@ -842,11 +864,12 @@ fun EmbeddedRdpScreen(
                                     }
                                 }
                                 longPressRunnable = r
-                                v.postDelayed(r, 450L)
+                                v.postDelayed(r, RdpSelectionGestureHelper.LONG_PRESS_ARM_MS)
                             }
                             MotionEvent.ACTION_POINTER_DOWN -> {
                                 cancelHold(v)
                                 longPressArmed = false
+                                dragSelectActive = false
                                 if (dragging) {
                                     mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
                                         session.sendMouseLeft(rx, ry, false)
@@ -884,17 +907,25 @@ fun EmbeddedRdpScreen(
                                     val d = hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble()).toFloat()
                                     if (d > movedDist) movedDist = d
                                     if (latestTrackpadMode) {
-                                        if (longPressArmed && !tpDragging && d > 16f) {
+                                        if (longPressArmed && !tpDragging &&
+                                            RdpSelectionGestureHelper.shouldStartDrag(d, afterLongPress = true, density = screenDensity)
+                                        ) {
                                             cancelHold(v)
                                             longPressArmed = false
                                             if (tpCursorRx >= 0) {
-                                                session.sendMouseLeft(tpCursorRx, tpCursorRy, true)
+                                                session.beginMouseDrag(tpCursorRx, tpCursorRy, tpCursorRx, tpCursorRy)
                                                 tpDragging = true
+                                                dragSelectActive = true
+                                                dragStartViewX = tpCursorViewX
+                                                dragStartViewY = tpCursorViewY
+                                                dragMovedAfterStart = 0f
                                             }
-                                        } else if (d > 16f) {
+                                        } else if (d > 14f) {
                                             cancelHold(v)
                                         }
-                                        if (tpAimStabilized && tpCursorRx >= 0) {
+                                        // CRITICAL: When tpDragging is active, ALWAYS move purely relatively from locked
+                                        // cursor anchor so the cursor NEVER teleports away from the text being highlighted!
+                                        if ((tpDragging || tpAimStabilized) && tpCursorRx >= 0) {
                                             val scale = getRemoteScale()
                                             val rSize = getRemoteSize()
                                             if (scale != null && rSize != null) {
@@ -902,6 +933,12 @@ fun EmbeddedRdpScreen(
                                                 tpCursorRy = (tpCursorRy + (dy * scale.second).roundToInt()).coerceIn(0, rSize.second - 1)
                                                 tpCursorViewX += dx
                                                 tpCursorViewY += dy
+                                                if (tpDragging) {
+                                                    dragMovedAfterStart = hypot(
+                                                        (tpCursorViewX - dragStartViewX).toDouble(),
+                                                        (tpCursorViewY - dragStartViewY).toDouble()
+                                                    ).toFloat()
+                                                }
                                                 session.sendMouseMove(tpCursorRx, tpCursorRy)
                                             }
                                         } else {
@@ -912,18 +949,25 @@ fun EmbeddedRdpScreen(
                                             }
                                         }
                                     } else {
-                                        if (d > 20f) {
+                                        if (RdpSelectionGestureHelper.shouldStartDrag(d, afterLongPress = longPressArmed, density = screenDensity)) {
                                             cancelHold(v)
                                             longPressArmed = false
                                             if (!dragging) {
-                                                mapViewToRemote(downX, downY)?.let { (rx, ry) ->
-                                                    session.sendMouseLeft(rx, ry, true)
+                                                val startPt = mapViewToRemote(downX, downY)
+                                                val curPt = mapViewToRemote(ev.x, ev.y) ?: startPt
+                                                if (startPt != null && curPt != null) {
+                                                    session.beginMouseDrag(startPt.first, startPt.second, curPt.first, curPt.second)
                                                     dragging = true
+                                                    dragSelectActive = true
+                                                    dragStartViewX = downX
+                                                    dragStartViewY = downY
+                                                }
+                                            } else {
+                                                mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
+                                                    session.sendMouseMove(rx, ry)
                                                 }
                                             }
-                                            mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
-                                                session.sendMouseMove(rx, ry)
-                                            }
+                                            dragMovedAfterStart = d
                                         }
                                     }
                                     prevX = ev.x; prevY = ev.y
@@ -931,9 +975,11 @@ fun EmbeddedRdpScreen(
                             }
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                 cancelHold(v)
+                                dragSelectActive = false
+                                val isCancel = ev.actionMasked == MotionEvent.ACTION_CANCEL
                                 val elapsed = System.currentTimeMillis() - downTs
                                 if (latestTrackpadMode) {
-                                    if (ev.actionMasked != MotionEvent.ACTION_CANCEL && movedDist >= 12f) {
+                                    if (!isCancel && movedDist >= 12f) {
                                         tpLastLiftX = ev.x
                                         tpLastLiftY = ev.y
                                         tpLastLiftTs = System.currentTimeMillis()
@@ -943,29 +989,53 @@ fun EmbeddedRdpScreen(
                                             if (tpCursorRx >= 0) session.sendMouseLeft(tpCursorRx, tpCursorRy, false)
                                             tpDragging = false
                                             lastTapTs = 0L
+                                            lastTapCount = 0
+                                            if (!isCancel && !latestHostImeOpen &&
+                                                RdpSelectionGestureHelper.shouldShowSelectionBarAfterDrag(dragMovedAfterStart, screenDensity)
+                                            ) {
+                                                selectionBarAnchorPx = ((dragStartViewX + tpCursorViewX) / 2f) to
+                                                    (minOf(dragStartViewY, tpCursorViewY) - latestImeShiftPx)
+                                            }
                                         }
                                         twoFingerScrolling -> {
                                             twoFingerScrolling = false
                                         }
-                                        maxPointers >= 2 && elapsed < 450L -> {
+                                        !isCancel && maxPointers >= 2 && elapsed < 450L -> {
                                             if (tpCursorRx >= 0) session.sendMouseClick(tpCursorRx, tpCursorRy, rightButton = true)
                                         }
-                                        longPressArmed -> {
+                                        !isCancel && longPressArmed -> {
                                             if (tpCursorRx >= 0) session.sendMouseClick(tpCursorRx, tpCursorRy, rightButton = true)
                                             longPressArmed = false
                                         }
-                                        movedDist < 20f && elapsed < 360L && tpCursorRx >= 0 -> {
+                                        !isCancel && movedDist < 20f && elapsed < 360L && tpCursorRx >= 0 -> {
                                             val now = System.currentTimeMillis()
-                                            if (now - lastTapTs < 280L) {
-                                                session.sendMouseDoubleClick(tpCursorRx, tpCursorRy)
-                                                lastTapTs = 0L
-                                            } else {
-                                                session.sendMouseClick(tpCursorRx, tpCursorRy, rightButton = false)
-                                                lastTapTs = now
+                                            val res = RdpSelectionGestureHelper.resolveMultiTap(
+                                                tapViewX = tpCursorViewX,
+                                                tapViewY = tpCursorViewY,
+                                                remoteX = tpCursorRx,
+                                                remoteY = tpCursorRy,
+                                                nowMs = now,
+                                                lastTapMs = lastTapTs,
+                                                lastTapViewX = lastTapX,
+                                                lastTapViewY = lastTapY,
+                                                lastTapRemoteX = lastTapRx,
+                                                lastTapRemoteY = lastTapRy,
+                                                prevTapCount = lastTapCount,
+                                                density = screenDensity
+                                            )
+                                            session.sendMouseClick(res.clickX, res.clickY, rightButton = false)
+                                            lastTapTs = now
+                                            lastTapX = tpCursorViewX
+                                            lastTapY = tpCursorViewY
+                                            lastTapRx = res.clickX
+                                            lastTapRy = res.clickY
+                                            lastTapCount = res.tapCount
+                                            if (res.isWordOrLineSelection && !latestHostImeOpen) {
+                                                selectionBarAnchorPx = tpCursorViewX to (tpCursorViewY - latestImeShiftPx)
                                             }
                                             val rSz = getRemoteSize()
-                                            val nx = if (rSz != null && rSz.first > 0) (tpCursorRx / rSz.first.toFloat()).coerceIn(0f, 1f) else -1f
-                                            val ny = if (rSz != null && rSz.second > 0) (tpCursorRy / rSz.second.toFloat()).coerceIn(0f, 1f) else -1f
+                                            val nx = if (rSz != null && rSz.first > 0) (res.clickX / rSz.first.toFloat()).coerceIn(0f, 1f) else -1f
+                                            val ny = if (rSz != null && rSz.second > 0) (res.clickY / rSz.second.toFloat()).coerceIn(0f, 1f) else -1f
                                             scheduleTapImeProbe(v, nx, ny)
                                         }
                                     }
@@ -975,36 +1045,58 @@ fun EmbeddedRdpScreen(
                                         dragging -> {
                                             pt?.let { (rx, ry) -> session.sendMouseLeft(rx, ry, false) }
                                             dragging = false
+                                            lastTapTs = 0L
+                                            lastTapCount = 0
+                                            if (!isCancel && !latestHostImeOpen &&
+                                                RdpSelectionGestureHelper.shouldShowSelectionBarAfterDrag(dragMovedAfterStart, screenDensity)
+                                            ) {
+                                                selectionBarAnchorPx = ((dragStartViewX + ev.x) / 2f) to
+                                                    (minOf(dragStartViewY, ev.y) - latestImeShiftPx)
+                                            }
                                         }
                                         twoFingerScrolling -> {
                                             twoFingerScrolling = false
                                         }
-                                        maxPointers >= 2 && elapsed < 450L -> {
+                                        !isCancel && maxPointers >= 2 && elapsed < 450L -> {
                                             mapViewToRemote(downX, downY)?.let { (rx, ry) ->
                                                 session.sendMouseClick(rx, ry, rightButton = true)
                                             }
                                         }
-                                        longPressArmed -> {
+                                        !isCancel && longPressArmed -> {
                                             mapViewToRemote(downX, downY)?.let { (rx, ry) ->
                                                 session.sendMouseClick(rx, ry, rightButton = true)
                                             }
                                             longPressArmed = false
                                         }
-                                        pt != null -> {
+                                        !isCancel && pt != null -> {
                                             val now = System.currentTimeMillis()
-                                            val tapDelta = hypot((ev.x - lastTapX).toDouble(), (ev.y - lastTapY).toDouble())
-                                            if (now - lastTapTs < 300L && tapDelta < 48.0) {
-                                                session.sendMouseDoubleClick(pt.first, pt.second)
-                                                lastTapTs = 0L
-                                            } else {
-                                                session.sendMouseClick(pt.first, pt.second, rightButton = false)
-                                                lastTapTs = now
-                                                lastTapX = ev.x
-                                                lastTapY = ev.y
+                                            val res = RdpSelectionGestureHelper.resolveMultiTap(
+                                                tapViewX = ev.x,
+                                                tapViewY = ev.y,
+                                                remoteX = pt.first,
+                                                remoteY = pt.second,
+                                                nowMs = now,
+                                                lastTapMs = lastTapTs,
+                                                lastTapViewX = lastTapX,
+                                                lastTapViewY = lastTapY,
+                                                lastTapRemoteX = lastTapRx,
+                                                lastTapRemoteY = lastTapRy,
+                                                prevTapCount = lastTapCount,
+                                                density = screenDensity
+                                            )
+                                            session.sendMouseClick(res.clickX, res.clickY, rightButton = false)
+                                            lastTapTs = now
+                                            lastTapX = ev.x
+                                            lastTapY = ev.y
+                                            lastTapRx = res.clickX
+                                            lastTapRy = res.clickY
+                                            lastTapCount = res.tapCount
+                                            if (res.isWordOrLineSelection && !latestHostImeOpen) {
+                                                selectionBarAnchorPx = ev.x to (ev.y - latestImeShiftPx)
                                             }
                                             val rSz = getRemoteSize()
-                                            val nx = if (rSz != null && rSz.first > 0) (pt.first / rSz.first.toFloat()).coerceIn(0f, 1f) else -1f
-                                            val ny = if (rSz != null && rSz.second > 0) (pt.second / rSz.second.toFloat()).coerceIn(0f, 1f) else -1f
+                                            val nx = if (rSz != null && rSz.first > 0) (res.clickX / rSz.first.toFloat()).coerceIn(0f, 1f) else -1f
+                                            val ny = if (rSz != null && rSz.second > 0) (res.clickY / rSz.second.toFloat()).coerceIn(0f, 1f) else -1f
                                             scheduleTapImeProbe(v, nx, ny)
                                         }
                                     }
@@ -1051,17 +1143,62 @@ fun EmbeddedRdpScreen(
             }
         }
 
-        // Hold ring for long-press right-click
+        // Hold ring for long-press right-click / drag-select arming (shifted smoothly with keyboard viewport lift!)
         holdRingPx?.let { (rx, ry) ->
-            val halfPx = with(LocalDensity.current) { 23.dp.toPx() }
+            val halfPx = with(density) { 23.dp.toPx() }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .offset { IntOffset((rx - halfPx).roundToInt(), (ry - halfPx).roundToInt()) }
+                    .offset { IntOffset((rx - halfPx).roundToInt(), (ry - animatedImeShiftPx - halfPx).roundToInt()) }
                     .size(46.dp)
                     .clip(CircleShape)
                     .background(Color(0x33EA6526))
                     .border(2.dp, DuoColors.Accent, CircleShape)
+            )
+        }
+
+        // Live indicator while dragging finger to highlight text
+        if (dragSelectActive && rdpState.connected && !viewOnlyLocked) {
+            RdpDragSelectionIndicatorPill(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+            )
+        }
+
+        // Floating Copy / Cut / Paste / Select All action bar right next to highlighted text when keyboard is closed
+        selectionBarAnchorPx?.takeIf { !hostImeOpen && !viewOnlyLocked && rdpState.connected }?.let { (ax, ay) ->
+            val barW = with(density) { 296.dp.toPx() }
+            val barH = with(density) { 38.dp.toPx() }
+            val (bx, by) = RdpSelectionGestureHelper.computeFloatingBarOffsetPx(
+                anchorScreenX = ax,
+                anchorScreenY = ay,
+                viewportW = viewportW,
+                viewportH = viewportH,
+                barWidthPx = barW,
+                barHeightPx = barH,
+                density = density.density
+            )
+            RdpFloatingSelectionActionBar(
+                offsetX = bx,
+                offsetY = by,
+                onCopy = {
+                    session.sendSpecialKey("Ctrl+C")
+                    selectionBarAnchorPx = null
+                },
+                onCut = {
+                    session.sendSpecialKey("Ctrl+X")
+                    selectionBarAnchorPx = null
+                },
+                onPaste = {
+                    session.sendSpecialKey("Ctrl+V")
+                    selectionBarAnchorPx = null
+                },
+                onSelectAll = {
+                    session.sendSpecialKey("Ctrl+A")
+                },
+                onDismiss = { selectionBarAnchorPx = null },
+                modifier = Modifier.align(Alignment.TopStart)
             )
         }
 
