@@ -364,8 +364,11 @@ fun EmbeddedRdpScreen(
     var canvasViewRef by remember { mutableStateOf<EmbeddedRdpCanvasView?>(null) }
     var holdRingPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var dragSelectActive by remember { mutableStateOf(false) }
-    var selectionBarAnchorPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var dragSelectHintText by remember { mutableStateOf("Đang bôi đen · Kéo để mở rộng hoặc thả tay") }
+    var textSelectionOverlay by remember { mutableStateOf<RdpTextSelectionOverlayState?>(null) }
+    var handleUsedShiftDrag by remember { mutableStateOf(false) }
     val latestHostImeOpen by rememberUpdatedState(hostImeOpen)
+    val latestRemoteImeActive by rememberUpdatedState(remoteImeField.active)
     var orientationOverride by remember { mutableIntStateOf(0) }
     val stageFocusRequester = remember { FocusRequester() }
     val hudToggleFocus = remember { FocusRequester() }
@@ -380,7 +383,7 @@ fun EmbeddedRdpScreen(
             showViewOnlyBanner = true
             hostImeOpen = false
             dragSelectActive = false
-            selectionBarAnchorPx = null
+            textSelectionOverlay = null
             kotlinx.coroutines.delay(3000L)
             showViewOnlyBanner = false
         } else {
@@ -389,10 +392,6 @@ fun EmbeddedRdpScreen(
             lockedPanX = 0f
             lockedPanY = 0f
         }
-    }
-
-    LaunchedEffect(hostImeOpen) {
-        if (hostImeOpen) selectionBarAnchorPx = null
     }
 
     val hostActivity = remember(context) {
@@ -652,7 +651,10 @@ fun EmbeddedRdpScreen(
                     var lastTapCount = 0
                     var dragStartViewX = 0f
                     var dragStartViewY = 0f
+                    var dragStartRx = -1
+                    var dragStartRy = -1
                     var dragMovedAfterStart = 0f
+                    var wordLongPressActive = false
                     var movedDist = 0f
                     var maxPointers = 1
                     var dragging = false
@@ -811,8 +813,9 @@ fun EmbeddedRdpScreen(
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 cancelHold(v)
-                                selectionBarAnchorPx = null
+                                textSelectionOverlay = null
                                 dragSelectActive = false
+                                wordLongPressActive = false
                                 downX = ev.x; downY = ev.y
                                 prevX = ev.x; prevY = ev.y
                                 val now = System.currentTimeMillis()
@@ -842,9 +845,12 @@ fun EmbeddedRdpScreen(
                                     }
                                     if (tpDragging && tpCursorRx >= 0) {
                                         session.beginMouseDrag(tpCursorRx, tpCursorRy, tpCursorRx, tpCursorRy)
+                                        dragSelectHintText = "Đang bôi đen · Kéo để mở rộng hoặc thả tay"
                                         dragSelectActive = true
                                         dragStartViewX = tpCursorViewX
                                         dragStartViewY = tpCursorViewY
+                                        dragStartRx = tpCursorRx
+                                        dragStartRy = tpCursorRy
                                     }
                                 } else {
                                     tpDragging = false
@@ -853,13 +859,49 @@ fun EmbeddedRdpScreen(
                                     }
                                 }
                                 val r = Runnable {
-                                    if (maxPointers == 1 && movedDist < 22f && !dragging && !tpDragging) {
-                                        longPressArmed = true
+                                    if (maxPointers == 1 && movedDist < 22f && !dragging && !tpDragging && !wordLongPressActive) {
                                         runCatching { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
-                                        holdRingPx = if (latestTrackpadMode && tpCursorRx >= 0) {
-                                            tpCursorViewX to tpCursorViewY
+                                        val isTextCtx = RdpSelectionGestureHelper.shouldLongPressSelectWord(
+                                            pointerIsIBeam = session.pointerIsIBeam,
+                                            keyboardOpen = latestHostImeOpen,
+                                            remoteInputActive = latestRemoteImeActive
+                                        )
+                                        if (isTextCtx) {
+                                            // ANDROID-STYLE LONG-PRESS: immediately highlight the word under the finger
+                                            // via Double-Click-and-Hold so dragging expands selection & lifting shows
+                                            // Android teardrop handles + Copy/Cut/Paste bar!
+                                            val pt = if (latestTrackpadMode && tpCursorRx >= 0) {
+                                                tpCursorRx to tpCursorRy
+                                            } else {
+                                                mapViewToRemote(downX, downY)
+                                            }
+                                            if (pt != null) {
+                                                wordLongPressActive = true
+                                                longPressArmed = false
+                                                holdRingPx = null
+                                                session.beginWordSelectionDrag(pt.first, pt.second)
+                                                dragSelectHintText = "Đã bôi đen từ · Kéo để mở rộng hoặc thả tay"
+                                                dragSelectActive = true
+                                                if (latestTrackpadMode) {
+                                                    tpDragging = true
+                                                    dragStartViewX = tpCursorViewX
+                                                    dragStartViewY = tpCursorViewY
+                                                } else {
+                                                    dragging = true
+                                                    dragStartViewX = downX
+                                                    dragStartViewY = downY
+                                                }
+                                                dragStartRx = pt.first
+                                                dragStartRy = pt.second
+                                                dragMovedAfterStart = 0f
+                                            }
                                         } else {
-                                            downX to downY
+                                            longPressArmed = true
+                                            holdRingPx = if (latestTrackpadMode && tpCursorRx >= 0) {
+                                                tpCursorViewX to tpCursorViewY
+                                            } else {
+                                                downX to downY
+                                            }
                                         }
                                     }
                                 }
@@ -870,6 +912,7 @@ fun EmbeddedRdpScreen(
                                 cancelHold(v)
                                 longPressArmed = false
                                 dragSelectActive = false
+                                wordLongPressActive = false
                                 if (dragging) {
                                     mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
                                         session.sendMouseLeft(rx, ry, false)
@@ -915,9 +958,12 @@ fun EmbeddedRdpScreen(
                                             if (tpCursorRx >= 0) {
                                                 session.beginMouseDrag(tpCursorRx, tpCursorRy, tpCursorRx, tpCursorRy)
                                                 tpDragging = true
+                                                dragSelectHintText = "Đang bôi đen · Kéo để mở rộng hoặc thả tay"
                                                 dragSelectActive = true
                                                 dragStartViewX = tpCursorViewX
                                                 dragStartViewY = tpCursorViewY
+                                                dragStartRx = tpCursorRx
+                                                dragStartRy = tpCursorRy
                                                 dragMovedAfterStart = 0f
                                             }
                                         } else if (d > 14f) {
@@ -949,7 +995,13 @@ fun EmbeddedRdpScreen(
                                             }
                                         }
                                     } else {
-                                        if (RdpSelectionGestureHelper.shouldStartDrag(d, afterLongPress = longPressArmed, density = screenDensity)) {
+                                        if (wordLongPressActive) {
+                                            // Already holding left button from long-press word highlight: drag smoothly expands!
+                                            mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
+                                                session.sendMouseMove(rx, ry)
+                                            }
+                                            dragMovedAfterStart = d
+                                        } else if (RdpSelectionGestureHelper.shouldStartDrag(d, afterLongPress = longPressArmed, density = screenDensity)) {
                                             cancelHold(v)
                                             longPressArmed = false
                                             if (!dragging) {
@@ -958,9 +1010,12 @@ fun EmbeddedRdpScreen(
                                                 if (startPt != null && curPt != null) {
                                                     session.beginMouseDrag(startPt.first, startPt.second, curPt.first, curPt.second)
                                                     dragging = true
+                                                    dragSelectHintText = "Đang bôi đen · Kéo để mở rộng hoặc thả tay"
                                                     dragSelectActive = true
                                                     dragStartViewX = downX
                                                     dragStartViewY = downY
+                                                    dragStartRx = startPt.first
+                                                    dragStartRy = startPt.second
                                                 }
                                             } else {
                                                 mapViewToRemote(ev.x, ev.y)?.let { (rx, ry) ->
@@ -978,6 +1033,8 @@ fun EmbeddedRdpScreen(
                                 dragSelectActive = false
                                 val isCancel = ev.actionMasked == MotionEvent.ACTION_CANCEL
                                 val elapsed = System.currentTimeMillis() - downTs
+                                val wasWordHold = wordLongPressActive
+                                wordLongPressActive = false
                                 if (latestTrackpadMode) {
                                     if (!isCancel && movedDist >= 12f) {
                                         tpLastLiftX = ev.x
@@ -990,11 +1047,34 @@ fun EmbeddedRdpScreen(
                                             tpDragging = false
                                             lastTapTs = 0L
                                             lastTapCount = 0
-                                            if (!isCancel && !latestHostImeOpen &&
-                                                RdpSelectionGestureHelper.shouldShowSelectionBarAfterDrag(dragMovedAfterStart, screenDensity)
-                                            ) {
-                                                selectionBarAnchorPx = ((dragStartViewX + tpCursorViewX) / 2f) to
-                                                    (minOf(dragStartViewY, tpCursorViewY) - latestImeShiftPx)
+                                            if (!isCancel && tpCursorRx >= 0) {
+                                                val draggedFar = RdpSelectionGestureHelper.shouldShowSelectionBarAfterDrag(dragMovedAfterStart, screenDensity)
+                                                if (wasWordHold && !draggedFar) {
+                                                    val (lPt, rPt) = RdpSelectionGestureHelper.buildWordSelectionHandles(
+                                                        tpCursorViewX, tpCursorViewY, v.width.toFloat(), screenDensity
+                                                    )
+                                                    val lRem = mapViewToRemote(lPt.first, lPt.second) ?: (tpCursorRx to tpCursorRy)
+                                                    val rRem = mapViewToRemote(rPt.first, rPt.second) ?: (tpCursorRx to tpCursorRy)
+                                                    textSelectionOverlay = RdpTextSelectionOverlayState(
+                                                        startViewX = lPt.first, startViewY = lPt.second,
+                                                        endViewX = rPt.first, endViewY = rPt.second,
+                                                        startRx = lRem.first, startRy = lRem.second,
+                                                        endRx = rRem.first, endRy = rRem.second,
+                                                        isSingleWordOrigin = true,
+                                                        showHandles = true
+                                                    )
+                                                } else if (draggedFar || wasWordHold) {
+                                                    val raw = RdpTextSelectionOverlayState(
+                                                        startViewX = dragStartViewX, startViewY = dragStartViewY,
+                                                        endViewX = tpCursorViewX, endViewY = tpCursorViewY,
+                                                        startRx = dragStartRx.takeIf { it >= 0 } ?: tpCursorRx,
+                                                        startRy = dragStartRy.takeIf { it >= 0 } ?: tpCursorRy,
+                                                        endRx = tpCursorRx, endRy = tpCursorRy,
+                                                        isSingleWordOrigin = false,
+                                                        showHandles = true
+                                                    )
+                                                    textSelectionOverlay = RdpSelectionGestureHelper.normalizeSelectionOrder(raw, 22f * screenDensity)
+                                                }
                                             }
                                         }
                                         twoFingerScrolling -> {
@@ -1030,8 +1110,20 @@ fun EmbeddedRdpScreen(
                                             lastTapRx = res.clickX
                                             lastTapRy = res.clickY
                                             lastTapCount = res.tapCount
-                                            if (res.isWordOrLineSelection && !latestHostImeOpen) {
-                                                selectionBarAnchorPx = tpCursorViewX to (tpCursorViewY - latestImeShiftPx)
+                                            if (res.isWordOrLineSelection) {
+                                                val (lPt, rPt) = RdpSelectionGestureHelper.buildWordSelectionHandles(
+                                                    tpCursorViewX, tpCursorViewY, v.width.toFloat(), screenDensity
+                                                )
+                                                val lRem = mapViewToRemote(lPt.first, lPt.second) ?: (res.clickX to res.clickY)
+                                                val rRem = mapViewToRemote(rPt.first, rPt.second) ?: (res.clickX to res.clickY)
+                                                textSelectionOverlay = RdpTextSelectionOverlayState(
+                                                    startViewX = lPt.first, startViewY = lPt.second,
+                                                    endViewX = rPt.first, endViewY = rPt.second,
+                                                    startRx = lRem.first, startRy = lRem.second,
+                                                    endRx = rRem.first, endRy = rRem.second,
+                                                    isSingleWordOrigin = true,
+                                                    showHandles = true
+                                                )
                                             }
                                             val rSz = getRemoteSize()
                                             val nx = if (rSz != null && rSz.first > 0) (res.clickX / rSz.first.toFloat()).coerceIn(0f, 1f) else -1f
@@ -1047,11 +1139,34 @@ fun EmbeddedRdpScreen(
                                             dragging = false
                                             lastTapTs = 0L
                                             lastTapCount = 0
-                                            if (!isCancel && !latestHostImeOpen &&
-                                                RdpSelectionGestureHelper.shouldShowSelectionBarAfterDrag(dragMovedAfterStart, screenDensity)
-                                            ) {
-                                                selectionBarAnchorPx = ((dragStartViewX + ev.x) / 2f) to
-                                                    (minOf(dragStartViewY, ev.y) - latestImeShiftPx)
+                                            if (!isCancel && pt != null) {
+                                                val draggedFar = RdpSelectionGestureHelper.shouldShowSelectionBarAfterDrag(dragMovedAfterStart, screenDensity)
+                                                if (wasWordHold && !draggedFar) {
+                                                    val (lPt, rPt) = RdpSelectionGestureHelper.buildWordSelectionHandles(
+                                                        downX, downY, v.width.toFloat(), screenDensity
+                                                    )
+                                                    val lRem = mapViewToRemote(lPt.first, lPt.second) ?: pt
+                                                    val rRem = mapViewToRemote(rPt.first, rPt.second) ?: pt
+                                                    textSelectionOverlay = RdpTextSelectionOverlayState(
+                                                        startViewX = lPt.first, startViewY = lPt.second,
+                                                        endViewX = rPt.first, endViewY = rPt.second,
+                                                        startRx = lRem.first, startRy = lRem.second,
+                                                        endRx = rRem.first, endRy = rRem.second,
+                                                        isSingleWordOrigin = true,
+                                                        showHandles = true
+                                                    )
+                                                } else if (draggedFar || wasWordHold) {
+                                                    val raw = RdpTextSelectionOverlayState(
+                                                        startViewX = dragStartViewX, startViewY = dragStartViewY,
+                                                        endViewX = ev.x, endViewY = ev.y,
+                                                        startRx = dragStartRx.takeIf { it >= 0 } ?: pt.first,
+                                                        startRy = dragStartRy.takeIf { it >= 0 } ?: pt.second,
+                                                        endRx = pt.first, endRy = pt.second,
+                                                        isSingleWordOrigin = false,
+                                                        showHandles = true
+                                                    )
+                                                    textSelectionOverlay = RdpSelectionGestureHelper.normalizeSelectionOrder(raw, 22f * screenDensity)
+                                                }
                                             }
                                         }
                                         twoFingerScrolling -> {
@@ -1091,8 +1206,20 @@ fun EmbeddedRdpScreen(
                                             lastTapRx = res.clickX
                                             lastTapRy = res.clickY
                                             lastTapCount = res.tapCount
-                                            if (res.isWordOrLineSelection && !latestHostImeOpen) {
-                                                selectionBarAnchorPx = ev.x to (ev.y - latestImeShiftPx)
+                                            if (res.isWordOrLineSelection) {
+                                                val (lPt, rPt) = RdpSelectionGestureHelper.buildWordSelectionHandles(
+                                                    ev.x, ev.y, v.width.toFloat(), screenDensity
+                                                )
+                                                val lRem = mapViewToRemote(lPt.first, lPt.second) ?: (res.clickX to res.clickY)
+                                                val rRem = mapViewToRemote(rPt.first, rPt.second) ?: (res.clickX to res.clickY)
+                                                textSelectionOverlay = RdpTextSelectionOverlayState(
+                                                    startViewX = lPt.first, startViewY = lPt.second,
+                                                    endViewX = rPt.first, endViewY = rPt.second,
+                                                    startRx = lRem.first, startRy = lRem.second,
+                                                    endRx = rRem.first, endRy = rRem.second,
+                                                    isSingleWordOrigin = true,
+                                                    showHandles = true
+                                                )
                                             }
                                             val rSz = getRemoteSize()
                                             val nx = if (rSz != null && rSz.first > 0) (res.clickX / rSz.first.toFloat()).coerceIn(0f, 1f) else -1f
@@ -1157,49 +1284,119 @@ fun EmbeddedRdpScreen(
             )
         }
 
-        // Live indicator while dragging finger to highlight text
+        // Live indicator while dragging finger / teardrop handle to highlight text
         if (dragSelectActive && rdpState.connected && !viewOnlyLocked) {
             RdpDragSelectionIndicatorPill(
+                label = dragSelectHintText,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 12.dp)
             )
         }
 
-        // Floating Copy / Cut / Paste / Select All action bar right next to highlighted text when keyboard is closed
-        selectionBarAnchorPx?.takeIf { !hostImeOpen && !viewOnlyLocked && rdpState.connected }?.let { (ax, ay) ->
-            val barW = with(density) { 296.dp.toPx() }
-            val barH = with(density) { 38.dp.toPx() }
-            val (bx, by) = RdpSelectionGestureHelper.computeFloatingBarOffsetPx(
-                anchorScreenX = ax,
-                anchorScreenY = ay,
-                viewportW = viewportW,
-                viewportH = viewportH,
-                barWidthPx = barW,
-                barHeightPx = barH,
-                density = density.density
+        // Authentic Android-style Left & Right Teardrop Drag Handles (works even while virtual keyboard is open!)
+        textSelectionOverlay?.takeIf { !viewOnlyLocked && rdpState.connected }?.let { sel ->
+            RdpSelectionHandlesOverlay(
+                selection = sel,
+                imeShiftPx = animatedImeShiftPx,
+                onHandleDragStart = { isStart ->
+                    val cur = textSelectionOverlay ?: return@RdpSelectionHandlesOverlay
+                    textSelectionOverlay = cur.copy(activeDraggingHandle = true)
+                    dragSelectHintText = "Kéo giọt nước để chỉnh vùng bôi đen"
+                    dragSelectActive = true
+                    if (!isStart && cur.isSingleWordOrigin) {
+                        handleUsedShiftDrag = true
+                        session.beginShiftSelectionDrag(cur.endRx, cur.endRy)
+                    } else {
+                        handleUsedShiftDrag = false
+                        if (isStart) {
+                            session.beginMouseDrag(cur.endRx, cur.endRy, cur.startRx, cur.startRy)
+                            textSelectionOverlay = cur.copy(activeDraggingHandle = true, isSingleWordOrigin = false)
+                        } else {
+                            session.beginMouseDrag(cur.startRx, cur.startRy, cur.endRx, cur.endRy)
+                        }
+                    }
+                },
+                onHandleDragDelta = { isStart, dx, dy ->
+                    val cur = textSelectionOverlay ?: return@RdpSelectionHandlesOverlay
+                    val viewRef = canvasViewRef ?: return@RdpSelectionHandlesOverlay
+                    val maxX = viewRef.width.coerceAtLeast(1).toFloat()
+                    val maxY = viewRef.height.coerceAtLeast(1).toFloat()
+                    if (isStart) {
+                        val nx = (cur.startViewX + dx).coerceIn(0f, maxX)
+                        val ny = (cur.startViewY + dy).coerceIn(0f, maxY)
+                        val rem = viewRef.mapViewToRemote(nx, ny)
+                        if (rem != null) {
+                            session.sendMouseMove(rem.first, rem.second)
+                            textSelectionOverlay = cur.copy(startViewX = nx, startViewY = ny, startRx = rem.first, startRy = rem.second)
+                        }
+                    } else {
+                        val nx = (cur.endViewX + dx).coerceIn(0f, maxX)
+                        val ny = (cur.endViewY + dy).coerceIn(0f, maxY)
+                        val rem = viewRef.mapViewToRemote(nx, ny)
+                        if (rem != null) {
+                            session.sendMouseMove(rem.first, rem.second)
+                            textSelectionOverlay = cur.copy(endViewX = nx, endViewY = ny, endRx = rem.first, endRy = rem.second)
+                        }
+                    }
+                },
+                onHandleDragEnd = { isStart ->
+                    val cur = textSelectionOverlay ?: return@RdpSelectionHandlesOverlay
+                    dragSelectActive = false
+                    if (handleUsedShiftDrag) {
+                        session.endShiftSelectionDrag(cur.endRx, cur.endRy)
+                        handleUsedShiftDrag = false
+                        textSelectionOverlay = cur.copy(activeDraggingHandle = false)
+                    } else {
+                        val rx = if (isStart) cur.startRx else cur.endRx
+                        val ry = if (isStart) cur.startRy else cur.endRy
+                        session.sendMouseLeft(rx, ry, down = false)
+                        textSelectionOverlay = RdpSelectionGestureHelper.normalizeSelectionOrder(
+                            cur.copy(activeDraggingHandle = false, isSingleWordOrigin = false),
+                            lineTolerancePx = 22f * density.density
+                        )
+                    }
+                }
             )
-            RdpFloatingSelectionActionBar(
-                offsetX = bx,
-                offsetY = by,
-                onCopy = {
-                    session.sendSpecialKey("Ctrl+C")
-                    selectionBarAnchorPx = null
-                },
-                onCut = {
-                    session.sendSpecialKey("Ctrl+X")
-                    selectionBarAnchorPx = null
-                },
-                onPaste = {
-                    session.sendSpecialKey("Ctrl+V")
-                    selectionBarAnchorPx = null
-                },
-                onSelectAll = {
-                    session.sendSpecialKey("Ctrl+A")
-                },
-                onDismiss = { selectionBarAnchorPx = null },
-                modifier = Modifier.align(Alignment.TopStart)
-            )
+
+            // Floating Copy / Cut / Paste / Select All action bar (hides while dragging handles or when keyboard strip is open)
+            if (!sel.activeDraggingHandle && !hostImeOpen) {
+                val barW = with(density) { 296.dp.toPx() }
+                val barH = with(density) { 38.dp.toPx() }
+                val midX = (sel.startViewX + sel.endViewX) / 2f
+                val topY = minOf(sel.startViewY, sel.endViewY) - animatedImeShiftPx
+                val (bx, by) = RdpSelectionGestureHelper.computeFloatingBarOffsetPx(
+                    anchorScreenX = midX,
+                    anchorScreenY = topY,
+                    viewportW = viewportW,
+                    viewportH = viewportH,
+                    barWidthPx = barW,
+                    barHeightPx = barH,
+                    density = density.density
+                )
+                RdpFloatingSelectionActionBar(
+                    offsetX = bx,
+                    offsetY = by,
+                    onCopy = {
+                        session.sendSpecialKey("Ctrl+C")
+                        textSelectionOverlay = null
+                    },
+                    onCut = {
+                        session.sendSpecialKey("Ctrl+X")
+                        textSelectionOverlay = null
+                    },
+                    onPaste = {
+                        session.sendSpecialKey("Ctrl+V")
+                        textSelectionOverlay = null
+                    },
+                    onSelectAll = {
+                        session.sendSpecialKey("Ctrl+A")
+                        textSelectionOverlay = sel.copy(showHandles = false)
+                    },
+                    onDismiss = { textSelectionOverlay = null },
+                    modifier = Modifier.align(Alignment.TopStart)
+                )
+            }
         }
 
         // 2. Unified DUO / RDP Control HUD (1:1 identical to DUO Control HUD!)
@@ -1336,26 +1533,32 @@ fun EmbeddedRdpScreen(
             DuoWindowsVirtualKeyboard(
                 onSendCombo = { _, _, vk, c, a, s, m ->
                     lastVirtualKeyMs = System.currentTimeMillis()
+                    textSelectionOverlay = null
                     session.sendWindowsShortcutCombo(vk, ctrl = c, alt = a, shift = s, meta = m)
                 },
                 onSendText = { txt ->
                     lastVirtualKeyMs = System.currentTimeMillis()
+                    textSelectionOverlay = null
                     session.sendTextDelta(0, txt)
                 },
                 onSelectAll = {
                     lastVirtualKeyMs = System.currentTimeMillis()
+                    textSelectionOverlay = null
                     session.sendSpecialKey("Ctrl+A")
                 },
                 onCopy = {
                     lastVirtualKeyMs = System.currentTimeMillis()
+                    textSelectionOverlay = null
                     session.sendSpecialKey("Ctrl+C")
                 },
                 onCut = {
                     lastVirtualKeyMs = System.currentTimeMillis()
+                    textSelectionOverlay = null
                     session.sendSpecialKey("Ctrl+X")
                 },
                 onPaste = {
                     lastVirtualKeyMs = System.currentTimeMillis()
+                    textSelectionOverlay = null
                     session.sendSpecialKey("Ctrl+V")
                 },
                 onUndo = {

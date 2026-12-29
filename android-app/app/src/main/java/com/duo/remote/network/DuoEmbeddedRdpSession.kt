@@ -1013,6 +1013,84 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         }
     }
 
+    /**
+     * Native Android-style long-press word selection on Windows:
+     * Sends Double-Click-and-Hold (`MOVE -> DOWN -> UP -> DOWN`) at (x, y) so Windows
+     * IMMEDIATELY highlights the word under the finger while keeping Left Mouse Button held
+     * down so continuing to drag smoothly expands the selection across words and lines!
+     */
+    fun beginWordSelectionDrag(x: Int, y: Int) {
+        val inst = instancePtr
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
+        draggingActive = true
+        cursorRemoteX = x
+        cursorRemoteY = y
+        onFrameUpdated?.invoke()
+        pendingMoveX.set(-1)
+        pendingMoveY.set(-1)
+        val downFlags = LibFreeRDP.PTRFLAGS_LBUTTON or LibFreeRDP.PTRFLAGS_DOWN
+        val upFlags = LibFreeRDP.PTRFLAGS_LBUTTON
+        inputExecutor.execute {
+            val ok = runCatching {
+                LibFreeRDP.sendCursorEvent(inst, x, y, LibFreeRDP.PTRFLAGS_MOVE)
+                LibFreeRDP.sendCursorEvent(inst, x, y, downFlags)
+                LibFreeRDP.sendCursorEvent(inst, x, y, upFlags)
+                val d2 = LibFreeRDP.sendCursorEvent(inst, x, y, downFlags)
+                lastMoveSentNs = System.nanoTime()
+                d2
+            }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
+        }
+    }
+
+    /**
+     * Extends an active Windows text selection using Shift + Left Mouse Drag (used by the
+     * Android-style right teardrop handle right after a word long-press so Windows preserves
+     * the exact word-start boundary automatically!).
+     */
+    fun beginShiftSelectionDrag(x: Int, y: Int) {
+        val inst = instancePtr
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
+        draggingActive = true
+        cursorRemoteX = x
+        cursorRemoteY = y
+        onFrameUpdated?.invoke()
+        pendingMoveX.set(-1)
+        pendingMoveY.set(-1)
+        val downFlags = LibFreeRDP.PTRFLAGS_LBUTTON or LibFreeRDP.PTRFLAGS_DOWN
+        inputExecutor.execute {
+            val ok = runCatching {
+                LibFreeRDP.sendKeyEvent(inst, VK_LSHIFT, true)
+                LibFreeRDP.sendCursorEvent(inst, x, y, LibFreeRDP.PTRFLAGS_MOVE)
+                val d = LibFreeRDP.sendCursorEvent(inst, x, y, downFlags)
+                lastMoveSentNs = System.nanoTime()
+                d
+            }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
+        }
+    }
+
+    fun endShiftSelectionDrag(x: Int, y: Int) {
+        val inst = instancePtr
+        if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return
+        draggingActive = false
+        cursorRemoteX = x
+        cursorRemoteY = y
+        onFrameUpdated?.invoke()
+        pendingMoveX.set(-1)
+        pendingMoveY.set(-1)
+        inputExecutor.execute {
+            val ok = runCatching {
+                val m = LibFreeRDP.sendCursorEvent(inst, x, y, LibFreeRDP.PTRFLAGS_MOVE)
+                val u = LibFreeRDP.sendCursorEvent(inst, x, y, LibFreeRDP.PTRFLAGS_LBUTTON)
+                LibFreeRDP.sendKeyEvent(inst, VK_LSHIFT, false)
+                lastMoveSentNs = System.nanoTime()
+                m || u
+            }.getOrDefault(false)
+            if (ok && _state.value.reconnecting) markSessionAlive()
+        }
+    }
+
     fun sendMouseLeft(x: Int, y: Int, down: Boolean) {
         val inst = instancePtr
         if (inst == 0L || (!_state.value.connected && !_state.value.reconnecting)) return

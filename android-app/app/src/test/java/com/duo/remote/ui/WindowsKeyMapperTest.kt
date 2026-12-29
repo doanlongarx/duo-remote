@@ -292,5 +292,27 @@ class WindowsKeyMapperTest {
         )
         assertTrue(bx >= 36)
         assertTrue(by >= 100) // flips below selection when too close to top HUD
+
+        // Android-style long-press word highlight activates over text contexts and skips desktop icons
+        assertTrue(RdpSelectionGestureHelper.shouldLongPressSelectWord(pointerIsIBeam = true, keyboardOpen = false, remoteInputActive = false))
+        assertTrue(RdpSelectionGestureHelper.shouldLongPressSelectWord(pointerIsIBeam = false, keyboardOpen = true, remoteInputActive = false))
+        assertTrue(RdpSelectionGestureHelper.shouldLongPressSelectWord(pointerIsIBeam = false, keyboardOpen = false, remoteInputActive = true))
+        assertFalse(RdpSelectionGestureHelper.shouldLongPressSelectWord(pointerIsIBeam = false, keyboardOpen = false, remoteInputActive = false))
+
+        // Word handle placement separates left & right teardrop handles cleanly around word center
+        val (leftH, rightH) = RdpSelectionGestureHelper.buildWordSelectionHandles(500f, 300f, 2400f, 3f)
+        assertTrue(leftH.first < 500f && rightH.first > 500f)
+        assertTrue(rightH.first - leftH.first >= 80f)
+
+        // Reverse drag normalization always keeps start before end in reading order
+        val reversed = RdpTextSelectionOverlayState(
+            startViewX = 700f, startViewY = 300f, endViewX = 420f, endViewY = 305f,
+            startRx = 1400, startRy = 600, endRx = 840, endRy = 610
+        )
+        val norm = RdpSelectionGestureHelper.normalizeSelectionOrder(reversed, lineTolerancePx = 66f)
+        assertEquals(420f, norm.startViewX, 0.01f)
+        assertEquals(700f, norm.endViewX, 0.01f)
+        assertEquals(840, norm.startRx)
+        assertEquals(1400, norm.endRx)
     }
 }

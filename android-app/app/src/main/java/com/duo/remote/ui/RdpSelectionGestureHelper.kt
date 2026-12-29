@@ -1,10 +1,13 @@
 package com.duo.remote.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,21 +22,52 @@ import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * Pure, unit-testable gesture & positioning logic for finger text-selection (bôi đen)
- * and floating Copy/Cut/Paste action bar in Embedded Windows RDP mode.
+ * Tracks an active Android-style text selection on Windows RDP (with start/end teardrop handles
+ * in view coordinates and exact remote Windows pixel anchors).
+ */
+data class RdpTextSelectionOverlayState(
+    val startViewX: Float,
+    val startViewY: Float,
+    val endViewX: Float,
+    val endViewY: Float,
+    val startRx: Int,
+    val startRy: Int,
+    val endRx: Int,
+    val endRy: Int,
+    val isSingleWordOrigin: Boolean = false,
+    val showHandles: Boolean = true,
+    val activeDraggingHandle: Boolean = false
+)
+
+/**
+ * Pure, unit-testable gesture & positioning logic for Android-style long-press word highlighting,
+ * teardrop drag handles (giọt nước kéo đầu/cuối bôi đen), and floating Copy/Cut/Paste bar in RDP.
  */
 object RdpSelectionGestureHelper {
     const val LONG_PRESS_ARM_MS = 380L
@@ -65,6 +99,58 @@ object RdpSelectionGestureHelper {
     fun shouldShowSelectionBarAfterDrag(dragDistancePx: Float, density: Float): Boolean {
         val minSelectionPx = (10f * density.coerceIn(1f, 5f)).coerceIn(16f, 44f)
         return dragDistancePx >= minSelectionPx
+    }
+
+    /**
+     * Returns true when a long-press at the cursor should immediately highlight the word under the
+     * finger (Android-style Double-Click-and-Hold) instead of waiting for right-click on an icon.
+     */
+    fun shouldLongPressSelectWord(
+        pointerIsIBeam: Boolean,
+        keyboardOpen: Boolean,
+        remoteInputActive: Boolean
+    ): Boolean = pointerIsIBeam || keyboardOpen || remoteInputActive
+
+    /**
+     * Computes clean initial left/right teardrop handle coordinates around a single long-pressed
+     * or double-tapped word so both handles sit comfortably separated below the word without overlap.
+     */
+    fun buildWordSelectionHandles(
+        centerViewX: Float,
+        centerViewY: Float,
+        viewportW: Float,
+        density: Float
+    ): Pair<Pair<Float, Float>, Pair<Float, Float>> {
+        val halfSpread = (19f * density.coerceIn(1f, 5f)).coerceIn(28f, 76f)
+        val margin = (8f * density.coerceIn(1f, 5f)).coerceIn(10f, 32f)
+        val maxW = viewportW.coerceAtLeast(margin * 2f + 1f)
+        val lx = (centerViewX - halfSpread).coerceIn(margin, maxW - margin)
+        val rx = (centerViewX + halfSpread).coerceIn(margin, maxW - margin)
+        return (lx to centerViewY) to (rx to centerViewY)
+    }
+
+    /**
+     * Ensures start handle always precedes end handle in reading order (top-to-bottom, left-to-right)
+     * whenever the user drags a handle backwards across the anchor.
+     */
+    fun normalizeSelectionOrder(state: RdpTextSelectionOverlayState, lineTolerancePx: Float): RdpTextSelectionOverlayState {
+        val sameLine = abs(state.startViewY - state.endViewY) <= lineTolerancePx
+        val inverted = if (sameLine) state.startViewX > state.endViewX else state.startViewY > state.endViewY
+        return if (inverted) {
+            state.copy(
+                startViewX = state.endViewX,
+                startViewY = state.endViewY,
+                endViewX = state.startViewX,
+                endViewY = state.startViewY,
+                startRx = state.endRx,
+                startRy = state.endRy,
+                endRx = state.startRx,
+                endRy = state.startRy,
+                isSingleWordOrigin = false
+            )
+        } else {
+            state
+        }
     }
 
     /**
@@ -133,7 +219,7 @@ object RdpSelectionGestureHelper {
         val y = if (preferredAbove >= topSafe) {
             preferredAbove.coerceAtMost(bottomSafe)
         } else {
-            (anchorScreenY + gap * 0.85f).coerceIn(topSafe, bottomSafe)
+            (anchorScreenY + 46f * d).coerceIn(topSafe, bottomSafe)
         }
         return x.roundToInt() to y.roundToInt()
     }
@@ -141,6 +227,7 @@ object RdpSelectionGestureHelper {
 
 @Composable
 fun RdpDragSelectionIndicatorPill(
+    label: String = "Đang bôi đen · Kéo để mở rộng hoặc thả tay",
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -159,12 +246,172 @@ fun RdpDragSelectionIndicatorPill(
                 .background(DuoColors.Accent)
         )
         Text(
-            text = "Đang bôi đen · Thả tay để Sao chép / Cắt",
+            text = label,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             color = Color.White,
             maxLines = 1
         )
+    }
+}
+
+/**
+ * Authentic Android-style Left & Right Teardrop Selection Handles (giọt nước kéo đầu/cuối bôi đen).
+ * Positioned just BELOW the selected Windows text baseline so the user's thumb NEVER blocks
+ * the characters while dragging to expand or shrink the highlight!
+ */
+@Composable
+fun RdpSelectionHandlesOverlay(
+    selection: RdpTextSelectionOverlayState,
+    imeShiftPx: Float,
+    onHandleDragStart: (isStartHandle: Boolean) -> Unit,
+    onHandleDragDelta: (isStartHandle: Boolean, dx: Float, dy: Float) -> Unit,
+    onHandleDragEnd: (isStartHandle: Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (!selection.showHandles) return
+    val density = LocalDensity.current
+    val hitSizePx = with(density) { 44.dp.toPx() }
+    val tipOffsetYPx = with(density) { 6.dp.toPx() }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        RdpTeardropHandle(
+            isStartHandle = true,
+            tipScreenX = selection.startViewX,
+            tipScreenY = selection.startViewY - imeShiftPx + tipOffsetYPx,
+            hitSizePx = hitSizePx,
+            onDragStart = { onHandleDragStart(true) },
+            onDragDelta = { dx, dy -> onHandleDragDelta(true, dx, dy) },
+            onDragEnd = { onHandleDragEnd(true) }
+        )
+        RdpTeardropHandle(
+            isStartHandle = false,
+            tipScreenX = selection.endViewX,
+            tipScreenY = selection.endViewY - imeShiftPx + tipOffsetYPx,
+            hitSizePx = hitSizePx,
+            onDragStart = { onHandleDragStart(false) },
+            onDragDelta = { dx, dy -> onHandleDragDelta(false, dx, dy) },
+            onDragEnd = { onHandleDragEnd(false) }
+        )
+    }
+}
+
+@Composable
+private fun RdpTeardropHandle(
+    isStartHandle: Boolean,
+    tipScreenX: Float,
+    tipScreenY: Float,
+    hitSizePx: Float,
+    onDragStart: () -> Unit,
+    onDragDelta: (Float, Float) -> Unit,
+    onDragEnd: () -> Unit
+) {
+    val latestStart by rememberUpdatedState(onDragStart)
+    val latestDelta by rememberUpdatedState(onDragDelta)
+    val latestEnd by rememberUpdatedState(onDragEnd)
+    var boxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    // For Left (start) handle, the pointed tip sits at top-right of the bulb so the bulb hangs left;
+    // for Right (end) handle, the pointed tip sits at top-left of the bulb so the bulb hangs right!
+    val offsetX = if (isStartHandle) (tipScreenX - hitSizePx * 0.72f) else (tipScreenX - hitSizePx * 0.28f)
+    val offsetY = tipScreenY - hitSizePx * 0.08f
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+            .onGloballyPositioned { boxCoords = it }
+            .size(44.dp)
+            .pointerInput(isStartHandle) {
+                var lastWinPos: Offset? = null
+                detectDragGestures(
+                    onDragStart = { localPos ->
+                        val coords = boxCoords
+                        lastWinPos = if (coords != null && coords.isAttached) coords.localToWindow(localPos) else null
+                        latestStart()
+                    },
+                    onDragEnd = {
+                        lastWinPos = null
+                        latestEnd()
+                    },
+                    onDragCancel = {
+                        lastWinPos = null
+                        latestEnd()
+                    },
+                    onDrag = { change, fallbackDelta ->
+                        change.consume()
+                        val coords = boxCoords
+                        if (coords != null && coords.isAttached) {
+                            val curWin = coords.localToWindow(change.position)
+                            val prev = lastWinPos
+                            lastWinPos = curWin
+                            if (prev != null) {
+                                val dx = curWin.x - prev.x
+                                val dy = curWin.y - prev.y
+                                if (dx != 0f || dy != 0f) {
+                                    latestDelta(dx, dy)
+                                }
+                            }
+                        } else {
+                            latestDelta(fallbackDelta.x, fallbackDelta.y)
+                        }
+                    }
+                )
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val tipX = if (isStartHandle) size.width * 0.72f else size.width * 0.28f
+            val tipY = size.height * 0.08f
+            val bulbR = size.minDimension * 0.22f
+            val bulbCx = if (isStartHandle) (tipX - bulbR * 0.72f) else (tipX + bulbR * 0.72f)
+            val bulbCy = tipY + bulbR * 1.45f
+
+            val path = Path().apply {
+                moveTo(tipX, tipY)
+                if (isStartHandle) {
+                    cubicTo(
+                        tipX, tipY + bulbR * 0.85f,
+                        bulbCx + bulbR, bulbCy - bulbR * 0.5f,
+                        bulbCx + bulbR, bulbCy
+                    )
+                    cubicTo(
+                        bulbCx + bulbR, bulbCy + bulbR,
+                        bulbCx - bulbR, bulbCy + bulbR,
+                        bulbCx - bulbR, bulbCy
+                    )
+                    cubicTo(
+                        bulbCx - bulbR, bulbCy - bulbR * 0.78f,
+                        tipX - bulbR * 0.85f, tipY + bulbR * 0.12f,
+                        tipX, tipY
+                    )
+                } else {
+                    cubicTo(
+                        tipX + bulbR * 0.85f, tipY + bulbR * 0.12f,
+                        bulbCx + bulbR, bulbCy - bulbR * 0.78f,
+                        bulbCx + bulbR, bulbCy
+                    )
+                    cubicTo(
+                        bulbCx + bulbR, bulbCy + bulbR,
+                        bulbCx - bulbR, bulbCy + bulbR,
+                        bulbCx - bulbR, bulbCy
+                    )
+                    cubicTo(
+                        bulbCx - bulbR, bulbCy - bulbR * 0.5f,
+                        tipX, tipY + bulbR * 0.85f,
+                        tipX, tipY
+                    )
+                }
+                close()
+            }
+
+            drawPath(path = path, color = Color(0x66000000))
+            drawPath(path = path, color = DuoColors.Accent)
+            drawPath(path = path, color = Color.White, style = Stroke(width = 2.2f))
+            drawCircle(
+                color = Color.White.copy(alpha = 0.85f),
+                radius = bulbR * 0.26f,
+                center = Offset(bulbCx, bulbCy)
+            )
+        }
     }
 }
 
