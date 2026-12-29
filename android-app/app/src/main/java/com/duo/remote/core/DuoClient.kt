@@ -254,7 +254,13 @@ class DuoClient(private val context: Context) {
     private val _rdpNeedsViewerPrompt = MutableStateFlow<com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp?>(null)
     val rdpNeedsViewerPrompt: StateFlow<com.duo.remote.network.AndroidRdpLaunchResult.NeedsViewerApp?> = _rdpNeedsViewerPrompt.asStateFlow()
     private val rdpTunnelProxy by lazy { com.duo.remote.network.AndroidRdpTunnelProxy(okHttp) }
-    val embeddedRdpSession by lazy { com.duo.remote.network.DuoEmbeddedRdpSession(context) }
+    val embeddedRdpSession by lazy {
+        com.duo.remote.network.DuoEmbeddedRdpSession(context).apply {
+            onCredentialsVerified = {
+                scope.launch { pushAccountSettingsFromUi() }
+            }
+        }
+    }
     val embeddedRdpState: StateFlow<com.duo.remote.network.EmbeddedRdpUiState>
         get() = embeddedRdpSession.state
     @Volatile private var activeIrohRdpPort: Int = -1
@@ -454,7 +460,21 @@ class DuoClient(private val context: Context) {
         scope.launch {
             delay(400L)
             accountSyncManager.start()
-            if (accountSyncManager.snapshot.value.signedIn) {
+            val snap = accountSyncManager.snapshot.value
+            snap.settings?.savedRdpCreds?.takeIf { it.isNotEmpty() }?.let { creds ->
+                embeddedRdpSession.importSyncedCredentials(
+                    creds.map { c ->
+                        com.duo.remote.network.DuoEmbeddedRdpSession.SavedRdpCredential(
+                            credKey = c.credKey,
+                            deviceName = c.deviceName,
+                            username = c.username,
+                            password = c.password,
+                            updatedAt = c.updatedAt
+                        )
+                    }
+                )
+            }
+            if (snap.signedIn) {
                 ensureAndroidIrohHostStarted()
             }
         }
@@ -513,6 +533,19 @@ class DuoClient(private val context: Context) {
                 val merged = byId.values.sortedByDescending { it.savedAt }.take(12)
                 persistSavedInternetPeers(merged, pushToAccount = false)
             }
+            remote.savedRdpCreds?.takeIf { it.isNotEmpty() }?.let { creds ->
+                embeddedRdpSession.importSyncedCredentials(
+                    creds.map { c ->
+                        com.duo.remote.network.DuoEmbeddedRdpSession.SavedRdpCredential(
+                            credKey = c.credKey,
+                            deviceName = c.deviceName,
+                            username = c.username,
+                            password = c.password,
+                            updatedAt = c.updatedAt
+                        )
+                    }
+                )
+            }
             DuoLogger.info("account-sync", "Applied synced settings from ${remote.updatedBy}")
         } finally {
             scope.launch {
@@ -559,6 +592,15 @@ class DuoClient(private val context: Context) {
         val curBatt = showBatteryOverlay ?: prefsStore.showBatteryOverlay.value
         val curOpacity = spatialCardOpacity ?: duoPrefs.getInt("spatial_card_transparency_pct", 50).coerceIn(0, 100)
         val kvm = _kvmMouseSettings.value
+        val rdpCreds = embeddedRdpSession.exportSavedCredentials().map { c ->
+            com.duo.remote.network.SyncedRdpCred(
+                credKey = c.credKey,
+                deviceName = c.deviceName,
+                username = c.username,
+                password = c.password,
+                updatedAt = c.updatedAt
+            )
+        }
         accountSyncManager.pushLocalSettings(
             com.duo.remote.network.SyncedAccountSettings(
                 themeMode = if (curTheme == "dark") "dark" else "light",
@@ -568,7 +610,8 @@ class DuoClient(private val context: Context) {
                 spatialCardOpacity = curOpacity,
                 kvmPointerSpeed = kvm.pointerSpeed,
                 kvmScrollSpeed = kvm.scrollSpeed,
-                savedInternetPeers = _savedInternetPeers.value
+                savedInternetPeers = _savedInternetPeers.value,
+                savedRdpCreds = rdpCreds.takeIf { it.isNotEmpty() }
             )
         )
     }

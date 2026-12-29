@@ -57,6 +57,11 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     @Volatile private var pendingAuthCancelled: Boolean = false
     @Volatile private var pendingAuthUser: String = ""
     @Volatile private var pendingAuthPass: String = ""
+    @Volatile private var hasSavedCredForSession: Boolean = false
+    @Volatile private var rememberCurrentAuth: Boolean = true
+    @Volatile private var forcePromptOnce: Boolean = false
+    @Volatile private var promptedDuringConnect: Boolean = false
+    @Volatile private var verifiedSavedForGen: Long = -1L
     @Volatile private var authAttemptCount: Int = 0
     @Volatile private var currentCredKey: String = ""
     @Volatile private var currentHost: String = ""
@@ -64,6 +69,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     @Volatile private var currentModeLabel: String = ""
     @Volatile private var currentDeviceName: String = ""
     @Volatile private var currentIrohPort: Int = -1
+    @Volatile var onCredentialsVerified: ((SavedRdpCredential) -> Unit)? = null
     @Volatile private var lastLiveActivityMs: Long = 0L
     @Volatile private var manualDisconnect: Boolean = false
     @Volatile private var autoRecoveryAttempts: Int = 0
@@ -382,17 +388,189 @@ class DuoEmbeddedRdpSession(private val context: Context) {
 
     fun isAvailable(): Boolean = LibFreeRDP.isNativeAvailable()
 
-    fun getSavedPassword(credKey: String): String {
-        if (credKey.isBlank()) return ""
-        return prefs.getString("pw_$credKey", "") ?: ""
+    data class SavedRdpCredential(
+        val credKey: String,
+        val deviceName: String,
+        val username: String,
+        val password: String,
+        val updatedAt: Long = 0L
+    )
+
+    private fun loadCredEntries(): MutableList<SavedRdpCredential> {
+        val raw = prefs.getString("rdp_cred_entries_v2", null) ?: return mutableListOf()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            val list = mutableListOf<SavedRdpCredential>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val u = o.optString("username", "").trim()
+                val k = o.optString("credKey", "").trim()
+                val d = o.optString("deviceName", "").trim()
+                if (u.isNotEmpty() && (k.isNotEmpty() || d.isNotEmpty())) {
+                    list.add(
+                        SavedRdpCredential(
+                            credKey = k,
+                            deviceName = d,
+                            username = u,
+                            password = o.optString("password", ""),
+                            updatedAt = o.optLong("updatedAt", 0L)
+                        )
+                    )
+                }
+            }
+            list
+        }.getOrDefault(mutableListOf())
     }
 
-    fun savePassword(credKey: String, username: String, password: String) {
-        if (credKey.isBlank()) return
-        prefs.edit()
-            .putString("user_$credKey", username)
-            .putString("pw_$credKey", password)
-            .apply()
+    private fun saveCredEntries(entries: List<SavedRdpCredential>) {
+        val arr = org.json.JSONArray()
+        entries.sortedByDescending { it.updatedAt }.take(20).forEach { e ->
+            arr.put(
+                org.json.JSONObject()
+                    .put("credKey", e.credKey)
+                    .put("deviceName", e.deviceName)
+                    .put("username", e.username)
+                    .put("password", e.password)
+                    .put("updatedAt", e.updatedAt)
+            )
+        }
+        prefs.edit().putString("rdp_cred_entries_v2", arr.toString()).apply()
+    }
+
+    fun exportSavedCredentials(): List<SavedRdpCredential> = loadCredEntries()
+
+    fun importSyncedCredentials(incoming: List<SavedRdpCredential>) {
+        if (incoming.isEmpty()) return
+        val existing = loadCredEntries()
+        var changed = false
+        for (item in incoming) {
+            if (item.username.isBlank()) continue
+            val canon = canonicalCredKey(item.credKey.ifBlank { item.deviceName })
+            if (canon.isEmpty()) continue
+            val idx = existing.indexOfFirst {
+                canonicalCredKey(it.credKey.ifBlank { it.deviceName }) == canon ||
+                    (item.deviceName.isNotBlank() && canonicalCredKey(it.deviceName) == canonicalCredKey(item.deviceName))
+            }
+            if (idx < 0 || item.updatedAt > existing[idx].updatedAt) {
+                if (idx >= 0) existing[idx] = item else existing.add(item)
+                saveAliasesToLegacyPrefs(
+                    buildCredAliasKeys(item.credKey, item.deviceName, ""),
+                    item.username,
+                    item.password
+                )
+                changed = true
+            }
+        }
+        if (changed) {
+            saveCredEntries(existing)
+            DuoLogger.info("rdp-embed", "Imported ${incoming.size} synced RDP credential(s) for auto sign-in")
+        }
+    }
+
+    private fun saveAliasesToLegacyPrefs(aliases: List<String>, username: String, password: String) {
+        val ed = prefs.edit()
+        for (alias in aliases) {
+            ed.putString("user_$alias", username)
+            ed.putString("pw_$alias", password)
+            ed.putBoolean("saved_$alias", true)
+        }
+        ed.apply()
+    }
+
+    fun findSavedCredential(credKey: String, deviceName: String = "", host: String = ""): SavedRdpCredential? {
+        val aliases = buildCredAliasKeys(credKey, deviceName, host)
+        if (aliases.isEmpty()) return null
+
+        // 1. Check structured v2 entries first (preserves exact username & blank password flag!)
+        val entries = loadCredEntries()
+        val aliasSet = aliases.map { canonicalCredKey(it) }.filter { it.isNotEmpty() }.toSet()
+        val matchV2 = entries
+            .filter { e ->
+                val ck = canonicalCredKey(e.credKey)
+                val dn = canonicalCredKey(e.deviceName)
+                (ck.isNotEmpty() && ck in aliasSet) || (dn.isNotEmpty() && dn in aliasSet)
+            }
+            .maxByOrNull { it.updatedAt }
+        if (matchV2 != null) return matchV2
+
+        // 2. Backwards-compatible lookup across legacy SharedPreferences keys
+        for (alias in aliases) {
+            val hasExplicit = prefs.getBoolean("saved_$alias", false) ||
+                prefs.contains("user_$alias") ||
+                prefs.contains("pw_$alias")
+            if (hasExplicit) {
+                val u = prefs.getString("user_$alias", null)?.trim().orEmpty()
+                val p = prefs.getString("pw_$alias", "") ?: ""
+                if (u.isNotEmpty() || p.isNotEmpty() || prefs.getBoolean("saved_$alias", false)) {
+                    return SavedRdpCredential(
+                        credKey = credKey.ifBlank { alias },
+                        deviceName = deviceName,
+                        username = u,
+                        password = p,
+                        updatedAt = 0L
+                    )
+                }
+            }
+        }
+        return null
+    }
+
+    fun getSavedPassword(credKey: String): String {
+        if (credKey.isBlank()) return ""
+        return findSavedCredential(credKey)?.password ?: (prefs.getString("pw_$credKey", "") ?: "")
+    }
+
+    fun savePassword(
+        credKey: String,
+        username: String,
+        password: String,
+        deviceName: String = currentDeviceName,
+        host: String = currentHost,
+        notifySync: Boolean = true
+    ) {
+        val cleanUser = username.trim().ifBlank { "ADMIN" }
+        val aliases = buildCredAliasKeys(credKey, deviceName, host)
+        if (aliases.isEmpty()) return
+        saveAliasesToLegacyPrefs(aliases, cleanUser, password)
+
+        val now = System.currentTimeMillis()
+        val entry = SavedRdpCredential(
+            credKey = credKey.ifBlank { deviceName },
+            deviceName = deviceName.ifBlank { credKey },
+            username = cleanUser,
+            password = password,
+            updatedAt = now
+        )
+        val entries = loadCredEntries()
+        val canon = canonicalCredKey(entry.credKey)
+        val canonDev = canonicalCredKey(entry.deviceName)
+        entries.removeAll { e ->
+            (canon.isNotEmpty() && canonicalCredKey(e.credKey) == canon) ||
+                (canonDev.isNotEmpty() && canonicalCredKey(e.deviceName) == canonDev)
+        }
+        entries.add(entry)
+        saveCredEntries(entries)
+        if (notifySync) {
+            onCredentialsVerified?.invoke(entry)
+        }
+    }
+
+    private fun persistVerifiedCredentialIfNeeded(gen: Long) {
+        if (!rememberCurrentAuth || verifiedSavedForGen == gen) return
+        if (pendingAuthUser.isBlank()) return
+        verifiedSavedForGen = gen
+        val existing = findSavedCredential(currentCredKey, currentDeviceName, currentHost)
+        val alreadySame = existing != null &&
+            existing.username == pendingAuthUser &&
+            existing.password == pendingAuthPass
+        savePassword(
+            credKey = currentCredKey,
+            username = pendingAuthUser,
+            password = pendingAuthPass,
+            deviceName = currentDeviceName,
+            host = currentHost,
+            notifySync = !alreadySame
+        )
     }
 
     fun connect(
@@ -428,9 +606,15 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         val gen = sessionGen.incrementAndGet()
         ensureGlobalListener()
 
-        val savedUser = prefs.getString("user_$credKey", null)?.takeIf { it.isNotBlank() }
-        val resolvedUser = username.trim().ifBlank { savedUser ?: "ADMIN" }
-        val resolvedPass = explicitPassword ?: getSavedPassword(credKey)
+        val savedCred = findSavedCredential(credKey, deviceName, host)
+        // CRITICAL: User's explicitly saved username for this PC MUST take priority over default OS username!
+        val resolvedUser = when {
+            savedCred != null && savedCred.username.isNotBlank() -> savedCred.username
+            username.trim().isNotBlank() -> username.trim()
+            else -> "ADMIN"
+        }
+        val resolvedPass = explicitPassword ?: (savedCred?.password ?: "")
+        val hasSaved = explicitPassword != null || savedCred != null
         val w = (targetWidth.coerceIn(720, 2560) and 0xFFFC)
         val h = (targetHeight.coerceIn(480, 2560) and 0xFFFC)
         val preset = when {
@@ -448,6 +632,10 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         authAttemptCount = 0
         pendingAuthUser = resolvedUser
         pendingAuthPass = resolvedPass
+        hasSavedCredForSession = hasSaved
+        rememberCurrentAuth = true
+        promptedDuringConnect = false
+        verifiedSavedForGen = -1L
         renderedFramesWindow.set(0)
 
         _state.value = EmbeddedRdpUiState(
@@ -501,6 +689,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                     if (sessionGen.get() != gen || width <= 0 || height <= 0) return
                     allocateBitmap(width, height)
                     markSessionAlive()
+                    persistVerifiedCredentialIfNeeded(gen)
                     _state.value = _state.value.copy(
                         width = width,
                         height = height,
@@ -550,24 +739,33 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 ): Boolean {
                     if (sessionGen.get() != gen) return false
                     authAttemptCount++
-                    // First attempt: try configured/saved username & password (supports blank password seamlessly!)
-                    if (authAttemptCount == 1 && pendingAuthUser.isNotBlank()) {
+                    val shouldAutoFill = shouldAutoFillRdpAuth(
+                        attemptCount = authAttemptCount,
+                        hasSavedCred = hasSavedCredForSession,
+                        pendingUser = pendingAuthUser,
+                        pendingPass = pendingAuthPass,
+                        forcePrompt = forcePromptOnce
+                    )
+                    if (shouldAutoFill) {
                         u.setLength(0); u.append(pendingAuthUser)
                         d.setLength(0)
                         p.setLength(0); p.append(pendingAuthPass)
+                        DuoLogger.info("rdp-embed", "Auto sign-in attempt #$authAttemptCount for user=$pendingAuthUser (saved=$hasSavedCredForSession, passEmpty=${pendingAuthPass.isEmpty()})")
                         return true
                     }
+                    forcePromptOnce = false
+                    promptedDuringConnect = true
                     // Otherwise prompt cleanly INSIDE DUO's own UI (never opens external app!)
                     val latch = CountDownLatch(1)
                     pendingAuthCancelled = false
                     pendingAuthLatch = latch
                     _state.value = _state.value.copy(
                         needsAuthPrompt = true,
-                        username = u.toString().ifBlank { pendingAuthUser },
+                        username = pendingAuthUser.ifBlank { u.toString() },
                         authPromptHint = if (authAttemptCount > 1) {
-                            "Windows yêu cầu mật khẩu tài khoản ${pendingAuthUser} (nhập mật khẩu Windows rồi bấm Đăng nhập)"
+                            "Windows yêu cầu mật khẩu tài khoản ${pendingAuthUser} (nhập 1 lần để tự động đăng nhập từ lần sau)"
                         } else {
-                            "Nhập tài khoản & mật khẩu Windows để kết nối"
+                            "Nhập tài khoản & mật khẩu Windows (tự động đăng nhập từ lần sau)"
                         }
                     )
                     latch.await(180, TimeUnit.SECONDS)
@@ -758,13 +956,25 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                 val err = LibFreeRDP.getLastErrorString(inst).ifBlank {
                     "Kết nối Windows Remote Desktop bị ngắt hoặc sai mật khẩu Windows."
                 }
-                _state.value = _state.value.copy(
-                    connecting = false,
-                    connected = false,
-                    reconnecting = false,
-                    needsAuthPrompt = false,
-                    errorMessage = err
-                )
+                if (!promptedDuringConnect && isRdpAuthFailureError(err)) {
+                    _state.value = _state.value.copy(
+                        connecting = false,
+                        connected = false,
+                        reconnecting = false,
+                        needsAuthPrompt = true,
+                        username = pendingAuthUser.ifBlank { "ADMIN" },
+                        authPromptHint = "Windows yêu cầu xác nhận mật khẩu tài khoản ${pendingAuthUser.ifBlank { "ADMIN" }} (nhập 1 lần để tự động đăng nhập từ lần sau)",
+                        errorMessage = null
+                    )
+                } else {
+                    _state.value = _state.value.copy(
+                        connecting = false,
+                        connected = false,
+                        reconnecting = false,
+                        needsAuthPrompt = false,
+                        errorMessage = err
+                    )
+                }
             }
         }
     }
@@ -772,8 +982,11 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     fun submitAuthCredentials(username: String, password: String, remember: Boolean) {
         pendingAuthUser = username.trim().ifBlank { "ADMIN" }
         pendingAuthPass = password
-        if (remember && currentCredKey.isNotBlank()) {
-            savePassword(currentCredKey, pendingAuthUser, password)
+        rememberCurrentAuth = remember
+        hasSavedCredForSession = true
+        forcePromptOnce = false
+        if (remember && (currentCredKey.isNotBlank() || currentDeviceName.isNotBlank())) {
+            savePassword(currentCredKey, pendingAuthUser, password, currentDeviceName, currentHost)
         }
         _state.value = _state.value.copy(
             needsAuthPrompt = false,
@@ -933,6 +1146,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     }
 
     fun promptPasswordChange() {
+        forcePromptOnce = true
         _state.value = _state.value.copy(
             needsAuthPrompt = true,
             authPromptHint = "Nhập tài khoản & mật khẩu đăng nhập Windows trên ${currentDeviceName}"
@@ -1168,6 +1382,65 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     }
 
     companion object {
+        private val NON_ALNUM_REGEX = Regex("[^a-z0-9]")
+
+        fun canonicalCredKey(raw: String): String =
+            raw.trim().lowercase().replace(NON_ALNUM_REGEX, "")
+
+        fun buildCredAliasKeys(credKey: String, deviceName: String = "", host: String = ""): List<String> {
+            val out = LinkedHashSet<String>()
+            fun addBoth(s: String) {
+                val t = s.trim()
+                if (t.isEmpty()) return
+                val c = canonicalCredKey(t)
+                if (c.isNotEmpty()) out.add(c)
+                out.add(t)
+            }
+            addBoth(credKey)
+            addBoth(deviceName)
+            val cleanHost = host.trim().lowercase()
+            if (cleanHost.isNotEmpty() && cleanHost != "127.0.0.1" && cleanHost != "localhost") {
+                addBoth(cleanHost)
+            }
+            return out.toList()
+        }
+
+        /**
+         * Decides whether FreeRDP's OnAuthenticate callback should auto-fill credentials silently
+         * without interrupting the user with EmbeddedRdpAuthDialog:
+         * - Attempt #1: ALWAYS auto-fills when we have a username (handles blank password & saved creds).
+         * - Attempt #2: ALSO auto-fills when credentials were saved OR password is blank so FreeRDP 3.x's
+         *   NLA -> TLS fallback negotiation never triggers a spurious password dialog!
+         * - Attempt #3+ or explicit forcePrompt: prompts once inside DUO.
+         */
+        fun shouldAutoFillRdpAuth(
+            attemptCount: Int,
+            hasSavedCred: Boolean,
+            pendingUser: String,
+            pendingPass: String,
+            forcePrompt: Boolean
+        ): Boolean {
+            if (forcePrompt || pendingUser.isBlank()) return false
+            if (attemptCount <= 1) return true
+            if (attemptCount == 2 && (hasSavedCred || pendingPass.isEmpty())) return true
+            return false
+        }
+
+        fun isRdpAuthFailureError(errorText: String): Boolean {
+            val upper = errorText.uppercase()
+            return upper.contains("LOGON_FAILURE") ||
+                upper.contains("AUTHENTICATION_FAILED") ||
+                upper.contains("WRONG_PASSWORD") ||
+                upper.contains("PASSWORD_EXPIRED") ||
+                upper.contains("ACCOUNT_RESTRICTION") ||
+                upper.contains("ACCOUNT_LOCKED") ||
+                upper.contains("CREDSSP") ||
+                upper.contains("0X00020009") ||
+                upper.contains("0X00020014") ||
+                upper.contains("0X00020015") ||
+                upper.contains("SAI MẬT KHẨU")
+        }
+
         // Windows Virtual-Key (VK_*) codes expected by libfreerdp-android.so's
         // Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_send_key_event ->
         // GetVirtualScanCodeFromVirtualKeyCode(vkCode, KBD_TYPE_IBM_ENHANCED=4)!

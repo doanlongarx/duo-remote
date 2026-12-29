@@ -53,6 +53,14 @@ data class SyncedAccountDevice(
     val isSelf: Boolean = false
 )
 
+data class SyncedRdpCred(
+    val credKey: String,
+    val deviceName: String = "",
+    val username: String,
+    val password: String = "",
+    val updatedAt: Long = 0L
+)
+
 data class SyncedAccountSettings(
     val themeMode: String? = null, // "light" | "dark"
     val uiMode: String? = null, // "minimal" | "advanced"
@@ -62,6 +70,7 @@ data class SyncedAccountSettings(
     val kvmPointerSpeed: Float? = null,
     val kvmScrollSpeed: Float? = null,
     val savedInternetPeers: List<SavedInternetPeer>? = null,
+    val savedRdpCreds: List<SyncedRdpCred>? = null,
     val updatedAt: Long = 0L,
     val updatedBy: String = ""
 )
@@ -395,12 +404,14 @@ class AndroidAccountSyncManager(
         val prev = syncedSettings
         val merged = SyncedAccountSettings(
             themeMode = partial.themeMode ?: prev?.themeMode,
+            uiMode = partial.uiMode ?: prev?.uiMode,
             language = partial.language ?: prev?.language,
             showBatteryOverlay = partial.showBatteryOverlay ?: prev?.showBatteryOverlay,
             spatialCardOpacity = partial.spatialCardOpacity ?: prev?.spatialCardOpacity,
             kvmPointerSpeed = partial.kvmPointerSpeed ?: prev?.kvmPointerSpeed,
             kvmScrollSpeed = partial.kvmScrollSpeed ?: prev?.kvmScrollSpeed,
             savedInternetPeers = partial.savedInternetPeers ?: prev?.savedInternetPeers,
+            savedRdpCreds = partial.savedRdpCreds ?: prev?.savedRdpCreds,
             updatedAt = now,
             updatedBy = self.deviceKey
         )
@@ -842,6 +853,20 @@ class AndroidAccountSyncManager(
             }
             obj.put("savedInternetPeers", arr)
         }
+        if (s.savedRdpCreds != null) {
+            val arr = JSONArray()
+            for (cred in s.savedRdpCreds.take(16)) {
+                arr.put(
+                    JSONObject()
+                        .put("credKey", cred.credKey)
+                        .put("deviceName", cred.deviceName)
+                        .put("username", cred.username)
+                        .put("password", cred.password)
+                        .put("updatedAt", cred.updatedAt)
+                )
+            }
+            obj.put("savedRdpCreds", arr)
+        }
         obj.put("updatedAt", s.updatedAt)
         obj.put("updatedBy", s.updatedBy)
         return obj
@@ -876,6 +901,28 @@ class AndroidAccountSyncManager(
             }
             list
         } else null
+        val rdpCredsArr = obj.optJSONArray("savedRdpCreds")
+        val rdpCreds = if (rdpCredsArr != null) {
+            val list = mutableListOf<SyncedRdpCred>()
+            for (i in 0 until rdpCredsArr.length()) {
+                val c = rdpCredsArr.optJSONObject(i) ?: continue
+                val u = c.optString("username", "").trim()
+                val k = c.optString("credKey", "").trim()
+                val dn = c.optString("deviceName", "").trim()
+                if (u.isNotEmpty() && (k.isNotEmpty() || dn.isNotEmpty())) {
+                    list.add(
+                        SyncedRdpCred(
+                            credKey = k,
+                            deviceName = dn,
+                            username = u,
+                            password = c.optString("password", ""),
+                            updatedAt = c.optLong("updatedAt", 0L)
+                        )
+                    )
+                }
+            }
+            list
+        } else null
         return SyncedAccountSettings(
             themeMode = theme,
             uiMode = uiMode,
@@ -885,6 +932,7 @@ class AndroidAccountSyncManager(
             kvmPointerSpeed = ptrSpeed,
             kvmScrollSpeed = scrSpeed,
             savedInternetPeers = peers,
+            savedRdpCreds = rdpCreds,
             updatedAt = obj.optLong("updatedAt", 0L),
             updatedBy = obj.optString("updatedBy", "")
         )

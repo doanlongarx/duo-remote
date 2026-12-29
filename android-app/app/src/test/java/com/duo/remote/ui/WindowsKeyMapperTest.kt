@@ -315,4 +315,41 @@ class WindowsKeyMapperTest {
         assertEquals(840, norm.startRx)
         assertEquals(1400, norm.endRx)
     }
+
+    @Test
+    fun `RDP auto sign-in normalizes multi-path credKeys, handles NLA fallback and detects auth failures`() {
+        assertEquals("772332932", com.duo.remote.network.DuoEmbeddedRdpSession.canonicalCredKey("772-332-932"))
+        assertEquals("772332932", com.duo.remote.network.DuoEmbeddedRdpSession.canonicalCredKey(" 772 332 932 "))
+        assertEquals("administrator", com.duo.remote.network.DuoEmbeddedRdpSession.canonicalCredKey("Administrator"))
+
+        // Multi-alias keys link deviceId, deviceName & LAN IP while skipping loopback 127.0.0.1
+        val aliasesP2p = com.duo.remote.network.DuoEmbeddedRdpSession.buildCredAliasKeys(
+            credKey = "772-332-932",
+            deviceName = "Administrator",
+            host = "127.0.0.1"
+        )
+        assertTrue("772332932" in aliasesP2p)
+        assertTrue("772-332-932" in aliasesP2p)
+        assertTrue("administrator" in aliasesP2p)
+        assertFalse("127001" in aliasesP2p)
+
+        val aliasesLan = com.duo.remote.network.DuoEmbeddedRdpSession.buildCredAliasKeys(
+            credKey = "772-332-932",
+            deviceName = "Administrator",
+            host = "192.168.1.100"
+        )
+        assertTrue("1921681100" in aliasesLan)
+
+        // Auto sign-in fills attempt 1 & attempt 2 (NLA->TLS fallback) cleanly, prompts on attempt 3+ or forcePrompt
+        assertTrue(com.duo.remote.network.DuoEmbeddedRdpSession.shouldAutoFillRdpAuth(1, hasSavedCred = false, pendingUser = "ADMIN", pendingPass = "", forcePrompt = false))
+        assertTrue(com.duo.remote.network.DuoEmbeddedRdpSession.shouldAutoFillRdpAuth(2, hasSavedCred = true, pendingUser = "ADMIN", pendingPass = "secret", forcePrompt = false))
+        assertTrue(com.duo.remote.network.DuoEmbeddedRdpSession.shouldAutoFillRdpAuth(2, hasSavedCred = false, pendingUser = "ADMIN", pendingPass = "", forcePrompt = false))
+        assertFalse(com.duo.remote.network.DuoEmbeddedRdpSession.shouldAutoFillRdpAuth(3, hasSavedCred = true, pendingUser = "ADMIN", pendingPass = "wrong", forcePrompt = false))
+        assertFalse(com.duo.remote.network.DuoEmbeddedRdpSession.shouldAutoFillRdpAuth(1, hasSavedCred = true, pendingUser = "ADMIN", pendingPass = "secret", forcePrompt = true))
+
+        // Auth failure classifier distinguishes bad password from transient network disconnects
+        assertTrue(com.duo.remote.network.DuoEmbeddedRdpSession.isRdpAuthFailureError("ERRCONNECT_LOGON_FAILURE (0x00020014)"))
+        assertTrue(com.duo.remote.network.DuoEmbeddedRdpSession.isRdpAuthFailureError("ERRCONNECT_AUTHENTICATION_FAILED"))
+        assertFalse(com.duo.remote.network.DuoEmbeddedRdpSession.isRdpAuthFailureError("Connection timed out"))
+    }
 }

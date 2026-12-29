@@ -45,6 +45,14 @@ export interface SyncedSavedPeer {
   savedAt: number;
 }
 
+export interface SyncedRdpCred {
+  credKey: string;
+  deviceName?: string;
+  username: string;
+  password: string;
+  updatedAt: number;
+}
+
 export interface SyncedAppSettings {
   themeMode?: 'light' | 'dark';
   uiMode?: 'minimal' | 'advanced';
@@ -65,6 +73,7 @@ export interface SyncedAppSettings {
   };
   displayAliases?: Record<string, string>;
   savedInternetPeers?: SyncedSavedPeer[];
+  savedRdpCreds?: SyncedRdpCred[];
   updatedAt: number;
   updatedBy: string;
 }

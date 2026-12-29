@@ -1883,7 +1883,7 @@ private fun EmbeddedRdpAuthDialog(
                     )
                 )
                 Spacer(Modifier.width(6.dp))
-                Text("Nhớ mật khẩu Windows cho máy này", fontSize = 12.sp, color = Color.White)
+                Text("Tự động đăng nhập cho máy này (nhớ & đồng bộ)", fontSize = 12.sp, color = Color.White)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
