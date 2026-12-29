@@ -359,6 +359,7 @@ fun EmbeddedRdpScreen(
     var hostImeOpen by remember { mutableStateOf(false) }
     var winKbHeightPx by remember { mutableFloatStateOf(0f) }
     var lastTapNormY by remember { mutableFloatStateOf(-1f) }
+    var lastTapWallMs by remember { mutableStateOf(0L) }
     var lastVirtualKeyMs by remember { mutableStateOf(0L) }
     var canvasViewRef by remember { mutableStateOf<EmbeddedRdpCanvasView?>(null) }
     var holdRingPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
@@ -534,8 +535,9 @@ fun EmbeddedRdpScreen(
             if (inputAssistEnabled && (remoteImeField.fromTap || becameActive)) {
                 hostImeOpen = true
             }
-        } else if (inputAssistEnabled && remoteImeField.fromTap && remoteImeField.allowHide) {
-            if (System.currentTimeMillis() - lastVirtualKeyMs > 500L) {
+        } else if (inputAssistEnabled && remoteImeField.fromTap && (remoteImeField.allowHide || remoteImeField.explicitReadOnly)) {
+            // Only skip hiding if user pressed a virtual keyboard key AFTER this tap!
+            if (lastVirtualKeyMs <= lastTapWallMs) {
                 hostImeOpen = false
             }
         }
@@ -661,6 +663,8 @@ fun EmbeddedRdpScreen(
                         tapImeShot1?.let { view.removeCallbacks(it) }
                         tapImeShot2?.let { view.removeCallbacks(it) }
                         if (ny in 0f..1f) lastTapNormY = ny
+                        val tapTs = System.currentTimeMillis()
+                        lastTapWallMs = tapTs
                         val wantAuto = latestInputAssist
                         val r1 = Runnable {
                             session.queryWindowsImeFocusNow(
@@ -674,7 +678,7 @@ fun EmbeddedRdpScreen(
                         // Second-shot probe catches clicks over 4G/high-RTT, slow-focusing Electron/Web apps,
                         // and confirms blur before hiding an already-open keyboard!
                         val r2 = Runnable {
-                            if (wantAuto && (System.currentTimeMillis() - lastVirtualKeyMs > 400L)) {
+                            if (wantAuto && lastVirtualKeyMs <= tapTs) {
                                 val alreadyActive = session.remoteImeField.value.active
                                 session.queryWindowsImeFocusNow(
                                     forceSync = !alreadyActive,
@@ -687,8 +691,8 @@ fun EmbeddedRdpScreen(
                         }
                         tapImeShot1 = r1
                         tapImeShot2 = r2
-                        view.postDelayed(r1, 95L)
-                        view.postDelayed(r2, 310L)
+                        view.postDelayed(r1, 90L)
+                        view.postDelayed(r2, 260L)
                     }
 
                     fun cancelHold(v: View) {

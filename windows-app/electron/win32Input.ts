@@ -1,5 +1,8 @@
 import { ChildProcessWithoutNullStreams, execFile, spawn } from 'child_process';
 import dgram from 'dgram';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import koffi from 'koffi';
 
 // Win32 Constants
@@ -1003,12 +1006,11 @@ export interface WindowsFocusedTextSnapshot {
 }
 
 const CORE_AUDIO_PS_SCRIPT = `
-Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue
-Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue
-Add-Type -AssemblyName WindowsBase -ErrorAction SilentlyContinue
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
 [StructLayout(LayoutKind.Sequential)]
 public struct DUO_POINT { public int X, Y; }
 [StructLayout(LayoutKind.Sequential)]
@@ -1113,6 +1115,469 @@ public static class DuoGuiCaret {
     return Math.Abs(c.X - px) <= maxDist && Math.Abs(c.Y - py) <= maxDist;
   }
 }
+
+// Native Windows COM IUIAutomation (UIAutomationCore.dll) — sees full Chromium, Electron,
+// Antigravity IDE, VS Code, Chrome, Edge, WinUI 3, UWP, WPF & Win32 DOM/accessibility trees!
+[ComImport, Guid("ff48dba4-60ef-4201-aa87-54103eef594e")]
+public class DuoCUIAutomation {}
+
+[ComImport, Guid("352ffba8-0973-437c-a61f-f64cafd81df9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IDuoUiaCondition {}
+
+[ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IDuoUiaElementArray {
+  int get_Length();
+  IDuoUiaElement GetElement(int index);
+}
+
+[ComImport, Guid("4042c624-389c-4afc-a630-9df854a541fc"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IDuoUiaTreeWalker {
+  IDuoUiaElement GetParentElement(IDuoUiaElement element);
+  IDuoUiaElement GetFirstChildElement(IDuoUiaElement element);
+  IDuoUiaElement GetLastChildElement(IDuoUiaElement element);
+  IDuoUiaElement GetNextSiblingElement(IDuoUiaElement element);
+  IDuoUiaElement GetPreviousSiblingElement(IDuoUiaElement element);
+}
+
+[ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IDuoUiaElement {
+  void SetFocus();
+  IntPtr GetRuntimeId();
+  IDuoUiaElement FindFirst(int scope, IDuoUiaCondition condition);
+  IDuoUiaElementArray FindAll(int scope, IDuoUiaCondition condition);
+  IDuoUiaElement FindFirstBuildCache(int scope, IDuoUiaCondition condition, IntPtr cacheRequest);
+  IDuoUiaElementArray FindAllBuildCache(int scope, IDuoUiaCondition condition, IntPtr cacheRequest);
+  IDuoUiaElement BuildUpdatedCache(IntPtr cacheRequest);
+  object GetCurrentPropertyValue(int propertyId);
+  object GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue);
+  object GetCachedPropertyValue(int propertyId);
+  object GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue);
+  IntPtr GetCurrentPatternAs(int patternId, ref Guid riid);
+  IntPtr GetCachedPatternAs(int patternId, ref Guid riid);
+  [return: MarshalAs(UnmanagedType.IUnknown)] object GetCurrentPattern(int patternId);
+  [return: MarshalAs(UnmanagedType.IUnknown)] object GetCachedPattern(int patternId);
+  IDuoUiaElement GetCachedParent();
+  IDuoUiaElementArray GetCachedChildren();
+  int get_CurrentProcessId();
+  int get_CurrentControlType();
+  string get_CurrentLocalizedControlType();
+  string get_CurrentName();
+}
+
+[ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IDuoUiaAutomation {
+  int CompareElements(IntPtr el1, IntPtr el2);
+  int CompareRuntimeIds(IntPtr r1, IntPtr r2);
+  IDuoUiaElement GetRootElement();
+  IDuoUiaElement ElementFromHandle(IntPtr hwnd);
+  IDuoUiaElement ElementFromPoint(DUO_POINT pt);
+  IDuoUiaElement GetFocusedElement();
+  IDuoUiaElement GetRootElementBuildCache(IntPtr cacheRequest);
+  IDuoUiaElement ElementFromHandleBuildCache(IntPtr hwnd, IntPtr cacheRequest);
+  IDuoUiaElement ElementFromPointBuildCache(DUO_POINT pt, IntPtr cacheRequest);
+  IDuoUiaElement GetFocusedElementBuildCache(IntPtr cacheRequest);
+  IntPtr CreateTreeWalker(IDuoUiaCondition pCondition);
+  IDuoUiaTreeWalker get_ControlViewWalker();
+  IDuoUiaTreeWalker get_ContentViewWalker();
+  IDuoUiaTreeWalker get_RawViewWalker();
+  IDuoUiaCondition get_RawViewCondition();
+  IDuoUiaCondition get_ControlViewCondition();
+  IDuoUiaCondition get_ContentViewCondition();
+  IntPtr CreateCacheRequest();
+  IDuoUiaCondition CreateTrueCondition();
+}
+
+public static class DuoComUia {
+  private static IDuoUiaAutomation _uia;
+  private static IDuoUiaTreeWalker _walker;
+  private static readonly Regex ShellClassRx = new Regex(
+    "^(Shell_TrayWnd|Progman|WorkerW|MSTaskListWClass|TrayNotifyWnd|TaskListThumbnailWnd|ReBarWindow32|Start|SysListView32)$",
+    RegexOptions.Compiled | RegexOptions.IgnoreCase);
+  private static readonly Regex RichEditClassRx = new Regex(
+    "^(RichEdit|RichEdit20|RICHEDIT50|RichEditD2DPT|_WwG|Scintilla|Edit|ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS)",
+    RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+  private static bool EnsureUia() {
+    if (_uia != null && _walker != null) return true;
+    try {
+      _uia = (IDuoUiaAutomation)(new DuoCUIAutomation());
+      _walker = _uia.get_ControlViewWalker();
+      return _uia != null && _walker != null;
+    } catch {
+      _uia = null;
+      _walker = null;
+      return false;
+    }
+  }
+
+  private static int PropInt(IDuoUiaElement el, int id, int defVal) {
+    try {
+      object v = el.GetCurrentPropertyValue(id);
+      if (v is int) return (int)v;
+    } catch {}
+    return defVal;
+  }
+
+  private static bool PropBool(IDuoUiaElement el, int id, bool defVal) {
+    try {
+      object v = el.GetCurrentPropertyValue(id);
+      if (v is bool) return (bool)v;
+    } catch {}
+    return defVal;
+  }
+
+  private static string PropStr(IDuoUiaElement el, int id) {
+    try {
+      object v = el.GetCurrentPropertyValue(id);
+      if (v is string) return (string)v;
+    } catch {}
+    return "";
+  }
+
+  private static double[] PropRect(IDuoUiaElement el) {
+    try {
+      double[] r = el.GetCurrentPropertyValue(30001) as double[];
+      if (r != null && r.Length >= 4 && r[2] > 0 && r[3] > 0) return r;
+    } catch {}
+    return null;
+  }
+
+  private static bool PointInRect(double[] r, int px, int py, double pad) {
+    if (r == null || r.Length < 4 || r[2] <= 0 || r[3] <= 0) return false;
+    return px >= (r[0] - pad) && px <= (r[0] + r[2] + pad) && py >= (r[1] - pad) && py <= (r[1] + r[3] + pad);
+  }
+
+  private static bool IsShellClass(IDuoUiaElement el) {
+    if (el == null) return false;
+    string cls = PropStr(el, 30012);
+    return cls.Length > 0 && ShellClassRx.IsMatch(cls);
+  }
+
+  private static bool IsHardNonInput(IDuoUiaElement el) {
+    if (el == null) return true;
+    int ct = PropInt(el, 30003, 0);
+    switch (ct) {
+      case 50000: // Button
+      case 50002: // CheckBox
+      case 50005: // Hyperlink
+      case 50006: // Image
+      case 50007: // ListItem
+      case 50009: // Menu
+      case 50010: // MenuBar
+      case 50011: // MenuItem
+      case 50012: // ProgressBar
+      case 50013: // RadioButton
+      case 50014: // ScrollBar
+      case 50015: // Slider
+      case 50016: // Spinner
+      case 50017: // StatusBar
+      case 50018: // Tab
+      case 50019: // TabItem
+      case 50021: // ToolBar
+      case 50022: // ToolTip
+      case 50024: // TreeItem
+      case 50027: // Thumb
+      case 50029: // DataItem
+      case 50031: // SplitButton
+      case 50034: // Header
+      case 50035: // HeaderItem
+      case 50037: // TitleBar
+      case 50038: // Separator
+        return true;
+    }
+    if (IsShellClass(el)) return true;
+    return false;
+  }
+
+  private static bool IsExplicitReadOnly(IDuoUiaElement el) {
+    if (el == null) return false;
+    bool valAvail = PropBool(el, 30043, false);
+    bool valRo = PropBool(el, 30046, false);
+    if (valAvail && valRo) return true;
+    string ap = PropStr(el, 30102).ToLowerInvariant();
+    if (ap.IndexOf("readonly=true", StringComparison.Ordinal) >= 0) return true;
+    return false;
+  }
+
+  private static bool IsElementDirectlyEditable(IDuoUiaElement el, bool isFocused) {
+    if (el == null) return false;
+    if (!PropBool(el, 30010, true)) return false; // IsEnabled
+    int ct = PropInt(el, 30003, 0);
+    bool isOff = PropBool(el, 30022, false);
+    if (isOff && !(isFocused && ct == 50004)) return false;
+    if (IsHardNonInput(el)) return false;
+
+    bool valAvail = PropBool(el, 30043, false);
+    bool valRo = PropBool(el, 30046, false);
+    string ar = PropStr(el, 30101).ToLowerInvariant();
+    string ap = PropStr(el, 30102).ToLowerInvariant();
+    bool ariaRo = ap.IndexOf("readonly=true", StringComparison.Ordinal) >= 0;
+    string cls = PropStr(el, 30012);
+
+    // 1. Standard Edit / Search / Password / Input / Textarea / Monaco native-edit-context
+    if (ct == 50004) {
+      if (valAvail && valRo) return false;
+      if (ariaRo && !valAvail) return false;
+      return true;
+    }
+
+    // 2. Editable ComboBox (Antigravity "Message input" CT=50003 Val=True ro=False, Explorer/Chrome URL bar, etc.)
+    if (ct == 50003) {
+      if (valAvail && !valRo) return true;
+      if (ap.IndexOf("multiline=true", StringComparison.Ordinal) >= 0 && !ariaRo) return true;
+      return false;
+    }
+
+    // 3. Explicit ARIA editable role (textbox / searchbox / spinbutton on custom contenteditable divs)
+    if (ar == "textbox" || ar == "searchbox" || ar == "spinbutton") {
+      if (valAvail && valRo) return false;
+      if (ariaRo) return false;
+      return true;
+    }
+
+    // 4. Native RichEdit / Word / Scintilla / Windows Terminal / CMD
+    if (cls.Length > 0 && RichEditClassRx.IsMatch(cls)) {
+      if (valAvail && valRo) return false;
+      return true;
+    }
+
+    // 5. Generic contenteditable Group/Custom/Document exposing editable ValuePattern (not read-only)
+    if ((ct == 50025 || ct == 50026 || ct == 50030) && valAvail && !valRo && !ariaRo) {
+      return true;
+    }
+
+    return false;
+  }
+
+  private static IDuoUiaElement FindEditableSiblingContaining(IDuoUiaElement ptEl, int px, int py) {
+    if (ptEl == null || _walker == null) return null;
+    try {
+      IDuoUiaElement parent = _walker.GetParentElement(ptEl);
+      if (parent == null) return null;
+      IDuoUiaElement child = _walker.GetFirstChildElement(parent);
+      int guard = 0;
+      while (child != null && guard < 16) {
+        guard++;
+        try {
+          if (IsElementDirectlyEditable(child, false)) {
+            double[] r = PropRect(child);
+            if (PointInRect(r, px, py, 8.0)) return child;
+          }
+        } catch {}
+        try { child = _walker.GetNextSiblingElement(child); } catch { break; }
+      }
+    } catch {}
+    return null;
+  }
+
+  private static string JsonEscape(string s) {
+    if (string.IsNullOrEmpty(s)) return "";
+    var sb = new StringBuilder(s.Length + 8);
+    for (int i = 0; i < s.Length; i++) {
+      char c = s[i];
+      if (c == '\\\\') sb.Append("\\\\\\\\");
+      else if (c == '"') sb.Append("\\\\\\"");
+      else if (c == '\\n') sb.Append("\\\\n");
+      else if (c == '\\r') sb.Append("\\\\r");
+      else if (c == '\\t') sb.Append("\\\\t");
+      else if (c < 0x20) sb.AppendFormat("\\\\u{0:x4}", (int)c);
+      else sb.Append(c);
+    }
+    return sb.ToString();
+  }
+
+  public static string InspectJson(int px, int py, bool hasPoint, bool useCursorPoint) {
+    bool active = false;
+    bool hasText = false;
+    bool isPassword = false;
+    bool explicitReadOnly = false;
+    string text = "";
+    int selStart = -1;
+    int selEnd = -1;
+    double rL = -1.0, rT = -1.0, rR = -1.0, rB = -1.0;
+
+    try {
+      if (useCursorPoint) {
+        DUO_POINT cp = DuoGuiCaret.CursorPos();
+        px = cp.X;
+        py = cp.Y;
+        hasPoint = true;
+      }
+
+      IDuoUiaElement ptEl = null;
+      IDuoUiaElement focEl = null;
+      IDuoUiaElement matchedEl = null;
+
+      if (EnsureUia()) {
+        try { focEl = _uia.GetFocusedElement(); } catch {}
+        if (hasPoint) {
+          try { ptEl = _uia.ElementFromPoint(new DUO_POINT { X = px, Y = py }); } catch {}
+        }
+      }
+
+      if (hasPoint) {
+        bool hardNonInput = (ptEl != null && IsHardNonInput(ptEl));
+        if (hardNonInput) {
+          int ptCt = PropInt(ptEl, 30003, 0);
+          // Only exception: icon/image overlay inside an active editable input box
+          if (ptCt == 50006) {
+            if (focEl != null && IsElementDirectlyEditable(focEl, true) && PointInRect(PropRect(focEl), px, py, 16.0)) {
+              active = true;
+              matchedEl = focEl;
+            } else {
+              IDuoUiaElement sib = FindEditableSiblingContaining(ptEl, px, py);
+              if (sib != null) {
+                active = true;
+                matchedEl = sib;
+              }
+            }
+          }
+          if (!active) explicitReadOnly = true;
+        } else {
+          // 1. Check tapped element and up to 3 ancestors (inner Text/Group inside contenteditable/Edit)
+          IDuoUiaElement cur = ptEl;
+          for (int depth = 0; depth < 4 && cur != null && !active; depth++) {
+            if (depth > 0 && IsHardNonInput(cur)) break;
+            if (IsElementDirectlyEditable(cur, false)) {
+              active = true;
+              matchedEl = cur;
+              break;
+            }
+            int curCt = PropInt(cur, 30003, 0);
+            if (curCt == 50032) break; // Stop at Window boundary
+            try { cur = _walker != null ? _walker.GetParentElement(cur) : null; } catch { break; }
+          }
+
+          // 2. Check sibling overlay (e.g. Antigravity "Ask anything, @ to mention, / for actions" placeholder Text
+          //    floating directly over sibling "Message input" ComboBox!)
+          if (!active && ptEl != null) {
+            IDuoUiaElement sib = FindEditableSiblingContaining(ptEl, px, py);
+            if (sib != null) {
+              active = true;
+              matchedEl = sib;
+            }
+          }
+
+          // 3. Check FocusedElement (covers both normal Edit/ComboBox containing tap AND Monaco hidden textarea!)
+          if (!active && focEl != null && IsElementDirectlyEditable(focEl, true)) {
+            double[] fRect = PropRect(focEl);
+            if (PointInRect(fRect, px, py, 18.0)) {
+              active = true;
+              matchedEl = focEl;
+            } else {
+              int fCt = PropInt(focEl, 30003, 0);
+              bool tinyOrOff = (fCt == 50004) && (PropBool(focEl, 30022, false) || fRect == null || fRect[2] <= 6 || fRect[3] <= 6);
+              if (tinyOrOff) {
+                int fPid = PropInt(focEl, 30002, -1);
+                int pPid = ptEl != null ? PropInt(ptEl, 30002, -2) : fPid;
+                if (fPid > 0 && fPid == pPid) {
+                  string ptCls = ptEl != null ? PropStr(ptEl, 30012).ToLowerInvariant() : "";
+                  if (ptCls.IndexOf("monaco", StringComparison.Ordinal) >= 0 ||
+                      ptCls.IndexOf("view-line", StringComparison.Ordinal) >= 0 ||
+                      ptCls.IndexOf("editor", StringComparison.Ordinal) >= 0 ||
+                      DuoGuiCaret.IsIBeamCursor()) {
+                    active = true;
+                    matchedEl = focEl;
+                  }
+                }
+              }
+            }
+          }
+
+          // 4. Legacy Win32 / custom-drawn blinking caret near tap point
+          if (!active && DuoGuiCaret.HasCaretNear(px, py, 110) && !IsShellClass(ptEl)) {
+            active = true;
+          }
+
+          // 5. Fallback IDC_IBEAM cursor ONLY when tapped element is NOT explicitly read-only
+          if (!active) {
+            bool ptRo = IsExplicitReadOnly(ptEl);
+            if (DuoGuiCaret.IsIBeamCursor() && !ptRo) {
+              active = true;
+            } else if (ptRo || ptEl != null) {
+              explicitReadOnly = true;
+            }
+          }
+        }
+      } else {
+        // Focus-only query (no click point)
+        if (focEl != null && IsElementDirectlyEditable(focEl, true)) {
+          active = true;
+          matchedEl = focEl;
+        } else if (DuoGuiCaret.HasActiveCaret()) {
+          active = true;
+        } else if (DuoGuiCaret.IsIBeamCursor() && !IsExplicitReadOnly(focEl)) {
+          active = true;
+        } else if (IsExplicitReadOnly(focEl)) {
+          explicitReadOnly = true;
+        }
+      }
+
+      if (active) {
+        IDuoUiaElement targetEl = matchedEl != null ? matchedEl : focEl;
+        int[] scr = DuoGuiCaret.GetScreenMetrics();
+        double sw = (double)scr[2];
+        double sh = (double)scr[3];
+        double bL = -1, bT = -1, bR = -1, bB = -1;
+
+        int[] cRect = DuoGuiCaret.GetCaretScreenRect();
+        if (cRect != null && cRect.Length == 4) {
+          bL = cRect[0]; bT = cRect[1]; bR = cRect[2]; bB = cRect[3];
+        }
+        if (bT < 0 && targetEl != null) {
+          double[] tr = PropRect(targetEl);
+          if (tr != null) {
+            bL = tr[0]; bT = tr[1]; bR = tr[0] + tr[2]; bB = tr[1] + tr[3];
+          }
+        }
+        if (hasPoint && sh > 1 && (bT < 0 || ((bB - bT) > sh * 0.28))) {
+          bL = Math.Max(0.0, px - 40.0);
+          bR = Math.Min(sw, px + 40.0);
+          bT = Math.Max(0.0, py - 18.0);
+          bB = Math.Min(sh, py + 24.0);
+        }
+        if (bT >= 0 && sw > 1 && sh > 1) {
+          rL = Math.Round(Math.Max(0.0, Math.Min(1.0, bL / sw)), 4);
+          rT = Math.Round(Math.Max(0.0, Math.Min(1.0, bT / sh)), 4);
+          rR = Math.Round(Math.Max(0.0, Math.Min(1.0, bR / sw)), 4);
+          rB = Math.Round(Math.Max(0.0, Math.Min(1.0, bB / sh)), 4);
+        }
+
+        if (targetEl != null) {
+          isPassword = PropBool(targetEl, 30019, false);
+          if (!isPassword && PropBool(targetEl, 30043, false)) {
+            string val = PropStr(targetEl, 30045);
+            if (val != null && val.Length <= 512) {
+              hasText = true;
+              text = val;
+              int[] ws = DuoGuiCaret.GetWin32EditSelection();
+              if (ws != null && ws.Length == 2) {
+                selStart = Math.Min(text.Length, Math.Max(0, ws[0]));
+                selEnd = Math.Min(text.Length, Math.Max(selStart, ws[1]));
+              } else {
+                selStart = text.Length;
+                selEnd = text.Length;
+              }
+            }
+          }
+        }
+      }
+    } catch {}
+
+    return string.Format(
+      System.Globalization.CultureInfo.InvariantCulture,
+      "{{\\"active\\":{0},\\"hasText\\":{1},\\"isPassword\\":{2},\\"explicitReadOnly\\":{3},\\"text\\":\\"{4}\\",\\"selStart\\":{5},\\"selEnd\\":{6},\\"rectLeft\\":{7},\\"rectTop\\":{8},\\"rectRight\\":{9},\\"rectBottom\\":{10}}}",
+      active ? "true" : "false",
+      hasText ? "true" : "false",
+      isPassword ? "true" : "false",
+      explicitReadOnly ? "true" : "false",
+      JsonEscape(text),
+      selStart,
+      selEnd,
+      rL, rT, rR, rB
+    );
+  }
+}
 [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioEndpointVolume {
   int RegisterControlChangeNotify(IntPtr pNotify);
@@ -1175,404 +1640,6 @@ public static class DuoCoreAudio {
 "@
 [DuoGuiCaret]::EnablePerMonitorDpi()
 
-$script:DuoNonInputTypes = @(
-  'ControlType.Button', 'ControlType.Hyperlink', 'ControlType.Image',
-  'ControlType.CheckBox', 'ControlType.RadioButton', 'ControlType.MenuItem',
-  'ControlType.Menu', 'ControlType.MenuBar', 'ControlType.TabItem', 'ControlType.Tab',
-  'ControlType.Slider', 'ControlType.ScrollBar', 'ControlType.Thumb',
-  'ControlType.ToolBar', 'ControlType.TitleBar', 'ControlType.SplitButton',
-  'ControlType.TreeItem', 'ControlType.Header', 'ControlType.HeaderItem',
-  'ControlType.StatusBar', 'ControlType.Separator', 'ControlType.ProgressBar',
-  'ControlType.ToolTip', 'ControlType.Spinner'
-)
-$script:DuoShellClasses = '^(Shell_TrayWnd|Progman|WorkerW|MSTaskListWClass|TrayNotifyWnd|TaskListThumbnailWnd|ReBarWindow32|Start|SysListView32)$'
-
-function Test-DuoPointInRect([System.Windows.Rect]$rect, [int]$px, [int]$py, [int]$pad) {
-  if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { return $false }
-  return ($px -ge ($rect.Left - $pad) -and $px -le ($rect.Right + $pad) -and $py -ge ($rect.Top - $pad) -and $py -le ($rect.Bottom + $pad))
-}
-
-function Test-DuoElementIsHardNonInput($el) {
-  if ($null -eq $el) { return $true }
-  try {
-    $ctName = $el.Current.ControlType.ProgrammaticName
-    if ($script:DuoNonInputTypes -contains $ctName) { return $true }
-    if ($ctName -eq 'ControlType.ListItem' -or $ctName -eq 'ControlType.DataItem') { return $true }
-    $cls = [string]$el.Current.ClassName
-    if ($cls -match $script:DuoShellClasses) { return $true }
-  } catch {}
-  return $false
-}
-
-function Test-DuoElementExplicitReadOnly($el, [int]$px, [int]$py) {
-  if ($null -eq $el) { return $false }
-  try {
-    $vp = $null
-    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
-      try { if ([bool]$vp.Current.IsReadOnly) { return $true } } catch {}
-    }
-    $tp = $null
-    if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp) -and $null -ne $tp) {
-      try {
-        $rng = $null
-        try { $rng = $tp.RangeFromPoint([System.Windows.Point]::new($px, $py)) } catch {}
-        if ($null -eq $rng) { try { $rng = $tp.DocumentRange } catch {} }
-        if ($null -ne $rng) {
-          $roAttr = $rng.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
-          if ($roAttr -is [bool] -and $roAttr) { return $true }
-        }
-      } catch {}
-    }
-  } catch {}
-  return $false
-}
-
-function Test-DuoElementIsEditable($el, [int]$px, [int]$py, [int]$depth, [bool]$isFocusedElement = $false) {
-  if ($null -eq $el -or $depth -gt 2) { return $false }
-  try {
-    if (-not $el.Current.IsEnabled) { return $false }
-    $ct = $el.Current.ControlType
-    $ctName = $ct.ProgrammaticName
-    # Allow offscreen Edit controls when they ARE the FocusedElement (VS Code / Antigravity Monaco hidden textarea!)
-    if ($el.Current.IsOffscreen -and (-not ($isFocusedElement -and $ct -eq [System.Windows.Automation.ControlType]::Edit))) {
-      return $false
-    }
-    if ($script:DuoNonInputTypes -contains $ctName) { return $false }
-    if ($ctName -eq 'ControlType.ListItem' -or $ctName -eq 'ControlType.DataItem') { return $false }
-    $cls = [string]$el.Current.ClassName
-    if ($cls -match $script:DuoShellClasses) { return $false }
-
-    $vp = $null
-    $hasVal = $el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)
-    $isRo = $false
-    if ($hasVal -and $null -ne $vp) {
-      try { $isRo = [bool]$vp.Current.IsReadOnly } catch { $isRo = $false }
-    }
-
-    # 1. Standard Edit / Search / Password / Input / Textarea controls
-    if ($ct -eq [System.Windows.Automation.ControlType]::Edit) {
-      if ($hasVal -and $isRo) { return $false }
-      return $true
-    }
-
-    # 2. Editable ComboBox (reject read-only dropdown selects)
-    if ($ct -eq [System.Windows.Automation.ControlType]::ComboBox) {
-      if ($hasVal -and (-not $isRo)) { return $true }
-      return $false
-    }
-
-    # 3. Text child inside an editable input or contenteditable div (e.g., tapping existing typed text)
-    if ($ct -eq [System.Windows.Automation.ControlType]::Text) {
-      $tpText = $null
-      if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tpText) -and $null -ne $tpText) {
-        try {
-          $r = $tpText.DocumentRange
-          $roAttr = $r.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
-          if ($roAttr -is [bool]) { return (-not $roAttr) }
-        } catch {}
-      }
-      try {
-        $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($el)
-        if ($null -ne $parent) {
-          return (Test-DuoElementIsEditable $parent $px $py ($depth + 1) $isFocusedElement)
-        }
-      } catch {}
-      return $false
-    }
-
-    # 4. Rich text documents / contenteditable / Notepad / Word / VS Code / Antigravity / Terminal
-    if ($ct -eq [System.Windows.Automation.ControlType]::Document -or
-        $ct -eq [System.Windows.Automation.ControlType]::Group -or
-        $ct -eq [System.Windows.Automation.ControlType]::Custom -or
-        $ct -eq [System.Windows.Automation.ControlType]::Pane) {
-      if ($hasVal -and $isRo) { return $false }
-      $tp = $null
-      $hasText = $el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)
-      if ($hasText -and $null -ne $tp) {
-        # Exact Windows Tablet Mode check: TextPattern.IsReadOnlyAttribute at the tapped point!
-        # Read-only webpages in Chrome/Edge/PDF return True; Word/Notepad/contenteditable/Google Docs return False!
-        try {
-          $rng = $null
-          try { $rng = $tp.RangeFromPoint([System.Windows.Point]::new($px, $py)) } catch {}
-          if ($null -eq $rng) {
-            try {
-              $sel = $tp.GetSelection()
-              if ($null -ne $sel -and $sel.Length -gt 0) { $rng = $sel[0] }
-            } catch {}
-          }
-          if ($null -eq $rng) {
-            try { $rng = $tp.DocumentRange } catch {}
-          }
-          if ($null -ne $rng) {
-            $roAttr = $rng.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
-            if ($roAttr -is [bool]) {
-              return (-not $roAttr)
-            }
-          }
-        } catch {}
-      }
-      if ($cls -match '^(RichEdit|RichEdit20|RICHEDIT50|_WwG|Scintilla|Edit|ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS)') {
-        return $true
-      }
-      if ($hasVal -and (-not $isRo) -and $ct -ne [System.Windows.Automation.ControlType]::Pane -and $ct -ne [System.Windows.Automation.ControlType]::Document) {
-        return $true
-      }
-      return $false
-    }
-
-    return $false
-  } catch {
-    return $false
-  }
-}
-
-function Test-DuoTabletModeTextInput([int]$px, [int]$py) {
-  try {
-    if ($px -le -90000 -or $py -le -90000) {
-      $curPt = [DuoGuiCaret]::CursorPos()
-      $px = $curPt.X
-      $py = $curPt.Y
-    }
-    $ptEl = $null
-    try { $ptEl = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($px, $py)) } catch {}
-    $focEl = $null
-    try { $focEl = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
-
-    # Tablet Mode Rule 1: Tapping a non-text interactive control (Button/Link/Taskbar/Desktop/Tab/Menu)
-    # MUST NEVER open the keyboard — even if a previous text field still holds focus!
-    $ptHardNonInput = ($null -ne $ptEl -and (Test-DuoElementIsHardNonInput $ptEl))
-    if ($ptHardNonInput) {
-      # Exception: inner placeholder/icon (Image) inside an active Focused Edit box containing the tap point
-      $ptCt = ""
-      try { $ptCt = $ptEl.Current.ControlType.ProgrammaticName } catch {}
-      if ($ptCt -eq 'ControlType.Image' -and $null -ne $focEl -and (Test-DuoElementIsEditable $focEl $px $py 0 $true)) {
-        try {
-          if (Test-DuoPointInRect $focEl.Current.BoundingRectangle $px $py 16) { return $true }
-        } catch {}
-      }
-      return $false
-    }
-
-    # Tablet Mode Rule 2: The element directly under the tapped point is genuinely editable
-    if ($null -ne $ptEl -and (Test-DuoElementIsEditable $ptEl $px $py 0 $false)) {
-      return $true
-    }
-
-    # Tablet Mode Rule 3: Custom/Web/Electron/Monaco wrapper where FromPoint returns Pane/Group/Custom,
-    # while FocusedElement is an editable control (including VS Code/Antigravity hidden 1x1 textarea!)
-    if ($null -ne $focEl -and (Test-DuoElementIsEditable $focEl $px $py 0 $true)) {
-      try {
-        $fRect = $focEl.Current.BoundingRectangle
-        if (Test-DuoPointInRect $fRect $px $py 20) {
-          return $true
-        }
-        # Monaco / Electron / Web editors route typing to a tiny/offscreen Edit textarea in the same process
-        $fCt = $focEl.Current.ControlType
-        $isTinyOrOffscreenEdit = ($fCt -eq [System.Windows.Automation.ControlType]::Edit) -and
-          ($focEl.Current.IsOffscreen -or $fRect.IsEmpty -or $fRect.Width -le 4 -or $fRect.Height -le 4)
-        if ($isTinyOrOffscreenEdit) {
-          if ($null -eq $ptEl -or ($ptEl.Current.ProcessId -eq $focEl.Current.ProcessId)) {
-            return $true
-          }
-        }
-      } catch {}
-    }
-
-    # Tablet Mode Rule 4: Legacy Win32 / custom-drawn editor whose blinking caret is right at the tap point
-    if ([DuoGuiCaret]::HasCaretNear($px, $py, 120)) {
-      if ($null -eq $ptEl) { return $true }
-      $ptCls = [string]$ptEl.Current.ClassName
-      if ($ptCls -notmatch $script:DuoShellClasses) { return $true }
-    }
-
-    # Tablet Mode Rule 5: Chromium / Electron / Antigravity / Zalo / Telegram / WebView input box where
-    # UIA hasn't exposed TextPattern yet, but Windows cursor is unmistakably IDC_IBEAM and NOT read-only!
-    if ([DuoGuiCaret]::IsIBeamCursor()) {
-      if (-not (Test-DuoElementExplicitReadOnly $ptEl $px $py) -and -not (Test-DuoElementExplicitReadOnly $focEl $px $py)) {
-        return $true
-      }
-    }
-
-    return $false
-  } catch {
-    return $false
-  }
-}
-function Get-DuoFocusedTextSnapshot([int]$px, [int]$py) {
-  $res = [ordered]@{
-    active = $false
-    hasText = $false
-    isPassword = $false
-    explicitReadOnly = $false
-    text = ""
-    selStart = -1
-    selEnd = -1
-    rectLeft = -1.0
-    rectTop = -1.0
-    rectRight = -1.0
-    rectBottom = -1.0
-  }
-  try {
-    $isCheckAtPoint = ($px -gt -90000 -and $py -gt -90000)
-    $focEl = $null
-    try { $focEl = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
-
-    if ($isCheckAtPoint) {
-      $res.active = [bool](Test-DuoTabletModeTextInput $px $py)
-      if (-not $res.active) {
-        $ptElRo = $null
-        try { $ptElRo = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($px, $py)) } catch {}
-        if ((Test-DuoElementExplicitReadOnly $ptElRo $px $py) -or (Test-DuoElementIsHardNonInput $ptElRo)) {
-          $res.explicitReadOnly = $true
-        }
-      }
-    } else {
-      $curPt = [DuoGuiCaret]::CursorPos()
-      if ($null -ne $focEl) {
-        $res.active = [bool](Test-DuoElementIsEditable $focEl $curPt.X $curPt.Y 0 $true)
-      }
-      if (-not $res.active -and [DuoGuiCaret]::HasActiveCaret()) {
-        $res.active = $true
-      }
-      if (-not $res.active -and [DuoGuiCaret]::IsIBeamCursor()) {
-        if (-not (Test-DuoElementExplicitReadOnly $focEl $curPt.X $curPt.Y)) {
-          $res.active = $true
-        } else {
-          $res.explicitReadOnly = $true
-        }
-      }
-    }
-
-    if (-not $res.active) {
-      return ($res | ConvertTo-Json -Compress)
-    }
-
-    # Resolve normalized [0..1] screen bounding box of the exact active input line / caret
-    # Priority: TextPattern caret line -> Win32 GUI caret rect -> FocusedElement BoundingRectangle
-    $scr = [DuoGuiCaret]::GetScreenMetrics()
-    $sw = [double]$scr[2]
-    $sh = [double]$scr[3]
-    $rL = -1.0; $rT = -1.0; $rR = -1.0; $rB = -1.0
-
-    $tpForRect = $null
-    if ($null -ne $focEl -and $focEl.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tpForRect) -and $null -ne $tpForRect) {
-      try {
-        $selsR = $tpForRect.GetSelection()
-        if ($null -ne $selsR -and $selsR.Length -gt 0) {
-          $rects = $selsR[0].GetBoundingRectangles()
-          if ($null -ne $rects -and $rects.Length -gt 0) {
-            $cr = $rects[$rects.Length - 1]
-            if (-not $cr.IsEmpty -and $cr.Height -gt 0) {
-              $rL = $cr.Left; $rT = $cr.Top; $rR = [Math]::Max($cr.Right, $cr.Left + 8); $rB = $cr.Bottom
-            }
-          }
-        }
-      } catch {}
-    }
-    if ($rT -lt 0) {
-      $cRect = [DuoGuiCaret]::GetCaretScreenRect()
-      if ($null -ne $cRect -and $cRect.Length -eq 4) {
-        $rL = [double]$cRect[0]; $rT = [double]$cRect[1]; $rR = [double]$cRect[2]; $rB = [double]$cRect[3]
-      }
-    }
-    if ($rT -lt 0 -and $null -ne $focEl) {
-      try {
-        $br = $focEl.Current.BoundingRectangle
-        if (-not $br.IsEmpty -and $br.Width -gt 0 -and $br.Height -gt 0) {
-          $rL = $br.Left; $rT = $br.Top; $rR = $br.Right; $rB = $br.Bottom
-        }
-      } catch {}
-    }
-    if ($isCheckAtPoint -and $sh -gt 1 -and ($rT -lt 0 -or (($rB - $rT) -gt ($sh * 0.28)))) {
-      $rL = [Math]::Max(0.0, [double]$px - 40.0)
-      $rR = [Math]::Min($sw, [double]$px + 40.0)
-      $rT = [Math]::Max(0.0, [double]$py - 18.0)
-      $rB = [Math]::Min($sh, [double]$py + 24.0)
-    }
-    if ($rT -ge 0 -and $sw -gt 1 -and $sh -gt 1) {
-      $res.rectLeft = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $rL / $sw)), 4)
-      $res.rectTop = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $rT / $sh)), 4)
-      $res.rectRight = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $rR / $sw)), 4)
-      $res.rectBottom = [Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $rB / $sh)), 4)
-    }
-
-    if ($null -eq $focEl) {
-      return ($res | ConvertTo-Json -Compress)
-    }
-
-    try {
-      if ($focEl.Current.IsPassword) {
-        $res.isPassword = $true
-        return ($res | ConvertTo-Json -Compress)
-      }
-    } catch {}
-
-    $txt = $null
-    $sStart = -1
-    $sEnd = -1
-
-    # 1. ValuePattern works cleanly on Win32 Edit, Chrome/Edge URL/input, Electron/VS Code/Antigravity inputs
-    $vp = $null
-    if ($focEl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
-      try {
-        $v = [string]$vp.Current.Value
-        if ($null -ne $v -and $v.Length -le 2048) {
-          $txt = $v
-        }
-      } catch {}
-    }
-
-    # 2. TextPattern provides exact caret / selection range (and full text when ValuePattern is absent)
-    $tp = $null
-    if ($focEl.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp) -and $null -ne $tp) {
-      try {
-        $docRng = $tp.DocumentRange
-        if ($null -eq $txt -and $null -ne $docRng) {
-          $rawDoc = $docRng.GetText(1024)
-          if ($null -ne $rawDoc) {
-            $txt = $rawDoc.TrimEnd([char]13, [char]10)
-          }
-        }
-        $sels = $tp.GetSelection()
-        if ($null -ne $sels -and $sels.Length -gt 0 -and $null -ne $docRng -and $null -ne $txt) {
-          $sel0 = $sels[0]
-          $before = $docRng.Clone()
-          $before.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End, $sel0, [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
-          $prefix = $before.GetText(2048)
-          $selText = $sel0.GetText(2048)
-          if ($null -ne $prefix) {
-            $sStart = [Math]::Min($txt.Length, $prefix.Length)
-            $selLen = if ($null -ne $selText) { $selText.Length } else { 0 }
-            $sEnd = [Math]::Min($txt.Length, $sStart + $selLen)
-          }
-        }
-      } catch {}
-    }
-
-    # 3. Fallback EM_GETSEL for classic Win32 Edit controls when TextPattern isn't exposed
-    if ($null -ne $txt -and $sStart -lt 0) {
-      $winSel = [DuoGuiCaret]::GetWin32EditSelection()
-      if ($null -ne $winSel -and $winSel.Length -eq 2) {
-        $sStart = [Math]::Min($txt.Length, [Math]::Max(0, $winSel[0]))
-        $sEnd = [Math]::Min($txt.Length, [Math]::Max($sStart, $winSel[1]))
-      } else {
-        $sStart = $txt.Length
-        $sEnd = $txt.Length
-      }
-    }
-
-    if ($null -ne $txt) {
-      # Keep synced payload snappy (<= 512 chars) for instant 2-way keyboard mirroring
-      if ($txt.Length -le 512) {
-        $res.hasText = $true
-        $res.text = $txt
-        $res.selStart = if ($sStart -ge 0) { $sStart } else { $txt.Length }
-        $res.selEnd = if ($sEnd -ge $res.selStart) { $sEnd } else { $res.selStart }
-      }
-    }
-  } catch {}
-  return ($res | ConvertTo-Json -Compress)
-}
 [Console]::Out.WriteLine("READY")
 while ($true) {
   $line = [Console]::In.ReadLine()
@@ -1590,18 +1657,20 @@ while ($true) {
       [Console]::Out.WriteLine("VOL:" + [DuoCoreAudio]::SetMute($m))
     } elseif ($cmd.StartsWith("CHECK_IME")) {
       $parts = $cmd.Split(' ')
-      $qx = -99999
-      $qy = -99999
+      $qx = -99999; $qy = -99999; $hp = $false
       if ($parts.Length -ge 3) {
-        [void][int]::TryParse($parts[1], [ref]$qx)
-        [void][int]::TryParse($parts[2], [ref]$qy)
+        if ([int]::TryParse($parts[1], [ref]$qx) -and [int]::TryParse($parts[2], [ref]$qy)) { $hp = $true }
       }
-      $active = Test-DuoTabletModeTextInput $qx $qy
-      [Console]::Out.WriteLine("IME:" + $(if ($active) { "1" } else { "0" }))
+      $j = [DuoComUia]::InspectJson($qx, $qy, $hp, (-not $hp))
+      $isAct = $j.Contains('"active":true')
+      [Console]::Out.WriteLine("IME:" + $(if ($isAct) { "1" } else { "0" }))
+    } elseif ($cmd -eq "GET_IME_TEXT_CURSOR") {
+      $j = [DuoComUia]::InspectJson(0, 0, $false, $true)
+      $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($j))
+      [Console]::Out.WriteLine("IMETEXT:" + $b64)
     } elseif ($cmd.StartsWith("GET_IME_TEXT_NORM")) {
       $parts = $cmd.Split(' ')
-      $qx = -99999
-      $qy = -99999
+      $qx = 0; $qy = 0; $hp = $false
       if ($parts.Length -ge 3) {
         $nx = 0.0; $ny = 0.0
         $okX = [double]::TryParse($parts[1], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$nx)
@@ -1610,19 +1679,20 @@ while ($true) {
           $scrN = [DuoGuiCaret]::GetScreenMetrics()
           $qx = [int][Math]::Round($nx * [Math]::Max(1, $scrN[2]))
           $qy = [int][Math]::Round($ny * [Math]::Max(1, $scrN[3]))
+          $hp = $true
         }
       }
-      $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes((Get-DuoFocusedTextSnapshot $qx $qy)))
+      $j = [DuoComUia]::InspectJson($qx, $qy, $hp, (-not $hp))
+      $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($j))
       [Console]::Out.WriteLine("IMETEXT:" + $b64)
     } elseif ($cmd.StartsWith("GET_IME_TEXT")) {
       $parts = $cmd.Split(' ')
-      $qx = -99999
-      $qy = -99999
+      $qx = 0; $qy = 0; $hp = $false
       if ($parts.Length -ge 3) {
-        [void][int]::TryParse($parts[1], [ref]$qx)
-        [void][int]::TryParse($parts[2], [ref]$qy)
+        if ([int]::TryParse($parts[1], [ref]$qx) -and [int]::TryParse($parts[2], [ref]$qy)) { $hp = $true }
       }
-      $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes((Get-DuoFocusedTextSnapshot $qx $qy)))
+      $j = [DuoComUia]::InspectJson($qx, $qy, $hp, $false)
+      $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($j))
       [Console]::Out.WriteLine("IMETEXT:" + $b64)
     }
   } catch {
@@ -1691,18 +1761,32 @@ function flushVolQueue(): void {
   }
 }
 
+let volScriptPath: string | null = null;
+
 function ensureVolHelper(): boolean {
   if (process.platform !== 'win32') return false;
   if (volProc && !volProc.killed) return true;
   try {
     volReady = false;
     volStdoutBuf = '';
-    const encoded = Buffer.from(CORE_AUDIO_PS_SCRIPT, 'utf16le').toString('base64');
-    const proc = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    // Write to a temp .ps1 file instead of -EncodedCommand so Windows' 32KB CreateProcess limit
+    // is NEVER hit regardless of COM/UIA helper size!
+    const scriptFile = path.join(os.tmpdir(), `duo-win32-helper-${process.pid}.ps1`);
+    fs.writeFileSync(scriptFile, '\uFEFF' + CORE_AUDIO_PS_SCRIPT, 'utf8');
+    volScriptPath = scriptFile;
+    const proc = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptFile],
+      {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      }
+    );
     volProc = proc;
+    proc.stderr.on('data', (chunk: Buffer) => {
+      const msg = chunk.toString('utf8').trim();
+      if (msg) console.warn('[Win32Helper stderr]', msg.slice(0, 400));
+    });
     proc.stdout.on('data', (chunk: Buffer) => {
       volStdoutBuf += chunk.toString('utf8');
       let nl = volStdoutBuf.indexOf('\n');
@@ -1810,16 +1894,19 @@ export function getWindowsTextInputFocused(screenX?: number, screenY?: number): 
 export function getWindowsFocusedTextSnapshot(
   screenX?: number,
   screenY?: number,
-  normalized = false
+  normalized = false,
+  useCursorPos = false
 ): Promise<WindowsFocusedTextSnapshot> {
   if (!ensureVolHelper()) return Promise.resolve({ ...EMPTY_IME_SNAPSHOT });
   const hasCoords =
     typeof screenX === 'number' && typeof screenY === 'number' && Number.isFinite(screenX) && Number.isFinite(screenY);
-  const cmd = hasCoords
-    ? normalized
-      ? `GET_IME_TEXT_NORM ${screenX.toFixed(4)} ${screenY.toFixed(4)}`
-      : `GET_IME_TEXT ${Math.round(screenX)} ${Math.round(screenY)}`
-    : 'GET_IME_TEXT';
+  const cmd = useCursorPos
+    ? 'GET_IME_TEXT_CURSOR'
+    : hasCoords
+      ? normalized
+        ? `GET_IME_TEXT_NORM ${screenX.toFixed(4)} ${screenY.toFixed(4)}`
+        : `GET_IME_TEXT ${Math.round(screenX)} ${Math.round(screenY)}`
+      : 'GET_IME_TEXT';
   return new Promise((resolve) => {
     volQueue = volQueue.filter((q) => !q.cmd.startsWith('GET_IME_TEXT'));
     volQueue.push({
@@ -1874,4 +1961,8 @@ export function stopWindowsVolumeHelper(): void {
   }
   volProc = null;
   volReady = false;
+  if (volScriptPath) {
+    try { fs.unlinkSync(volScriptPath); } catch { /* ignore */ }
+    volScriptPath = null;
+  }
 }

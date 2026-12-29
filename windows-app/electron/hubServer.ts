@@ -726,7 +726,10 @@ export class DuoHubServer {
 
     const runCheck = async (isFollowUp: boolean) => {
       try {
-        const snap = await getWindowsFocusedTextSnapshot(pos?.x, pos?.y);
+        // Use Per-Monitor-V2 cursor coordinates inside PowerShell for click checks (zero DPI mismatch!)
+        const snap = textOnly
+          ? await getWindowsFocusedTextSnapshot()
+          : await getWindowsFocusedTextSnapshot(undefined, undefined, false, true);
         const sig = `${snap.active ? 1 : 0}|${snap.hasText ? 1 : 0}|${snap.isPassword ? 1 : 0}|${snap.selStart}:${snap.selEnd}|${snap.rectTop}:${snap.rectBottom}|${snap.text}`;
         // On follow-up (210ms), send ONLY if state or text actually changed (catches both late focus AND late blur!)
         if (isFollowUp && t1Sig !== null && sig === t1Sig) return;
