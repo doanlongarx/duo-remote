@@ -5159,16 +5159,17 @@ export class DuoHubServer {
       const nyRaw = parsed.searchParams.get('ny');
       let qx: number | undefined;
       let qy: number | undefined;
+      let isNorm = false;
       if (nxRaw !== null && nyRaw !== null) {
         const nx = Number(nxRaw);
         const ny = Number(nyRaw);
         if (Number.isFinite(nx) && Number.isFinite(ny) && nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1) {
-          const b = getScreenBounds();
-          qx = Math.round(nx * Math.max(1, b.width));
-          qy = Math.round(ny * Math.max(1, b.height));
+          qx = nx;
+          qy = ny;
+          isNorm = true;
         }
       }
-      void getWindowsFocusedTextSnapshot(qx, qy)
+      void getWindowsFocusedTextSnapshot(qx, qy, isNorm)
         .then((snap) => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, ...snap, ts: Date.now() }));
@@ -5181,6 +5182,7 @@ export class DuoHubServer {
               active: false,
               hasText: false,
               isPassword: false,
+              explicitReadOnly: false,
               text: '',
               selStart: -1,
               selEnd: -1,

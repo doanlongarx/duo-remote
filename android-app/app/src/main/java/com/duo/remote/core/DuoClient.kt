@@ -258,6 +258,7 @@ class DuoClient(private val context: Context) {
     val embeddedRdpState: StateFlow<com.duo.remote.network.EmbeddedRdpUiState>
         get() = embeddedRdpSession.state
     @Volatile private var activeIrohRdpPort: Int = -1
+    @Volatile private var activeIrohRdpHubPort: Int = -1
     @Volatile private var activeIrohHubPort: Int = -1
     @Volatile private var applyingRemoteAccountSettings = false
 
@@ -267,6 +268,9 @@ class DuoClient(private val context: Context) {
         val p = activeIrohRdpPort
         activeIrohRdpPort = -1
         if (p > 0) com.duo.remote.network.DuoIrohBridge.stopProxy(p)
+        val hp = activeIrohRdpHubPort
+        activeIrohRdpHubPort = -1
+        if (hp > 0) com.duo.remote.network.DuoIrohBridge.stopProxy(hp)
     }
 
     private suspend fun tryStartIrohProxy(irohAddr: String, token: String, target: String): Int {
@@ -284,7 +288,11 @@ class DuoClient(private val context: Context) {
         deviceName: String,
         modeLabel: String,
         credKey: String,
-        irohProxyPort: Int = -1
+        irohProxyPort: Int = -1,
+        imeHubBaseUrl: String = "",
+        imeHubToken: String = "",
+        irohAddrForHub: String = "",
+        irohTokenForHub: String = ""
     ) {
         val lastColon = endpoint.lastIndexOf(':')
         val host = if (lastColon > 0) endpoint.substring(0, lastColon) else endpoint
@@ -298,11 +306,29 @@ class DuoClient(private val context: Context) {
             val targetW = if (isRemoteTunnel) 1280 else 1600
             val targetH = if (isRemoteTunnel) 720 else 900
             val hubBaseForIme = when {
+                imeHubBaseUrl.startsWith("http") -> imeHubBaseUrl
                 !isRemoteTunnel && host.isNotBlank() -> "http://$host:${DuoProtocol.HUB_PORT}"
                 _state.value.httpBaseUrl.startsWith("http") -> _state.value.httpBaseUrl
                 else -> ""
             }
-            embeddedRdpSession.setHubImeBaseUrl(hubBaseForIme)
+            embeddedRdpSession.setHubImeBaseUrl(hubBaseForIme, imeHubToken)
+            // When RDP runs over 4G/Internet Iroh P2P QUIC, open a companion Iroh "hub" proxy in
+            // parallel so `/api/ime-focus` works smoothly for Input Assist & 2-way keyboard sync!
+            if (isRemoteTunnel && irohAddrForHub.isNotBlank() && irohTokenForHub.isNotBlank()) {
+                scope.launch(Dispatchers.IO) {
+                    val hubPort = tryStartIrohProxy(irohAddrForHub, irohTokenForHub, "hub")
+                    if (hubPort > 0 && embeddedRdpSession.state.value.active) {
+                        val oldHp = activeIrohRdpHubPort
+                        activeIrohRdpHubPort = hubPort
+                        if (oldHp > 0 && oldHp != hubPort) {
+                            com.duo.remote.network.DuoIrohBridge.stopProxy(oldHp)
+                        }
+                        embeddedRdpSession.setHubImeBaseUrl("http://127.0.0.1:$hubPort", irohTokenForHub)
+                    } else if (hubPort > 0) {
+                        com.duo.remote.network.DuoIrohBridge.stopProxy(hubPort)
+                    }
+                }
+            }
             embeddedRdpSession.connect(
                 host = host,
                 port = port,
@@ -572,6 +598,9 @@ class DuoClient(private val context: Context) {
                 val endpoint: String
                 val mode: String
                 var finalRdpUser = dev.rdpUser
+                var finalIrohAddr = dev.irohAddr
+                var finalTunnelUrl = dev.tunnelUrl
+                var finalToken = dev.internetToken
                 if (directHit != null) {
                     endpoint = "${directHit.host}:${directHit.port}"
                     mode = if (directHit.kind == "vpn") "direct_vpn" else "direct_lan"
@@ -597,6 +626,9 @@ class DuoClient(private val context: Context) {
                             else -> {}
                         }
                     }
+                    finalIrohAddr = activeIrohAddr
+                    finalTunnelUrl = activeTunnelUrl
+                    finalToken = activeToken
 
                     if (irohPort > 0) {
                         if (activeIrohRdpPort > 0) com.duo.remote.network.DuoIrohBridge.stopProxy(activeIrohRdpPort)
@@ -635,7 +667,11 @@ class DuoClient(private val context: Context) {
                     deviceName = dev.deviceName,
                     modeLabel = modeLabel,
                     credKey = dev.deviceId.ifBlank { dev.deviceName },
-                    irohProxyPort = if (mode == "iroh_p2p") activeIrohRdpPort else -1
+                    irohProxyPort = if (mode == "iroh_p2p") activeIrohRdpPort else -1,
+                    imeHubBaseUrl = if (mode == "tunnel_tls" || mode == "iroh_p2p") finalTunnelUrl else "",
+                    imeHubToken = finalToken,
+                    irohAddrForHub = if (mode == "iroh_p2p") finalIrohAddr else "",
+                    irohTokenForHub = if (mode == "iroh_p2p") finalToken else ""
                 )
             } finally {
                 _internetResolving.value = false
@@ -771,7 +807,9 @@ class DuoClient(private val context: Context) {
             } else if (_state.value.remoteOs.equals("windows", ignoreCase = true) && _state.value.hostIp.isNotBlank()) {
                 val lanIp = _state.value.hostIp
                 val hostName = _state.value.hostName
+                val savedBase = _state.value.httpBaseUrl.ifBlank { "http://$lanIp:${DuoProtocol.HUB_PORT}" }
                 stopAllStreams(notifyHost = false)
+                embeddedRdpSession.setHubImeBaseUrl(savedBase, activeInternetToken)
                 embeddedRdpSession.connect(
                     host = lanIp,
                     port = 3389,
@@ -1176,7 +1214,11 @@ class DuoClient(private val context: Context) {
                             deviceName = res.deviceName.ifBlank { cleanId },
                             modeLabel = modeLabel,
                             credKey = cleanId,
-                            irohProxyPort = if (mode == "iroh_p2p") activeIrohRdpPort else -1
+                            irohProxyPort = if (mode == "iroh_p2p") activeIrohRdpPort else -1,
+                            imeHubBaseUrl = if (mode == "tunnel_tls" || mode == "iroh_p2p") res.url else "",
+                            imeHubToken = res.token,
+                            irohAddrForHub = if (mode == "iroh_p2p") res.irohAddr else "",
+                            irohTokenForHub = if (mode == "iroh_p2p") res.token else ""
                         )
                     }
                     is com.duo.remote.network.InternetResolveResult.Failure -> {

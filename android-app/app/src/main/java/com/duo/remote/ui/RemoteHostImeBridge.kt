@@ -586,49 +586,70 @@ class RemoteHostImeBridge(context: Context) : EditText(context) {
         return null
     }
 
+    private var pendingShowRunnables: MutableList<Runnable> = mutableListOf()
+
+    private fun cancelPendingShowRetries() {
+        for (r in pendingShowRunnables) {
+            removeCallbacks(r)
+        }
+        pendingShowRunnables.clear()
+    }
+
+    private fun isImeVisibleNow(): Boolean =
+        ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
     private fun showImeNow() {
         isFocusable = true
         isFocusableInTouchMode = true
         requestFocusFromTouch()
         requestFocus()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        if (imm != null) {
+            // On Huawei HarmonyOS / MIUI / Android 11+, asynchronously focusing a previously
+            // non-focusable EditText requires restartInput() so IMM binds `this` as servedView
+            // BEFORE showSoftInput / WindowInsetsController.show(ime) is called!
+            if (!imm.isActive(this)) {
+                runCatching { imm.restartInput(this) }
+            }
+            @Suppress("DEPRECATION")
+            val shown = imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+            if (!shown) {
+                @Suppress("DEPRECATION")
+                imm.showSoftInput(this, InputMethodManager.SHOW_FORCED)
+            }
+        }
         findHostActivity()?.window?.let { win ->
             runCatching {
                 WindowInsetsControllerCompat(win, this).show(WindowInsetsCompat.Type.ime())
             }
         }
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        @Suppress("DEPRECATION")
-        val shown = imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) ?: false
-        if (!shown) {
-            @Suppress("DEPRECATION")
-            imm?.showSoftInput(this, InputMethodManager.SHOW_FORCED)
-        }
     }
 
     fun openSoftKeyboard(preserveMirroredBuffer: Boolean = mirroredMode) {
+        cancelPendingShowRetries()
         if (!preserveMirroredBuffer) {
             resetComposingBuffer()
         }
-        val alreadyVisible = ViewCompat.getRootWindowInsets(this)
-            ?.isVisible(WindowInsetsCompat.Type.ime()) == true
-        if (alreadyVisible && hasFocus()) {
+        if (isImeVisibleNow() && hasFocus()) {
             onKeyboardVisibilityHint?.invoke(true)
             return
         }
         showImeNow()
         onKeyboardVisibilityHint?.invoke(true)
-        post { showImeNow() }
-        postDelayed({
-            if (!isFocusable) return@postDelayed
-            val imeVisible = ViewCompat.getRootWindowInsets(this)
-                ?.isVisible(WindowInsetsCompat.Type.ime()) == true
-            if (!imeVisible) {
-                showImeNow()
+        listOf(16L, 95L, 220L).forEach { delayMs ->
+            val r = Runnable {
+                if (!isFocusable) return@Runnable
+                if (!isImeVisibleNow() || !hasFocus()) {
+                    showImeNow()
+                }
             }
-        }, 120L)
+            pendingShowRunnables.add(r)
+            postDelayed(r, delayMs)
+        }
     }
 
     fun hideSoftKeyboard() {
+        cancelPendingShowRetries()
         resetComposingBuffer()
         findHostActivity()?.window?.let { win ->
             runCatching {

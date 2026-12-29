@@ -992,6 +992,7 @@ export interface WindowsFocusedTextSnapshot {
   active: boolean;
   hasText: boolean;
   isPassword: boolean;
+  explicitReadOnly?: boolean;
   text: string;
   selStart: number;
   selEnd: number;
@@ -1013,6 +1014,13 @@ public struct DUO_POINT { public int X, Y; }
 [StructLayout(LayoutKind.Sequential)]
 public struct DUO_RECT { public int Left, Top, Right, Bottom; }
 [StructLayout(LayoutKind.Sequential)]
+public struct DUO_CURSORINFO {
+  public int cbSize;
+  public int flags;
+  public IntPtr hCursor;
+  public DUO_POINT ptScreenPos;
+}
+[StructLayout(LayoutKind.Sequential)]
 public struct DUO_GUITHREADINFO {
   public int cbSize;
   public int flags;
@@ -1030,6 +1038,10 @@ public static class DuoGuiCaret {
   [DllImport("user32.dll")]
   private static extern bool GetCursorPos(out DUO_POINT pt);
   [DllImport("user32.dll")]
+  private static extern bool GetCursorInfo(ref DUO_CURSORINFO pci);
+  [DllImport("user32.dll")]
+  private static extern IntPtr LoadCursor(IntPtr hInstance, int lpCursorName);
+  [DllImport("user32.dll")]
   private static extern bool ClientToScreen(IntPtr hWnd, ref DUO_POINT pt);
   [DllImport("user32.dll")]
   private static extern int GetSystemMetrics(int nIndex);
@@ -1037,8 +1049,19 @@ public static class DuoGuiCaret {
   private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   private static extern IntPtr SendMessageW(IntPtr hWnd, uint Msg, ref int wParam, ref int lParam);
+  private static IntPtr _ibeamCursor = IntPtr.Zero;
   public static void EnablePerMonitorDpi() {
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+  }
+  public static bool IsIBeamCursor() {
+    try {
+      if (_ibeamCursor == IntPtr.Zero) _ibeamCursor = LoadCursor(IntPtr.Zero, 32513); // IDC_IBEAM
+      var ci = new DUO_CURSORINFO();
+      ci.cbSize = Marshal.SizeOf(typeof(DUO_CURSORINFO));
+      if (!GetCursorInfo(ref ci)) return false;
+      return ci.hCursor != IntPtr.Zero && _ibeamCursor != IntPtr.Zero && ci.hCursor == _ibeamCursor;
+    } catch {}
+    return false;
   }
   public static int[] GetScreenMetrics() {
     int w = GetSystemMetrics(0);
@@ -1181,13 +1204,39 @@ function Test-DuoElementIsHardNonInput($el) {
   return $false
 }
 
-function Test-DuoElementIsEditable($el, [int]$px, [int]$py, [int]$depth) {
+function Test-DuoElementExplicitReadOnly($el, [int]$px, [int]$py) {
+  if ($null -eq $el) { return $false }
+  try {
+    $vp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
+      try { if ([bool]$vp.Current.IsReadOnly) { return $true } } catch {}
+    }
+    $tp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp) -and $null -ne $tp) {
+      try {
+        $rng = $null
+        try { $rng = $tp.RangeFromPoint([System.Windows.Point]::new($px, $py)) } catch {}
+        if ($null -eq $rng) { try { $rng = $tp.DocumentRange } catch {} }
+        if ($null -ne $rng) {
+          $roAttr = $rng.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
+          if ($roAttr -is [bool] -and $roAttr) { return $true }
+        }
+      } catch {}
+    }
+  } catch {}
+  return $false
+}
+
+function Test-DuoElementIsEditable($el, [int]$px, [int]$py, [int]$depth, [bool]$isFocusedElement = $false) {
   if ($null -eq $el -or $depth -gt 2) { return $false }
   try {
     if (-not $el.Current.IsEnabled) { return $false }
-    if ($el.Current.IsOffscreen) { return $false }
     $ct = $el.Current.ControlType
     $ctName = $ct.ProgrammaticName
+    # Allow offscreen Edit controls when they ARE the FocusedElement (VS Code / Antigravity Monaco hidden textarea!)
+    if ($el.Current.IsOffscreen -and (-not ($isFocusedElement -and $ct -eq [System.Windows.Automation.ControlType]::Edit))) {
+      return $false
+    }
     if ($script:DuoNonInputTypes -contains $ctName) { return $false }
     if ($ctName -eq 'ControlType.ListItem' -or $ctName -eq 'ControlType.DataItem') { return $false }
     $cls = [string]$el.Current.ClassName
@@ -1225,13 +1274,13 @@ function Test-DuoElementIsEditable($el, [int]$px, [int]$py, [int]$depth) {
       try {
         $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($el)
         if ($null -ne $parent) {
-          return (Test-DuoElementIsEditable $parent $px $py ($depth + 1))
+          return (Test-DuoElementIsEditable $parent $px $py ($depth + 1) $isFocusedElement)
         }
       } catch {}
       return $false
     }
 
-    # 4. Rich text documents / contenteditable / Notepad / Word / VS Code / Terminal
+    # 4. Rich text documents / contenteditable / Notepad / Word / VS Code / Antigravity / Terminal
     if ($ct -eq [System.Windows.Automation.ControlType]::Document -or
         $ct -eq [System.Windows.Automation.ControlType]::Group -or
         $ct -eq [System.Windows.Automation.ControlType]::Custom -or
@@ -1286,37 +1335,62 @@ function Test-DuoTabletModeTextInput([int]$px, [int]$py) {
     }
     $ptEl = $null
     try { $ptEl = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($px, $py)) } catch {}
-
-    # Tablet Mode Rule 1: Tapping a non-text interactive control (Button/Link/Taskbar/Desktop/Tab/Menu/Icon)
-    # MUST NEVER open the keyboard — even if a previous text field still holds focus!
-    if ($null -ne $ptEl -and (Test-DuoElementIsHardNonInput $ptEl)) {
-      return $false
-    }
-
     $focEl = $null
     try { $focEl = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
 
+    # Tablet Mode Rule 1: Tapping a non-text interactive control (Button/Link/Taskbar/Desktop/Tab/Menu)
+    # MUST NEVER open the keyboard — even if a previous text field still holds focus!
+    $ptHardNonInput = ($null -ne $ptEl -and (Test-DuoElementIsHardNonInput $ptEl))
+    if ($ptHardNonInput) {
+      # Exception: inner placeholder/icon (Image) inside an active Focused Edit box containing the tap point
+      $ptCt = ""
+      try { $ptCt = $ptEl.Current.ControlType.ProgrammaticName } catch {}
+      if ($ptCt -eq 'ControlType.Image' -and $null -ne $focEl -and (Test-DuoElementIsEditable $focEl $px $py 0 $true)) {
+        try {
+          if (Test-DuoPointInRect $focEl.Current.BoundingRectangle $px $py 16) { return $true }
+        } catch {}
+      }
+      return $false
+    }
+
     # Tablet Mode Rule 2: The element directly under the tapped point is genuinely editable
-    if ($null -ne $ptEl -and (Test-DuoElementIsEditable $ptEl $px $py 0)) {
+    if ($null -ne $ptEl -and (Test-DuoElementIsEditable $ptEl $px $py 0 $false)) {
       return $true
     }
 
-    # Tablet Mode Rule 3: Custom/Web/Electron wrapper where FromPoint returns a container Pane/Group,
-    # while FocusedElement moved to an editable control whose bounding box CONTAINS the tap point
-    if ($null -ne $focEl -and (Test-DuoElementIsEditable $focEl $px $py 0)) {
+    # Tablet Mode Rule 3: Custom/Web/Electron/Monaco wrapper where FromPoint returns Pane/Group/Custom,
+    # while FocusedElement is an editable control (including VS Code/Antigravity hidden 1x1 textarea!)
+    if ($null -ne $focEl -and (Test-DuoElementIsEditable $focEl $px $py 0 $true)) {
       try {
         $fRect = $focEl.Current.BoundingRectangle
-        if (Test-DuoPointInRect $fRect $px $py 12) {
+        if (Test-DuoPointInRect $fRect $px $py 20) {
           return $true
+        }
+        # Monaco / Electron / Web editors route typing to a tiny/offscreen Edit textarea in the same process
+        $fCt = $focEl.Current.ControlType
+        $isTinyOrOffscreenEdit = ($fCt -eq [System.Windows.Automation.ControlType]::Edit) -and
+          ($focEl.Current.IsOffscreen -or $fRect.IsEmpty -or $fRect.Width -le 4 -or $fRect.Height -le 4)
+        if ($isTinyOrOffscreenEdit) {
+          if ($null -eq $ptEl -or ($ptEl.Current.ProcessId -eq $focEl.Current.ProcessId)) {
+            return $true
+          }
         }
       } catch {}
     }
 
     # Tablet Mode Rule 4: Legacy Win32 / custom-drawn editor whose blinking caret is right at the tap point
-    if ([DuoGuiCaret]::HasCaretNear($px, $py, 80)) {
+    if ([DuoGuiCaret]::HasCaretNear($px, $py, 120)) {
       if ($null -eq $ptEl) { return $true }
       $ptCls = [string]$ptEl.Current.ClassName
       if ($ptCls -notmatch $script:DuoShellClasses) { return $true }
+    }
+
+    # Tablet Mode Rule 5: Chromium / Electron / Antigravity / Zalo / Telegram / WebView input box where
+    # UIA hasn't exposed TextPattern yet, but Windows cursor is unmistakably IDC_IBEAM and NOT read-only!
+    if ([DuoGuiCaret]::IsIBeamCursor()) {
+      if (-not (Test-DuoElementExplicitReadOnly $ptEl $px $py) -and -not (Test-DuoElementExplicitReadOnly $focEl $px $py)) {
+        return $true
+      }
     }
 
     return $false
@@ -1329,6 +1403,7 @@ function Get-DuoFocusedTextSnapshot([int]$px, [int]$py) {
     active = $false
     hasText = $false
     isPassword = $false
+    explicitReadOnly = $false
     text = ""
     selStart = -1
     selEnd = -1
@@ -1344,13 +1419,27 @@ function Get-DuoFocusedTextSnapshot([int]$px, [int]$py) {
 
     if ($isCheckAtPoint) {
       $res.active = [bool](Test-DuoTabletModeTextInput $px $py)
+      if (-not $res.active) {
+        $ptElRo = $null
+        try { $ptElRo = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($px, $py)) } catch {}
+        if ((Test-DuoElementExplicitReadOnly $ptElRo $px $py) -or (Test-DuoElementIsHardNonInput $ptElRo)) {
+          $res.explicitReadOnly = $true
+        }
+      }
     } else {
+      $curPt = [DuoGuiCaret]::CursorPos()
       if ($null -ne $focEl) {
-        $curPt = [DuoGuiCaret]::CursorPos()
-        $res.active = [bool](Test-DuoElementIsEditable $focEl $curPt.X $curPt.Y 0)
+        $res.active = [bool](Test-DuoElementIsEditable $focEl $curPt.X $curPt.Y 0 $true)
       }
       if (-not $res.active -and [DuoGuiCaret]::HasActiveCaret()) {
         $res.active = $true
+      }
+      if (-not $res.active -and [DuoGuiCaret]::IsIBeamCursor()) {
+        if (-not (Test-DuoElementExplicitReadOnly $focEl $curPt.X $curPt.Y)) {
+          $res.active = $true
+        } else {
+          $res.explicitReadOnly = $true
+        }
       }
     }
 
@@ -1509,6 +1598,22 @@ while ($true) {
       }
       $active = Test-DuoTabletModeTextInput $qx $qy
       [Console]::Out.WriteLine("IME:" + $(if ($active) { "1" } else { "0" }))
+    } elseif ($cmd.StartsWith("GET_IME_TEXT_NORM")) {
+      $parts = $cmd.Split(' ')
+      $qx = -99999
+      $qy = -99999
+      if ($parts.Length -ge 3) {
+        $nx = 0.0; $ny = 0.0
+        $okX = [double]::TryParse($parts[1], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$nx)
+        $okY = [double]::TryParse($parts[2], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$ny)
+        if ($okX -and $okY -and $nx -ge 0.0 -and $nx -le 1.0 -and $ny -ge 0.0 -and $ny -le 1.0) {
+          $scrN = [DuoGuiCaret]::GetScreenMetrics()
+          $qx = [int][Math]::Round($nx * [Math]::Max(1, $scrN[2]))
+          $qy = [int][Math]::Round($ny * [Math]::Max(1, $scrN[3]))
+        }
+      }
+      $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes((Get-DuoFocusedTextSnapshot $qx $qy)))
+      [Console]::Out.WriteLine("IMETEXT:" + $b64)
     } elseif ($cmd.StartsWith("GET_IME_TEXT")) {
       $parts = $cmd.Split(' ')
       $qx = -99999
@@ -1547,6 +1652,7 @@ const EMPTY_IME_SNAPSHOT: WindowsFocusedTextSnapshot = {
   active: false,
   hasText: false,
   isPassword: false,
+  explicitReadOnly: false,
   text: '',
   selStart: -1,
   selEnd: -1,
@@ -1615,6 +1721,7 @@ function ensureVolHelper(): boolean {
               active: Boolean(parsed.active),
               hasText: Boolean(parsed.hasText),
               isPassword: Boolean(parsed.isPassword),
+              explicitReadOnly: Boolean(parsed.explicitReadOnly),
               text: typeof parsed.text === 'string' ? parsed.text : '',
               selStart: typeof parsed.selStart === 'number' ? parsed.selStart : -1,
               selEnd: typeof parsed.selEnd === 'number' ? parsed.selEnd : -1,
@@ -1702,13 +1809,17 @@ export function getWindowsTextInputFocused(screenX?: number, screenY?: number): 
 
 export function getWindowsFocusedTextSnapshot(
   screenX?: number,
-  screenY?: number
+  screenY?: number,
+  normalized = false
 ): Promise<WindowsFocusedTextSnapshot> {
   if (!ensureVolHelper()) return Promise.resolve({ ...EMPTY_IME_SNAPSHOT });
-  const cmd =
-    typeof screenX === 'number' && typeof screenY === 'number' && Number.isFinite(screenX) && Number.isFinite(screenY)
-      ? `GET_IME_TEXT ${Math.round(screenX)} ${Math.round(screenY)}`
-      : 'GET_IME_TEXT';
+  const hasCoords =
+    typeof screenX === 'number' && typeof screenY === 'number' && Number.isFinite(screenX) && Number.isFinite(screenY);
+  const cmd = hasCoords
+    ? normalized
+      ? `GET_IME_TEXT_NORM ${screenX.toFixed(4)} ${screenY.toFixed(4)}`
+      : `GET_IME_TEXT ${Math.round(screenX)} ${Math.round(screenY)}`
+    : 'GET_IME_TEXT';
   return new Promise((resolve) => {
     volQueue = volQueue.filter((q) => !q.cmd.startsWith('GET_IME_TEXT'));
     volQueue.push({

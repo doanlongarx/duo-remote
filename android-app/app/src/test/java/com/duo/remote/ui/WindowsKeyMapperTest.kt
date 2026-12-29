@@ -109,4 +109,49 @@ class WindowsKeyMapperTest {
         mods = mods.toggleShift(lock = false)
         assertEquals(0, mods.shift)
     }
+
+    @Test
+    fun `RDP pointer classifier recognizes Windows I-Beam and rejects Arrow and Vertical Resize`() {
+        val opaque = 0xFF000000.toInt()
+        fun makeBitmap(w: Int = 32, h: Int = 32, draw: (IntArray) -> Unit): IntArray {
+            val px = IntArray(w * h)
+            draw(px)
+            return px
+        }
+
+        // 1. Standard 32x32 Windows I-Beam (9px serifs at top/bottom, 1px vertical stem, centered hotspot)
+        val ibeam = makeBitmap { px ->
+            for (x in 11..19) {
+                px[6 * 32 + x] = opaque
+                px[7 * 32 + x] = opaque
+                px[24 * 32 + x] = opaque
+                px[25 * 32 + x] = opaque
+            }
+            for (y in 8..23) {
+                px[y * 32 + 15] = opaque
+            }
+        }
+        assertTrue(com.duo.remote.network.DuoEmbeddedRdpSession.classifyPointerIsIBeam(ibeam, 32, 32, 15, 16))
+
+        // 2. Standard Arrow (hotspot at top-left 0,0)
+        val arrow = makeBitmap { px ->
+            for (y in 0..18) {
+                val maxX = if (y <= 12) y else 5
+                for (x in 0..maxX) px[y * 32 + x] = opaque
+            }
+        }
+        assertFalse(com.duo.remote.network.DuoEmbeddedRdpSession.classifyPointerIsIBeam(arrow, 32, 32, 0, 0))
+
+        // 3. Vertical Resize double-arrow IDC_SIZENS (pointed 1px tips at top/bottom, wide arrowheads inside)
+        val resizeNs = makeBitmap { px ->
+            for (i in 0..4) {
+                for (x in (15 - i)..(15 + i)) {
+                    px[(5 + i) * 32 + x] = opaque
+                    px[(25 - i) * 32 + x] = opaque
+                }
+            }
+            for (y in 10..20) px[y * 32 + 15] = opaque
+        }
+        assertFalse(com.duo.remote.network.DuoEmbeddedRdpSession.classifyPointerIsIBeam(resizeNs, 32, 32, 15, 15))
+    }
 }

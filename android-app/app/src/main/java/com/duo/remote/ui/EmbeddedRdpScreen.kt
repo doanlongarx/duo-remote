@@ -330,6 +330,7 @@ fun EmbeddedRdpScreen(
     val rdpState by session.state.collectAsState()
     val remoteImeField by session.remoteImeField.collectAsState()
     var lastHandledImeSeq by remember { mutableIntStateOf(0) }
+    var lastRemoteImeWasActive by remember { mutableStateOf(false) }
     val isTvHost = remember(context) {
         val ui = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         ui?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -524,6 +525,8 @@ fun EmbeddedRdpScreen(
         if (remoteImeField.seq <= 0 || remoteImeField.seq == lastHandledImeSeq) return@LaunchedEffect
         lastHandledImeSeq = remoteImeField.seq
         if (!rdpState.connected || viewOnlyLocked) return@LaunchedEffect
+        val becameActive = remoteImeField.active && !lastRemoteImeWasActive
+        lastRemoteImeWasActive = remoteImeField.active
         if (remoteImeField.active) {
             if (remoteImeField.hasText && !remoteImeField.isPassword) {
                 imeBridge?.applyRemoteTextSnapshot(
@@ -535,7 +538,7 @@ fun EmbeddedRdpScreen(
             } else if (remoteImeField.forceSync) {
                 imeBridge?.resetComposingBuffer()
             }
-            if (inputAssistEnabled && remoteImeField.fromTap) {
+            if (inputAssistEnabled && (remoteImeField.fromTap || becameActive)) {
                 imeBridge?.openSoftKeyboard(preserveMirroredBuffer = true)
                 hostImeOpen = true
             }
@@ -543,7 +546,7 @@ fun EmbeddedRdpScreen(
             if (remoteImeField.forceSync) {
                 imeBridge?.resetComposingBuffer()
             }
-            if (inputAssistEnabled && remoteImeField.fromTap) {
+            if (inputAssistEnabled && remoteImeField.fromTap && remoteImeField.allowHide) {
                 imeBridge?.hideSoftKeyboard()
                 hostImeOpen = false
                 stickyMods = StickyWinMods()
@@ -685,6 +688,42 @@ fun EmbeddedRdpScreen(
                     var tpDragging = false
                     val screenDensity = ctx.resources.displayMetrics.density
                     var longPressRunnable: Runnable? = null
+                    var tapImeShot1: Runnable? = null
+                    var tapImeShot2: Runnable? = null
+
+                    fun scheduleTapImeProbe(view: View, nx: Float, ny: Float) {
+                        tapImeShot1?.let { view.removeCallbacks(it) }
+                        tapImeShot2?.let { view.removeCallbacks(it) }
+                        if (ny in 0f..1f) lastTapNormY = ny
+                        val wantAuto = latestInputAssist
+                        val r1 = Runnable {
+                            session.queryWindowsImeFocusNow(
+                                forceSync = true,
+                                tapNx = nx,
+                                tapNy = ny,
+                                fromTap = wantAuto,
+                                allowHide = false
+                            )
+                        }
+                        // Second-shot probe catches clicks over 4G/high-RTT, slow-focusing Electron/Web apps,
+                        // and confirms blur before hiding an already-open keyboard!
+                        val r2 = Runnable {
+                            if (wantAuto && !(imeBridge?.isRecentlyEditedLocally(400L) == true)) {
+                                val alreadyActive = session.remoteImeField.value.active
+                                session.queryWindowsImeFocusNow(
+                                    forceSync = !alreadyActive,
+                                    tapNx = nx,
+                                    tapNy = ny,
+                                    fromTap = true,
+                                    allowHide = true
+                                )
+                            }
+                        }
+                        tapImeShot1 = r1
+                        tapImeShot2 = r2
+                        view.postDelayed(r1, 95L)
+                        view.postDelayed(r2, 310L)
+                    }
 
                     fun cancelHold(v: View) {
                         longPressRunnable?.let { v.removeCallbacks(it) }
@@ -957,15 +996,7 @@ fun EmbeddedRdpScreen(
                                             val rSz = getRemoteSize()
                                             val nx = if (rSz != null && rSz.first > 0) (tpCursorRx / rSz.first.toFloat()).coerceIn(0f, 1f) else -1f
                                             val ny = if (rSz != null && rSz.second > 0) (tpCursorRy / rSz.second.toFloat()).coerceIn(0f, 1f) else -1f
-                                            if (ny in 0f..1f) lastTapNormY = ny
-                                            postDelayed({
-                                                session.queryWindowsImeFocusNow(
-                                                    forceSync = true,
-                                                    tapNx = nx,
-                                                    tapNy = ny,
-                                                    fromTap = latestInputAssist
-                                                )
-                                            }, 115L)
+                                            scheduleTapImeProbe(v, nx, ny)
                                         }
                                     }
                                 } else {
@@ -1004,15 +1035,7 @@ fun EmbeddedRdpScreen(
                                             val rSz = getRemoteSize()
                                             val nx = if (rSz != null && rSz.first > 0) (pt.first / rSz.first.toFloat()).coerceIn(0f, 1f) else -1f
                                             val ny = if (rSz != null && rSz.second > 0) (pt.second / rSz.second.toFloat()).coerceIn(0f, 1f) else -1f
-                                            if (ny in 0f..1f) lastTapNormY = ny
-                                            postDelayed({
-                                                session.queryWindowsImeFocusNow(
-                                                    forceSync = true,
-                                                    tapNx = nx,
-                                                    tapNy = ny,
-                                                    fromTap = latestInputAssist
-                                                )
-                                            }, 115L)
+                                            scheduleTapImeProbe(v, nx, ny)
                                         }
                                     }
                                 }

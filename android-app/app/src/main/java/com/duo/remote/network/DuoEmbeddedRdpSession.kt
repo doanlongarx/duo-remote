@@ -95,6 +95,8 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         private set
     @Volatile var pointerHidden: Boolean = false
         private set
+    @Volatile var pointerIsIBeam: Boolean = false
+        private set
     @Volatile var cursorRemoteX: Int = -1
         private set
     @Volatile var cursorRemoteY: Int = -1
@@ -122,6 +124,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
         val rectRight: Float = -1f,
         val rectBottom: Float = -1f,
         val fromTap: Boolean = false,
+        val allowHide: Boolean = true,
         val forceSync: Boolean = false,
         val seq: Int = 0
     )
@@ -130,22 +133,27 @@ class DuoEmbeddedRdpSession(private val context: Context) {
     val remoteImeField: StateFlow<RdpRemoteImeField> = _remoteImeField.asStateFlow()
     private val imeFieldSeq = AtomicInteger(0)
     @Volatile private var hubImeBaseUrl: String = ""
+    @Volatile private var hubImeToken: String = ""
     @Volatile private var lastImePollMs: Long = 0L
 
-    fun setHubImeBaseUrl(baseUrl: String) {
+    fun setHubImeBaseUrl(baseUrl: String, internetToken: String = "") {
         hubImeBaseUrl = baseUrl.trim().trimEnd('/')
+        hubImeToken = internetToken.trim()
+        DuoLogger.info("rdp-ime", "IME hub endpoint set -> ${hubImeBaseUrl.ifBlank { "(none — I-Beam fallback)" }}")
     }
 
     /**
-     * Queries the DUO Windows Hub `/api/ime-focus` endpoint (when on Direct LAN or Hub proxy)
-     * to read the live text, caret position, and exact screen bounding rect of the focused
-     * Windows input box for Input Assist ("Hỗ trợ nhập") viewport lift & 2-way keyboard sync!
+     * Queries the DUO Windows Hub `/api/ime-focus` endpoint (Direct LAN, Iroh P2P Hub proxy, or
+     * Cloudflare Tunnel) to read the live text, caret position, and exact screen bounding rect of
+     * the focused Windows input box. Falls back cleanly to native RDP I-Beam cursor detection
+     * (`pointerIsIBeam`) if HTTP is temporarily unavailable or Windows is on Winlogon!
      */
     fun queryWindowsImeFocusNow(
         forceSync: Boolean = false,
         tapNx: Float = -1f,
         tapNy: Float = -1f,
-        fromTap: Boolean = false
+        fromTap: Boolean = false,
+        allowHide: Boolean = true
     ) {
         if (!_state.value.active) return
         val now = System.currentTimeMillis()
@@ -156,29 +164,66 @@ class DuoEmbeddedRdpSession(private val context: Context) {
             val h = currentHost.trim()
             if (h.isNotBlank() && h != "127.0.0.1" && h != "localhost") "http://$h:19840" else ""
         }
-        if (targetBase.isBlank()) return
+        val tokenSnapshot = hubImeToken
+
+        fun emitPointerFallback(reason: String) {
+            if (!fromTap) return
+            val ibeam = pointerIsIBeam
+            val prev = _remoteImeField.value
+            if (ibeam || prev.active) {
+                DuoLogger.info("rdp-ime", "Pointer fallback ($reason) -> ibeam=$ibeam")
+                _remoteImeField.value = RdpRemoteImeField(
+                    active = ibeam,
+                    hasText = false,
+                    isPassword = false,
+                    text = "",
+                    selStart = -1,
+                    selEnd = -1,
+                    rectLeft = -1f,
+                    rectTop = -1f,
+                    rectRight = -1f,
+                    rectBottom = -1f,
+                    fromTap = true,
+                    allowHide = allowHide,
+                    forceSync = true,
+                    seq = imeFieldSeq.incrementAndGet()
+                )
+            }
+        }
+
+        if (targetBase.isBlank()) {
+            emitPointerFallback("no-hub-url")
+            return
+        }
         if (!fromTap && !imePollInFlight.compareAndSet(false, true)) return
         if (fromTap) imePollInFlight.set(true)
 
         imePollExecutor.execute {
             try {
+                var handledByHttp = false
                 runCatching {
                     val qs = if (fromTap && tapNx in 0f..1f && tapNy in 0f..1f) {
                         "?nx=${"%.4f".format(java.util.Locale.US, tapNx)}&ny=${"%.4f".format(java.util.Locale.US, tapNy)}"
                     } else ""
                     val url = java.net.URL("$targetBase/api/ime-focus$qs")
                     val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                        connectTimeout = 450
-                        readTimeout = 550
+                        connectTimeout = 900
+                        readTimeout = 1000
                         requestMethod = "GET"
                         setRequestProperty("Accept", "application/json")
+                        if (tokenSnapshot.isNotEmpty()) {
+                            setRequestProperty("X-Duo-Internet-Token", tokenSnapshot)
+                        }
                     }
                     try {
                         if (conn.responseCode != 200) return@runCatching
                         val body = conn.inputStream.bufferedReader().use { it.readText() }
                         val j = org.json.JSONObject(body)
                         if (!j.optBoolean("ok", false)) return@runCatching
-                        val active = j.optBoolean("active", false)
+                        handledByHttp = true
+                        val apiActive = j.optBoolean("active", false)
+                        val explicitRo = j.optBoolean("explicitReadOnly", false)
+                        val effectiveActive = apiActive || (fromTap && pointerIsIBeam && !explicitRo)
                         val hasText = j.optBoolean("hasText", false)
                         val isPassword = j.optBoolean("isPassword", false)
                         val txt = if (isPassword) "" else j.optString("text", "")
@@ -190,7 +235,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                         val rB = j.optDouble("rectBottom", -1.0).toFloat()
                         val prev = _remoteImeField.value
                         val changed = forceSync || fromTap ||
-                            prev.active != active ||
+                            prev.active != effectiveActive ||
                             prev.hasText != hasText ||
                             prev.isPassword != isPassword ||
                             prev.text != txt ||
@@ -199,8 +244,11 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                             kotlin.math.abs(prev.rectTop - rT) > 0.008f ||
                             kotlin.math.abs(prev.rectBottom - rB) > 0.008f
                         if (changed) {
+                            if (fromTap) {
+                                DuoLogger.info("rdp-ime", "IME probe active=$effectiveActive (api=$apiActive ibeam=$pointerIsIBeam ro=$explicitRo) textLen=${txt.length}")
+                            }
                             _remoteImeField.value = RdpRemoteImeField(
-                                active = active,
+                                active = effectiveActive,
                                 hasText = hasText,
                                 isPassword = isPassword,
                                 text = txt,
@@ -211,6 +259,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                                 rectRight = rR,
                                 rectBottom = rB,
                                 fromTap = fromTap,
+                                allowHide = allowHide,
                                 forceSync = forceSync || fromTap,
                                 seq = imeFieldSeq.incrementAndGet()
                             )
@@ -218,6 +267,9 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                     } finally {
                         conn.disconnect()
                     }
+                }
+                if (!handledByHttp) {
+                    emitPointerFallback("http-unreachable")
                 }
             } finally {
                 imePollInFlight.set(false)
@@ -590,17 +642,20 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                         synchronized(pointerLock) {
                             pointerBitmap = null
                             pointerHidden = false
+                            pointerIsIBeam = false
                         }
                         onFrameUpdated?.invoke()
                         return
                     }
                     runCatching {
+                        val ibeam = classifyPointerIsIBeam(pixels, width, height, hotX, hotY)
                         val bmp = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
                         synchronized(pointerLock) {
                             pointerBitmap = bmp
                             pointerHotX = hotX.coerceIn(0, width - 1)
                             pointerHotY = hotY.coerceIn(0, height - 1)
                             pointerHidden = false
+                            pointerIsIBeam = ibeam
                         }
                         onFrameUpdated?.invoke()
                     }
@@ -609,6 +664,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                     if (sessionGen.get() != gen) return
                     synchronized(pointerLock) {
                         pointerHidden = true
+                        pointerIsIBeam = false
                     }
                     onFrameUpdated?.invoke()
                 }
@@ -619,6 +675,7 @@ class DuoEmbeddedRdpSession(private val context: Context) {
                         pointerHotX = 0
                         pointerHotY = 0
                         pointerHidden = false
+                        pointerIsIBeam = false
                     }
                     onFrameUpdated?.invoke()
                 }
@@ -1032,6 +1089,102 @@ class DuoEmbeddedRdpSession(private val context: Context) {
             "PrintScreen" -> 0x2C
             "Win" -> VK_LWIN
             else -> 0
+        }
+
+        /**
+         * Pure geometric classifier that distinguishes Windows' I-Beam text cursor (`IDC_IBEAM`)
+         * from Arrow (`IDC_ARROW`), Hand (`IDC_HAND`), Crosshair, and Resize (`IDC_SIZENS`) cursors
+         * directly from the RDP `OnPointerSet` ARGB bitmap + hotspot — zero network latency!
+         */
+        fun classifyPointerIsIBeam(
+            pixels: IntArray,
+            width: Int,
+            height: Int,
+            hotX: Int,
+            hotY: Int
+        ): Boolean {
+            if (width < 8 || height < 12 || pixels.size < width * height) return false
+            var minX = width
+            var maxX = -1
+            var minY = height
+            var maxY = -1
+            for (y in 0 until height) {
+                val rowOff = y * width
+                for (x in 0 until width) {
+                    val alpha = (pixels[rowOff + x] ushr 24) and 0xFF
+                    if (alpha >= 64) {
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                    }
+                }
+            }
+            if (maxX < minX || maxY < minY) return false
+            val bw = maxX - minX + 1
+            val bh = maxY - minY + 1
+            // I-beam is tall & narrow (e.g. 7x16, 9x19, 13x28 across 100%-200% DPI)
+            if (bh < 11 || bw < 4 || bh < bw * 1.45f) return false
+
+            // 1. Hotspot MUST lie near the center of the cursor (rules out Arrow top-left & Hand top!)
+            val relHotX = (hotX - minX).toFloat() / bw.toFloat()
+            val relHotY = (hotY - minY).toFloat() / bh.toFloat()
+            if (relHotX !in 0.22f..0.78f || relHotY !in 0.22f..0.78f) return false
+
+            fun rowSpan(y: Int): Int {
+                val rowOff = y * width
+                var l = width
+                var r = -1
+                for (x in minX..maxX) {
+                    if (((pixels[rowOff + x] ushr 24) and 0xFF) >= 64) {
+                        if (x < l) l = x
+                        if (x > r) r = x
+                    }
+                }
+                return if (r >= l) (r - l + 1) else 0
+            }
+
+            fun rowCenter(y: Int): Float {
+                val rowOff = y * width
+                var l = width
+                var r = -1
+                for (x in minX..maxX) {
+                    if (((pixels[rowOff + x] ushr 24) and 0xFF) >= 64) {
+                        if (x < l) l = x
+                        if (x > r) r = x
+                    }
+                }
+                return if (r >= l) (l + r) / 2f else -1f
+            }
+
+            // 2. Middle 40% must be a consistently thin, centered vertical stem
+            val midStart = minY + (bh * 0.30f).toInt()
+            val midEnd = minY + (bh * 0.70f).toInt()
+            var midSum = 0
+            var midCount = 0
+            var midMax = 0
+            val boxCenterX = (minX + maxX) / 2f
+            for (y in midStart..midEnd.coerceAtMost(maxY)) {
+                val sp = rowSpan(y)
+                if (sp <= 0) return false
+                midSum += sp
+                if (sp > midMax) midMax = sp
+                midCount++
+                val rc = rowCenter(y)
+                if (kotlin.math.abs(rc - boxCenterX) > maxOf(2.2f, bw * 0.22f)) return false
+            }
+            if (midCount == 0) return false
+            val midAvg = midSum.toFloat() / midCount.toFloat()
+            if (midMax > maxOf(5, (bw * 0.52f).toInt())) return false
+
+            // 3. Very top 2 rows & very bottom 2 rows have wider horizontal serifs than the middle stem
+            //    (Rules out IDC_SIZENS vertical resize arrow whose row 0 and row bh-1 are pointed 1-3px tips!)
+            val topEdgeSpan = maxOf(rowSpan(minY), rowSpan((minY + 1).coerceAtMost(maxY)))
+            val botEdgeSpan = maxOf(rowSpan(maxY), rowSpan((maxY - 1).coerceAtLeast(minY)))
+            if (topEdgeSpan < midAvg + 1.5f || botEdgeSpan < midAvg + 1.5f) return false
+            if (topEdgeSpan < bw * 0.65f || botEdgeSpan < bw * 0.65f) return false
+
+            return true
         }
     }
 
