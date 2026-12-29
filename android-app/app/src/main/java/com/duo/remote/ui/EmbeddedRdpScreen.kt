@@ -625,6 +625,7 @@ fun EmbeddedRdpScreen(
             if (inputAssistEnabled && (remoteImeField.fromTap || becameActive)) {
                 hostImeOpen = true
                 if (latestTouchpadSettings.portraitAutoZoomInput) {
+                    lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
                     portraitAutoZoomActive = true
                 }
             }
@@ -746,11 +747,10 @@ fun EmbeddedRdpScreen(
             animationSpec = tween(durationMillis = 220),
             label = "rdpPortraitPanY"
         )
-        val effectiveCanvasZoom = if (usePortraitAutoZoom || animPortraitZoom > 1.01f) {
-            if (lockedZoom > 1.03f) lockedZoom else animPortraitZoom
-        } else lockedZoom
-        val effectiveCanvasPanX = if (lockedZoom > 1.03f) lockedPanX else animPortraitPanX
-        val effectiveCanvasPanY = if (lockedZoom > 1.03f) lockedPanY else animPortraitPanY
+        val manualZoomActive = lockedZoom > 1.001f
+        val effectiveCanvasZoom = if (manualZoomActive) lockedZoom else animPortraitZoom
+        val effectiveCanvasPanX = if (manualZoomActive) lockedPanX else animPortraitPanX
+        val effectiveCanvasPanY = if (manualZoomActive) lockedPanY else animPortraitPanY
 
         val targetImeShiftPx = if (!usePortraitAutoZoom && inputAssistEnabled && hostImeOpen && !viewOnlyLocked && rdpState.connected) {
             WindowsKeyMapper.computeImeViewportShiftPx(
@@ -1003,6 +1003,11 @@ fun EmbeddedRdpScreen(
                                 }
                                 MotionEvent.ACTION_POINTER_UP -> {
                                     pinchPrevSpan = 0f
+                                    if (lockedZoom <= 1.04f) {
+                                        lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                        zoomScale = 1f; panX = 0f; panY = 0f
+                                        requestVSyncRender()
+                                    }
                                 }
                             }
                             return@setOnTouchListener true
@@ -1021,7 +1026,20 @@ fun EmbeddedRdpScreen(
                                     session.sendMouseButton(pt.first, pt.second, activePhysMouseBtn, true)
                                 }
                                 MotionEvent.ACTION_MOVE -> session.sendMouseMove(pt.first, pt.second)
-                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                MotionEvent.ACTION_POINTER_UP -> {
+                                pinchPrevSpan = 0f
+                                if (twoFingerMode == TwoFingerGestureMode.PINCH_ZOOM && lockedZoom <= 1.04f) {
+                                    lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                    zoomScale = 1f; panX = 0f; panY = 0f
+                                    requestVSyncRender()
+                                }
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                if (lockedZoom in 1.0001f..1.04f) {
+                                    lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                    zoomScale = 1f; panX = 0f; panY = 0f
+                                    requestVSyncRender()
+                                }
                                     val btn = if (activePhysMouseBtn != 0) activePhysMouseBtn else LibFreeRDP.PTRFLAGS_LBUTTON
                                     session.sendMouseButton(pt.first, pt.second, btn, false)
                                     activePhysMouseBtn = 0
@@ -1190,15 +1208,21 @@ fun EmbeddedRdpScreen(
                                     val span = hypot((ev.getX(0) - ev.getX(1)).toDouble(), (ev.getY(0) - ev.getY(1)).toDouble()).toFloat().coerceAtLeast(1f)
                                     val cx = (ev.getX(0) + ev.getX(1)) / 2f
                                     val cy = (ev.getY(0) + ev.getY(1)) / 2f
+                                    val spanDelta = span - tfStartSpan
+                                    val centroidMove = hypot((cx - tfStartCx).toDouble(), (cy - tfStartCy).toDouble()).toFloat()
                                     if (twoFingerMode == TwoFingerGestureMode.UNDECIDED) {
                                         twoFingerMode = WindowsTouchpadEngine.classifyTwoFingerGesture(
-                                            spanDeltaPx = span - tfStartSpan,
-                                            centroidMovePx = hypot((cx - tfStartCx).toDouble(), (cy - tfStartCy).toDouble()).toFloat(),
+                                            spanDeltaPx = spanDelta,
+                                            centroidMovePx = centroidMove,
                                             pinchEnabled = tpCfg.pinchToZoom,
                                             scrollEnabled = tpCfg.twoFingerScroll,
                                             density = screenDensity,
                                             sensitivity = tpCfg.sensitivity
                                         )
+                                    } else if (twoFingerMode == TwoFingerGestureMode.PARALLEL_SCROLL &&
+                                        WindowsTouchpadEngine.shouldUpgradeScrollToPinch(spanDelta, centroidMove, tpCfg.pinchToZoom, screenDensity)
+                                    ) {
+                                        twoFingerMode = TwoFingerGestureMode.PINCH_ZOOM
                                     }
                                     when (twoFingerMode) {
                                         TwoFingerGestureMode.PINCH_ZOOM -> {
@@ -1206,9 +1230,9 @@ fun EmbeddedRdpScreen(
                                             if (pinchPrevSpan > 1f) {
                                                 val base = getBaseDrawSize() ?: (width.toFloat() to height.toFloat())
                                                 val next = WindowsTouchpadEngine.computePinchZoomPan(
-                                                    oldZoom = if (lockedZoom > 1.01f) lockedZoom else zoomScale,
-                                                    oldPanX = if (lockedZoom > 1.01f) lockedPanX else panX,
-                                                    oldPanY = if (lockedZoom > 1.01f) lockedPanY else panY,
+                                                    oldZoom = if (lockedZoom > 1.001f) lockedZoom else zoomScale,
+                                                    oldPanX = if (lockedZoom > 1.001f) lockedPanX else panX,
+                                                    oldPanY = if (lockedZoom > 1.001f) lockedPanY else panY,
                                                     spanRatio = span / pinchPrevSpan,
                                                     focalX = cx, focalY = cy,
                                                     dFocalX = cx - pinchPrevCx, dFocalY = cy - pinchPrevCy,
@@ -1341,7 +1365,20 @@ fun EmbeddedRdpScreen(
                                     prevX = ev.x; prevY = ev.y
                                 }
                             }
+                            MotionEvent.ACTION_POINTER_UP -> {
+                                pinchPrevSpan = 0f
+                                if (twoFingerMode == TwoFingerGestureMode.PINCH_ZOOM && lockedZoom <= 1.04f) {
+                                    lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                    zoomScale = 1f; panX = 0f; panY = 0f
+                                    requestVSyncRender()
+                                }
+                            }
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                if (lockedZoom in 1.0001f..1.04f) {
+                                    lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                    zoomScale = 1f; panX = 0f; panY = 0f
+                                    requestVSyncRender()
+                                }
                                 cancelHold(v)
                                 dragSelectActive = false
                                 val isCancel = ev.actionMasked == MotionEvent.ACTION_CANCEL
@@ -1883,6 +1920,7 @@ fun EmbeddedRdpScreen(
                     if (hostImeOpen) {
                         session.queryWindowsImeFocusNow(forceSync = true)
                         if (isPortraitScreen && touchpadSettings.portraitAutoZoomInput) {
+                            lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
                             portraitAutoZoomActive = true
                         }
                     } else {
@@ -2120,7 +2158,7 @@ fun EmbeddedRdpScreen(
 }
 
 @Composable
-private fun RdpZoomResetBadge(
+internal fun RdpZoomResetBadge(
     zoomScale: Float,
     isAutoPortrait: Boolean,
     onReset: () -> Unit,

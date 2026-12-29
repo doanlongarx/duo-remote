@@ -257,8 +257,9 @@ object WindowsTouchpadEngine {
 
     /**
      * Cleanly separates 2-finger pinch/spread (screen zoom) from 2-finger parallel drag (page scroll).
-     * - Opposite finger motion (span changes significantly more than midpoint) -> PINCH_ZOOM
-     * - Parallel finger motion (midpoint moves significantly while finger span stays nearly steady) -> PARALLEL_SCROLL
+     * - Pinch trigger is lower than scroll trigger so spreading fingers (even with one thumb anchored)
+     *   immediately zooms smoothly instead of getting trapped in scroll!
+     * - Parallel finger motion (both fingers moving together with steady distance) scrolls cleanly.
      */
     fun classifyTwoFingerGesture(
         spanDeltaPx: Float,
@@ -269,14 +270,14 @@ object WindowsTouchpadEngine {
         sensitivity: String = "medium"
     ): TwoFingerGestureMode {
         val d = density.coerceIn(1f, 5f) * sensitivityMultiplier(sensitivity)
-        val pinchTrigger = (16f * d).coerceIn(22f, 70f)
-        val scrollTrigger = (11f * d).coerceIn(16f, 52f)
+        val pinchTrigger = (9f * d).coerceIn(14f, 40f)
+        val scrollTrigger = (13f * d).coerceIn(20f, 56f)
         val absSpan = abs(spanDeltaPx)
 
-        if (pinchEnabled && absSpan >= pinchTrigger && absSpan >= centroidMovePx * 0.92f) {
+        if (pinchEnabled && absSpan >= pinchTrigger && absSpan >= centroidMovePx * 0.65f) {
             return TwoFingerGestureMode.PINCH_ZOOM
         }
-        if (scrollEnabled && centroidMovePx >= scrollTrigger && absSpan < centroidMovePx * 0.72f) {
+        if (scrollEnabled && centroidMovePx >= scrollTrigger && absSpan < centroidMovePx * 0.55f) {
             return TwoFingerGestureMode.PARALLEL_SCROLL
         }
         if (pinchEnabled && !scrollEnabled && absSpan >= pinchTrigger * 0.75f) {
@@ -289,7 +290,25 @@ object WindowsTouchpadEngine {
     }
 
     /**
+     * Allows upgrading an accidental early PARALLEL_SCROLL classification into PINCH_ZOOM if the
+     * user's two fingers clearly spread/pinch apart during the gesture.
+     */
+    fun shouldUpgradeScrollToPinch(
+        spanDeltaPx: Float,
+        centroidMovePx: Float,
+        pinchEnabled: Boolean,
+        density: Float
+    ): Boolean {
+        if (!pinchEnabled) return false
+        val upgradeThreshold = (20f * density.coerceIn(1f, 5f)).coerceIn(32f, 84f)
+        val absSpan = abs(spanDeltaPx)
+        return absSpan >= upgradeThreshold && absSpan >= centroidMovePx * 0.72f
+    }
+
+    /**
      * Computes clamped zoom & focal pan for smooth Google-Maps-style 2-finger pinch zoom.
+     * IMPORTANT: Never snaps small zoom increments (e.g. 1.015x at 120Hz/240Hz) back to 1.0x
+     * mid-gesture — snap <= 1.04x -> 1.0x ONLY when fingers lift on ACTION_POINTER_UP / ACTION_UP!
      */
     fun computePinchZoomPan(
         oldZoom: Float,
@@ -307,7 +326,7 @@ object WindowsTouchpadEngine {
     ): PortraitZoomViewport {
         val safeOldZoom = oldZoom.coerceAtLeast(1f)
         val newZoom = (safeOldZoom * spanRatio.coerceIn(0.6f, 1.6f)).coerceIn(1f, 4.5f)
-        if (newZoom <= 1.03f) {
+        if (newZoom <= 1.0005f) {
             return PortraitZoomViewport(1f, 0f, 0f)
         }
         val ratio = newZoom / safeOldZoom

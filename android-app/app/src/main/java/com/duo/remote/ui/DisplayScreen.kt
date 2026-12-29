@@ -51,8 +51,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -191,6 +194,39 @@ fun DisplayScreen(
     var lockedZoom by remember { mutableFloatStateOf(1f) }
     var lockedPanX by remember { mutableFloatStateOf(0f) }
     var lockedPanY by remember { mutableFloatStateOf(0f) }
+    remember(context) { DuoTouchpadPrefs.ensureLoaded(context) }
+    val touchpadSettings by DuoTouchpadPrefs.settings.collectAsState()
+    val latestTouchpadSettings by rememberUpdatedState(touchpadSettings)
+    var portraitAutoZoomActive by remember { mutableStateOf(false) }
+    var lastTapNormX by remember { mutableFloatStateOf(-1f) }
+    var lastTapNormY by remember { mutableFloatStateOf(-1f) }
+    var duoGestureToastText by remember { mutableStateOf("") }
+    var duoGestureToastSeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(duoGestureToastSeq) {
+        if (duoGestureToastSeq > 0) {
+            kotlinx.coroutines.delay(1450L)
+            duoGestureToastText = ""
+        }
+    }
+    LaunchedEffect(hostImeOpen) {
+        if (!hostImeOpen) portraitAutoZoomActive = false
+    }
+    fun executeDuoTouchpadGesture(act: TouchpadGestureAction) {
+        when (act) {
+            is TouchpadGestureAction.None -> Unit
+            is TouchpadGestureAction.MiddleClick -> {
+                client.sendMouseButton("middle", "click")
+                duoGestureToastText = act.label
+                duoGestureToastSeq++
+            }
+            is TouchpadGestureAction.KeyCombo -> {
+                client.sendRawKeyToWindows("press", act.code, act.key, ctrl = act.ctrl, alt = act.alt, shift = act.shift, meta = act.meta)
+                duoGestureToastText = act.label
+                duoGestureToastSeq++
+            }
+        }
+    }
+    val latestExecuteDuoGesture by rememberUpdatedState(::executeDuoTouchpadGesture)
     // Local viewer screen rotation override (0 = auto/system, 1 = forced landscape, 2 = forced portrait).
     // Rotates the DUO viewer UI directly via Activity.requestedOrientation without needing system Auto-Rotate!
     var viewerOrientationOverride by remember { mutableIntStateOf(0) }
@@ -230,6 +266,12 @@ fun DisplayScreen(
             // Target is Windows -> always use DUO's built-in Windows Virtual Keyboard (never Android system IME!)
             if (inputAssistEnabled && !remoteImeSignal.textOnly) {
                 hostImeOpen = remoteImeSignal.active
+                if (remoteImeSignal.active && latestTouchpadSettings.portraitAutoZoomInput) {
+                    lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                    portraitAutoZoomActive = true
+                } else if (!remoteImeSignal.active) {
+                    portraitAutoZoomActive = false
+                }
             }
         } else {
             // Target is Android -> always use the controlling device's default Android system keyboard!
@@ -274,6 +316,9 @@ fun DisplayScreen(
                             shift = ev.isShiftPressed,
                             meta = ev.isMetaPressed
                         )
+                        if (isDown && spec.vk == 0x0D && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isAltPressed) {
+                            portraitAutoZoomActive = false
+                        }
                         true
                     } else false
                 }
@@ -896,12 +941,80 @@ fun DisplayScreen(
             }
             val stageW = with(stageDensity) { maxWidth.toPx() }.coerceAtLeast(1f)
             val stageH = with(stageDensity) { maxHeight.toPx() }.coerceAtLeast(1f)
+            val isPortraitStage = stageH > stageW * 1.05f
+            val contentW = if (boxAspect > streamAspect) (stageH * streamAspect).coerceAtLeast(1f) else stageW
             val contentH = if (boxAspect > streamAspect) stageH else (stageW / streamAspect).coerceAtLeast(1f)
             val contentTop = (stageH - contentH) / 2f
+            val latestContentW by rememberUpdatedState(contentW)
+            val latestContentH by rememberUpdatedState(contentH)
+            var stageWinX by remember { mutableFloatStateOf(0f) }
+            var stageWinY by remember { mutableFloatStateOf(0f) }
+            val latestStageWinX by rememberUpdatedState(stageWinX)
+            val latestStageWinY by rememberUpdatedState(stageWinY)
             val effectiveWinKbPx = if (state.remoteOs == "windows" && hostImeOpen) {
-                if (winKbHeightPx > 1f) winKbHeightPx else with(stageDensity) { 248.dp.toPx() }
+                if (winKbHeightPx > 1f) winKbHeightPx else with(stageDensity) { 210.dp.toPx() }
             } else 0f
-            val targetStageLiftPx = if (state.remoteOs == "windows" && inputAssistEnabled &&
+
+            // Portrait Auto-Zoom into focused Windows input box width (returns to full screen on Enter!)
+            val useDuoPortraitAutoZoom = state.remoteOs == "windows" &&
+                isPortraitStage &&
+                portraitAutoZoomActive &&
+                touchpadSettings.portraitAutoZoomInput &&
+                inputAssistEnabled &&
+                hostImeOpen &&
+                !viewOnlyLocked &&
+                state.streamActive &&
+                state.streamDirection == "win_to_android"
+            val duoPortraitTarget = remember(
+                useDuoPortraitAutoZoom, stageW, stageH, contentW, contentH, effectiveWinKbPx,
+                remoteImeSignal.rectLeft, remoteImeSignal.rectTop, remoteImeSignal.rectRight, remoteImeSignal.rectBottom,
+                lastTapNormX, lastTapNormY, stageDensity.density
+            ) {
+                if (useDuoPortraitAutoZoom) {
+                    WindowsTouchpadEngine.computePortraitInputZoom(
+                        viewportW = stageW,
+                        viewportH = stageH,
+                        rdpW = contentW,
+                        rdpH = contentH,
+                        keyboardHeightPx = effectiveWinKbPx,
+                        rectLeft = remoteImeSignal.rectLeft,
+                        rectTop = remoteImeSignal.rectTop,
+                        rectRight = remoteImeSignal.rectRight,
+                        rectBottom = remoteImeSignal.rectBottom,
+                        fallbackTapNx = lastTapNormX,
+                        fallbackTapNy = lastTapNormY,
+                        density = stageDensity.density
+                    )
+                } else {
+                    PortraitZoomViewport(1f, 0f, 0f)
+                }
+            }
+            val animDuoPortraitZoom by animateFloatAsState(
+                targetValue = duoPortraitTarget.zoom,
+                animationSpec = tween(durationMillis = 220),
+                label = "duoPortraitZoom"
+            )
+            val animDuoPortraitPanX by animateFloatAsState(
+                targetValue = duoPortraitTarget.panX,
+                animationSpec = tween(durationMillis = 220),
+                label = "duoPortraitPanX"
+            )
+            val animDuoPortraitPanY by animateFloatAsState(
+                targetValue = duoPortraitTarget.panY,
+                animationSpec = tween(durationMillis = 220),
+                label = "duoPortraitPanY"
+            )
+            val duoManualZoom = lockedZoom > 1.001f
+            val effectiveDuoZoom = if (duoManualZoom) lockedZoom else animDuoPortraitZoom
+            val effectiveDuoPanX = if (duoManualZoom) lockedPanX else animDuoPortraitPanX
+            val effectiveDuoPanY = if (duoManualZoom) lockedPanY else animDuoPortraitPanY
+            val latestStageW by rememberUpdatedState(stageW)
+            val latestStageH by rememberUpdatedState(stageH)
+            val latestEffectiveDuoZoom by rememberUpdatedState(effectiveDuoZoom)
+            val latestEffectiveDuoPanX by rememberUpdatedState(effectiveDuoPanX)
+            val latestEffectiveDuoPanY by rememberUpdatedState(effectiveDuoPanY)
+
+            val targetStageLiftPx = if (!useDuoPortraitAutoZoom && state.remoteOs == "windows" && inputAssistEnabled &&
                 hostImeOpen && !viewOnlyLocked && state.streamActive && state.streamDirection == "win_to_android"
             ) {
                 WindowsKeyMapper.computeImeViewportShiftPx(
@@ -912,7 +1025,8 @@ fun DisplayScreen(
                     accessoryBarPx = 0f,
                     clearanceMarginPx = with(stageDensity) { 18.dp.toPx() },
                     focusTopNorm = remoteImeSignal.rectTop,
-                    focusBottomNorm = remoteImeSignal.rectBottom
+                    focusBottomNorm = remoteImeSignal.rectBottom,
+                    fallbackTapNormY = lastTapNormY
                 )
             } else 0f
             val animatedStageLiftPx by animateFloatAsState(
@@ -921,19 +1035,39 @@ fun DisplayScreen(
                 label = "duoImeViewportLift"
             )
 
+            // Anchor helper to measure full stage position in window for exact layout-invariant pinch coordinates
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        val p = coords.positionInWindow()
+                        stageWinX = p.x
+                        stageWinY = p.y
+                    }
+            )
+
             if (state.streamActive && state.streamDirection == "win_to_android") {
+                // Resize ACTUAL SurfaceView layout bounds (not View.scaleX!) so Huawei HarmonyOS / EMUI / MIUI
+                // SurfaceFlinger ALWAYS scales the MediaCodec H.264 hardware buffer cleanly at 60fps!
+                val zoomedWdp = with(stageDensity) { (contentW * effectiveDuoZoom).toDp() }
+                val zoomedHdp = with(stageDensity) { (contentH * effectiveDuoZoom).toDp() }
                 Box(
-                    modifier = fittedModifier
-                        .offset { IntOffset(0, -animatedStageLiftPx.roundToInt()) }
-                        .clipToBounds()
+                    modifier = Modifier
+                        .requiredSize(width = zoomedWdp, height = zoomedHdp)
+                        .offset {
+                            IntOffset(
+                                effectiveDuoPanX.roundToInt(),
+                                (effectiveDuoPanY - animatedStageLiftPx).roundToInt()
+                            )
+                        }
                 ) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         update = { sv ->
-                            sv.scaleX = lockedZoom
-                            sv.scaleY = lockedZoom
-                            sv.translationX = lockedPanX
-                            sv.translationY = lockedPanY
+                            if (sv.scaleX != 1f) sv.scaleX = 1f
+                            if (sv.scaleY != 1f) sv.scaleY = 1f
+                            if (sv.translationX != 0f) sv.translationX = 0f
+                            if (sv.translationY != 0f) sv.translationY = 0f
                         },
                         factory = { ctx ->
                             // Direct zero-copy Hardware Overlay SurfaceView: eliminates TextureView/HWUI GPU copy
@@ -970,6 +1104,13 @@ fun DisplayScreen(
                                 var lockDownRawY = 0f
                                 var lockMoved = false
 
+                                val winLocBuf = IntArray(2)
+                                fun pointerInStage(view: android.view.View, ev: MotionEvent, idx: Int): Pair<Float, Float> {
+                                    view.getLocationInWindow(winLocBuf)
+                                    return (winLocBuf[0] + ev.getX(idx) - latestStageWinX) to
+                                        (winLocBuf[1] + ev.getY(idx) - latestStageWinY)
+                                }
+
                                 fun applyLockZoomPan(
                                     view: android.view.View,
                                     targetScaleRaw: Float,
@@ -978,32 +1119,23 @@ fun DisplayScreen(
                                     dPanX: Float = 0f,
                                     dPanY: Float = 0f
                                 ) {
-                                    val vw = view.width.coerceAtLeast(1).toFloat()
-                                    val vh = view.height.coerceAtLeast(1).toFloat()
-                                    val s0 = lockedZoom
-                                    val s1 = targetScaleRaw.coerceIn(1f, 5f)
-                                    val dx = focalLocalX - vw / 2f
-                                    val dy = focalLocalY - vh / 2f
-                                    val ratio = s1 / s0.coerceAtLeast(0.01f)
-                                    var nx = dx - (dx - lockedPanX) * ratio + dPanX
-                                    var ny = dy - (dy - lockedPanY) * ratio + dPanY
-                                    val maxX = (vw * (s1 - 1f)) / 2f
-                                    val maxY = (vh * (s1 - 1f)) / 2f
-                                    nx = nx.coerceIn(-maxX, maxX)
-                                    ny = ny.coerceIn(-maxY, maxY)
-                                    if (s1 <= 1.01f) {
-                                        lockedZoom = 1f
-                                        lockedPanX = 0f
-                                        lockedPanY = 0f
-                                    } else {
-                                        lockedZoom = s1
-                                        lockedPanX = nx
-                                        lockedPanY = ny
-                                    }
-                                    view.scaleX = lockedZoom
-                                    view.scaleY = lockedZoom
-                                    view.translationX = lockedPanX
-                                    view.translationY = lockedPanY
+                                    val next = WindowsTouchpadEngine.computePinchZoomPan(
+                                        oldZoom = lockedZoom,
+                                        oldPanX = lockedPanX,
+                                        oldPanY = lockedPanY,
+                                        spanRatio = targetScaleRaw / lockedZoom.coerceAtLeast(0.01f),
+                                        focalX = focalLocalX,
+                                        focalY = focalLocalY,
+                                        dFocalX = dPanX,
+                                        dFocalY = dPanY,
+                                        viewportW = latestStageW,
+                                        viewportH = latestStageH,
+                                        baseDrawW = latestContentW,
+                                        baseDrawH = latestContentH
+                                    )
+                                    lockedZoom = next.zoom
+                                    lockedPanX = next.panX
+                                    lockedPanY = next.panY
                                 }
 
                                 var lastHoverSendMs = 0L
@@ -1089,11 +1221,21 @@ fun DisplayScreen(
                                 var directLeftDragging = false
                                 var longPressArmed = false
                                 var twoFingerScrolling = false
+                                var twoFingerMode = TwoFingerGestureMode.UNDECIDED
+                                var twoFingerStartSpan = 0f
+                                var twoFingerPrevSpan = 0f
+                                var twoFingerStartScreenCx = 0f
+                                var twoFingerStartScreenCy = 0f
+                                var twoFingerPrevScreenCx = 0f
+                                var twoFingerPrevScreenCy = 0f
                                 var twoFingerMidPrevX = 0f
                                 var twoFingerMidPrevY = 0f
                                 var twoFingerStartMidNx = 0.5f
                                 var twoFingerStartMidNy = 0.5f
                                 var twoFingerMovedDist = 0f
+                                var multiStartCx = 0f
+                                var multiStartCy = 0f
+                                var multiSwipeFired = false
                                 var androidMultiActive = false
                                 var lastTouchMoveSendMs = 0L
                                 var pendingRelDx = 0f
@@ -1128,10 +1270,8 @@ fun DisplayScreen(
                                             }
                                             MotionEvent.ACTION_POINTER_DOWN -> {
                                                 if (ev.pointerCount >= 2) {
-                                                    val p0x = (ev.getX(0) - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
-                                                    val p0y = (ev.getY(0) - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
-                                                    val p1x = (ev.getX(1) - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
-                                                    val p1y = (ev.getY(1) - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
+                                                    val (p0x, p0y) = pointerInStage(v, ev, 0)
+                                                    val (p1x, p1y) = pointerInStage(v, ev, 1)
                                                     lockPinchPrevDist = hypot((p1x - p0x).toDouble(), (p1y - p0y).toDouble()).toFloat().coerceAtLeast(1f)
                                                     lockPinchPrevMidX = (p0x + p1x) / 2f
                                                     lockPinchPrevMidY = (p0y + p1y) / 2f
@@ -1140,10 +1280,8 @@ fun DisplayScreen(
                                             }
                                             MotionEvent.ACTION_MOVE -> {
                                                 if (ev.pointerCount >= 2) {
-                                                    val p0x = (ev.getX(0) - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
-                                                    val p0y = (ev.getY(0) - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
-                                                    val p1x = (ev.getX(1) - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
-                                                    val p1y = (ev.getY(1) - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
+                                                    val (p0x, p0y) = pointerInStage(v, ev, 0)
+                                                    val (p1x, p1y) = pointerInStage(v, ev, 1)
                                                     val dist = hypot((p1x - p0x).toDouble(), (p1y - p0y).toDouble()).toFloat().coerceAtLeast(1f)
                                                     val midX = (p0x + p1x) / 2f
                                                     val midY = (p0y + p1y) / 2f
@@ -1171,34 +1309,31 @@ fun DisplayScreen(
                                                     lockPanPrevX = ev.rawX
                                                     lockPanPrevY = ev.rawY
                                                     if (lockedZoom > 1.01f) {
-                                                        applyLockZoomPan(v, lockedZoom, v.width / 2f, v.height / 2f, dx, dy)
+                                                        applyLockZoomPan(v, lockedZoom, latestStageW / 2f, latestStageH / 2f, dx, dy)
                                                     }
                                                 }
                                             }
                                             MotionEvent.ACTION_POINTER_UP -> {
                                                 lockPinchPrevDist = 0f
+                                                if (lockedZoom <= 1.04f) {
+                                                    lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                                }
                                                 if (ev.pointerCount == 2) {
-                                                    val remainIdx = if (ev.actionIndex == 0) 1 else 0
-                                                    // Anchor remaining finger cleanly for continued panning
                                                     lockPanPrevX = ev.rawX
                                                     lockPanPrevY = ev.rawY
-                                                    if (remainIdx >= 0) {
-                                                        val rx = (ev.getX(remainIdx) - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
-                                                        val ry = (ev.getY(remainIdx) - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
-                                                        lockPinchPrevMidX = rx
-                                                        lockPinchPrevMidY = ry
-                                                    }
                                                 }
                                             }
                                             MotionEvent.ACTION_UP -> {
                                                 lockPinchPrevDist = 0f
+                                                if (lockedZoom in 1.0001f..1.04f) {
+                                                    lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                                }
                                                 if (!lockMoved) {
                                                     val now = System.currentTimeMillis()
                                                     if (now - lockLastTapMs < 290L) {
-                                                        val focalX = (ev.x - v.width / 2f) * lockedZoom + v.width / 2f + lockedPanX
-                                                        val focalY = (ev.y - v.height / 2f) * lockedZoom + v.height / 2f + lockedPanY
+                                                        val (focalX, focalY) = pointerInStage(v, ev, 0)
                                                         if (lockedZoom > 1.08f) {
-                                                            applyLockZoomPan(v, 1f, v.width / 2f, v.height / 2f)
+                                                            lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
                                                         } else {
                                                             applyLockZoomPan(v, 2.4f, focalX, focalY)
                                                         }
@@ -1334,7 +1469,11 @@ fun DisplayScreen(
                                             directLeftDragging = false
                                             longPressArmed = false
                                             twoFingerScrolling = false
+                                            twoFingerMode = TwoFingerGestureMode.UNDECIDED
+                                            multiSwipeFired = false
                                             twoFingerMovedDist = 0f
+                                            lastTapNormX = nx
+                                            lastTapNormY = ny
                                             val now = System.currentTimeMillis()
                                             trackpadDragging = !isDirectTouch && (now - lastTapTs < 280L)
                                             downTs = now
@@ -1391,6 +1530,15 @@ fun DisplayScreen(
                                                 directLeftDragging = false
                                             }
                                             if (ev.pointerCount == 2) {
+                                                val (p0x, p0y) = pointerInStage(v, ev, 0)
+                                                val (p1x, p1y) = pointerInStage(v, ev, 1)
+                                                twoFingerStartSpan = hypot((p1x - p0x).toDouble(), (p1y - p0y).toDouble()).toFloat().coerceAtLeast(1f)
+                                                twoFingerPrevSpan = twoFingerStartSpan
+                                                twoFingerStartScreenCx = (p0x + p1x) / 2f
+                                                twoFingerStartScreenCy = (p0y + p1y) / 2f
+                                                twoFingerPrevScreenCx = twoFingerStartScreenCx
+                                                twoFingerPrevScreenCy = twoFingerStartScreenCy
+                                                twoFingerMode = TwoFingerGestureMode.UNDECIDED
                                                 val mx = (ev.getX(0) + ev.getX(1)) / 2f
                                                 val my = (ev.getY(0) + ev.getY(1)) / 2f
                                                 twoFingerMidPrevX = mx
@@ -1399,30 +1547,116 @@ fun DisplayScreen(
                                                 twoFingerStartMidNy = (my / h).coerceIn(0f, 1f)
                                                 twoFingerMovedDist = 0f
                                                 twoFingerScrolling = false
+                                            } else if (ev.pointerCount >= 3) {
+                                                var sx = 0f; var sy = 0f
+                                                for (i in 0 until ev.pointerCount) {
+                                                    val (px, py) = pointerInStage(v, ev, i)
+                                                    sx += px; sy += py
+                                                }
+                                                multiStartCx = sx / ev.pointerCount
+                                                multiStartCy = sy / ev.pointerCount
+                                                multiSwipeFired = false
                                             }
                                         }
                                         MotionEvent.ACTION_MOVE -> {
-                                            if (ev.pointerCount >= 2 && !trackpadDragging) {
+                                            val tpCfg = latestTouchpadSettings
+                                            if (ev.pointerCount >= 3) {
                                                 cancelLongPressTimer(v)
                                                 longPressArmed = false
-                                                val mx = (ev.getX(0) + ev.getX(1)) / 2f
-                                                val my = (ev.getY(0) + ev.getY(1)) / 2f
-                                                val mdx = mx - twoFingerMidPrevX
-                                                val mdy = my - twoFingerMidPrevY
-                                                twoFingerMovedDist += hypot(mdx.toDouble(), mdy.toDouble()).toFloat()
-                                                if (twoFingerMovedDist >= 20f) {
-                                                    twoFingerScrolling = true
-                                                    if (abs(mdy) > 2.5f || abs(mdx) > 2.5f) {
-                                                        client.sendMouseScroll(
-                                                            (mdx / 24f).coerceIn(-3f, 3f),
-                                                            (mdy / 22f).coerceIn(-3f, 3f),
-                                                            if (isDirectTouch) twoFingerStartMidNx else trackpadCursorNx,
-                                                            if (isDirectTouch) twoFingerStartMidNy else trackpadCursorNy
-                                                        )
+                                                if (!multiSwipeFired) {
+                                                    var sx = 0f; var sy = 0f
+                                                    for (i in 0 until ev.pointerCount) {
+                                                        val (px, py) = pointerInStage(v, ev, i)
+                                                        sx += px; sy += py
+                                                    }
+                                                    val dir = WindowsTouchpadEngine.classifySwipeDirection(
+                                                        dx = (sx / ev.pointerCount) - multiStartCx,
+                                                        dy = (sy / ev.pointerCount) - multiStartCy,
+                                                        density = screenDensity,
+                                                        sensitivity = tpCfg.sensitivity
+                                                    )
+                                                    if (dir != null) {
+                                                        multiSwipeFired = true
+                                                        val act = WindowsTouchpadEngine.resolveMultiFingerSwipe(ev.pointerCount.coerceIn(3, 4), dir, tpCfg)
+                                                        if (act != TouchpadGestureAction.None) {
+                                                            runCatching { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+                                                            latestExecuteDuoGesture(act)
+                                                        }
                                                     }
                                                 }
-                                                twoFingerMidPrevX = mx
-                                                twoFingerMidPrevY = my
+                                            } else if (ev.pointerCount == 2 && maxPointers == 2 && !trackpadDragging) {
+                                                cancelLongPressTimer(v)
+                                                longPressArmed = false
+                                                val (p0x, p0y) = pointerInStage(v, ev, 0)
+                                                val (p1x, p1y) = pointerInStage(v, ev, 1)
+                                                val curSpan = hypot((p1x - p0x).toDouble(), (p1y - p0y).toDouble()).toFloat().coerceAtLeast(1f)
+                                                val curScCx = (p0x + p1x) / 2f
+                                                val curScCy = (p0y + p1y) / 2f
+                                                val spanDelta = curSpan - twoFingerStartSpan
+                                                val centroidMove = hypot((curScCx - twoFingerStartScreenCx).toDouble(), (curScCy - twoFingerStartScreenCy).toDouble()).toFloat()
+
+                                                if (twoFingerMode == TwoFingerGestureMode.UNDECIDED) {
+                                                    twoFingerMode = WindowsTouchpadEngine.classifyTwoFingerGesture(
+                                                        spanDeltaPx = spanDelta,
+                                                        centroidMovePx = centroidMove,
+                                                        pinchEnabled = tpCfg.pinchToZoom,
+                                                        scrollEnabled = tpCfg.twoFingerScroll,
+                                                        density = screenDensity,
+                                                        sensitivity = tpCfg.sensitivity
+                                                    )
+                                                } else if (twoFingerMode == TwoFingerGestureMode.PARALLEL_SCROLL &&
+                                                    WindowsTouchpadEngine.shouldUpgradeScrollToPinch(spanDelta, centroidMove, tpCfg.pinchToZoom, screenDensity)
+                                                ) {
+                                                    twoFingerMode = TwoFingerGestureMode.PINCH_ZOOM
+                                                }
+
+                                                when (twoFingerMode) {
+                                                    TwoFingerGestureMode.PINCH_ZOOM -> {
+                                                        portraitAutoZoomActive = false
+                                                        twoFingerScrolling = true
+                                                        if (twoFingerPrevSpan > 1f) {
+                                                            val z = if (lockedZoom > 1.001f) lockedZoom else latestEffectiveDuoZoom.coerceAtLeast(1f)
+                                                            val px = if (lockedZoom > 1.001f) lockedPanX else latestEffectiveDuoPanX
+                                                            val py = if (lockedZoom > 1.001f) lockedPanY else latestEffectiveDuoPanY
+                                                            val next = WindowsTouchpadEngine.computePinchZoomPan(
+                                                                oldZoom = z,
+                                                                oldPanX = px,
+                                                                oldPanY = py,
+                                                                spanRatio = curSpan / twoFingerPrevSpan,
+                                                                focalX = curScCx,
+                                                                focalY = curScCy,
+                                                                dFocalX = curScCx - twoFingerPrevScreenCx,
+                                                                dFocalY = curScCy - twoFingerPrevScreenCy,
+                                                                viewportW = latestStageW,
+                                                                viewportH = latestStageH,
+                                                                baseDrawW = latestContentW,
+                                                                baseDrawH = latestContentH
+                                                            )
+                                                            lockedZoom = next.zoom
+                                                            lockedPanX = next.panX
+                                                            lockedPanY = next.panY
+                                                        }
+                                                    }
+                                                    TwoFingerGestureMode.PARALLEL_SCROLL -> {
+                                                        twoFingerScrolling = true
+                                                        val mdx = curScCx - twoFingerPrevScreenCx
+                                                        val mdy = curScCy - twoFingerPrevScreenCy
+                                                        val sign = if (tpCfg.scrollDirection == "down_scrolls_down") -1f else 1f
+                                                        if (abs(mdy) > 2.5f || abs(mdx) > 2.5f) {
+                                                            client.sendMouseScroll(
+                                                                ((mdx * sign) / 24f).coerceIn(-3f, 3f),
+                                                                ((mdy * sign) / 22f).coerceIn(-3f, 3f),
+                                                                if (isDirectTouch) twoFingerStartMidNx else trackpadCursorNx,
+                                                                if (isDirectTouch) twoFingerStartMidNy else trackpadCursorNy
+                                                            )
+                                                        }
+                                                    }
+                                                    TwoFingerGestureMode.UNDECIDED -> Unit
+                                                }
+                                                twoFingerPrevSpan = curSpan
+                                                twoFingerPrevScreenCx = curScCx
+                                                twoFingerPrevScreenCy = curScCy
+                                                twoFingerMovedDist = centroidMove
                                             } else if (maxPointers == 1) {
                                                 val dx = ev.x - prevX
                                                 val dy = ev.y - prevY
@@ -1483,8 +1717,27 @@ fun DisplayScreen(
                                                 prevY = ev.y
                                             }
                                         }
+                                        MotionEvent.ACTION_POINTER_UP -> {
+                                            twoFingerPrevSpan = 0f
+                                            if (twoFingerMode == TwoFingerGestureMode.PINCH_ZOOM && lockedZoom <= 1.04f) {
+                                                lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                                v.scaleX = 1f; v.scaleY = 1f; v.translationX = 0f; v.translationY = 0f
+                                            }
+                                        }
                                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                             cancelLongPressTimer(v)
+                                            if (lockedZoom in 1.0001f..1.04f) {
+                                                lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                                v.scaleX = 1f; v.scaleY = 1f; v.translationX = 0f; v.translationY = 0f
+                                            }
+                                            if (ev.actionMasked != MotionEvent.ACTION_CANCEL && maxPointers >= 3 && !multiSwipeFired && (System.currentTimeMillis() - downTs) < 380L) {
+                                                val act = WindowsTouchpadEngine.resolveMultiFingerTap(maxPointers.coerceIn(3, 4), latestTouchpadSettings)
+                                                if (act != TouchpadGestureAction.None) {
+                                                    runCatching { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+                                                    latestExecuteDuoGesture(act)
+                                                }
+                                                return@setOnTouchListener true
+                                            }
                                             if (abs(pendingRelDx) > 0.1f || abs(pendingRelDy) > 0.1f) {
                                                 client.sendMouseMoveRelative(pendingRelDx, pendingRelDy)
                                                 pendingRelDx = 0f
@@ -2131,6 +2384,15 @@ fun DisplayScreen(
                         onToggleKeyboard = {
                             if (state.remoteOs == "windows") {
                                 hostImeOpen = !hostImeOpen
+                                if (hostImeOpen) {
+                                    client.queryRemoteImeState()
+                                    if (isPortraitStage && touchpadSettings.portraitAutoZoomInput) {
+                                        lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                                        portraitAutoZoomActive = true
+                                    }
+                                } else {
+                                    portraitAutoZoomActive = false
+                                }
                             } else if (hostImeOpen) {
                                 imeBridge?.hideSoftKeyboard()
                             } else {
@@ -2190,6 +2452,31 @@ fun DisplayScreen(
                 )
             }
 
+            // Compact 1-tap Reset Zoom pill & 3/4-finger gesture feedback in DUO Windows mode
+            if (state.remoteOs == "windows" && state.streamActive && state.streamDirection == "win_to_android") {
+                if (effectiveDuoZoom > 1.05f) {
+                    RdpZoomResetBadge(
+                        zoomScale = effectiveDuoZoom,
+                        isAutoPortrait = useDuoPortraitAutoZoom && lockedZoom <= 1.001f,
+                        onReset = {
+                            lockedZoom = 1f; lockedPanX = 0f; lockedPanY = 0f
+                            portraitAutoZoomActive = false
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(top = 12.dp, start = 12.dp)
+                    )
+                }
+                if (duoGestureToastText.isNotBlank()) {
+                    RdpDragSelectionIndicatorPill(
+                        label = duoGestureToastText,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 12.dp)
+                    )
+                }
+            }
+
             // Built-in Windows Virtual Keyboard (used whenever controlled target is Windows!)
             androidx.compose.animation.AnimatedVisibility(
                 visible = hostImeOpen && state.streamActive && state.streamDirection == "win_to_android" &&
@@ -2204,6 +2491,9 @@ fun DisplayScreen(
                     },
                     onSendText = { txt ->
                         client.sendTextToWindows(txt)
+                    },
+                    onEnterSubmitted = {
+                        portraitAutoZoomActive = false
                     },
                     onSelectAll = { client.sendSelectAllToRemote() },
                     onCopy = { client.sendCopyToRemote() },

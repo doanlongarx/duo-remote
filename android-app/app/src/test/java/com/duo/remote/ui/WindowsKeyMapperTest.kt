@@ -410,6 +410,18 @@ class WindowsKeyMapperTest {
         )
         assertEquals(1.5f, zoomed.zoom, 0.01f)
 
+        // Realistic 120Hz/240Hz micro-pinch steps (1.2% per frame) MUST accumulate smoothly from 1.0x without snapping back!
+        var cur = PortraitZoomViewport(1f, 0f, 0f)
+        repeat(60) {
+            cur = WindowsTouchpadEngine.computePinchZoomPan(
+                oldZoom = cur.zoom, oldPanX = cur.panX, oldPanY = cur.panY,
+                spanRatio = 1.012f, focalX = 610f, focalY = 1350f, dFocalX = 0f, dFocalY = 0f,
+                viewportW = 1220f, viewportH = 2700f, baseDrawW = 1220f, baseDrawH = 686f
+            )
+        }
+        assertTrue("120Hz micro-pinch must accumulate past 2.0x (was ${cur.zoom})", cur.zoom > 2.0f)
+        assertTrue(WindowsTouchpadEngine.shouldUpgradeScrollToPinch(spanDeltaPx = 90f, centroidMovePx = 60f, pinchEnabled = true, density = 3f))
+
         // 4. Scroll directions (down_scrolls_up vs down_scrolls_down)
         assertTrue(WindowsTouchpadEngine.computeWheelDeltaUnits(20f, "down_scrolls_up") > 0)
         assertTrue(WindowsTouchpadEngine.computeWheelDeltaUnits(20f, "down_scrolls_down") < 0)
