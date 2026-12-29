@@ -1201,6 +1201,10 @@ fun EmbeddedRdpScreen(
                     lastVirtualKeyMs = System.currentTimeMillis()
                     session.sendWindowsShortcutCombo(vk, ctrl = c, alt = a, shift = s, meta = m)
                 },
+                onSendText = { txt ->
+                    lastVirtualKeyMs = System.currentTimeMillis()
+                    session.sendTextDelta(0, txt)
+                },
                 onSelectAll = {
                     lastVirtualKeyMs = System.currentTimeMillis()
                     session.sendSpecialKey("Ctrl+A")

@@ -193,4 +193,55 @@ class WindowsKeyMapperTest {
         assertEquals(0x21, allKeys.first { it.id == "up" }.fnVk)    // PgUp
         assertEquals(0x22, allKeys.first { it.id == "down" }.fnVk)  // PgDn
     }
+
+    @Test
+    fun `voice input helper resolves locales, formats Vietnamese text and prioritizes Google STT`() {
+        assertEquals("vi-VN", DuoVoiceInputHelper.resolveDefaultVoiceLocale("vi"))
+        assertEquals("en-US", DuoVoiceInputHelper.resolveDefaultVoiceLocale("en"))
+        assertEquals("vi-VN", DuoVoiceInputHelper.resolveDefaultVoiceLocale("auto", java.util.Locale("vi", "VN")))
+        assertEquals("en-US", DuoVoiceInputHelper.resolveDefaultVoiceLocale("auto", java.util.Locale.US))
+        assertEquals("en-US", DuoVoiceInputHelper.toggleVoiceLocale("vi-VN"))
+        assertEquals("vi-VN", DuoVoiceInputHelper.toggleVoiceLocale("en-US"))
+        assertEquals("VI", DuoVoiceInputHelper.shortLocaleLabel("vi-VN"))
+        assertEquals("EN", DuoVoiceInputHelper.shortLocaleLabel("en-US"))
+
+        // Vietnamese diacritics + whitespace cleanup + consecutive dictation spacing
+        assertEquals(
+            "Xin chào mọi người",
+            DuoVoiceInputHelper.formatRecognizedText("  Xin   chào\nmọi người  ", prependSpace = false)
+        )
+        assertEquals(
+            " tiếp tục câu",
+            DuoVoiceInputHelper.formatRecognizedText("tiếp tục câu", prependSpace = true)
+        )
+        assertEquals(
+            ", cảm ơn",
+            DuoVoiceInputHelper.formatRecognizedText(", cảm ơn", prependSpace = true)
+        )
+        assertEquals("", DuoVoiceInputHelper.formatRecognizedText("   \n  ", prependSpace = true))
+
+        // RecognitionService ordering puts Google Speech Services ahead of vendor-only stubs
+        val ordered = DuoVoiceInputHelper.orderRecognitionServices(
+            listOf(
+                "com.huawei.vassistant" to "com.huawei.vassistant.SpeechSvc",
+                "com.samsung.android.bixby.agent" to "com.samsung.Svc",
+                "com.google.android.tts" to "com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService",
+                "com.google.android.googlequicksearchbox" to "com.google.android.voicesearch.serviceapi.GoogleRecognitionService"
+            )
+        )
+        assertEquals("com.google.android.tts", ordered[0].first)
+        assertEquals("com.google.android.googlequicksearchbox", ordered[1].first)
+        assertEquals("com.samsung.android.bixby.agent", ordered[2].first)
+        assertEquals("com.huawei.vassistant", ordered[3].first)
+
+        // Failover classification: service/client/busy/network errors fail over; no-match/timeout/audio do not
+        assertTrue(DuoVoiceInputHelper.shouldFailoverEngine(android.speech.SpeechRecognizer.ERROR_CLIENT, true))
+        assertTrue(DuoVoiceInputHelper.shouldFailoverEngine(android.speech.SpeechRecognizer.ERROR_SERVER, true))
+        assertTrue(DuoVoiceInputHelper.shouldFailoverEngine(android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, true))
+        assertFalse(DuoVoiceInputHelper.shouldFailoverEngine(android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, false))
+        assertFalse(DuoVoiceInputHelper.shouldFailoverEngine(android.speech.SpeechRecognizer.ERROR_NO_MATCH, true))
+        assertFalse(DuoVoiceInputHelper.shouldFailoverEngine(android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT, true))
+        assertFalse(DuoVoiceInputHelper.shouldFailoverEngine(android.speech.SpeechRecognizer.ERROR_AUDIO, true))
+        assertTrue(DuoVoiceInputHelper.mapSpeechErrorToVietnamese(android.speech.SpeechRecognizer.ERROR_NO_MATCH).isNotBlank())
+    }
 }

@@ -2202,6 +2202,9 @@ fun DisplayScreen(
                     onSendCombo = { code, key, _, c, a, s, m ->
                         client.sendRawKeyToWindows("press", code, key, ctrl = c, alt = a, shift = s, meta = m)
                     },
+                    onSendText = { txt ->
+                        client.sendTextToWindows(txt)
+                    },
                     onSelectAll = { client.sendSelectAllToRemote() },
                     onCopy = { client.sendCopyToRemote() },
                     onCut = { client.sendCutToRemote() },

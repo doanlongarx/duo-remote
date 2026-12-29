@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.SentimentSatisfied
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -236,6 +237,7 @@ private val WinKbSecondaryText = Color(0xFF9C9CA3)
 @Composable
 fun DuoWindowsVirtualKeyboard(
     onSendCombo: (code: String, key: String, vk: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, meta: Boolean) -> Unit,
+    onSendText: (String) -> Unit = {},
     onSelectAll: () -> Unit,
     onCopy: () -> Unit,
     onCut: () -> Unit,
@@ -255,6 +257,11 @@ fun DuoWindowsVirtualKeyboard(
     var langLabel by remember { mutableStateOf("ENG") }
 
     val latestOnSendCombo by rememberUpdatedState(onSendCombo)
+    val latestOnSendText by rememberUpdatedState(onSendText)
+    val voiceState = rememberDuoVoiceInputState(
+        onCommitText = { text -> latestOnSendText(text) },
+        onWindowsFallback = { latestOnSendCombo("KeyH", "h", 0x48, false, false, false, true) }
+    )
 
     val keyHeight: Dp = when {
         compactHeight && isNarrow -> 31.dp
@@ -306,6 +313,11 @@ fun DuoWindowsVirtualKeyboard(
                 mods = mods.consumeOneShots()
             }
             else -> {
+                if (vkey.id == "enter" && (voiceState.isListening || voiceState.isProcessing)) {
+                    voiceState.flushPartialAndStop()
+                } else {
+                    voiceState.notifyNonVoiceInput()
+                }
                 val useFn = fnOn && vkey.fnVk != 0
                 val targetCode = if (useFn) vkey.fnCode else vkey.code
                 val targetKey = if (useFn) vkey.fnKey else vkey.key
@@ -346,9 +358,10 @@ fun DuoWindowsVirtualKeyboard(
         WinKbTopStrip(
             isNarrow = isNarrow,
             compactHeight = compactHeight,
+            voiceState = voiceState,
             onToggleCompact = { compactHeight = !compactHeight },
-            onVoiceDictation = {
-                // Native Windows Voice Typing (Win + H)
+            onWindowsVoiceTyping = {
+                // Native Windows PC Voice Typing (Win + H)
                 latestOnSendCombo("KeyH", "h", 0x48, false, false, false, true)
             },
             onWinClipboardHistory = {
@@ -356,15 +369,16 @@ fun DuoWindowsVirtualKeyboard(
                 latestOnSendCombo("KeyV", "v", 0x56, false, false, false, true)
             },
             onSendPresetCombo = { c, k, vk, ctrl, alt, shift, meta ->
+                voiceState.notifyNonVoiceInput()
                 latestOnSendCombo(c, k, vk, ctrl, alt, shift, meta)
             },
-            onSelectAll = onSelectAll,
-            onCopy = onCopy,
-            onCut = onCut,
-            onPaste = onPaste,
-            onUndo = onUndo,
-            onRedo = onRedo,
-            onClose = onClose
+            onSelectAll = { voiceState.notifyNonVoiceInput(); onSelectAll() },
+            onCopy = { voiceState.notifyNonVoiceInput(); onCopy() },
+            onCut = { voiceState.notifyNonVoiceInput(); onCut() },
+            onPaste = { voiceState.notifyNonVoiceInput(); onPaste() },
+            onUndo = { voiceState.notifyNonVoiceInput(); onUndo() },
+            onRedo = { voiceState.notifyNonVoiceInput(); onRedo() },
+            onClose = { voiceState.cancel(); onClose() }
         )
 
         WindowsVirtualKeyboardLayout.allRows.forEach { rowKeys ->
@@ -387,8 +401,9 @@ fun DuoWindowsVirtualKeyboard(
 private fun WinKbTopStrip(
     isNarrow: Boolean,
     compactHeight: Boolean,
+    voiceState: DuoVoiceInputState,
     onToggleCompact: () -> Unit,
-    onVoiceDictation: () -> Unit,
+    onWindowsVoiceTyping: () -> Unit,
     onWinClipboardHistory: () -> Unit,
     onSendPresetCombo: (code: String, key: String, vk: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, meta: Boolean) -> Unit,
     onSelectAll: () -> Unit,
@@ -400,6 +415,7 @@ private fun WinKbTopStrip(
     onClose: () -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    val voiceActive = voiceState.isListening || voiceState.isProcessing
 
     Row(
         modifier = Modifier
@@ -409,7 +425,7 @@ private fun WinKbTopStrip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Left Windows Touch Keyboard icons (Layout/Shortcuts, Mic Win+H, Clipboard Win+V)
+        // Left Windows Touch Keyboard icons (Layout/Shortcuts, Mic Android STT, Clipboard Win+V)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 2.dp else 6.dp)
@@ -441,6 +457,20 @@ private fun WinKbTopStrip(
                         },
                         onClick = { showMenu = false; onToggleCompact() }
                     )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Ngôn ngữ giọng nói: ${if (voiceState.shortLangLabel == "VI") "Tiếng Việt (đổi EN)" else "English (đổi VI)"}",
+                                fontSize = 12.sp,
+                                color = Color.White
+                            )
+                        },
+                        onClick = { showMenu = false; voiceState.toggleLocale() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Giọng nói Windows trên PC (Win+H)", fontSize = 12.sp, color = Color(0xFFC8C8D0)) },
+                        onClick = { showMenu = false; onWindowsVoiceTyping() }
+                    )
                     listOf(
                         "Alt+Tab (Chuyển cửa sổ)" to { onSendPresetCombo("Tab", "Tab", 0x09, false, true, false, false) },
                         "Alt+F4 (Đóng cửa sổ)" to { onSendPresetCombo("F4", "F4", 0x73, false, true, false, false) },
@@ -459,11 +489,26 @@ private fun WinKbTopStrip(
                 }
             }
 
-            WinKbTopIconBtn(onClick = onVoiceDictation) {
+            // Mic button: Android Speech-to-Text -> direct Unicode injection into Windows!
+            val micBg = if (voiceActive) DuoColors.Accent else Color.Transparent
+            val micRingAlpha = if (voiceState.isListening) (0.35f + (voiceState.rmsDb / 18f)).coerceIn(0.35f, 1f) else 0f
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(micBg)
+                    .then(
+                        if (voiceState.isListening) {
+                            Modifier.border(1.2.dp, Color.White.copy(alpha = micRingAlpha), RoundedCornerShape(7.dp))
+                        } else Modifier
+                    )
+                    .duoInteractive(RoundedCornerShape(7.dp)) { voiceState.toggleListening() },
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
-                    imageVector = Icons.Outlined.Mic,
-                    contentDescription = "Nhập giọng nói Windows (Win+H)",
-                    tint = Color(0xFFDCDCE0),
+                    imageVector = if (voiceState.isListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                    contentDescription = if (voiceActive) "Dừng nhận dạng giọng nói" else "Nhập bằng giọng nói",
+                    tint = if (voiceActive) DuoColors.OnAccent else Color(0xFFDCDCE0),
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -478,39 +523,48 @@ private fun WinKbTopStrip(
             }
         }
 
-        // Center quick Copy / Cut / Paste / SelectAll / Undo / Redo pills (zero extra vertical space!)
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 6.dp)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf(
-                "Chọn hết" to onSelectAll,
-                "Chép" to onCopy,
-                "Cắt" to onCut,
-                "Dán" to onPaste,
-                "Hoàn tác" to onUndo,
-                "Làm lại" to onRedo
-            ).forEach { (lbl, act) ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF28282C))
-                        .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(6.dp))
-                        .duoInteractive(RoundedCornerShape(6.dp)) { act() }
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = lbl,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFFE5E5EA),
-                        maxLines = 1,
-                        softWrap = false
-                    )
+        // Center area: Live Voice Dictation bar when listening/reporting status, otherwise quick edit pills
+        if (voiceActive || voiceState.statusMessage.isNotEmpty()) {
+            WinKbVoiceStatusBar(
+                voiceState = voiceState,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 6.dp)
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 6.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(
+                    "Chọn hết" to onSelectAll,
+                    "Chép" to onCopy,
+                    "Cắt" to onCut,
+                    "Dán" to onPaste,
+                    "Hoàn tác" to onUndo,
+                    "Làm lại" to onRedo
+                ).forEach { (lbl, act) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF28282C))
+                            .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(6.dp))
+                            .duoInteractive(RoundedCornerShape(6.dp)) { act() }
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = lbl,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFFE5E5EA),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -522,6 +576,103 @@ private fun WinKbTopStrip(
                 contentDescription = "Đóng bàn phím",
                 tint = Color(0xFFE5E5EA),
                 modifier = Modifier.size(17.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun WinKbVoiceStatusBar(
+    voiceState: DuoVoiceInputState,
+    modifier: Modifier = Modifier
+) {
+    val active = voiceState.isListening || voiceState.isProcessing
+    val pillBg = when {
+        voiceState.isListening -> Color(0x33EA6526)
+        voiceState.statusIsSuccess -> Color(0x2822C55E)
+        else -> Color(0xFF28282C)
+    }
+    val pillBorder = when {
+        voiceState.isListening -> DuoColors.Accent.copy(alpha = 0.75f)
+        voiceState.statusIsSuccess -> Color(0x6622C55E)
+        else -> Color(0x2AFFFFFF)
+    }
+
+    Row(
+        modifier = modifier
+            .height(24.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(pillBg)
+            .border(1.dp, pillBorder, RoundedCornerShape(7.dp))
+            .padding(horizontal = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (active) {
+            val dotSize = (6f + (voiceState.rmsDb * 0.35f)).coerceIn(6f, 10f).dp
+            Box(
+                modifier = Modifier
+                    .size(dotSize)
+                    .clip(CircleShape)
+                    .background(if (voiceState.isListening) DuoColors.Accent else Color(0xFFFBBF24))
+            )
+            val liveText = when {
+                voiceState.partialText.isNotBlank() -> voiceState.partialText
+                voiceState.isProcessing -> "Đang chuyển giọng nói thành chữ..."
+                else -> "Đang nghe (${voiceState.shortLangLabel})... nói ngay"
+            }
+            Text(
+                text = liveText,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color(0xFF34343A))
+                    .duoInteractive(RoundedCornerShape(5.dp)) { voiceState.toggleLocale() }
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = voiceState.shortLangLabel,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.Accent,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color(0x33FFFFFF))
+                    .duoInteractive(RoundedCornerShape(5.dp)) { voiceState.cancel() }
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = "Hủy",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        } else {
+            Text(
+                text = voiceState.statusMessage,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (voiceState.statusIsSuccess) Color(0xFF86EFAC) else Color(0xFFFDE68A),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { voiceState.dismissStatus() }
             )
         }
     }
