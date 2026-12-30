@@ -39,7 +39,7 @@ data class AppUpdateInfo(
  */
 class AppUpdater(private val context: Context) {
     companion object {
-        const val CURRENT_VERSION = "6.16.5"
+        const val CURRENT_VERSION = "6.16.6"
         const val GITHUB_REPO = "doanlongarx/duo-remote"
 
         fun compareSemVer(a: String?, b: String?): Int {
@@ -215,7 +215,7 @@ class AppUpdater(private val context: Context) {
                     // Wait for connectivity before issuing Range request
                     if (!isNetworkAvailable()) {
                         val pct = if (expectedSize > 0L) ((resumeOffset * 100L) / expectedSize).toInt().coerceIn(0, 99) else 0
-                        onStatus?.invoke("Mất mạng tại $pct% — Đang chờ mạng để tải tiếp...")
+                        onStatus?.invoke("Máº¥t máº¡ng táº¡i $pct% â€” Äang chá» máº¡ng Ä‘á»ƒ táº£i tiáº¿p...")
                         var waitedMs = 0L
                         while (!isNetworkAvailable() && waitedMs < 90_000L) {
                             delay(1500L)
@@ -223,7 +223,7 @@ class AppUpdater(private val context: Context) {
                         }
                         if (!isNetworkAvailable()) {
                             return@withContext Result.failure(
-                                IllegalStateException("Tạm dừng tại $pct% (mất mạng) — Bấm tải lại để tải tiếp")
+                                IllegalStateException("Táº¡m dá»«ng táº¡i $pct% (máº¥t máº¡ng) â€” Báº¥m táº£i láº¡i Ä‘á»ƒ táº£i tiáº¿p")
                             )
                         }
                     }
@@ -240,7 +240,7 @@ class AppUpdater(private val context: Context) {
                                 reqBuilder.addHeader("If-Range", savedEtag)
                             }
                             val pct = if (expectedSize > 0L) ((resumeOffset * 100L) / expectedSize).toInt().coerceIn(0, 99) else 0
-                            onStatus?.invoke("Đang tải tiếp từ $pct%...")
+                            onStatus?.invoke("Äang táº£i tiáº¿p tá»« $pct%...")
                         }
 
                         http.newCall(reqBuilder.build()).execute().use { resp ->
@@ -326,7 +326,7 @@ class AppUpdater(private val context: Context) {
                             } else {
                                 // Short read (connection dropped early) -> loop & resume from partFile.length()!
                                 val pct = ((readTotal * 100L) / expectedSize).toInt().coerceIn(0, 99)
-                                onStatus?.invoke("Mất mạng tại $pct% — Tự tải tiếp khi có mạng...")
+                                onStatus?.invoke("Máº¥t máº¡ng táº¡i $pct% â€” Tá»± táº£i tiáº¿p khi cĂ³ máº¡ng...")
                                 delay(2500L)
                             }
                         }
@@ -336,10 +336,10 @@ class AppUpdater(private val context: Context) {
                         DuoLogger.warn("updater", "Update interrupted at $pct% ($saved/$expectedSize B), will resume: ${io.message}")
                         if (attempt >= maxAttempts) {
                             return@withContext Result.failure(
-                                IllegalStateException("Tạm dừng tại $pct% (${io.message ?: "mất mạng"}) — Bấm tải lại để tải tiếp")
+                                IllegalStateException("Táº¡m dá»«ng táº¡i $pct% (${io.message ?: "máº¥t máº¡ng"}) â€” Báº¥m táº£i láº¡i Ä‘á»ƒ táº£i tiáº¿p")
                             )
                         }
-                        onStatus?.invoke("Mất mạng tại $pct% — Đang chờ mạng để tải tiếp...")
+                        onStatus?.invoke("Máº¥t máº¡ng táº¡i $pct% â€” Äang chá» máº¡ng Ä‘á»ƒ táº£i tiáº¿p...")
                         delay((2000L * attempt.coerceAtMost(3)))
                     }
                 }
@@ -349,7 +349,7 @@ class AppUpdater(private val context: Context) {
                     runCatching { partFile.delete() }
                     runCatching { metaFile.delete() }
                     return@withContext Result.failure(
-                        IllegalStateException("Gói APK tải về chưa khớp dung lượng/chữ ký ZIP — vui lòng bấm tải lại")
+                        IllegalStateException("GĂ³i APK táº£i vá» chÆ°a khá»›p dung lÆ°á»£ng/chá»¯ kĂ½ ZIP â€” vui lĂ²ng báº¥m táº£i láº¡i")
                     )
                 }
 
