@@ -11,6 +11,7 @@ import { URL } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   checkAndPromptInstallViaAdb,
+  enableUsbBridge,
   ensureAndroidAccessibilityViaAdb,
   executeAndroidPowerViaAdb,
   forwardPortToHost,
@@ -785,6 +786,10 @@ export class DuoHubServer {
   private usbSessionHostRole: 'none' | 'self' | 'peer' = 'none';
   private usbSessionHostName: string = '';
   private pendingUsbModeChooser = false;
+  // Tracks peerIds / USB serials / hardware serials proactively disconnected by the user on either side.
+  // Prevents UsbHotplugMonitor, Android's USB probe loop, and stale WebSocket retries from auto-reconnecting.
+  private userDisconnectedAt = new Map<string, number>();
+  private static readonly USER_DISCONNECT_LEGACY_GRACE_MS = 4500;
   private discoveredDevices = new Map<string, DiscoveredDevice>();
   private dismissedDeviceKeys = new Set<string>();
   private knownDevicesPath = path.join(os.homedir(), '.duo-known-devices.json');
@@ -1292,8 +1297,14 @@ export class DuoHubServer {
       const paramOs: 'android' | 'windows' = parsed.searchParams.get('os') === 'windows' ? 'windows' : 'android';
 
       if (parsed.pathname === '/ws/control') {
+        const connectMode: 'manual' | 'auto' | 'legacy' =
+          parsed.searchParams.get('auto') === '1'
+            ? 'auto'
+            : parsed.searchParams.get('manual') === '1'
+              ? 'manual'
+              : 'legacy';
         this.wssControl.handleUpgrade(req, socket, head, (ws) =>
-          this.handleControlSocket(ws, role, remoteIp, paramPeerId, paramOs, isInternetTunnel)
+          this.handleControlSocket(ws, role, remoteIp, paramPeerId, paramOs, isInternetTunnel, connectMode)
         );
       } else if (parsed.pathname === '/ws/video') {
         this.wssVideo.handleUpgrade(req, socket, head, (ws) =>
@@ -1340,6 +1351,16 @@ export class DuoHubServer {
           this.usbSessionHostName = '';
         }
         this.emitNetworkConnectivitySnapshot(true);
+      },
+      onUsbSerialUnplugged: (serial: string) => {
+        const tokens: Array<string | undefined> = [serial];
+        const norm = serial.trim().toLowerCase();
+        for (const dev of this.discoveredDevices.values()) {
+          if ((dev.hardwareSerial || '').trim().toLowerCase() === norm) {
+            tokens.push(dev.id);
+          }
+        }
+        this.clearUserDisconnected(tokens);
       },
       onEvent: (ev: UsbAttachEvent) => {
         this.emitNetworkConnectivitySnapshot(true);
@@ -2178,6 +2199,14 @@ export class DuoHubServer {
     const hostIp = ifaces[0]?.ip || '127.0.0.1';
     const peer = this.peers.get(targetIdOrIp) || Array.from(this.peers.values()).find((p) => p.info.remoteIp === targetIdOrIp);
     const known = this.discoveredDevices.get(targetIdOrIp) || Array.from(this.discoveredDevices.values()).find((d) => d.ip === targetIdOrIp);
+    this.clearUserDisconnected([
+      targetIdOrIp,
+      peer?.info.peerId,
+      peer?.info.usbSerial,
+      peer?.info.hardwareSerial,
+      known?.id,
+      known?.hardwareSerial,
+    ]);
     const targetIp = peer?.info.remoteIp || known?.ip || targetIdOrIp;
     const targetOs: 'android' | 'windows' = opts?.targetOs || peer?.info.os || known?.os || 'android';
     const installedVersion = peer?.info.version || known?.version || '';
@@ -2246,20 +2275,24 @@ export class DuoHubServer {
 
     // 2. Direct UDP Wake + Auto-Connect packet on port 19842
     try {
+      const targetPeerId = peer?.info.peerId || known?.id || '';
       const wakeBuf = Buffer.from(
         JSON.stringify({
           magic: 'DUO_WAKE_V1',
           hostIp,
           port: HUB_PORT,
           hostName: os.hostname(),
-          targetPeerId: peer?.info.peerId || known?.id || '',
+          targetPeerId,
         })
       );
       if (this.udpSocket) {
         if (targetIp && targetIp !== '127.0.0.1') {
           this.udpSocket.send(wakeBuf, DISCOVERY_PORT, targetIp);
         }
-        this.udpSocket.send(wakeBuf, DISCOVERY_PORT, '255.255.255.255');
+        // Only broadcast when targetPeerId is set so unrelated / manually-disconnected devices never auto-connect!
+        if (targetPeerId) {
+          this.udpSocket.send(wakeBuf, DISCOVERY_PORT, '255.255.255.255');
+        }
       }
     } catch {
       // ignore
@@ -2292,6 +2325,8 @@ export class DuoHubServer {
    * 1-Click Invite Nearby Android Device to Auto-Connect to this Windows PC (Zero taps on Android!)
    */
   public async inviteDeviceToConnect(ip: string, peerId?: string): Promise<{ ok: boolean }> {
+    const knownByIp = Array.from(this.discoveredDevices.values()).find((d) => d.ip === ip || (peerId && d.id === peerId));
+    this.clearUserDisconnected([peerId, knownByIp?.id, knownByIp?.hardwareSerial]);
     const ifaces = getLocalNetworkInterfaces();
     const hostIp = ifaces[0]?.ip || '127.0.0.1';
     try {
@@ -2347,6 +2382,8 @@ export class DuoHubServer {
       usbSessionHostRole: this.usbSessionHostRole,
       usbSessionHostName: this.usbSessionHostName,
       usbHostLocked: this.usbSessionHostRole !== 'none',
+      manuallyDisconnectedPeers: Array.from(this.userDisconnectedAt.keys()),
+      suppressedUsbSerials: this.usbMonitor.getSuppressedSerials(),
       usbAttachedCount: Math.max(
         getAllUsbPortMappings().length,
         peers.filter((p) => p.transport === 'usb').length
@@ -3153,7 +3190,8 @@ export class DuoHubServer {
     remoteIp: string,
     paramPeerId: string,
     paramOs: 'android' | 'windows' = 'android',
-    isInternetTunnel = false
+    isInternetTunnel = false,
+    connectMode: 'manual' | 'auto' | 'legacy' = 'legacy'
   ): void {
     if (role === 'local') {
       this.localControls.add(ws);
@@ -3431,6 +3469,7 @@ export class DuoHubServer {
           if (type === 'usb_role_claimed') {
             const role = String(msg.role || 'host_by_windows');
             const targetSerial = typeof msg.serial === 'string' && msg.serial.trim() ? msg.serial.trim() : undefined;
+            this.clearUserDisconnected(targetSerial ? [targetSerial] : undefined);
             this.usbSessionHostRole = 'self';
             this.usbSessionHostName = os.hostname();
             this.pendingUsbModeChooser = true;
@@ -3483,6 +3522,30 @@ export class DuoHubServer {
 
     // Peer (Android OR another Windows PC!) connected! Keep ALL simultaneous devices alive in `this.peers`!
     const peerId = this.resolvePeerKey(remoteIp, paramPeerId);
+    const knownDisc = this.discoveredDevices.get(peerId);
+    if (connectMode === 'manual') {
+      this.clearUserDisconnected([peerId, knownDisc?.hardwareSerial]);
+    } else {
+      const disconnectedTs = this.getUserDisconnectedTimestamp(peerId, knownDisc?.hardwareSerial);
+      const shouldRejectAuto =
+        disconnectedTs > 0 &&
+        (connectMode === 'auto' || Date.now() - disconnectedTs < DuoHubServer.USER_DISCONNECT_LEGACY_GRACE_MS);
+      if (shouldRejectAuto) {
+        duoLogger.info(
+          'network',
+          `Rejected automatic reconnect from user-disconnected peer ${knownDisc?.name || peerId} (mode=${connectMode})`
+        );
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'host_disconnect', reason: 'user_disconnect', exitSecondaryApp: false }));
+          }
+          ws.close(4001, 'user_disconnect');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+    }
     const isHotspotSubnet =
       remoteIp.startsWith('192.168.49.') ||
       remoteIp.startsWith('192.168.137.') ||
@@ -3508,9 +3571,14 @@ export class DuoHubServer {
       this.processIncomingPeerControl(peer, msg, ws);
     });
 
-    ws.on('close', () => {
+    ws.on('close', (code, reasonBuf) => {
+      const closeReason = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString('utf8') : String(reasonBuf || '');
       const current = this.peers.get(peerId);
       if (current && current.controlWs === ws) {
+        if (code === 4001 || closeReason === 'user_disconnect') {
+          this.markPeerUserDisconnected(current);
+          duoLogger.info('network', `Peer ${current.info.deviceName} (${peerId}) disconnected by user -> auto-reconnect suppressed`);
+        }
         this.unregisterPeer(peerId);
       }
     });
@@ -3681,6 +3749,30 @@ export class DuoHubServer {
           '';
         if (helloHwSerial && !/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(helloHwSerial)) {
           peer.info.hardwareSerial = helloHwSerial;
+        }
+        if (msg.userInitiated === true) {
+          this.clearUserDisconnected([peer.info.peerId, peer.info.usbSerial, peer.info.hardwareSerial]);
+        } else if (
+          msg.autoReconnect === true &&
+          this.getUserDisconnectedTimestamp(peer.info.peerId, peer.info.usbSerial, peer.info.hardwareSerial) > 0
+        ) {
+          duoLogger.info(
+            'network',
+            `Rejected autoReconnect hello from user-disconnected peer ${peer.info.deviceName} (${peer.info.peerId})`
+          );
+          this.sendToSpecificPeer(peer, {
+            type: 'host_disconnect',
+            reason: 'user_disconnect',
+            exitSecondaryApp: false,
+          });
+          setTimeout(() => {
+            try { replyWs.close(4001, 'user_disconnect'); } catch { /* ignore */ }
+          }, 40);
+          this.unregisterPeer(peer.info.peerId);
+          return;
+        } else {
+          // Deliberate reconnect from an older client after the post-disconnect grace window
+          this.clearUserDisconnected([peer.info.peerId, peer.info.usbSerial, peer.info.hardwareSerial]);
         }
         if (peer.info.remoteIp !== '127.0.0.1' || msg.localIp || peer.info.transport === 'usb') {
           this.upsertDiscoveredDevice({
@@ -4341,6 +4433,18 @@ export class DuoHubServer {
         return;
       }
 
+      case 'user_disconnect': {
+        this.markPeerUserDisconnected(peer, [
+          typeof msg.usbSerial === 'string' ? msg.usbSerial : undefined,
+          typeof msg.hardwareSerial === 'string' ? msg.hardwareSerial : undefined,
+        ]);
+        duoLogger.info(
+          'network',
+          `Received explicit user_disconnect from ${peer.info.deviceName} (${peer.info.peerId}) -> suppressing USB/LAN auto-reconnect`
+        );
+        return;
+      }
+
       case 'role_swap_to_client': {
         duoLogger.info('network', `Role swap requested by ${peer.info.deviceName} (${peer.info.os}) — becoming secondary client`);
         this.usbSessionHostRole = 'peer';
@@ -4735,11 +4839,122 @@ export class DuoHubServer {
     return this.triggerBecomeSecondaryForPeer(peer);
   }
 
+  private collectPeerIdentityTokens(
+    peer: PeerConnection,
+    extraTokens: Array<string | undefined> = []
+  ): { allTokens: string[]; usbSerials: string[] } {
+    const all = new Set<string>();
+    const usbSerials = new Set<string>();
+    const addToken = (raw?: string, isUsbSerial = false) => {
+      const clean = String(raw || '').trim();
+      if (!clean) return;
+      all.add(clean.toLowerCase());
+      if (isUsbSerial && !/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(clean)) {
+        usbSerials.add(clean);
+      }
+    };
+    addToken(peer.info.peerId);
+    addToken(peer.info.usbSerial, true);
+    addToken(peer.info.hardwareSerial, true);
+    const known = this.discoveredDevices.get(peer.info.peerId);
+    if (known?.hardwareSerial) addToken(known.hardwareSerial, true);
+    for (const extra of extraTokens) {
+      addToken(extra, true);
+    }
+    if (peer.info.transport === 'usb') {
+      const mappings = getAllUsbPortMappings();
+      const matched = mappings.find(
+        (m) =>
+          (peer.info.usbSerial && m.serial === peer.info.usbSerial) ||
+          (peer.info.meshProxyPort && m.localHubPort === peer.info.meshProxyPort) ||
+          (peer.info.androidHttpPort && m.localMediaPort === peer.info.androidHttpPort)
+      );
+      if (matched?.serial) {
+        addToken(matched.serial, true);
+      } else if (usbSerials.size === 0 && mappings.length === 1) {
+        addToken(mappings[0].serial, true);
+      }
+    }
+    return { allTokens: Array.from(all), usbSerials: Array.from(usbSerials) };
+  }
+
+  private markPeerUserDisconnected(peer: PeerConnection, extraTokens: Array<string | undefined> = []): void {
+    const now = Date.now();
+    const { allTokens, usbSerials } = this.collectPeerIdentityTokens(peer, extraTokens);
+    for (const tok of allTokens) {
+      this.userDisconnectedAt.set(tok, now);
+    }
+    for (const serial of usbSerials) {
+      this.usbMonitor.suppressAutoConnect(serial);
+    }
+  }
+
+  public clearUserDisconnected(tokens?: Array<string | undefined>): void {
+    if (!tokens || tokens.length === 0) {
+      this.userDisconnectedAt.clear();
+      this.usbMonitor.clearAutoConnectSuppression();
+      return;
+    }
+    for (const raw of tokens) {
+      const clean = String(raw || '').trim();
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      this.userDisconnectedAt.delete(lower);
+      this.usbMonitor.clearAutoConnectSuppression(clean);
+      // Also clear paired peerId <-> hardwareSerial aliases in discoveredDevices
+      for (const dev of this.discoveredDevices.values()) {
+        const idLow = dev.id.trim().toLowerCase();
+        const hwLow = (dev.hardwareSerial || '').trim().toLowerCase();
+        if (idLow === lower && hwLow) {
+          this.userDisconnectedAt.delete(hwLow);
+          this.usbMonitor.clearAutoConnectSuppression(dev.hardwareSerial);
+        } else if (hwLow === lower && idLow) {
+          this.userDisconnectedAt.delete(idLow);
+        }
+      }
+    }
+  }
+
+  private getUserDisconnectedTimestamp(...tokens: Array<string | undefined>): number {
+    let latest = 0;
+    for (const raw of tokens) {
+      const lower = String(raw || '').trim().toLowerCase();
+      if (!lower) continue;
+      const ts = this.userDisconnectedAt.get(lower) || 0;
+      if (ts > latest) latest = ts;
+    }
+    return latest;
+  }
+
+  /**
+   * Explicitly connects/reconnects an attached USB Android device from Windows UI (Super Device tap/drag,
+   * Connect All, or USB Connect modal): clears manual-disconnect suppression, refreshes ADB tunnels,
+   * and immediately nudges the device to connect over 127.0.0.1:19840.
+   */
+  public async connectUsbDevice(
+    serial?: string
+  ): Promise<{ ok: boolean; serial?: string; localMediaPort?: number; localHubPort?: number; error?: string }> {
+    const cleanSerial = (serial || '').trim() || undefined;
+    this.clearUserDisconnected(cleanSerial ? [cleanSerial] : undefined);
+    if (this.usbSessionHostRole === 'none') {
+      this.usbSessionHostRole = 'self';
+      this.usbSessionHostName = os.hostname();
+    }
+    const res = await enableUsbBridge(cleanSerial, HUB_PORT, ANDROID_MEDIA_PORT);
+    if (res.ok) {
+      const targetSerial = res.serial || cleanSerial;
+      if (targetSerial) this.clearUserDisconnected([targetSerial]);
+      void this.usbMonitor.nudgeUsbAutoConnectAll(this.usbSessionHostName || os.hostname(), targetSerial);
+    }
+    return res;
+  }
+
   public disconnectPeer(peerId: string): boolean {
     const peer = this.peers.get(peerId);
     if (!peer) return false;
+    this.markPeerUserDisconnected(peer);
     try {
-      this.sendToSpecificPeer(peer, { type: 'stream_stop', exitSecondaryApp: true });
+      this.sendToSpecificPeer(peer, { type: 'stream_stop', exitSecondaryApp: true, userDisconnected: true });
       this.sendToSpecificPeer(peer, { type: 'kvm_cursor', visible: false });
     } catch {
       // ignore
@@ -4749,9 +4964,9 @@ export class DuoHubServer {
     const audWs = peer.audioWs;
     // Allow 80ms for the exitSecondaryApp control frame to flush cleanly before closing sockets
     setTimeout(() => {
-      try { ctrlWs?.close(); } catch { /* ignore */ }
-      try { vidWs?.close(); } catch { /* ignore */ }
-      try { audWs?.close(); } catch { /* ignore */ }
+      try { ctrlWs?.close(4001, 'user_disconnect'); } catch { /* ignore */ }
+      try { vidWs?.close(1000, 'user_disconnect'); } catch { /* ignore */ }
+      try { audWs?.close(1000, 'user_disconnect'); } catch { /* ignore */ }
     }, 80);
     this.peers.delete(peerId);
     if (this.activePeerId === peerId) {
@@ -4760,7 +4975,9 @@ export class DuoHubServer {
     if (this.activeAudioSourcePeerId === peerId) {
       this.activeAudioSourcePeerId = null;
     }
-    if (this.peers.size === 0 && getAllUsbPortMappings().length === 0) {
+    // When the user explicitly disconnects the last connected peer, release the USB host lock
+    // even if a USB cable remains physically plugged in so `/api/info` won't trigger auto-reconnect!
+    if (this.peers.size === 0) {
       this.usbSessionHostRole = 'none';
       this.usbSessionHostName = '';
     }
@@ -4768,7 +4985,7 @@ export class DuoHubServer {
     this.emitPeersState();
     this.emitNetworkConnectivitySnapshot(true);
     void this.broadcastDisplayLayout();
-    duoLogger.info('network', `User disconnected peer ${peer.info.deviceName} (${peerId}) -> reverted to Connect Now`);
+    duoLogger.info('network', `User disconnected peer ${peer.info.deviceName} (${peerId}) -> reverted to Connect Now (auto-reconnect suppressed)`);
     return true;
   }
 

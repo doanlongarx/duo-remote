@@ -1193,7 +1193,9 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('duo:listAdbDevices', () => listAdbDevices());
   ipcMain.handle('duo:enableUsbBridge', (_ev, serial?: string) =>
-    enableUsbBridge(serial, HUB_PORT, ANDROID_MEDIA_PORT)
+    hubServer
+      ? hubServer.connectUsbDevice(serial)
+      : enableUsbBridge(serial, HUB_PORT, ANDROID_MEDIA_PORT)
   );
 
   ipcMain.handle('duo:scanBluetoothDevices', () => hubServer?.scanBluetoothTargets() || []);

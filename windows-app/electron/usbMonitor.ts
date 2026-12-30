@@ -29,11 +29,13 @@ export interface UsbAttachEvent {
 export class UsbHotplugMonitor {
   private timer: NodeJS.Timeout | null = null;
   private knownUsbSerials = new Set<string>();
+  private suppressedAutoConnectSerials = new Set<string>();
   private lastHealMs = new Map<string, number>();
   private scanning = false;
   private httpPort: number;
   private onEvent: (ev: UsbAttachEvent) => void;
   private onTopologyChanged?: () => void;
+  private onUsbSerialUnplugged?: (serial: string) => void;
   private hasUsbPeerConnected: (serial: string) => boolean;
   private isHostLocked: () => boolean;
 
@@ -42,12 +44,14 @@ export class UsbHotplugMonitor {
     hasUsbPeerConnected: (serial: string) => boolean;
     isHostLocked?: () => boolean;
     onTopologyChanged?: () => void;
+    onUsbSerialUnplugged?: (serial: string) => void;
     onEvent: (ev: UsbAttachEvent) => void;
   }) {
     this.httpPort = opts.httpPort || 19840;
     this.hasUsbPeerConnected = opts.hasUsbPeerConnected;
     this.isHostLocked = opts.isHostLocked || (() => false);
     this.onTopologyChanged = opts.onTopologyChanged;
+    this.onUsbSerialUnplugged = opts.onUsbSerialUnplugged;
     this.onEvent = opts.onEvent;
   }
 
@@ -69,8 +73,45 @@ export class UsbHotplugMonitor {
     if (serial) this.knownUsbSerials.add(serial);
   }
 
+  /**
+   * Suppresses automatic USB wake/reconnect for a serial after the user explicitly disconnects it
+   * (e.g. dragging it away from Host in Super Device). Automatically cleared when the cable is
+   * physically replugged or when the user explicitly reconnects the device.
+   */
+  public suppressAutoConnect(serial?: string): void {
+    const clean = (serial || '').trim();
+    if (clean) {
+      this.suppressedAutoConnectSerials.add(clean);
+      this.knownUsbSerials.add(clean);
+      this.lastHealMs.set(clean, Date.now());
+      return;
+    }
+    for (const s of this.knownUsbSerials) {
+      this.suppressedAutoConnectSerials.add(s);
+      this.lastHealMs.set(s, Date.now());
+    }
+  }
+
+  public clearAutoConnectSuppression(serial?: string): void {
+    const clean = (serial || '').trim();
+    if (clean) {
+      this.suppressedAutoConnectSerials.delete(clean);
+      return;
+    }
+    this.suppressedAutoConnectSerials.clear();
+  }
+
+  public isAutoConnectSuppressed(serial: string): boolean {
+    return Boolean(serial && this.suppressedAutoConnectSerials.has(serial.trim()));
+  }
+
+  public getSuppressedSerials(): string[] {
+    return Array.from(this.suppressedAutoConnectSerials);
+  }
+
   public async triggerManualUsbCheck(): Promise<UsbAttachEvent[]> {
     const out: UsbAttachEvent[] = [];
+    this.suppressedAutoConnectSerials.clear();
     const devices = await listAdbDevices();
     const usbOnly = devices.filter((d) => d.state === 'device' && !d.serial.includes(':'));
     for (const d of usbOnly) {
@@ -82,11 +123,12 @@ export class UsbHotplugMonitor {
   }
 
   /**
-   * Called immediately when Windows user clicks "Tôi là Host":
-   * re-ensures `adb reverse` + `adb forward` and instructs every attached USB Android device
-   * to auto-connect directly to `127.0.0.1:19840` (zero Wi-Fi/Internet needed!).
+   * Called immediately when Windows user clicks "Tôi là Host" or explicitly reconnects a USB device:
+   * clears any prior manual-disconnect suppression, re-ensures `adb reverse` + `adb forward`,
+   * and instructs the attached USB Android device(s) to auto-connect directly to `127.0.0.1:19840`.
    */
   public async nudgeUsbAutoConnectAll(hostName?: string, targetSerial?: string): Promise<number> {
+    this.clearAutoConnectSuppression(targetSerial);
     const label = hostName || os.hostname();
     const devices = await listAdbDevices();
     const usbOnly = devices.filter(
@@ -129,8 +171,10 @@ export class UsbHotplugMonitor {
       for (const prev of Array.from(this.knownUsbSerials)) {
         if (!activeSet.has(prev)) {
           this.knownUsbSerials.delete(prev);
+          this.suppressedAutoConnectSerials.delete(prev);
           this.lastHealMs.delete(prev);
           releaseUsbPortMapping(prev);
+          this.onUsbSerialUnplugged?.(prev);
           topologyChanged = true;
         }
       }
@@ -144,6 +188,10 @@ export class UsbHotplugMonitor {
           this.knownUsbSerials.add(dev.serial);
           this.lastHealMs.set(dev.serial, now);
           await this.handleNewUsbAndroid(dev.serial, dev.model);
+          continue;
+        }
+        // Never auto-wake or force-reconnect a USB device that the user proactively disconnected!
+        if (this.suppressedAutoConnectSerials.has(dev.serial)) {
           continue;
         }
         // Self-healing USB bridge: if cable is physically plugged in but Android peer has NOT connected yet,
@@ -183,7 +231,7 @@ export class UsbHotplugMonitor {
     if (installed) {
       const alreadyConnected = this.hasUsbPeerConnected(serial);
       const hostLocked = this.isHostLocked();
-      if (!alreadyConnected) {
+      if (!alreadyConnected && !this.suppressedAutoConnectSerials.has(serial)) {
         // Always auto-connect seamlessly when Host is already locked (never re-prompt "Bạn có phải là Host không?")
         const extras: Record<string, string> = hostLocked
           ? { usb_auto_connect: '1', host_locked: '1', host_name: hostName, usb_serial: serial }
