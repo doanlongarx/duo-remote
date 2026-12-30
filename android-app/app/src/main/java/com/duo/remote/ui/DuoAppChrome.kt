@@ -1077,7 +1077,7 @@ fun DuoConnectTabHost(
                 if (node.isActiveHostConnection) {
                     client.disconnect()
                 } else if (node.hostClient != null) {
-                    client.setHostClientMode(node.hostClient.peerId, "source_only")
+                    client.disconnectHostClient(node.hostClient.peerId)
                 }
             },
             onRenameDevice = { node, newName ->

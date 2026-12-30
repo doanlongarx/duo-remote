@@ -331,6 +331,48 @@ class AndroidPeerHubServer(
         controlClients.forEach { it.sendText(text) }
     }
 
+    fun disconnectClientGracefully(peerId: String, exitSecondaryApp: Boolean = true): Boolean {
+        val ctrls = controlClients.filter { it.peerId == peerId }
+        val vids = videoClients.filter { it.peerId == peerId }
+        val auds = audioClients.filter { it.peerId == peerId }
+        if (ctrls.isEmpty() && vids.isEmpty() && auds.isEmpty()) return false
+        mirrorViewingPeerIds.remove(peerId)
+        val stopPayload = JSONObject()
+            .put("type", "stream_stop")
+            .put("exitSecondaryApp", exitSecondaryApp)
+            .put("userDisconnected", true)
+            .toString()
+        val hideCursorPayload = JSONObject()
+            .put("type", "kvm_cursor")
+            .put("visible", false)
+            .toString()
+        ctrls.forEach {
+            runCatching { it.sendText(stopPayload) }
+            runCatching { it.sendText(hideCursorPayload) }
+        }
+        controlClients.removeAll(ctrls.toSet())
+        videoClients.removeAll(vids.toSet())
+        audioClients.removeAll(auds.toSet())
+        multiDisplayManager.releaseClient(peerId)
+        updateRemoteControlImeSuppression()
+        broadcastDisplayLayout()
+        emitClientsChanged()
+        if (controlClients.isEmpty()) {
+            onStopScreenShareRequested()
+            onScreenBlankChanged(false)
+            onPeerStatusChanged(false, "")
+        } else if (!hasActiveMirrorViewers()) {
+            onScreenBlankChanged(false)
+        }
+        Thread {
+            runCatching { Thread.sleep(80L) }
+            ctrls.forEach { runCatching { it.close() } }
+            vids.forEach { runCatching { it.close() } }
+            auds.forEach { runCatching { it.close() } }
+        }.start()
+        return true
+    }
+
     fun disconnectAllClientsGracefully(exitSecondaryApp: Boolean = true) {
         mirrorViewingPeerIds.clear()
         DuoAccessibilityService.onEditableFocusChanged = null
@@ -341,6 +383,7 @@ class AndroidPeerHubServer(
         val stopPayload = JSONObject()
             .put("type", "stream_stop")
             .put("exitSecondaryApp", exitSecondaryApp)
+            .put("userDisconnected", true)
             .toString()
         val hideCursorPayload = JSONObject()
             .put("type", "kvm_cursor")

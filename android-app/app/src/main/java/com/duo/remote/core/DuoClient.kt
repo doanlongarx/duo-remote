@@ -1637,11 +1637,13 @@ class DuoClient(private val context: Context) {
 
     fun performHostDisconnectExit() {
         DuoLogger.info("system", "Host disconnected remote control -> exiting DUO cleanly on secondary device")
+        hostDisconnectedByUser = true
+        usbAutoConnectSuppressed = true
         runCatching { DuoCaptureService.instance?.stopStreaming() }
         runCatching { decoder.reset() }
         runCatching { audioEngine.stopPlayback() }
         runCatching { DuoBackgroundService.syncState(context, false, "") }
-        runCatching { disconnect() }
+        runCatching { disconnect(userInitiated = false, notifyHost = false) }
         runCatching { peerHubServer.stop() }
         val cb = onExitAppRequested
         if (cb != null) {
@@ -1994,6 +1996,8 @@ class DuoClient(private val context: Context) {
     }
     @Volatile
     private var usbAutoConnectSuppressed: Boolean = false
+    @Volatile
+    private var hostDisconnectedByUser: Boolean = false
     private var usbAutoMonitorJob: Job? = null
 
     private fun lockUsbSessionAsNonHost(reason: String) {
@@ -2345,12 +2349,12 @@ class DuoClient(private val context: Context) {
             // USB Host side acts as DUO Host #1, USB Accessory side auto-connects as Secondary Client (1-tap swappable anytime!).
             val st = _state.value
             if (peer.localUsbRole == "usb_accessory") {
-                if (!st.connected && !st.connecting && _hostClients.value.isEmpty() && !usbAutoConnectSuppressed) {
+                if (!st.connected && !st.connecting && _hostClients.value.isEmpty() && !usbAutoConnectSuppressed && !hostDisconnectedByUser) {
                     DuoLogger.info("network", "Direct USB-C (Accessory side) -> auto-connecting to ${peer.deviceName} via 127.0.0.1:${peer.localHubProxyPort}")
                     scope.launch {
                         delay(260L)
-                        if (!_state.value.connected && !_state.value.connecting && _hostClients.value.isEmpty()) {
-                            connect("127.0.0.1", peer.localHubProxyPort)
+                        if (!_state.value.connected && !_state.value.connecting && _hostClients.value.isEmpty() && !usbAutoConnectSuppressed && !hostDisconnectedByUser) {
+                            connect("127.0.0.1", peer.localHubProxyPort, userInitiated = false)
                         }
                     }
                 }
@@ -3144,12 +3148,16 @@ class DuoClient(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    fun connect(ip: String, port: Int = DuoProtocol.HUB_PORT) {
+    fun connect(ip: String, port: Int = DuoProtocol.HUB_PORT, userInitiated: Boolean = true) {
         val cleanIp = ip.trim()
         if (cleanIp.isEmpty()) return
         val isUsbTarget = cleanIp == "127.0.0.1" || cleanIp == "localhost" || isUsbEthernetPeerIp(cleanIp)
-        if (isUsbTarget) {
+        if (userInitiated) {
+            hostDisconnectedByUser = false
             usbAutoConnectSuppressed = false
+        }
+        if (isUsbTarget) {
+            if (userInitiated) usbAutoConnectSuppressed = false
             _usbCableActive.value = true
             _suppressOfflineHotspotPrompt.value = true
         }
@@ -3166,8 +3174,9 @@ class DuoClient(private val context: Context) {
             else -> "LAN Wi-Fi"
         }
         val pid = URLEncoder.encode(stablePeerId, "UTF-8")
+        val modeQs = if (userInitiated) "&manual=1" else "&auto=1"
         openSessionSockets(
-            controlUrl = "ws://$cleanIp:$port/ws/control?role=peer&peerId=$pid",
+            controlUrl = "ws://$cleanIp:$port/ws/control?role=peer&peerId=$pid$modeQs",
             videoUrl = "ws://$cleanIp:$port/ws/video?role=peer&peerId=$pid",
             audioUrl = "ws://$cleanIp:$port/ws/audio?role=peer&peerId=$pid",
             httpBase = "http://$cleanIp:$port",
@@ -3175,7 +3184,8 @@ class DuoClient(private val context: Context) {
             port = port,
             transportLabel = transportLabel,
             remoteDeviceId = "",
-            allowNetMesh = true
+            allowNetMesh = true,
+            userInitiated = userInitiated
         )
     }
 
@@ -3328,9 +3338,10 @@ class DuoClient(private val context: Context) {
         port: Int,
         transportLabel: String,
         remoteDeviceId: String,
-        allowNetMesh: Boolean
+        allowNetMesh: Boolean,
+        userInitiated: Boolean = true
     ) {
-        disconnect(userInitiated = false)
+        disconnect(userInitiated = false, notifyHost = false)
         val gen = ++sessionGeneration
         if (allowNetMesh) netMesh.startProxy() else netMesh.stopProxy()
         if (allowNetMesh && hostLabel != "127.0.0.1" && hostLabel != "localhost" && !hostLabel.contains("://")) {
@@ -3395,6 +3406,8 @@ class DuoClient(private val context: Context) {
                             if (persistedHardwareSerial.isNotBlank()) {
                                 put("hardwareSerial", persistedHardwareSerial)
                             }
+                            put("userInitiated", userInitiated)
+                            put("autoReconnect", !userInitiated)
                             if (hostLabel == "127.0.0.1" || hostLabel == "localhost") {
                                 put("transport", "usb")
                                 if (lastKnownUsbSerial.isNotBlank()) put("usbSerial", lastKnownUsbSerial)
@@ -3485,13 +3498,20 @@ class DuoClient(private val context: Context) {
                     if (wasKvm) {
                         onKvmActiveChanged?.invoke(false)
                     }
-                    if (wasConnected && transportLabel != "Global WAN" && hostLabel.isNotBlank()) {
+                    if (wasConnected && !hostDisconnectedByUser && transportLabel != "Global WAN" && hostLabel.isNotBlank()) {
                         val targetIp = hostLabel
                         val targetPort = port
+                        val failGen = gen
                         scope.launch {
                             delay(2200L)
-                            if (!_state.value.connected && !_state.value.connecting && _state.value.hostIp == targetIp) {
-                                connect(targetIp, targetPort)
+                            if (
+                                failGen == sessionGeneration &&
+                                !hostDisconnectedByUser &&
+                                !_state.value.connected &&
+                                !_state.value.connecting &&
+                                _state.value.hostIp == targetIp
+                            ) {
+                                connect(targetIp, targetPort, userInitiated = false)
                             }
                         }
                     }
@@ -3500,6 +3520,10 @@ class DuoClient(private val context: Context) {
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     if (webSocket !== controlWs) return
                     DuoLogger.info("network", "Connection closed ($code)", reason)
+                    if (code == 4001 || reason == "user_disconnect") {
+                        hostDisconnectedByUser = true
+                        usbAutoConnectSuppressed = true
+                    }
                     val wasKvm = _state.value.projectMode == "kvm"
                     _state.value = _state.value.copy(
                         connected = false,
@@ -3985,7 +4009,16 @@ class DuoClient(private val context: Context) {
         )
     }
 
-    fun disconnect(userInitiated: Boolean = true) {
+    fun disconnectHostClient(peerId: String) {
+        val clean = peerId.trim()
+        if (clean.isEmpty()) return
+        peerHubServer.disconnectClientGracefully(clean, exitSecondaryApp = true)
+        if (_hostClients.value.none { it.peerId != clean }) {
+            _state.value = _state.value.copy(isActingAsHost = false)
+        }
+    }
+
+    fun disconnect(userInitiated: Boolean = true, notifyHost: Boolean = userInitiated) {
         sessionGeneration++
         pingJob?.cancel()
         scheduledSyncPlayJob?.cancel()
@@ -3997,11 +4030,18 @@ class DuoClient(private val context: Context) {
         decoder.reset()
         audioEngine.stopPlayback()
         sampleSyncEngine.stopAll()
-        // Suppress automatic USB re-connect only when the user explicitly disconnects an active USB session
-        // (resets automatically when the USB cable is replugged or user taps Connect).
-        val wasUsb = _state.value.connected && _state.value.transport == "USB 0ms"
-        if (userInitiated && wasUsb) {
-            usbAutoConnectSuppressed = true
+        // Suppress automatic USB/LAN re-connect whenever the user explicitly disconnects
+        // (resets automatically when the USB cable is replugged or user explicitly reconnects).
+        val curState = _state.value
+        val wasUsb = curState.transport == "USB 0ms" ||
+            curState.hostIp == "127.0.0.1" ||
+            curState.hostIp == "localhost" ||
+            _usbCableActive.value
+        if (userInitiated) {
+            hostDisconnectedByUser = true
+            if (wasUsb) {
+                usbAutoConnectSuppressed = true
+            }
         }
         ptpClock.stopClient()
         netMesh.stopProxy()
@@ -4011,9 +4051,25 @@ class DuoClient(private val context: Context) {
         controlWs = null
         videoWs = null
         audioWs = null
-        runCatching { oldControl?.close(1000, "disconnect") }
-        runCatching { oldVideo?.close(1000, "disconnect") }
-        runCatching { oldAudio?.close(1000, "disconnect") }
+        if (notifyHost && oldControl != null) {
+            runCatching {
+                oldControl.send(
+                    JSONObject()
+                        .put("type", "user_disconnect")
+                        .put("peerId", stablePeerId)
+                        .apply {
+                            if (lastKnownUsbSerial.isNotBlank()) put("usbSerial", lastKnownUsbSerial)
+                            if (persistedHardwareSerial.isNotBlank()) put("hardwareSerial", persistedHardwareSerial)
+                        }
+                        .toString()
+                )
+            }
+        }
+        val closeCode = if (userInitiated) 4001 else 1000
+        val closeReason = if (userInitiated) "user_disconnect" else "disconnect"
+        runCatching { oldControl?.close(closeCode, closeReason) }
+        runCatching { oldVideo?.close(1000, closeReason) }
+        runCatching { oldAudio?.close(1000, closeReason) }
         _state.value = _state.value.copy(
             connected = false,
             connecting = false,
@@ -4609,6 +4665,7 @@ class DuoClient(private val context: Context) {
     fun autoConnectUsbHost(hostIp: String = "127.0.0.1", usbSerial: String = "") {
         val targetIp = hostIp.ifBlank { "127.0.0.1" }
         if (usbSerial.isNotBlank()) rememberHardwareSerial(usbSerial)
+        hostDisconnectedByUser = false
         usbAutoConnectSuppressed = false
         lockUsbSessionAsNonHost("usb_auto_connect")
         val st = _state.value
@@ -4629,8 +4686,30 @@ class DuoClient(private val context: Context) {
             pendingUsbDecisionAccepted = true
             pendingUsbDecisionRole = "client"
             DuoLogger.info("network", "USB/Type-C auto-connecting to Host $targetIp:${DuoProtocol.HUB_PORT}")
-            connect(targetIp, DuoProtocol.HUB_PORT)
+            connect(targetIp, DuoProtocol.HUB_PORT, userInitiated = true)
         }
+    }
+
+    private fun isMarkedManuallyDisconnectedByHost(info: JSONObject): Boolean {
+        val myTokens = buildSet {
+            stablePeerId.trim().lowercase().takeIf { it.isNotEmpty() }?.let(::add)
+            lastKnownUsbSerial.trim().lowercase().takeIf { it.isNotEmpty() }?.let(::add)
+            persistedHardwareSerial.trim().lowercase().takeIf { it.isNotEmpty() }?.let(::add)
+        }
+        if (myTokens.isEmpty()) return false
+        val manualArr = info.optJSONArray("manuallyDisconnectedPeers")
+        if (manualArr != null) {
+            for (i in 0 until manualArr.length()) {
+                if (manualArr.optString(i).trim().lowercase() in myTokens) return true
+            }
+        }
+        val suppressedArr = info.optJSONArray("suppressedUsbSerials")
+        if (suppressedArr != null) {
+            for (i in 0 until suppressedArr.length()) {
+                if (suppressedArr.optString(i).trim().lowercase() in myTokens) return true
+            }
+        }
+        return false
     }
 
     /**
@@ -4681,19 +4760,26 @@ class DuoClient(private val context: Context) {
                         (remoteHostRole.isNotBlank() && remoteHostRole != "none")
                     val remotePeerCount = info.optJSONArray("peers")?.length() ?: 0
 
+                    val hostMarkedDisconnected = isMarkedManuallyDisconnectedByHost(info)
                     // USB/Type-C cable is LIVE -> immediately auto-hide HotspotSync prompt even before WS connects!
                     _usbCableActive.value = true
                     _suppressOfflineHotspotPrompt.value = true
-                    if (remoteHostLocked || remotePeerCount > 0) {
+                    if (hostMarkedDisconnected) {
+                        usbAutoConnectSuppressed = true
+                        hostDisconnectedByUser = true
+                    } else if (remoteHostLocked || remotePeerCount > 0) {
                         lockUsbSessionAsNonHost("api_info_host_locked")
                     }
 
                     discovery.upsertUsbHost(pcName, DuoProtocol.HUB_PORT, pcW, pcH, pcId, pcVer)
                     // Hot-upgrade existing LAN Wi-Fi connection to wired USB 0ms immediately when cable is plugged in!
-                    val isWifiHotUpgrade = st.connected && st.transport != "USB 0ms" &&
+                    val isWifiHotUpgrade = !hostMarkedDisconnected && st.connected && st.transport != "USB 0ms" &&
                         (st.remoteOs == "windows" || st.hostName.equals(pcName, ignoreCase = true))
-                    val shouldAutoConnect = isWifiHotUpgrade ||
-                        (!st.connected && !usbAutoConnectSuppressed && (!cableSeenPreviously || !_hasExternalNetwork.value || usbSessionHostLocked))
+                    val shouldAutoConnect = !hostMarkedDisconnected && (
+                        isWifiHotUpgrade ||
+                            (!st.connected && !usbAutoConnectSuppressed && !hostDisconnectedByUser &&
+                                (!cableSeenPreviously || !_hasExternalNetwork.value || usbSessionHostLocked))
+                    )
                     cableSeenPreviously = true
                     if (shouldAutoConnect) {
                         val prevActiveDir = if (isWifiHotUpgrade && st.streamActive) st.streamDirection else ""
@@ -4709,7 +4795,7 @@ class DuoClient(private val context: Context) {
                         pendingUsbDecisionSerial = lastKnownUsbSerial.ifBlank { "usb-auto" }
                         pendingUsbDecisionAccepted = true
                         pendingUsbDecisionRole = "client"
-                        connect("127.0.0.1", DuoProtocol.HUB_PORT)
+                        connect("127.0.0.1", DuoProtocol.HUB_PORT, userInitiated = false)
                         if (prevActiveDir == "win_to_android") {
                             delay(650L)
                             if (_state.value.connected && _state.value.transport == "USB 0ms") {
@@ -4724,6 +4810,7 @@ class DuoClient(private val context: Context) {
                     } else if (cableSeenPreviously || _usbCableActive.value) {
                         cableSeenPreviously = false
                         usbAutoConnectSuppressed = false
+                        hostDisconnectedByUser = false
                         _usbCableActive.value = false
                         usbSessionHostLocked = false
                         _usbHostLocked.value = false
@@ -4744,11 +4831,11 @@ class DuoClient(private val context: Context) {
         // any newly plugged device automatically joins as a Secondary Display Client without showing the Host prompt!
         if (usbSessionHostLocked || _usbHostLocked.value || _state.value.isActingAsHost || _hostClients.value.isNotEmpty() || _state.value.connected) {
             _usbConnectPrompt.value = null
-            if (!_state.value.isActingAsHost && !_state.value.connected && hostIp.isNotBlank()) {
+            if (!_state.value.isActingAsHost && !_state.value.connected && !usbAutoConnectSuppressed && !hostDisconnectedByUser && hostIp.isNotBlank()) {
                 pendingUsbDecisionSerial = usbSerial
                 pendingUsbDecisionAccepted = true
                 pendingUsbDecisionRole = "client"
-                connect(hostIp, DuoProtocol.HUB_PORT)
+                connect(hostIp, DuoProtocol.HUB_PORT, userInitiated = false)
             }
             DuoLogger.info("network", "USB/Type-C auto-joined as Secondary Display (Host already locked)")
             return
@@ -6896,10 +6983,29 @@ class DuoClient(private val context: Context) {
             }
             "stream_stop" -> {
                 val shouldExit = json.optBoolean("exitSecondaryApp", false)
+                val userDisconnected = json.optBoolean("userDisconnected", false)
                 clearModeLoadingOverlay()
                 stopAllStreams(notifyHost = false)
+                if (shouldExit || userDisconnected) {
+                    hostDisconnectedByUser = true
+                    usbAutoConnectSuppressed = true
+                }
                 if (shouldExit) {
                     performHostDisconnectExit()
+                } else if (userDisconnected) {
+                    disconnect(userInitiated = false, notifyHost = false)
+                }
+            }
+            "host_disconnect" -> {
+                val shouldExit = json.optBoolean("exitSecondaryApp", false)
+                clearModeLoadingOverlay()
+                stopAllStreams(notifyHost = false)
+                hostDisconnectedByUser = true
+                usbAutoConnectSuppressed = true
+                if (shouldExit) {
+                    performHostDisconnectExit()
+                } else {
+                    disconnect(userInitiated = false, notifyHost = false)
                 }
             }
             "request_keyframe" -> DuoCaptureService.instance?.requestKeyframe()
