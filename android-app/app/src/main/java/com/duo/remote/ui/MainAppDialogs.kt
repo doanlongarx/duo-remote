@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -475,6 +476,9 @@ fun DuoSettingsModal(
                                     .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                val updaterPct by client.appUpdater.downloadProgressPct.collectAsState()
+                                val updaterBusy by client.appUpdater.isDownloading.collectAsState()
+                                val isDownloadingNow = downloadingUpdate || updaterBusy
                                 Text(
                                     text = "PHIÊN BẢN HIỆN TẠI: v${AppUpdater.CURRENT_VERSION}",
                                     fontSize = 11.sp,
@@ -492,6 +496,31 @@ fun DuoSettingsModal(
                                     fontWeight = FontWeight.Bold,
                                     color = DuoColors.InkPrimary
                                 )
+                                if (isDownloadingNow || (updateInfo?.updateAvailable == true && updateStatusText.isNotBlank())) {
+                                    Text(
+                                        text = updateStatusText.ifBlank { "Đang tải... ${updaterPct.coerceIn(0, 100)}%" },
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = DuoColors.Accent
+                                    )
+                                }
+                                if (isDownloadingNow) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(5.dp)
+                                            .clip(CircleShape)
+                                            .background(DuoColors.Canvas)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth((updaterPct / 100f).coerceIn(0f, 1f))
+                                                .height(5.dp)
+                                                .clip(CircleShape)
+                                                .background(DuoColors.Accent)
+                                        )
+                                    }
+                                }
                                 if (!updateInfo?.releaseNotes.isNullOrBlank()) {
                                     Text(
                                         text = updateInfo?.releaseNotes.orEmpty(),
@@ -505,7 +534,7 @@ fun DuoSettingsModal(
                                 ) {
                                     Button(
                                         onClick = {
-                                            if (downloadingUpdate) return@Button
+                                            if (isDownloadingNow) return@Button
                                             scope.launch {
                                                 onUpdateStatusText("Đang kiểm tra bản mới...")
                                                 val info = client.appUpdater.checkForUpdate()
@@ -527,19 +556,19 @@ fun DuoSettingsModal(
                                         Text("Kiểm tra bản mới", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
                                     }
                                     if (updateInfo?.updateAvailable == true && !updateInfo.apkDownloadUrl.isBlank()) {
-                                        val savedUpdatePct = remember(updateInfo.apkDownloadUrl, downloadingUpdate) {
+                                        val savedUpdatePct = remember(updateInfo.apkDownloadUrl, isDownloadingNow) {
                                             client.appUpdater.getResumableProgressPct(updateInfo.apkDownloadUrl)
                                         }
                                         Button(
                                             onClick = {
                                                 val url = updateInfo.apkDownloadUrl
                                                 val ver = updateInfo.latestVersion
-                                                if (downloadingUpdate || url.isBlank()) return@Button
+                                                if (isDownloadingNow || url.isBlank()) return@Button
                                                 scope.launch {
                                                     onDownloadingUpdate(true)
                                                     onUpdateStatusText(
                                                         if (savedUpdatePct > 0) "Đang tải tiếp v$ver từ $savedUpdatePct%..."
-                                                        else "Đang tải v$ver..."
+                                                        else "Đang tải v$ver · 0%"
                                                     )
                                                     val res = client.appUpdater.downloadAndInstallApk(
                                                         apkUrl = url,
@@ -548,11 +577,12 @@ fun DuoSettingsModal(
                                                         },
                                                         onStatus = { msg ->
                                                             onUpdateStatusText(msg)
-                                                        }
+                                                        },
+                                                        targetVersion = ver
                                                     )
                                                     onDownloadingUpdate(false)
                                                     onUpdateStatusText(
-                                                        if (res.isSuccess) "Đã tải xong v$ver — mở cài đặt"
+                                                        if (res.isSuccess) "Đã tải xong v$ver — đang mở trình cài đặt DUO"
                                                         else (res.exceptionOrNull()?.message ?: "Lỗi tải cập nhật")
                                                     )
                                                 }
@@ -564,9 +594,10 @@ fun DuoSettingsModal(
                                                 contentColor = DuoColors.OnAccent
                                             )
                                         ) {
+                                            val livePct = if (updaterPct > 0) updaterPct else savedUpdatePct
                                             Text(
                                                 text = when {
-                                                    downloadingUpdate -> "Đang tải..."
+                                                    isDownloadingNow -> "Đang tải... ${livePct.coerceIn(0, 100)}%"
                                                     savedUpdatePct > 0 -> "Tiếp tục v${updateInfo.latestVersion} ($savedUpdatePct%)"
                                                     else -> "Tải & Cài v${updateInfo.latestVersion}"
                                                 },
@@ -1772,7 +1803,13 @@ fun DuoSecondaryModals(
                             .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("✓ Đồng ý & Cài đặt", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
+                        val acceptBtnText = when (prog?.status) {
+                            "downloading" -> "Đang tải... ${prog.percent.coerceIn(0, 100)}%"
+                            "launching" -> "Đang cài đặt..."
+                            "done" -> "Mở trình cài đặt"
+                            else -> "✓ Đồng ý & Cài đặt"
+                        }
+                        Text(acceptBtnText, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = DuoColors.OnAccent)
                     }
                 }
             }

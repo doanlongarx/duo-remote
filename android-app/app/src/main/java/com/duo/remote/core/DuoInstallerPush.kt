@@ -309,13 +309,23 @@ object DuoInstallerPush {
                     )
                     onProgress(InstallerPushProgress(offer.offerId, "launching", 100, speed))
 
+                    DuoSelfUpdateTracker.markPendingSelfUpdate(context, offer.version)
                     withContext(Dispatchers.Main) {
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest)
-                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                        val duoInstallerIntent = Intent(context, com.duo.remote.PackageInstallerActivity::class.java).apply {
+                            action = Intent.ACTION_VIEW
                             setDataAndType(uri, "application/vnd.android.package-archive")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            putExtra(com.duo.remote.PackageInstallerActivity.EXTRA_AUTO_INSTALL, true)
+                            putExtra(com.duo.remote.PackageInstallerActivity.EXTRA_TARGET_VERSION, offer.version)
                         }
-                        context.startActivity(intent)
+                        runCatching { context.startActivity(duoInstallerIntent) }.onFailure {
+                            val fallback = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(fallback)
+                        }
                     }
 
                     reportDecisionToSender(offer, true, "done", 100)

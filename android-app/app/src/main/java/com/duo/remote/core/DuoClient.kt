@@ -6570,9 +6570,12 @@ class DuoClient(private val context: Context) {
         val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
         val targetUri = resolveTransferUri(record)
         if (targetUri != null) {
-            // Native DUO Package Installer for APK / APKS / XAPK / APKM (and AAB inspection)
+            // Native DUO Package Installer for APK / APKS / XAPK / APKM (and AAB) via queue so completion shows "Mở ngay"
             if (AppPackageClassifier.isAppPackageFileName(record.name)) {
-                return AppPackageManager.installPackageUri(context, targetUri, record.name)
+                return AppInstallQueue.enqueueAndStart(
+                    context,
+                    listOf(InstallQueueItem(id = record.id, fileName = record.name, uri = targetUri))
+                )
             }
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(targetUri, mime)

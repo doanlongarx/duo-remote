@@ -105,6 +105,44 @@ data class ScannedStoragePackage(
 object AppPackageManager {
     private val iconPngCache = object : LruCache<String, ByteArray>(256) {}
 
+    fun resolveAppLabel(context: Context, packageName: String, fallback: String = packageName): String {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return fallback
+        return runCatching {
+            val pm = context.packageManager
+            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(clean, PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(clean, 0)
+            }
+            pm.getApplicationLabel(appInfo)?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+        }.getOrDefault(fallback)
+    }
+
+    /**
+     * Launches an installed app by packageName (supports standard launcher, Android TV Leanback
+     * launcher, and gracefully falls back to App Details settings for headless/service packages).
+     */
+    fun launchInstalledApp(context: Context, packageName: String): Boolean {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return false
+        val pm = context.packageManager
+        val launchIntent = runCatching { pm.getLaunchIntentForPackage(clean) }.getOrNull()
+            ?: runCatching { pm.getLeanbackLaunchIntentForPackage(clean) }.getOrNull()
+            ?: runCatching {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$clean")
+                }
+            }.getOrNull()
+            ?: return false
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return runCatching {
+            context.startActivity(launchIntent)
+            true
+        }.getOrDefault(false)
+    }
+
     fun getAppIconBitmap(context: Context, packageName: String, sizePx: Int = 72): Bitmap? {
         if (packageName.isBlank()) return null
         val target = sizePx.coerceIn(32, 192)

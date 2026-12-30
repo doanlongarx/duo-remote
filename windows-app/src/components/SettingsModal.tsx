@@ -89,8 +89,11 @@ interface SettingsModalProps {
   updateInfo: OnlineUpdateInfo | null;
   updateBannerMsg: string;
   downloadingExe: boolean;
+  downloadExePercent?: number;
+  downloadedExePath?: string;
   onCheckUpdate: () => void;
   onDownloadExeUpdate: () => void;
+  onOpenDownloadedExe?: () => void;
   logs: DuoLogEntry[];
   onRefreshLogs: () => Promise<void>;
   onClearLogs: () => Promise<void>;
@@ -141,8 +144,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   updateInfo,
   updateBannerMsg,
   downloadingExe,
+  downloadExePercent = 0,
+  downloadedExePath = '',
   onCheckUpdate,
   onDownloadExeUpdate,
+  onOpenDownloadedExe,
   logs,
   onRefreshLogs,
   onClearLogs,
@@ -686,9 +692,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <DownloadCloud size={14} />
                       <span>
                         {downloadingExe
-                          ? 'Đang tải .exe...'
+                          ? `Đang tải... ${Math.max(0, Math.min(100, Math.round(downloadExePercent)))}%`
                           : `${t.downloadExeNow} (${updateInfo.windowsAssetName || `DUO-Setup-${updateInfo.latestVersion}.exe`})`}
                       </span>
+                    </button>
+                  )}
+                  {!downloadingExe && downloadedExePath && onOpenDownloadedExe && (
+                    <button
+                      type="button"
+                      className="btn-pill btn-accent"
+                      style={{ height: 40, padding: '0 18px', fontSize: 12.5, fontWeight: 700 }}
+                      onClick={onOpenDownloadedExe}
+                    >
+                      <ExternalLink size={14} />
+                      <span>Mở ngay</span>
                     </button>
                   )}
                   {updateInfo?.htmlUrl && (

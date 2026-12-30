@@ -12,6 +12,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,8 +29,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,9 +57,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duo.remote.core.AppInstallQueue
 import com.duo.remote.core.AppPackageManager
+import com.duo.remote.core.AppUpdater
 import com.duo.remote.core.DuoLogger
+import com.duo.remote.core.DuoSelfUpdateTracker
 import com.duo.remote.core.InspectedPackageInfo
 import com.duo.remote.core.InstallQueueItem
+import com.duo.remote.core.InstalledAppResult
 import com.duo.remote.ui.DuoColors
 import com.duo.remote.ui.DuoTheme
 import com.duo.remote.ui.duoInteractive
@@ -70,21 +77,36 @@ import kotlinx.coroutines.withContext
  */
 class PackageInstallerActivity : ComponentActivity() {
 
+    companion object {
+        const val EXTRA_AUTO_INSTALL = "duo_auto_install"
+        const val EXTRA_SELF_UPDATE_COMPLETED = "duo_self_update_completed"
+        const val EXTRA_TARGET_VERSION = "duo_target_version"
+    }
+
     private var incomingUrisState = mutableStateOf<List<Uri>>(emptyList())
     private var unknownSourcesAllowedState = mutableStateOf(true)
+    private var autoInstallState = mutableStateOf(false)
+    private var selfUpdateCompletedState = mutableStateOf(false)
+    private var targetVersionState = mutableStateOf("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        incomingUrisState.value = extractUrisFromIntent(intent)
+        applyIncomingIntent(intent)
         refreshInstallPermission()
 
         setContent {
             val uris by incomingUrisState
             val canInstall by unknownSourcesAllowedState
+            val autoInstall by autoInstallState
+            val selfUpdateDone by selfUpdateCompletedState
+            val targetVer by targetVersionState
             DuoTheme(themeMode = "dark") {
                 PackageInstallerScreen(
                     uris = uris,
                     canInstallUnknownApps = canInstall,
+                    autoInstall = autoInstall,
+                    selfUpdateCompleted = selfUpdateDone,
+                    targetVersion = targetVer,
                     onOpenUnknownSourcesSettings = { openUnknownSourcesSettings() },
                     onStartInstall = { inspectedList ->
                         val valid = inspectedList.filter { it.valid }
@@ -99,8 +121,29 @@ class PackageInstallerActivity : ComponentActivity() {
                             AppInstallQueue.enqueueAndStart(this@PackageInstallerActivity, items)
                         }
                     },
+                    onOpenInstalledApp = { pkgName ->
+                        DuoSelfUpdateTracker.cancelUpdateDoneNotification(this@PackageInstallerActivity)
+                        if (pkgName == packageName) {
+                            launchDuoMainActivity()
+                        } else {
+                            AppPackageManager.launchInstalledApp(this@PackageInstallerActivity, pkgName)
+                        }
+                        AppInstallQueue.clearCompleted()
+                        finish()
+                    },
+                    onOpenDuoNow = {
+                        DuoSelfUpdateTracker.cancelUpdateDoneNotification(this@PackageInstallerActivity)
+                        launchDuoMainActivity()
+                        finish()
+                    },
                     onCancelQueue = { AppInstallQueue.cancel() },
-                    onClose = { finish() }
+                    onClose = {
+                        DuoSelfUpdateTracker.cancelUpdateDoneNotification(this@PackageInstallerActivity)
+                        if (!AppInstallQueue.state.value.active) {
+                            AppInstallQueue.clearCompleted()
+                        }
+                        finish()
+                    }
                 )
             }
         }
@@ -109,9 +152,38 @@ class PackageInstallerActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyIncomingIntent(intent)
+    }
+
+    private fun applyIncomingIntent(intent: Intent?) {
+        val isSelfUpdateDone = intent?.getBooleanExtra(EXTRA_SELF_UPDATE_COMPLETED, false) == true
+        selfUpdateCompletedState.value = isSelfUpdateDone
+        targetVersionState.value = intent?.getStringExtra(EXTRA_TARGET_VERSION)?.trim().orEmpty()
+        autoInstallState.value = intent?.getBooleanExtra(EXTRA_AUTO_INSTALL, false) == true
+        if (isSelfUpdateDone) {
+            incomingUrisState.value = emptyList()
+            DuoSelfUpdateTracker.cancelUpdateDoneNotification(this)
+            return
+        }
         val extra = extractUrisFromIntent(intent)
         if (extra.isNotEmpty()) {
+            if (!AppInstallQueue.state.value.active) {
+                AppInstallQueue.clearCompleted()
+            }
             incomingUrisState.value = extra
+        }
+    }
+
+    private fun launchDuoMainActivity() {
+        runCatching {
+            val openMain = Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+            startActivity(openMain)
         }
     }
 
@@ -187,21 +259,33 @@ private fun formatPkgBytes(bytes: Long): String {
     return String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PackageInstallerScreen(
     uris: List<Uri>,
     canInstallUnknownApps: Boolean,
+    autoInstall: Boolean,
+    selfUpdateCompleted: Boolean,
+    targetVersion: String,
     onOpenUnknownSourcesSettings: () -> Unit,
     onStartInstall: (List<InspectedPackageInfo>) -> Unit,
+    onOpenInstalledApp: (String) -> Unit,
+    onOpenDuoNow: () -> Unit,
     onCancelQueue: () -> Unit,
     onClose: () -> Unit
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val queueState by AppInstallQueue.state.collectAsState()
-    var inspecting by remember(uris) { mutableStateOf(true) }
-    var inspected by remember(uris) { mutableStateOf<List<InspectedPackageInfo>>(emptyList()) }
+    var inspecting by remember(uris, selfUpdateCompleted) { mutableStateOf(!selfUpdateCompleted && uris.isNotEmpty()) }
+    var inspected by remember(uris, selfUpdateCompleted) { mutableStateOf<List<InspectedPackageInfo>>(emptyList()) }
+    var autoTriggered by remember(uris, autoInstall) { mutableStateOf(false) }
 
-    LaunchedEffect(uris) {
+    LaunchedEffect(uris, selfUpdateCompleted) {
+        if (selfUpdateCompleted || uris.isEmpty()) {
+            inspecting = false
+            inspected = emptyList()
+            return@LaunchedEffect
+        }
         inspecting = true
         inspected = withContext(Dispatchers.IO) {
             uris.map { uri -> AppPackageManager.inspectPackageUri(ctx, uri) }
@@ -209,7 +293,19 @@ private fun PackageInstallerScreen(
         inspecting = false
     }
 
+    LaunchedEffect(inspecting, canInstallUnknownApps, autoInstall, inspected) {
+        if (autoInstall && !autoTriggered && !inspecting && canInstallUnknownApps && !selfUpdateCompleted) {
+            val valid = inspected.filter { it.valid }
+            if (valid.isNotEmpty() && !queueState.active) {
+                autoTriggered = true
+                onStartInstall(valid)
+            }
+        }
+    }
+
     val validCount = inspected.count { it.valid }
+    val installedApps = queueState.installedApps
+    val hasInstalledToOpen = !queueState.active && installedApps.isNotEmpty()
 
     Box(
         modifier = Modifier
@@ -278,7 +374,11 @@ private fun PackageInstallerScreen(
                 }
             }
 
-            if (!canInstallUnknownApps) {
+            if (selfUpdateCompleted) {
+                SelfUpdateCompletedBody(
+                    version = targetVersion.ifBlank { AppUpdater.CURRENT_VERSION }
+                )
+            } else if (!canInstallUnknownApps) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -305,7 +405,7 @@ private fun PackageInstallerScreen(
                 }
             }
 
-            if (inspecting) {
+            if (!selfUpdateCompleted && inspecting) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -317,13 +417,13 @@ private fun PackageInstallerScreen(
                     Spacer(Modifier.width(10.dp))
                     Text("Đang kiểm tra gói cài đặt...", fontSize = 12.5.sp, color = Color.White)
                 }
-            } else if (inspected.isEmpty()) {
+            } else if (!selfUpdateCompleted && inspected.isEmpty()) {
                 Text(
                     text = "Không nhận được tệp bộ cài nào.",
                     fontSize = 12.5.sp,
                     color = Color(0xFFFCA5A5)
                 )
-            } else {
+            } else if (!selfUpdateCompleted) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -449,6 +549,12 @@ private fun PackageInstallerScreen(
                             color = Color(0xFFFECACA)
                         )
                     }
+                    if (hasInstalledToOpen && installedApps.size > 1) {
+                        InstalledAppsLaunchChips(
+                            apps = installedApps,
+                            onOpenApp = onOpenInstalledApp
+                        )
+                    }
                 }
             }
 
@@ -467,23 +573,138 @@ private fun PackageInstallerScreen(
                 ) {
                     Text(if (queueState.active) "Hủy hàng chờ" else "Đóng", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
-                Button(
-                    onClick = { onStartInstall(inspected) },
-                    enabled = !inspecting && !queueState.active && validCount > 0,
-                    colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
-                    shape = CircleShape,
-                    modifier = Modifier.weight(1.35f)
-                ) {
-                    Text(
-                        text = when {
-                            queueState.active -> "Đang cài đặt..."
-                            validCount > 1 -> "Cài lần lượt $validCount gói"
-                            else -> "Cài đặt ngay"
-                        },
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (selfUpdateCompleted) {
+                    Button(
+                        onClick = onOpenDuoNow,
+                        colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1.35f)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Mở ngay", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else if (hasInstalledToOpen) {
+                    val primaryApp = installedApps.last()
+                    Button(
+                        onClick = { onOpenInstalledApp(primaryApp.packageName) },
+                        colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1.35f)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (installedApps.size == 1) "Mở ngay" else "Mở ${primaryApp.appLabel}",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = { onStartInstall(inspected) },
+                        enabled = !inspecting && !queueState.active && validCount > 0,
+                        colors = ButtonDefaults.buttonColors(containerColor = DuoColors.Accent, contentColor = DuoColors.OnAccent),
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1.35f)
+                    ) {
+                        Text(
+                            text = when {
+                                queueState.active -> "Đang cài đặt..."
+                                validCount > 1 -> "Cài lần lượt $validCount gói"
+                                else -> "Cài đặt ngay"
+                            },
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelfUpdateCompletedBody(version: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF13261A))
+            .border(1.dp, Color(0xFF22C55E).copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            Icons.Rounded.CheckCircle,
+            contentDescription = null,
+            tint = Color(0xFF4ADE80),
+            modifier = Modifier.size(28.dp)
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = "Cập nhật DUO v$version hoàn tất!",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+            Text(
+                text = "Ứng dụng đã được cài đặt xong. Bấm Mở ngay để tiếp tục sử dụng DUO.",
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = Color(0xFFB8E6C8)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InstalledAppsLaunchChips(
+    apps: List<InstalledAppResult>,
+    onOpenApp: (String) -> Unit
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        apps.forEach { app ->
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0xFF1E2922))
+                    .border(1.dp, Color(0xFF4ADE80).copy(alpha = 0.55f), CircleShape)
+                    .duoInteractive(CircleShape) { onOpenApp(app.packageName) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = null,
+                    tint = Color(0xFF4ADE80),
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = "Mở ${app.appLabel}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

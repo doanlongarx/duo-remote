@@ -5,8 +5,12 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.core.content.FileProvider
+import com.duo.remote.PackageInstallerActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -58,6 +62,12 @@ class AppUpdater(private val context: Context) {
             }.getOrDefault(false)
         }
     }
+
+    private val _downloadProgressPct = MutableStateFlow(0)
+    val downloadProgressPct: StateFlow<Int> = _downloadProgressPct.asStateFlow()
+
+    private val _isDownloading = MutableStateFlow(false)
+    val isDownloading: StateFlow<Boolean> = _isDownloading.asStateFlow()
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -143,9 +153,17 @@ class AppUpdater(private val context: Context) {
     suspend fun downloadAndInstallApk(
         apkUrl: String,
         onProgress: (Int) -> Unit,
-        onStatus: ((String) -> Unit)? = null
+        onStatus: ((String) -> Unit)? = null,
+        targetVersion: String = ""
     ): Result<File> =
         withContext(Dispatchers.IO) {
+            _isDownloading.value = true
+            _downloadProgressPct.value = getResumableProgressPct(apkUrl)
+            val emitProgress: (Int) -> Unit = { pct ->
+                val clamped = pct.coerceIn(0, 100)
+                _downloadProgressPct.value = clamped
+                onProgress(clamped)
+            }
             try {
                 val updateDir = File(context.cacheDir, "updates").apply { mkdirs() }
                 val assetKey = assetKeyFromUrl(apkUrl)
@@ -172,8 +190,8 @@ class AppUpdater(private val context: Context) {
 
                 // Fast path: already downloaded & integrity-verified earlier!
                 if (finalApk.exists() && isValidApkFile(finalApk, expectedSize)) {
-                    onProgress(100)
-                    launchApkInstaller(finalApk)
+                    emitProgress(100)
+                    launchApkInstaller(finalApk, targetVersion)
                     return@withContext Result.success(finalApk)
                 }
 
@@ -279,7 +297,7 @@ class AppUpdater(private val context: Context) {
                             )
 
                             if (expectedSize > 0L && readTotal > 0L) {
-                                onProgress(((readTotal * 100L) / expectedSize).toInt().coerceIn(0, 99))
+                                emitProgress(((readTotal * 100L) / expectedSize).toInt().coerceIn(0, 99))
                             }
 
                             FileOutputStream(partFile, append).use { out ->
@@ -295,7 +313,7 @@ class AppUpdater(private val context: Context) {
                                             val pct = ((readTotal * 100L) / expectedSize).toInt().coerceIn(0, 99)
                                             if (pct != lastEmitPct) {
                                                 lastEmitPct = pct
-                                                onProgress(pct)
+                                                emitProgress(pct)
                                             }
                                         }
                                     }
@@ -341,25 +359,39 @@ class AppUpdater(private val context: Context) {
                     runCatching { partFile.delete() }
                 }
                 runCatching { metaFile.delete() }
-                onProgress(100)
-                launchApkInstaller(finalApk)
+                emitProgress(100)
+                launchApkInstaller(finalApk, targetVersion)
                 Result.success(finalApk)
             } catch (e: Exception) {
                 Result.failure(e)
+            } finally {
+                _isDownloading.value = false
             }
         }
 
-    private suspend fun launchApkInstaller(apkFile: File) {
+    private suspend fun launchApkInstaller(apkFile: File, targetVersion: String = "") {
         withContext(Dispatchers.IO) {
+            DuoSelfUpdateTracker.markPendingSelfUpdate(context, targetVersion)
             com.duo.remote.control.DuoAccessibilityService.prepareCleanUpgradeOnAndroid9(context)
         }
         withContext(Dispatchers.Main) {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
+            val duoInstallerIntent = Intent(context, PackageInstallerActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(PackageInstallerActivity.EXTRA_AUTO_INSTALL, true)
+                if (targetVersion.isNotBlank()) {
+                    putExtra(PackageInstallerActivity.EXTRA_TARGET_VERSION, targetVersion)
+                }
             }
-            context.startActivity(intent)
+            runCatching { context.startActivity(duoInstallerIntent) }.onFailure {
+                val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallbackIntent)
+            }
         }
     }
 }

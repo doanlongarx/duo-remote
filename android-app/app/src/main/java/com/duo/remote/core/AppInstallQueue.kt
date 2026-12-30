@@ -19,6 +19,12 @@ data class InstallQueueItem(
     val uri: Uri
 )
 
+data class InstalledAppResult(
+    val packageName: String,
+    val appLabel: String,
+    val fileName: String
+)
+
 data class InstallQueueState(
     val active: Boolean = false,
     val total: Int = 0,
@@ -27,7 +33,8 @@ data class InstallQueueState(
     val doneCount: Int = 0,
     val failedCount: Int = 0,
     val lastMessage: String = "",
-    val lastErrorDetail: String = ""
+    val lastErrorDetail: String = "",
+    val installedApps: List<InstalledAppResult> = emptyList()
 )
 
 /**
@@ -74,7 +81,8 @@ object AppInstallQueue {
                 currentName = "",
                 doneCount = 0,
                 failedCount = 0,
-                lastMessage = "Bắt đầu cài đặt tuần tự ${items.size} ứng dụng..."
+                lastMessage = "Bắt đầu cài đặt tuần tự ${items.size} ứng dụng...",
+                installedApps = emptyList()
             )
         }
 
@@ -83,32 +91,64 @@ object AppInstallQueue {
         return "Đang cài đặt tuần tự ${items.size} ứng dụng..."
     }
 
-    fun onInstallResult(context: Context, success: Boolean, aborted: Boolean, detail: String) {
+    fun onInstallResult(
+        context: Context,
+        success: Boolean,
+        aborted: Boolean,
+        detail: String,
+        packageName: String = ""
+    ) {
         val appCtx = context.applicationContext
         val finishedItem: InstallQueueItem?
         val hasMore: Boolean
         val snapshot: InstallQueueState
         synchronized(lock) {
-            if (!_state.value.active) return
+            if (!_state.value.active) {
+                // Handle standalone PackageInstaller.Session completions outside an active batch queue
+                if (success && packageName.isNotBlank()) {
+                    val label = detail.ifBlank { packageName }
+                    val added = InstalledAppResult(packageName = packageName, appLabel = label, fileName = label)
+                    _state.value = InstallQueueState(
+                        active = false,
+                        total = 1,
+                        doneCount = 1,
+                        lastMessage = "Đã cài đặt xong: $label",
+                        installedApps = listOf(added)
+                    )
+                }
+                return
+            }
             finishedItem = currentItem
             currentItem = null
             val prev = _state.value
             val nextDone = if (success) prev.doneCount + 1 else prev.doneCount
             val nextFail = if (!success) prev.failedCount + 1 else prev.failedCount
-            val label = finishedItem?.fileName ?: "ứng dụng"
+            val label = detail.takeIf { success && it.isNotBlank() }
+                ?: finishedItem?.fileName
+                ?: "ứng dụng"
             val note = when {
                 success -> "Đã cài xong: $label"
-                aborted -> "Đã bỏ qua: $label"
-                else -> detail.ifBlank { "Lỗi cài $label" }
+                aborted -> "Đã bỏ qua: ${finishedItem?.fileName ?: "ứng dụng"}"
+                else -> detail.ifBlank { "Lỗi cài ${finishedItem?.fileName ?: "ứng dụng"}" }
             }
             val errDetail = if (!success && !aborted) detail.ifBlank { "Lỗi cài $label" } else prev.lastErrorDetail
+            val nextInstalled = if (success && packageName.isNotBlank()) {
+                prev.installedApps.filterNot { it.packageName == packageName } + InstalledAppResult(
+                    packageName = packageName,
+                    appLabel = label,
+                    fileName = finishedItem?.fileName ?: label
+                )
+            } else {
+                prev.installedApps
+            }
             hasMore = queue.isNotEmpty()
             snapshot = prev.copy(
                 active = hasMore,
                 doneCount = nextDone,
                 failedCount = nextFail,
                 lastMessage = note,
-                lastErrorDetail = errDetail
+                lastErrorDetail = errDetail,
+                installedApps = nextInstalled
             )
             _state.value = snapshot
         }
@@ -117,17 +157,27 @@ object AppInstallQueue {
             // Give the OS PackageInstaller activity a short beat to close before launching the next prompt
             mainHandler.postDelayed({ startNext(appCtx) }, 450L)
         } else {
-            val summary = if (snapshot.failedCount > 0 && snapshot.doneCount == 0 && snapshot.lastErrorDetail.isNotBlank()) {
-                snapshot.lastErrorDetail
-            } else {
-                "DUO: Hoàn tất cài đặt ${snapshot.doneCount}/${snapshot.total} ứng dụng" +
-                    if (snapshot.failedCount > 0) " (${snapshot.failedCount} bỏ qua/lỗi)" else ""
+            val summary = when {
+                snapshot.failedCount > 0 && snapshot.doneCount == 0 && snapshot.lastErrorDetail.isNotBlank() ->
+                    snapshot.lastErrorDetail
+                snapshot.doneCount == 1 && snapshot.total == 1 && snapshot.installedApps.size == 1 ->
+                    "Đã cài đặt xong: ${snapshot.installedApps.first().appLabel}"
+                else ->
+                    "DUO: Hoàn tất cài đặt ${snapshot.doneCount}/${snapshot.total} ứng dụng" +
+                        if (snapshot.failedCount > 0) " (${snapshot.failedCount} bỏ qua/lỗi)" else ""
             }
             DuoLogger.info("files", summary)
             _state.value = snapshot.copy(active = false, currentName = "", lastMessage = summary)
             mainHandler.post {
                 Toast.makeText(appCtx, summary, Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    fun clearCompleted() {
+        synchronized(lock) {
+            if (_state.value.active) return
+            _state.value = InstallQueueState()
         }
     }
 
@@ -169,6 +219,9 @@ object AppInstallQueue {
         }
 
         Thread({
+            if (next.fileName.contains("duo", ignoreCase = true)) {
+                DuoSelfUpdateTracker.markPendingSelfUpdate(appCtx)
+            }
             val (committed, msg) = runCatching {
                 AppPackageManager.installPackageUriForQueue(appCtx, next.uri, next.fileName) { progressText ->
                     synchronized(lock) {

@@ -36,20 +36,48 @@ class AppInstallReceiver : BroadcastReceiver() {
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
-                val label = pkgName.ifBlank { "ứng dụng" }
-                DuoLogger.info("files", "Đã cài đặt thành công: $label")
+                val label = AppPackageManager.resolveAppLabel(
+                    context = context,
+                    packageName = pkgName,
+                    fallback = pkgName.ifBlank { "ứng dụng" }
+                )
+                DuoLogger.info("files", "Đã cài đặt thành công: $label ($pkgName)")
                 Toast.makeText(context, "DUO: Đã cài đặt thành công $label", Toast.LENGTH_SHORT).show()
-                AppInstallQueue.onInstallResult(context, success = true, aborted = false, detail = label)
+                AppInstallQueue.onInstallResult(
+                    context = context,
+                    success = true,
+                    aborted = false,
+                    detail = label,
+                    packageName = pkgName
+                )
             }
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                if (pkgName.isBlank() || pkgName == context.packageName) {
+                    DuoSelfUpdateTracker.clearPendingSelfUpdate(context)
+                }
                 DuoLogger.info("files", "Người dùng đã hủy cài đặt ($pkgName)")
-                AppInstallQueue.onInstallResult(context, success = false, aborted = true, detail = "Đã hủy")
+                AppInstallQueue.onInstallResult(
+                    context = context,
+                    success = false,
+                    aborted = true,
+                    detail = "Đã hủy",
+                    packageName = pkgName
+                )
             }
             else -> {
+                if (pkgName.isBlank() || pkgName == context.packageName) {
+                    DuoSelfUpdateTracker.clearPendingSelfUpdate(context)
+                }
                 DuoLogger.warn("files", "Cài đặt thất bại (status=$status, pkg=$pkgName): $message")
                 val friendly = formatInstallErrorMessage(status, message)
                 Toast.makeText(context, friendly, Toast.LENGTH_LONG).show()
-                AppInstallQueue.onInstallResult(context, success = false, aborted = false, detail = friendly)
+                AppInstallQueue.onInstallResult(
+                    context = context,
+                    success = false,
+                    aborted = false,
+                    detail = friendly,
+                    packageName = pkgName
+                )
             }
         }
     }

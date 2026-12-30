@@ -189,6 +189,8 @@ export const App: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<OnlineUpdateInfo | null>(null);
   const [updateBannerMsg, setUpdateBannerMsg] = useState<string>('');
   const [downloadingExe, setDownloadingExe] = useState(false);
+  const [downloadExePercent, setDownloadExePercent] = useState(0);
+  const [downloadedExePath, setDownloadedExePath] = useState('');
 
   // Auto-detect OS language & Fleet-Wide Sync + First-Launch Visual Guide
   const [systemLocale, setSystemLocale] = useState<string>(() => navigator.language || 'en-US');
@@ -1570,6 +1572,9 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const off = window.duo?.onUpdateProgress?.((p) => {
+      if (typeof p?.percent === 'number' && Number.isFinite(p.percent)) {
+        setDownloadExePercent(Math.max(0, Math.min(100, Math.round(p.percent))));
+      }
       if (p?.message) setUpdateBannerMsg(p.message);
     });
     return () => { off?.(); };
@@ -1583,18 +1588,22 @@ export const App: React.FC = () => {
       return;
     }
     setDownloadingExe(true);
-    setUpdateBannerMsg(`Downloading ${updateInfo.windowsAssetName || `DUO-Setup-${updateInfo.latestVersion}.exe`}...`);
+    setDownloadExePercent(0);
+    setDownloadedExePath('');
+    setUpdateBannerMsg(`Đang tải ${updateInfo.windowsAssetName || `DUO-Setup-${updateInfo.latestVersion}.exe`} · 0%`);
     const res = await window.duo.downloadAndInstallUpdate(
       url,
       updateInfo.windowsAssetName || `DUO-Setup-${updateInfo.latestVersion}.exe`
     );
     setDownloadingExe(false);
     if (res.ok) {
+      setDownloadExePercent(100);
+      if (res.filePath) setDownloadedExePath(res.filePath);
       setUpdateBannerMsg(
-        res.launched ? `Launched ${res.filePath}` : `Downloaded to ${res.filePath}`
+        res.launched ? `Đã mở trình cài đặt: ${res.filePath}` : `Đã tải xong: ${res.filePath}`
       );
     } else {
-      setUpdateBannerMsg(`Update download failed: ${res.error || 'Unknown error'}`);
+      setUpdateBannerMsg(`Lỗi tải bản cập nhật: ${res.error || 'Không xác định'}`);
     }
   }, [updateInfo]);
 
@@ -4879,8 +4888,13 @@ export const App: React.FC = () => {
         updateInfo={updateInfo}
         updateBannerMsg={updateBannerMsg}
         downloadingExe={downloadingExe}
+        downloadExePercent={downloadExePercent}
+        downloadedExePath={downloadedExePath}
         onCheckUpdate={() => void handleCheckUpdate()}
         onDownloadExeUpdate={() => void handleDownloadExeUpdate()}
+        onOpenDownloadedExe={() => {
+          if (downloadedExePath) void window.duo?.openFilePath?.(downloadedExePath);
+        }}
         logs={logs}
         onRefreshLogs={async () => {
           const fresh = await window.duo?.getLogs?.({ limit: 400 });
@@ -5347,7 +5361,13 @@ export const App: React.FC = () => {
                 disabled={installerProgress?.status === 'downloading' || installerProgress?.status === 'launching'}
                 onClick={() => void window.duo?.respondInstallerOffer?.(incomingInstallerOffer.offerId, true)}
               >
-                ✓ Đồng ý & Cài đặt
+                {installerProgress?.status === 'downloading'
+                  ? `Đang tải... ${Math.max(0, Math.min(100, Math.round(installerProgress.percent || 0)))}%`
+                  : installerProgress?.status === 'launching'
+                    ? 'Đang cài đặt...'
+                    : installerProgress?.status === 'done'
+                      ? 'Mở ngay'
+                      : '✓ Đồng ý & Cài đặt'}
               </button>
             </div>
           </div>
@@ -5375,7 +5395,18 @@ export const App: React.FC = () => {
                 disabled={downloadingExe}
                 onClick={() => void handleDownloadExeUpdate()}
               >
-                {downloadingExe ? '...' : `${t.downloadExeNow} (v${updateInfo.latestVersion})`}
+                {downloadingExe
+                  ? `Đang tải... ${Math.max(0, Math.min(100, Math.round(downloadExePercent)))}%`
+                  : `${t.downloadExeNow} (v${updateInfo.latestVersion})`}
+              </button>
+            )}
+            {!downloadingExe && downloadedExePath && (
+              <button
+                className="btn-pill btn-accent"
+                style={{ height: 26, padding: '0 12px', fontSize: 11 }}
+                onClick={() => void window.duo?.openFilePath?.(downloadedExePath)}
+              >
+                Mở ngay
               </button>
             )}
             <button

@@ -35,6 +35,7 @@ import com.duo.remote.core.ScannedStoragePackage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -779,86 +780,104 @@ fun FilesScreen(
                         }
                     }
 
-                    // Batch App Install Toolbar (shown when installable APK/APKS/XAPK/APKM files exist in history or queue is active)
-                    if (!selectionMode && (installableApps.isNotEmpty() || installQueueState.active)) {
-                        FlowRow(
+                    // Batch App Install Toolbar (shown when installable APK/APKS/XAPK/APKM files exist in history, queue is active, or apps just finished installing)
+                    val completedApps = installQueueState.installedApps
+                    if (!selectionMode && (installableApps.isNotEmpty() || installQueueState.active || completedApps.isNotEmpty())) {
+                        val ctxForLaunch = LocalContext.current
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(if (DuoColors.isDark) Color(0xFF2C2420) else Color(0xFFFFF4EE))
                                 .border(1.dp, DuoColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (installQueueState.active) {
-                                Text(
-                                    text = installQueueState.lastMessage.ifBlank {
-                                        "Đang cài ${installQueueState.currentIndex}/${installQueueState.total}: ${installQueueState.currentName}"
+                            if (!installQueueState.active && completedApps.isNotEmpty()) {
+                                FilesInstalledAppsCompleteRow(
+                                    completedApps = completedApps,
+                                    onOpenApp = { pkg ->
+                                        AppPackageManager.launchInstalledApp(ctxForLaunch, pkg)
                                     },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = DuoColors.Accent,
-                                    modifier = Modifier.weight(1f)
+                                    onDismiss = { AppInstallQueue.clearCompleted() }
                                 )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(DuoColors.Surface)
-                                        .border(1.dp, DuoColors.Hairline, CircleShape)
-                                        .duoInteractive(CircleShape) { AppInstallQueue.cancel() }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                            }
+                            if (installQueueState.active || installableApps.isNotEmpty()) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text("Hủy hàng chờ", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
-                                }
-                            } else {
-                                val allAppsChecked = installableApps.isNotEmpty() && checkedInstallIds.size == installableApps.size
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(DuoColors.Surface)
-                                        .border(1.dp, DuoColors.Hairline, CircleShape)
-                                        .duoInteractive(CircleShape) {
-                                            checkedInstallOrder = if (allAppsChecked) emptyList()
-                                            else installableApps.map { it.id }
+                                    if (installQueueState.active) {
+                                        Text(
+                                            text = installQueueState.lastMessage.ifBlank {
+                                                "Đang cài ${installQueueState.currentIndex}/${installQueueState.total}: ${installQueueState.currentName}"
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = DuoColors.Accent,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(DuoColors.Surface)
+                                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                                .duoInteractive(CircleShape) { AppInstallQueue.cancel() }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Text("Hủy hàng chờ", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = DuoColors.InkPrimary)
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        if (allAppsChecked) "Bỏ chọn app" else "Chọn tất cả app (${installableApps.size})",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = DuoColors.InkPrimary
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (checkedInstallIds.isNotEmpty()) DuoColors.Accent else DuoColors.Hairline)
-                                        .duoInteractive(CircleShape, enabled = checkedInstallIds.isNotEmpty()) {
-                                            val byId = sortedTransfers.associateBy { it.id }
-                                            val ordered = checkedInstallOrder.mapNotNull { byId[it] }
-                                            if (ordered.isNotEmpty()) {
-                                                selectionNote = onInstallAppsBatch(ordered)
-                                                checkedInstallOrder = emptyList()
-                                            }
+                                    } else {
+                                        val allAppsChecked = installableApps.isNotEmpty() && checkedInstallIds.size == installableApps.size
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(DuoColors.Surface)
+                                                .border(1.dp, DuoColors.Hairline, CircleShape)
+                                                .duoInteractive(CircleShape) {
+                                                    checkedInstallOrder = if (allAppsChecked) emptyList()
+                                                    else installableApps.map { it.id }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                if (allAppsChecked) "Bỏ chọn app" else "Chọn tất cả app (${installableApps.size})",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = DuoColors.InkPrimary
+                                            )
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.InstallMobile,
-                                        contentDescription = null,
-                                        tint = if (checkedInstallIds.isNotEmpty()) DuoColors.OnAccent else DuoColors.InkMuted,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = if (checkedInstallIds.isNotEmpty()) "Cài đặt ứng dụng (${checkedInstallIds.size})" else "Cài đặt ứng dụng",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (checkedInstallIds.isNotEmpty()) DuoColors.OnAccent else DuoColors.InkMuted
-                                    )
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(if (checkedInstallIds.isNotEmpty()) DuoColors.Accent else DuoColors.Hairline)
+                                                .duoInteractive(CircleShape, enabled = checkedInstallIds.isNotEmpty()) {
+                                                    val byId = sortedTransfers.associateBy { it.id }
+                                                    val ordered = checkedInstallOrder.mapNotNull { byId[it] }
+                                                    if (ordered.isNotEmpty()) {
+                                                        selectionNote = onInstallAppsBatch(ordered)
+                                                        checkedInstallOrder = emptyList()
+                                                    }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.InstallMobile,
+                                                contentDescription = null,
+                                                tint = if (checkedInstallIds.isNotEmpty()) DuoColors.OnAccent else DuoColors.InkMuted,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = if (checkedInstallIds.isNotEmpty()) "Cài đặt ứng dụng (${checkedInstallIds.size})" else "Cài đặt ứng dụng",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (checkedInstallIds.isNotEmpty()) DuoColors.OnAccent else DuoColors.InkMuted
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1472,5 +1491,117 @@ fun FilesScreen(
                 )
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilesInstalledAppsCompleteRow(
+    completedApps: List<com.duo.remote.core.InstalledAppResult>,
+    onOpenApp: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val primary = completedApps.last()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (DuoColors.isDark) Color(0xFF15291C) else Color(0xFFECFDF3))
+            .border(1.dp, Color(0xFF22C55E).copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                Icons.Default.Check,
+                contentDescription = null,
+                tint = Color(0xFF22C55E),
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = if (completedApps.size == 1) {
+                    "Đã cài xong: ${primary.appLabel}"
+                } else {
+                    "Đã cài xong ${completedApps.size} ứng dụng"
+                },
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (DuoColors.isDark) Color(0xFF86EFAC) else Color(0xFF166534),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(DuoColors.Accent)
+                    .duoInteractive(CircleShape) { onOpenApp(primary.packageName) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = null,
+                    tint = DuoColors.OnAccent,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = "Mở ngay",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DuoColors.OnAccent
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(DuoColors.Surface.copy(alpha = 0.7f))
+                    .duoInteractive(CircleShape) { onDismiss() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Ẩn", tint = DuoColors.InkSecondary, modifier = Modifier.size(12.dp))
+            }
+        }
+        if (completedApps.size > 1) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                completedApps.forEach { app ->
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DuoColors.Surface)
+                            .border(1.dp, Color(0xFF22C55E).copy(alpha = 0.5f), CircleShape)
+                            .duoInteractive(CircleShape) { onOpenApp(app.packageName) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = Color(0xFF22C55E),
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            text = "Mở ${app.appLabel}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DuoColors.InkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
     }
 }
