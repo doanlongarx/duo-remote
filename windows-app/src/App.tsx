@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { DownloadCloud, Loader2, X } from 'lucide-react';
 import { WindowsAudioBridge } from './codecs/audioBridge';
 import { alignEven, fitAspectAligned16 } from './codecs/h264Utils';
 import { SyncMusicEngine, SyncMusicTelemetry } from './codecs/syncMusicEngine';
@@ -191,6 +191,8 @@ export const App: React.FC = () => {
   const [downloadingExe, setDownloadingExe] = useState(false);
   const [downloadExePercent, setDownloadExePercent] = useState(0);
   const [downloadedExePath, setDownloadedExePath] = useState('');
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string>('');
+  const lastAutoUpdateCheckMsRef = useRef<number>(0);
 
   // Auto-detect OS language & Fleet-Wide Sync + First-Launch Visual Guide
   const [systemLocale, setSystemLocale] = useState<string>(() => navigator.language || 'en-US');
@@ -1580,6 +1582,41 @@ export const App: React.FC = () => {
     return () => { off?.(); };
   }, []);
 
+  // Automatically detect new DUO releases while app is open (on network recovery, window focus, and every 15m)
+  useEffect(() => {
+    if (!window.duo?.checkOnlineUpdate) return;
+    let alive = true;
+    const runQuietCheck = async (minIntervalMs: number) => {
+      const now = Date.now();
+      if (downloadingExe || now - lastAutoUpdateCheckMsRef.current < minIntervalMs) return;
+      lastAutoUpdateCheckMsRef.current = now;
+      try {
+        const info = await window.duo.checkOnlineUpdate();
+        if (!alive || !info) return;
+        if (info.updateAvailable || !info.error) {
+          setUpdateInfo(info);
+        }
+      } catch {
+        // ignore transient offline errors
+      }
+    };
+    if (hasExternalNetwork) {
+      void runQuietCheck(30_000);
+    }
+    const timer = window.setInterval(() => {
+      if (hasExternalNetwork) void runQuietCheck(14 * 60_000);
+    }, 15 * 60_000);
+    const onFocus = () => {
+      if (hasExternalNetwork) void runQuietCheck(3 * 60_000);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [hasExternalNetwork, downloadingExe]);
+
   const handleDownloadExeUpdate = useCallback(async () => {
     if (!window.duo || !updateInfo) return;
     const url = updateInfo.windowsDownloadUrl;
@@ -1862,6 +1899,7 @@ export const App: React.FC = () => {
 
     const loadInitial = async () => {
       if (!window.duo) return;
+      lastAutoUpdateCheckMsRef.current = Date.now();
       const initResults = await Promise.all([
         window.duo.getHostInfo(),
         window.duo.getAuthState(),
@@ -5373,6 +5411,162 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+
+      {updateInfo?.updateAvailable &&
+        Boolean(updateInfo.latestVersion) &&
+        dismissedUpdateVersion !== updateInfo.latestVersion &&
+        !settingsOpen &&
+        !incomingInstallerOffer && (
+          <div
+            role="dialog"
+            aria-label={`Có phiên bản mới DUO v${updateInfo.latestVersion}`}
+            style={{
+              position: 'fixed',
+              top: 56,
+              right: 20,
+              width: 376,
+              maxWidth: 'calc(100vw - 32px)',
+              zIndex: 9600,
+              borderRadius: 20,
+              background: 'var(--bg-surface)',
+              color: 'var(--ink-primary)',
+              border: '1.5px solid #D95D24',
+              boxShadow: '0 18px 48px rgba(0, 0, 0, 0.28)',
+              padding: 16,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                <div
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 11,
+                    background: '#D95D24',
+                    color: '#FFFFFF',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <DownloadCloud size={18} />
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      letterSpacing: '0.1em',
+                      color: '#D95D24',
+                      fontFamily: 'var(--font-mono)',
+                    }}
+                  >
+                    CẬP NHẬT MỚI · v{updateInfo.currentVersion} → v{updateInfo.latestVersion}
+                  </div>
+                  <div style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                    Có phiên bản mới DUO v{updateInfo.latestVersion}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng thông báo cập nhật"
+                onClick={() => setDismissedUpdateVersion(updateInfo.latestVersion)}
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: '50%',
+                  border: '1px solid var(--border-hairline)',
+                  background: 'var(--bg-canvas)',
+                  color: 'var(--ink-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            {updateInfo.releaseNotes && (
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: 'var(--ink-secondary)',
+                  lineHeight: 1.5,
+                  whiteSpace: 'pre-wrap',
+                  background: 'var(--bg-canvas)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 10,
+                  padding: '8px 10px',
+                  maxHeight: 84,
+                  overflowY: 'auto',
+                }}
+              >
+                {updateInfo.releaseNotes}
+              </div>
+            )}
+
+            {(downloadingExe || (updateBannerMsg && Boolean(downloadedExePath))) && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: '#D95D24' }}>
+                  {updateBannerMsg || `Đang tải... ${Math.max(0, Math.min(100, Math.round(downloadExePercent)))}%`}
+                </div>
+                {downloadingExe && (
+                  <div style={{ height: 6, borderRadius: 99, background: 'var(--bg-canvas)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.max(0, Math.min(100, Math.round(downloadExePercent)))}%`,
+                        background: '#D95D24',
+                        transition: 'width 120ms ease',
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
+              <button
+                type="button"
+                className="btn-pill btn-light"
+                style={{ flex: 0.8, height: 36, fontSize: 12, fontWeight: 600 }}
+                onClick={() => setDismissedUpdateVersion(updateInfo.latestVersion)}
+              >
+                {downloadingExe ? 'Thu gọn' : 'Để sau'}
+              </button>
+              {!downloadingExe && downloadedExePath ? (
+                <button
+                  type="button"
+                  className="btn-pill btn-accent"
+                  style={{ flex: 1.35, height: 36, fontSize: 12.5, fontWeight: 700 }}
+                  onClick={() => void window.duo?.openFilePath?.(downloadedExePath)}
+                >
+                  Mở ngay
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-pill btn-accent"
+                  style={{ flex: 1.35, height: 36, fontSize: 12.5, fontWeight: 700 }}
+                  disabled={downloadingExe}
+                  onClick={() => void handleDownloadExeUpdate()}
+                >
+                  {downloadingExe
+                    ? `Đang tải... ${Math.max(0, Math.min(100, Math.round(downloadExePercent)))}%`
+                    : 'Cập nhật ngay'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
       {updateBannerMsg && (
         <div
