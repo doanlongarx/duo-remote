@@ -1446,6 +1446,19 @@ fun BoxScope.DuoAppModalsHost(
         )
     }
 
+    DuoAutoUpdatePromptHost(
+        client = client,
+        state = state,
+        showSettingsDialog = showSettingsDialog,
+        hasIncomingInstallerOffer = incomingInstallerOffer != null,
+        updateInfo = updateInfo,
+        onUpdateInfo = onUpdateInfo,
+        updateStatusText = updateStatusText,
+        onUpdateStatusText = onUpdateStatusText,
+        downloadingUpdate = downloadingUpdate,
+        onDownloadingUpdate = onDownloadingUpdate
+    )
+
     DuoSpeakerAndIdentifyOverlays(
         state = state,
         fileReceivedToast = fileReceivedToast,

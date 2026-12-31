@@ -1,5 +1,6 @@
 package com.duo.remote.ui
 
+import android.content.Intent
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
@@ -7,6 +8,9 @@ import android.net.Uri
 import android.os.Build
 import android.view.Surface
 import android.view.TextureView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -28,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +47,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -2335,6 +2341,302 @@ private fun DuoSecondaryIntroOverlay(overlay: ModeLoadingOverlayState) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+/**
+ * Automatically checks GitHub Releases for a newer DUO version (on network recovery, app resume,
+ * and every 15 minutes while open) and immediately presents an in-app Update Notification dialog
+ * the moment a new version is detected (without interrupting active remote-control streaming).
+ */
+@Composable
+fun DuoAutoUpdatePromptHost(
+    client: DuoClient,
+    state: DuoUiState,
+    showSettingsDialog: Boolean,
+    hasIncomingInstallerOffer: Boolean,
+    updateInfo: AppUpdateInfo?,
+    onUpdateInfo: (AppUpdateInfo?) -> Unit,
+    updateStatusText: String,
+    onUpdateStatusText: (String) -> Unit,
+    downloadingUpdate: Boolean,
+    onDownloadingUpdate: (Boolean) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val hasExternalNetwork by client.hasExternalNetwork.collectAsState()
+    val updaterPct by client.appUpdater.downloadProgressPct.collectAsState()
+    val updaterBusy by client.appUpdater.isDownloading.collectAsState()
+    val isDownloadingNow = downloadingUpdate || updaterBusy
+
+    var dismissedVersion by remember { mutableStateOf("") }
+    var lastCheckMs by remember { mutableStateOf(0L) }
+
+    val runQuietCheck: (Long) -> Unit = { minIntervalMs ->
+        val now = System.currentTimeMillis()
+        if (hasExternalNetwork && !isDownloadingNow && now - lastCheckMs >= minIntervalMs) {
+            lastCheckMs = now
+            scope.launch {
+                val info = client.appUpdater.checkForUpdate()
+                if (info.error == null || info.updateAvailable) {
+                    onUpdateInfo(info)
+                }
+            }
+        }
+    }
+
+    // Immediate check whenever external network comes online (if startup check hasn't succeeded yet)
+    // + periodic 15-minute check while app stays open
+    LaunchedEffect(hasExternalNetwork) {
+        if (!hasExternalNetwork) return@LaunchedEffect
+        kotlinx.coroutines.delay(1500L)
+        if (updateInfo == null || updateInfo.error != null) {
+            runQuietCheck(15_000L)
+        }
+        while (true) {
+            kotlinx.coroutines.delay(15 * 60_000L)
+            runQuietCheck(14 * 60_000L)
+        }
+    }
+
+    // Re-check when returning to DUO from background (throttled to at most once every 3 minutes)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, hasExternalNetwork) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                runQuietCheck(3 * 60_000L)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val latestVer = updateInfo?.latestVersion?.trim().orEmpty()
+    val shouldShowPrompt = updateInfo?.updateAvailable == true &&
+        latestVer.isNotBlank() &&
+        dismissedVersion != latestVer &&
+        !showSettingsDialog &&
+        !hasIncomingInstallerOffer &&
+        !state.streamActive
+
+    if (!shouldShowPrompt) return
+
+    val apkUrl = updateInfo?.apkDownloadUrl.orEmpty()
+    val savedUpdatePct = remember(apkUrl, isDownloadingNow) {
+        client.appUpdater.getResumableProgressPct(apkUrl)
+    }
+
+    Dialog(
+        onDismissRequest = { dismissedVersion = latestVer },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 460.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(DuoColors.Surface)
+                .border(1.5.dp, DuoColors.Accent, RoundedCornerShape(24.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DuoColors.Accent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.InstallMobile,
+                            contentDescription = null,
+                            tint = DuoColors.OnAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "CẬP NHẬT MỚI",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp,
+                            color = DuoColors.Accent
+                        )
+                        Text(
+                            text = "Có phiên bản mới DUO v$latestVer",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DuoColors.InkPrimary
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, CircleShape)
+                        .duoInteractive(CircleShape) { dismissedVersion = latestVer },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Đóng",
+                        tint = DuoColors.InkPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = "Phiên bản hiện tại v${updateInfo?.currentVersion ?: AppUpdater.CURRENT_VERSION} → v$latestVer đã sẵn sàng cài đặt.",
+                fontSize = 12.5.sp,
+                color = DuoColors.InkSecondary
+            )
+
+            val notes = updateInfo?.releaseNotes?.trim().orEmpty()
+            if (notes.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 120.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DuoColors.Canvas)
+                        .border(1.dp, DuoColors.Hairline, RoundedCornerShape(12.dp))
+                        .padding(10.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = notes,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = DuoColors.InkSecondary
+                    )
+                }
+            }
+
+            if (isDownloadingNow || updateStatusText.isNotBlank()) {
+                val livePct = if (updaterPct > 0) updaterPct else savedUpdatePct
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = updateStatusText.ifBlank { "Đang tải v$latestVer · ${livePct.coerceIn(0, 100)}%" },
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DuoColors.Accent
+                    )
+                    if (isDownloadingNow) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CircleShape)
+                                .background(DuoColors.Canvas)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth((livePct / 100f).coerceIn(0f, 1f))
+                                    .height(6.dp)
+                                    .clip(CircleShape)
+                                    .background(DuoColors.Accent)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = { dismissedVersion = latestVer },
+                    modifier = Modifier
+                        .weight(0.85f)
+                        .height(42.dp)
+                        .duoFocusRing(CircleShape),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, DuoColors.Hairline),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DuoColors.Canvas,
+                        contentColor = DuoColors.InkPrimary
+                    )
+                ) {
+                    Text(
+                        text = if (isDownloadingNow) "Thu gọn" else "Để sau",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DuoColors.InkPrimary
+                    )
+                }
+                Button(
+                    onClick = {
+                        if (isDownloadingNow) return@Button
+                        if (apkUrl.isBlank()) {
+                            val html = updateInfo?.htmlUrl.orEmpty()
+                            if (html.isNotBlank()) {
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(html)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
+                            return@Button
+                        }
+                        scope.launch {
+                            onDownloadingUpdate(true)
+                            onUpdateStatusText(
+                                if (savedUpdatePct > 0) "Đang tải tiếp v$latestVer từ $savedUpdatePct%..."
+                                else "Đang tải v$latestVer · 0%"
+                            )
+                            val res = client.appUpdater.downloadAndInstallApk(
+                                apkUrl = apkUrl,
+                                onProgress = { pct -> onUpdateStatusText("Đang tải v$latestVer · $pct%") },
+                                onStatus = { msg -> onUpdateStatusText(msg) },
+                                targetVersion = latestVer
+                            )
+                            onDownloadingUpdate(false)
+                            if (res.isSuccess) {
+                                onUpdateStatusText("Đã tải xong v$latestVer — đang mở trình cài đặt DUO")
+                                dismissedVersion = latestVer
+                            } else {
+                                onUpdateStatusText(res.exceptionOrNull()?.message ?: "Lỗi tải cập nhật")
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1.35f)
+                        .height(42.dp)
+                        .duoFocusRing(CircleShape, Color.White),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DuoColors.Accent,
+                        contentColor = DuoColors.OnAccent
+                    )
+                ) {
+                    val livePct = if (updaterPct > 0) updaterPct else savedUpdatePct
+                    Text(
+                        text = when {
+                            isDownloadingNow -> "Đang tải... ${livePct.coerceIn(0, 100)}%"
+                            savedUpdatePct > 0 -> "Tiếp tục ($savedUpdatePct%)"
+                            else -> "Cập nhật ngay"
+                        },
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DuoColors.OnAccent
+                    )
+                }
+            }
         }
     }
 }
