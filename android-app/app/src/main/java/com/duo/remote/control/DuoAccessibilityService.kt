@@ -143,8 +143,83 @@ open class DuoAccessibilityService : AccessibilityService() {
         @Volatile
         private var lastSelfHealMs: Long = 0L
 
+        private val upgradeRestoreRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
         @Volatile
         private var settingsObserverRegistered: Boolean = false
+
+        private fun readPackageUpdateStamp(context: Context): Pair<Long, Long> {
+            return runCatching {
+                val pm = context.applicationContext.packageManager
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(
+                        context.packageName,
+                        android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(context.packageName, 0)
+                }
+                val vc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    info.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    info.versionCode.toLong()
+                }
+                info.lastUpdateTime to vc
+            }.getOrDefault(0L to 0L)
+        }
+
+        fun hasWriteSecureSettings(context: Context): Boolean =
+            context.applicationContext.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+
+        /**
+         * Immediately ensures DUO's AccessibilityService is listed in `ENABLED_ACCESSIBILITY_SERVICES`
+         * and `ACCESSIBILITY_ENABLED = 1` via `WRITE_SECURE_SETTINGS` without disturbing any other
+         * enabled AccessibilityService (e.g., VeloTrans, SteadyKey VN).
+         */
+        fun enableDirectlyViaSecureSettings(context: Context, forceCycleIfStuck: Boolean = false): Boolean {
+            val appCtx = context.applicationContext
+            if (!hasWriteSecureSettings(appCtx)) return false
+            ensureComponentEnabled(appCtx)
+            return runCatching {
+                val cr = appCtx.contentResolver
+                val prefs = appCtx.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
+                val canonicalPrimary = "${appCtx.packageName}/${DuoAccessibilityService::class.java.name}"
+                val fullList = Settings.Secure.getString(
+                    cr,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ).orEmpty()
+                val entries = fullList.split(':').map { it.trim() }.filter { it.isNotEmpty() }
+                val alreadyListed = entries.any { isDuoAccessibilityEntry(it, appCtx.packageName) }
+                val withoutSelf = entries.filterNot { isDuoAccessibilityEntry(it, appCtx.packageName) }
+                val savedRestoreCmp = prefs.getString("a11y_restore_component", null)
+                    ?.takeIf { it.isNotBlank() && isDuoAccessibilityEntry(it, appCtx.packageName) }
+                val primaryRestore = savedRestoreCmp ?: canonicalPrimary
+
+                if (alreadyListed && forceCycleIfStuck && instance == null) {
+                    Settings.Secure.putString(
+                        cr,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        withoutSelf.joinToString(":")
+                    )
+                    Thread.sleep(260L)
+                }
+                if (!alreadyListed || (forceCycleIfStuck && instance == null)) {
+                    Settings.Secure.putString(
+                        cr,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        (withoutSelf + primaryRestore).distinct().joinToString(":")
+                    )
+                }
+                Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+                refreshSettingsEnabledState(appCtx)
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "enableDirectlyViaSecureSettings failed: ${err.message}")
+            }.getOrDefault(false)
+        }
 
         private val DUO_A11Y_CLASS_KEYWORDS = listOf(
             "duoaccessibilityservice",
@@ -253,10 +328,13 @@ open class DuoAccessibilityService : AccessibilityService() {
                 }.getOrDefault(false)
             } else true
             if (matchedSettings || matchedManager) {
+                val (updTime, verCode) = readPackageUpdateStamp(context)
                 runCatching {
                     context.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
                         .edit()
                         .putBoolean("a11y_granted_once", true)
+                        .putLong("a11y_last_update_time", updTime)
+                        .putLong("a11y_last_version_code", verCode)
                         .apply()
                 }
                 return true
@@ -265,33 +343,37 @@ open class DuoAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * Cleanly unbinds DUO's AccessibilityService on Android 9 (API <= 28) right BEFORE an APK upgrade
-         * installs so AOSP Pie's AccessibilityManagerService never traps the component in `CR FGSA DEAD`
-         * (`userState.mBindingServices` deadlock). `restoreAfterUpgradeIfNeeded()` re-enables it cleanly
-         * after `ACTION_MY_PACKAGE_REPLACED`.
+         * Prepares AccessibilityService before an in-app APK upgrade on ALL Android versions
+         * (including Huawei HarmonyOS / EMUI which strips sideloaded AccessibilityServices on update).
+         * On Android 9 (API <= 28), also performs a clean pre-unbind so AOSP Pie's AMS never deadlocks
+         * in `CR FGSA DEAD`. `restoreAfterUpgradeIfNeeded()` automatically re-enables it after upgrade.
          */
         fun prepareCleanUpgradeOnAndroid9(context: Context) {
-            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return
             val appCtx = context.applicationContext
-            val hasSecurePerm = appCtx.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-            if (!hasSecurePerm) return
-            if (instance == null && !isEnabledInOsSettings(appCtx)) return
+            val prefs = appCtx.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
+            val wasActive = instance != null || isEnabledInOsSettings(appCtx) || prefs.getBoolean("a11y_granted_once", false)
+            if (!wasActive) return
+
+            val cr = appCtx.contentResolver
+            val fullList = runCatching {
+                Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+            }.getOrDefault("")
+            val entries = fullList.split(':').map { it.trim() }.filter { it.isNotEmpty() }
+            val activeDuoEntry = entries.lastOrNull { isDuoAccessibilityEntry(it, appCtx.packageName) }
+                ?: "${appCtx.packageName}/${DuoAccessibilityService::class.java.name}"
+
             runCatching {
-                val cr = appCtx.contentResolver
-                val fullList = Settings.Secure.getString(
-                    cr,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                ).orEmpty()
-                val entries = fullList.split(':').map { it.trim() }.filter { it.isNotEmpty() }
-                val activeDuoEntry = entries.lastOrNull { isDuoAccessibilityEntry(it, appCtx.packageName) }
-                    ?: "${appCtx.packageName}/${DuoAccessibilityService::class.java.name}"
-                val withoutSelf = entries.filterNot { isDuoAccessibilityEntry(it, appCtx.packageName) }
-                appCtx.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
-                    .edit()
+                prefs.edit()
+                    .putBoolean("a11y_granted_once", true)
                     .putBoolean("a11y_restore_after_update", true)
                     .putString("a11y_restore_component", activeDuoEntry)
-                    .apply()
+                    .commit()
+            }
+
+            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return
+            if (!hasWriteSecureSettings(appCtx)) return
+            runCatching {
+                val withoutSelf = entries.filterNot { isDuoAccessibilityEntry(it, appCtx.packageName) }
                 Settings.Secure.putString(
                     cr,
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
@@ -305,44 +387,125 @@ open class DuoAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * Restores DUO AccessibilityService after an APK upgrade or device boot on Android 9,
-         * waiting briefly so PackageManager's `pkg removed` force-stop finishes before binding.
+         * Restores DUO AccessibilityService after an APK upgrade, reinstall, or device boot on ALL
+         * Android / HarmonyOS versions when `WRITE_SECURE_SETTINGS` is granted.
+         * Uses staggered verification passes (+450ms, +1800ms, +4400ms) so HarmonyOS 4.x's delayed
+         * post-install stripping of `enabled_accessibility_services` is defeated automatically.
          */
-        fun restoreAfterUpgradeIfNeeded(context: Context) {
+        fun restoreAfterUpgradeIfNeeded(
+            context: Context,
+            fromUpgradeOrBoot: Boolean = true,
+            onFinished: (() -> Unit)? = null
+        ) {
             val appCtx = context.applicationContext
             val prefs = appCtx.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
+            val (curUpdateTime, curVersionCode) = readPackageUpdateStamp(appCtx)
+            val savedUpdateTime = prefs.getLong("a11y_last_update_time", 0L)
+            val savedVersionCode = prefs.getLong("a11y_last_version_code", 0L)
+            val packageUpdated = (savedUpdateTime > 0L && curUpdateTime != savedUpdateTime) ||
+                (savedVersionCode > 0L && curVersionCode != savedVersionCode)
             val pendingRestore = prefs.getBoolean("a11y_restore_after_update", false)
-            if (!pendingRestore && (Build.VERSION.SDK_INT > Build.VERSION_CODES.P || instance != null)) {
+            val grantedOnce = if (prefs.contains("a11y_granted_once")) {
+                prefs.getBoolean("a11y_granted_once", false)
+            } else {
+                hasWriteSecureSettings(appCtx)
+            }
+
+            if (!fromUpgradeOrBoot && !pendingRestore && !packageUpdated) {
+                if (isEnabledInOsSettings(appCtx) && instance != null) {
+                    prefs.edit()
+                        .putLong("a11y_last_update_time", curUpdateTime)
+                        .putLong("a11y_last_version_code", curVersionCode)
+                        .apply()
+                }
+                onFinished?.invoke()
                 return
             }
-            Handler(Looper.getMainLooper()).postDelayed({
-                attemptSelfHealRebind(appCtx)
-            }, 950L)
+
+            if (!(grantedOnce || pendingRestore) || !hasWriteSecureSettings(appCtx)) {
+                onFinished?.invoke()
+                return
+            }
+
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    attemptSelfHealRebind(appCtx, forceRestoreIfGrantedOnce = true)
+                    onFinished?.invoke()
+                }, 950L)
+                return
+            }
+
+            if (!upgradeRestoreRunning.compareAndSet(false, true)) {
+                onFinished?.invoke()
+                return
+            }
+
+            Thread({
+                try {
+                    val delaysMs = if (fromUpgradeOrBoot) {
+                        longArrayOf(450L, 1650L, 2600L)
+                    } else {
+                        longArrayOf(150L, 1500L, 2200L)
+                    }
+                    for ((idx, delayMs) in delaysMs.withIndex()) {
+                        Thread.sleep(delayMs)
+                        val listed = isEnabledInOsSettings(appCtx)
+                        val connected = instance != null
+                        if (!listed || !connected) {
+                            Log.i(
+                                TAG,
+                                "Auto-restoring DUO AccessibilityService after upgrade (pass=${idx + 1}, listed=$listed, connected=$connected)"
+                            )
+                            enableDirectlyViaSecureSettings(appCtx, forceCycleIfStuck = (idx > 0))
+                        } else if (idx >= 1) {
+                            // Confirmed bound & listed after HarmonyOS post-install window
+                            break
+                        }
+                    }
+                    if (instance != null || isEnabledInOsSettings(appCtx)) {
+                        prefs.edit()
+                            .putBoolean("a11y_granted_once", true)
+                            .putBoolean("a11y_restore_after_update", false)
+                            .putLong("a11y_last_update_time", curUpdateTime)
+                            .putLong("a11y_last_version_code", curVersionCode)
+                            .apply()
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "restoreAfterUpgradeIfNeeded failed: ${t.message}")
+                } finally {
+                    upgradeRestoreRunning.set(false)
+                    onFinished?.invoke()
+                }
+            }, "duo-a11y-upgrade-restore").apply {
+                isDaemon = true
+                start()
+            }
         }
 
         /**
-         * Revives a stuck AccessibilityService binding (e.g. Android 9 `CR FGSA DEAD` after an APK update)
+         * Revives a stuck AccessibilityService binding (e.g. Android 9 `CR FGSA DEAD` after an APK update,
+         * or Huawei HarmonyOS stripping `enabled_accessibility_services` after an update)
          * WITHOUT EVER disabling the primary `DuoAccessibilityService` component in PackageManager!
-         * - Phase 1: When `WRITE_SECURE_SETTINGS` is granted, cycles DUO's entry inside
-         *   `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` and waits up to 900ms for binding.
-         * - Phase 2 (Android 9 / API <= 28 ONLY): If the primary component is permanently trapped in
-         *   system_server's `userState.mBindingServices` (`CR FGSA DEAD` AOSP Pie bug), promotes a
-         *   fresh disabled-by-default recovery subclass (`DuoAccessibilityRecoveryService` /
-         *   `DuoAccessibilityStandbyService`) so native 0ms touch/key control works immediately without reboot!
          */
-        fun attemptSelfHealRebind(context: Context): Boolean {
+        fun attemptSelfHealRebind(context: Context, forceRestoreIfGrantedOnce: Boolean = false): Boolean {
             val appCtx = context.applicationContext
             ensureComponentEnabled(appCtx)
             refreshSettingsEnabledState(appCtx)
             if (instance != null) return true
             val prefs = appCtx.getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
             val pendingRestore = prefs.getBoolean("a11y_restore_after_update", false)
-            if (!pendingRestore && !isEnabledInOsSettings(appCtx)) return false
+            val (curUpdateTime, curVersionCode) = readPackageUpdateStamp(appCtx)
+            val savedUpdateTime = prefs.getLong("a11y_last_update_time", 0L)
+            val savedVersionCode = prefs.getLong("a11y_last_version_code", 0L)
+            val packageUpdated = (savedUpdateTime > 0L && curUpdateTime != savedUpdateTime) ||
+                (savedVersionCode > 0L && curVersionCode != savedVersionCode)
+            val grantedOnce = prefs.getBoolean("a11y_granted_once", false)
+            val allowRestoreWhenUnlisted = pendingRestore ||
+                (grantedOnce && (packageUpdated || forceRestoreIfGrantedOnce))
+            if (!allowRestoreWhenUnlisted && !isEnabledInOsSettings(appCtx)) return false
             val now = System.currentTimeMillis()
             if (now - lastSelfHealMs < 10_000L) return false
-            val hasSecurePerm = appCtx.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-            if (!hasSecurePerm) return false
+            if (!hasWriteSecureSettings(appCtx)) return false
             lastSelfHealMs = now
 
             Thread({
@@ -436,7 +599,11 @@ open class DuoAccessibilityService : AccessibilityService() {
                     }
 
                     if (instance != null) {
-                        prefs.edit().putBoolean("a11y_restore_after_update", false).apply()
+                        prefs.edit()
+                            .putBoolean("a11y_restore_after_update", false)
+                            .putLong("a11y_last_update_time", curUpdateTime)
+                            .putLong("a11y_last_version_code", curVersionCode)
+                            .apply()
                     }
                     refreshSettingsEnabledState(appCtx)
                 }.onFailure { err ->
@@ -537,10 +704,13 @@ open class DuoAccessibilityService : AccessibilityService() {
         _enabled.value = true
         _settingsEnabled.value = true
         runCatching {
+            val (updTime, verCode) = readPackageUpdateStamp(this)
             getSharedPreferences("duo_perm_prefs", Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean("a11y_granted_once", true)
                 .putBoolean("a11y_restore_after_update", false)
+                .putLong("a11y_last_update_time", updTime)
+                .putLong("a11y_last_version_code", verCode)
                 .apply()
         }
         Log.i(TAG, "${this::class.java.simpleName} connected and ready")

@@ -72,5 +72,69 @@ class UsbFrameCodecTest {
             UsbFrameCodec.DeviceClassification.IGNORE,
             UsbFrameCodec.classifyUsbDevice(0x2109, 0x2817, 0x09, listOf(0x09))
         )
+        // Internal MediaTek MT7663 Wi-Fi/BT combo chip on MiBox (0x0E8D:0x7663) -> MUST be ignored!
+        assertEquals(
+            UsbFrameCodec.DeviceClassification.IGNORE,
+            UsbFrameCodec.classifyUsbDevice(
+                vendorId = 0x0E8D,
+                productId = 0x7663,
+                deviceClass = 0xEF,
+                interfaceClasses = listOf(0xE0, 0xE0, 0xFF),
+                interfaceSubclasses = listOf(0x01, 0x01, 0xFF),
+                interfaceProtocols = listOf(0x01, 0x01, 0xFF),
+                productName = "Wireless_Device",
+                interfaceNames = listOf("BT_ACL_If", "BT_SCO_If", "WiFi_If")
+            )
+        )
+        // Generic Bluetooth HCI USB dongle (any vendor) -> MUST be ignored!
+        assertEquals(
+            UsbFrameCodec.DeviceClassification.IGNORE,
+            UsbFrameCodec.classifyUsbDevice(
+                vendorId = 0x0BDA,
+                productId = 0x8771,
+                deviceClass = 0xE0,
+                interfaceClasses = listOf(0xE0),
+                interfaceSubclasses = listOf(0x01),
+                interfaceProtocols = listOf(0x01),
+                productName = "Bluetooth Radio",
+                interfaceNames = emptyList()
+            )
+        )
+        // Real MediaTek Android phone (MTP + ADB, NOT MT76xx/79xx wireless chip) -> still recognized!
+        assertEquals(
+            UsbFrameCodec.DeviceClassification.ANDROID_HANDSHAKE,
+            UsbFrameCodec.classifyUsbDevice(
+                vendorId = 0x0E8D,
+                productId = 0x2008,
+                deviceClass = 0x00,
+                interfaceClasses = listOf(0x06, 0xFF),
+                interfaceSubclasses = listOf(0x01, 0x42),
+                interfaceProtocols = listOf(0x01, 0x01),
+                productName = "Android Phone",
+                interfaceNames = listOf("MTP", "ADB Interface")
+            )
+        )
+        // Composite Hi-Res USB DAC (XMOS / FiiO / Topping: IAD 0xEF + CLASS_AUDIO 0x01 + DFU/Vendor 0xFF) -> MUST be ignored!
+        assertEquals(
+            UsbFrameCodec.DeviceClassification.IGNORE,
+            UsbFrameCodec.classifyUsbDevice(
+                vendorId = 0x20B1,
+                productId = 0x3008,
+                deviceClass = 0xEF,
+                interfaceClasses = listOf(0x01, 0x01, 0xFE, 0xFF),
+                productName = "XMOS USB Audio 2.0 DAC"
+            )
+        )
+        // OEM-VID USB-C Audio Dongle (e.g. Huawei 0x12D1 / Samsung 0x04E8 / Sony 0x0FCE with CLASS_AUDIO 0x01 + HID 0x03) -> MUST be ignored!
+        assertEquals(
+            UsbFrameCodec.DeviceClassification.IGNORE,
+            UsbFrameCodec.classifyUsbDevice(
+                vendorId = 0x12D1,
+                productId = 0x3A07,
+                deviceClass = 0x00,
+                interfaceClasses = listOf(0x01, 0x01, 0x01, 0x03),
+                productName = "HUAWEI USB-C HEADSET"
+            )
+        )
     }
 }

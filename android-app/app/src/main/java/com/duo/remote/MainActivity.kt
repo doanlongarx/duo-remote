@@ -242,11 +242,22 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread { applyScreenRotation(rotation) }
             }
             onOpenAccessibilityRequested = {
-                runOnUiThread {
-                    runCatching {
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Thread({
+                    val enabled = DuoAccessibilityService.enableDirectlyViaSecureSettings(
+                        applicationContext,
+                        forceCycleIfStuck = true
+                    )
+                    if (!enabled) {
+                        runOnUiThread {
+                            runCatching {
+                                startActivity(
+                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
                     }
-                }
+                }, "duo-a11y-open").start()
             }
             onScreenBlankChanged = { blank ->
                 runOnUiThread { applyScreenDimMode(blank) }
@@ -643,6 +654,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        DuoAccessibilityService.restoreAfterUpgradeIfNeeded(applicationContext, fromUpgradeOrBoot = false)
         hideSystemStatusBars()
         applyWindowKeepAwakeState()
         client.setForegroundState(true)
@@ -964,10 +976,13 @@ private fun DuoAndroidApp(
 
     LaunchedEffect(Unit) {
         updateInfo = client.appUpdater.checkForUpdate()
-        speedSnapshot = NetworkSpeedMonitor.runFullTest(appCtx)
+        // Lightweight zero-traffic RF link check on startup (full 2.5MB speedtest only runs when user taps DUO logo!)
+        speedSnapshot = NetworkSpeedMonitor.inspectQuickLink(appCtx)
         while (true) {
-            kotlinx.coroutines.delay(90_000L)
-            speedSnapshot = NetworkSpeedMonitor.runFullTest(appCtx)
+            kotlinx.coroutines.delay(60_000L)
+            if (speedSnapshot.testedAtMs == 0L) {
+                speedSnapshot = NetworkSpeedMonitor.inspectQuickLink(appCtx)
+            }
         }
     }
 

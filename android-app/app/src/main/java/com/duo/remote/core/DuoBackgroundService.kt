@@ -48,14 +48,33 @@ class DuoBackgroundService : Service() {
         var instance: DuoBackgroundService? = null
             private set
 
+        @Volatile
+        private var lastSyncedSummary: String = ""
+
+        @Volatile
+        private var lastStartRequestMs: Long = 0L
+
         fun syncState(context: Context, active: Boolean, summary: String) {
             val appCtx = context.applicationContext
             if (active) {
+                val inst = instance
+                if (isRunning && inst != null) {
+                    // Zero Binder IPC & zero startForegroundService storm when summary hasn't changed!
+                    if (summary == lastSyncedSummary) return
+                    lastSyncedSummary = summary
+                    inst.updateSummaryThrottled(summary)
+                    return
+                }
+                val now = System.currentTimeMillis()
+                if (summary == lastSyncedSummary && now - lastStartRequestMs < 1500L) return
+                lastSyncedSummary = summary
+                lastStartRequestMs = now
                 val intent = Intent(appCtx, DuoBackgroundService::class.java).apply {
                     putExtra(EXTRA_SUMMARY, summary)
                 }
                 runCatching { ContextCompat.startForegroundService(appCtx, intent) }
             } else {
+                lastSyncedSummary = ""
                 instance?.updateFallbackCursor(false, 0.5f, 0.5f, 1f, "crosshair")
                 if (isRunning) {
                     runCatching { appCtx.stopService(Intent(appCtx, DuoBackgroundService::class.java)) }
@@ -148,9 +167,42 @@ class DuoBackgroundService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    @Volatile
     private var lastSummary = "Đang chạy nền (Đã khóa chống tắt nhầm · KVM, Tệp & Nhạc)"
+    @Volatile
+    private var lastNotifPostedSummary = ""
+    @Volatile
+    private var lastNotifPostMs = 0L
+    private var pendingNotifRunnable: Runnable? = null
     private var fallbackCursorView: KvmPointerView? = null
     private val hideFallbackRunnable = Runnable { removeFallbackCursor() }
+
+    fun updateSummaryThrottled(summary: String) {
+        if (summary.isBlank() || summary == lastSummary) return
+        lastSummary = summary
+        mainHandler.post {
+            pendingNotifRunnable?.let { mainHandler.removeCallbacks(it) }
+            val now = System.currentTimeMillis()
+            val elapsed = now - lastNotifPostMs
+            val postNow = Runnable {
+                pendingNotifRunnable = null
+                val s = lastSummary
+                if (!isRunning || s == lastNotifPostedSummary) return@Runnable
+                lastNotifPostedSummary = s
+                lastNotifPostMs = System.currentTimeMillis()
+                runCatching {
+                    val nm = getSystemService(NotificationManager::class.java)
+                    nm?.notify(NOTIF_ID, buildNotification(s))
+                }
+            }
+            if (elapsed >= 1500L) {
+                postNow.run()
+            } else {
+                pendingNotifRunnable = postNow
+                mainHandler.postDelayed(postNow, 1500L - elapsed)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -158,6 +210,7 @@ class DuoBackgroundService : Service() {
         instance = this
         createNotificationChannel()
         acquireLocks()
+        DuoAccessibilityService.restoreAfterUpgradeIfNeeded(applicationContext, fromUpgradeOrBoot = false)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -177,6 +230,9 @@ class DuoBackgroundService : Service() {
             ?.takeIf { it.isNotBlank() }
             ?: lastSummary
         lastSummary = summary
+        lastSyncedSummary = summary
+        lastNotifPostedSummary = summary
+        lastNotifPostMs = System.currentTimeMillis()
 
         val notif = buildNotification(summary)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -383,6 +439,7 @@ class DuoBackgroundService : Service() {
             .setContentTitle("DUO đang chạy ẩn · Đã khóa nền đa nhiệm")
             .setContentText(summary)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
             .addAction(
                 Notification.Action.Builder(null, "Ngắt kết nối", piStop).build()

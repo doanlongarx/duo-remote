@@ -562,8 +562,11 @@ fun DuoSettingsModal(
                                         Text("Kiểm tra bản mới", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DuoColors.Accent)
                                     }
                                     if (updateInfo?.updateAvailable == true && !updateInfo.apkDownloadUrl.isBlank()) {
-                                        val savedUpdatePct = remember(updateInfo.apkDownloadUrl, isDownloadingNow) {
-                                            client.appUpdater.getResumableProgressPct(updateInfo.apkDownloadUrl)
+                                        var savedUpdatePct by remember(updateInfo.apkDownloadUrl) { mutableStateOf(0) }
+                                        LaunchedEffect(updateInfo.apkDownloadUrl, isDownloadingNow) {
+                                            savedUpdatePct = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                client.appUpdater.getResumableProgressPct(updateInfo.apkDownloadUrl)
+                                            }
                                         }
                                         Button(
                                             onClick = {
@@ -2423,8 +2426,11 @@ fun DuoAutoUpdatePromptHost(
     if (!shouldShowPrompt) return
 
     val apkUrl = updateInfo?.apkDownloadUrl.orEmpty()
-    val savedUpdatePct = remember(apkUrl, isDownloadingNow) {
-        client.appUpdater.getResumableProgressPct(apkUrl)
+    var savedUpdatePct by remember(apkUrl) { mutableStateOf(0) }
+    LaunchedEffect(apkUrl, isDownloadingNow) {
+        savedUpdatePct = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            client.appUpdater.getResumableProgressPct(apkUrl)
+        }
     }
 
     Dialog(

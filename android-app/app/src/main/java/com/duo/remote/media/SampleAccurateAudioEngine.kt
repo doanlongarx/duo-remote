@@ -35,7 +35,9 @@ data class SampleSyncStats(
 class SampleAccurateAudioEngine(
     private val ptpClock: PtpClockEngine,
     private val onStats: (SampleSyncStats) -> Unit = {},
-    private val onTrackCompleted: () -> Unit = {}
+    private val onTrackCompleted: () -> Unit = {},
+    private val onPlaybackStarted: () -> Unit = {},
+    private val onPlaybackStopped: () -> Unit = {}
 ) {
     companion object {
         const val DEFAULT_SR = 48000
@@ -264,6 +266,7 @@ class SampleAccurateAudioEngine(
         audioTrack = track
         trackSampleRate = sr
         threadRunning = true
+        runCatching { onPlaybackStarted() }
 
         // Downstream AudioFlinger/HDMI sink latency excluding AudioTrack's own buffer (prevents double counting!)
         val bufMs = (track.bufferSizeInFrames * 1000) / sr
@@ -312,6 +315,7 @@ class SampleAccurateAudioEngine(
             var lastL = 0f
             var lastR = 0f
             var curVolume = volume
+            var silentIdleBlocks = 0
             val volRampCoef = (1.0 - kotlin.math.exp(-4.6 / (sr * 0.025).coerceAtLeast(1.0))).toFloat()
 
             while (threadRunning) {
@@ -420,7 +424,7 @@ class SampleAccurateAudioEngine(
 
                 if (!snapPlaying || snapGen <= 0 || blockEndHostUs <= effectiveOriginUs) {
                     blockPeak = 0f
-                    // Silent warm keep-alive (smooth exponential decay prevents clicks on pause)
+                    // Smooth exponential decay prevents clicks on pause
                     for (i in 0 until BLOCK_FRAMES) {
                         lastL *= 0.88f
                         lastR *= 0.88f
@@ -429,7 +433,20 @@ class SampleAccurateAudioEngine(
                         outShorts[i * 2] = (lastL * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
                         outShorts[i * 2 + 1] = (lastR * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
                     }
+                    // Release AudioTrack cleanly after ~1.5s of paused/stopped idle so audioserver
+                    // and USB DAC never stay pinned by DUO when the user switches to another audio app!
+                    if (!snapPlaying || snapGen <= 0) {
+                        silentIdleBlocks++
+                        if (silentIdleBlocks >= 150) {
+                            DuoLogger.info("audio", "SampleAccurateAudioEngine idle >1.5s -> releasing AudioTrack cleanly")
+                            releaseTrackFromRenderThread()
+                            break
+                        }
+                    } else {
+                        silentIdleBlocks = 0
+                    }
                 } else {
+                    silentIdleBlocks = 0
                     var startOut = 0
                     if (nextOutHostUs < effectiveOriginUs) {
                         // Sub-sample alignment onto exact Beat-1 inside this block
@@ -618,7 +635,24 @@ class SampleAccurateAudioEngine(
     }
 
     @Synchronized
+    private fun releaseTrackFromRenderThread() {
+        val wasActive = threadRunning || audioTrack != null
+        threadRunning = false
+        renderThread = null
+        val t = audioTrack
+        audioTrack = null
+        trackSampleRate = 0
+        runCatching {
+            t?.pause()
+            t?.flush()
+            t?.release()
+        }
+        if (wasActive) runCatching { onPlaybackStopped() }
+    }
+
+    @Synchronized
     private fun stopRenderLoop() {
+        val wasActive = threadRunning || audioTrack != null
         threadRunning = false
         renderThread?.interrupt()
         renderThread = null
@@ -630,5 +664,6 @@ class SampleAccurateAudioEngine(
             t?.flush()
             t?.release()
         }
+        if (wasActive) runCatching { onPlaybackStopped() }
     }
 }

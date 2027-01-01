@@ -80,20 +80,82 @@ object UsbFrameCodec {
     private const val CLASS_PRINTER = 0x07
     private const val CLASS_MASS_STORAGE = 0x08
     private const val CLASS_HUB = 0x09
-    private const val CLASS_WIRELESS = 0xE0 // RNDIS / NCM
+    private const val CLASS_WIRELESS = 0xE0 // Bluetooth HCI (01/01) or RNDIS (01/03)
     private const val CLASS_VENDOR_SPEC = 0xFF // ADB / MTP vendor / AOA
+
+    private const val SUBCLASS_RF = 0x01
+    private const val PROTOCOL_BT_HCI = 0x01
+
+    private val WIRELESS_NAME_HINTS = listOf(
+        "wireless_device", "bt_acl", "bt_sco", "wifi_if", "bluetooth", "wlan", "802.11"
+    )
+
+    private fun isInternalWirelessOrBluetoothChip(
+        vendorId: Int,
+        productId: Int,
+        interfaceClasses: List<Int>,
+        interfaceSubclasses: List<Int>,
+        interfaceProtocols: List<Int>,
+        productName: String?,
+        interfaceNames: List<String>
+    ): Boolean {
+        // MediaTek MT76xx / MT79xx Wi-Fi + Bluetooth combo chips (e.g. MiBox internal 0x0E8D:0x7663)
+        if (vendorId == 0x0E8D && productId in 0x7600..0x79FF) {
+            return true
+        }
+        // Any USB Bluetooth HCI interface (class=0xE0, subclass=0x01, protocol=0x01)
+        val count = minOf(interfaceClasses.size, interfaceSubclasses.size, interfaceProtocols.size)
+        for (i in 0 until count) {
+            if (interfaceClasses[i] == CLASS_WIRELESS &&
+                interfaceSubclasses[i] == SUBCLASS_RF &&
+                interfaceProtocols[i] == PROTOCOL_BT_HCI
+            ) {
+                return true
+            }
+        }
+        val prodLower = productName.orEmpty().lowercase()
+        if (prodLower.isNotBlank() && WIRELESS_NAME_HINTS.any { prodLower.contains(it) }) {
+            return true
+        }
+        if (interfaceNames.any { nm ->
+                val lower = nm.lowercase()
+                WIRELESS_NAME_HINTS.any { lower.contains(it) }
+            }
+        ) {
+            return true
+        }
+        return false
+    }
 
     fun classifyUsbDevice(
         vendorId: Int,
         productId: Int,
         deviceClass: Int,
-        interfaceClasses: List<Int>
+        interfaceClasses: List<Int>,
+        interfaceSubclasses: List<Int> = emptyList(),
+        interfaceProtocols: List<Int> = emptyList(),
+        productName: String? = null,
+        interfaceNames: List<String> = emptyList()
     ): DeviceClassification {
         if (vendorId == AOA_VENDOR_ID && productId in AOA_PID_MIN..AOA_PID_MAX) {
             return DeviceClassification.AOA_READY
         }
-        // Never touch USB hubs, pure mice/keyboards (HID), audio DACs, printers, or flash drives
-        if (deviceClass == CLASS_HUB || deviceClass == CLASS_HID || deviceClass == CLASS_AUDIO || deviceClass == CLASS_PRINTER) {
+        // NEVER touch any USB Audio / DAC / USB Headset / USB Microphone device!
+        // Composite Hi-Res USB DACs (XMOS, CT7601, Savitech, ESS, FiiO, Topping, Huawei/Sony/Samsung dongles)
+        // frequently expose CLASS_AUDIO (0x01) alongside CLASS_VENDOR_SPEC (0xFF), CLASS_HID (0x03), or OEM VIDs.
+        if (deviceClass == CLASS_AUDIO || interfaceClasses.any { it == CLASS_AUDIO }) {
+            return DeviceClassification.IGNORE
+        }
+        // Never touch USB hubs, pure mice/keyboards (HID), printers, or flash drives
+        if (deviceClass == CLASS_HUB || deviceClass == CLASS_HID || deviceClass == CLASS_PRINTER) {
+            return DeviceClassification.IGNORE
+        }
+        // Never touch internal/external Wi-Fi + Bluetooth combo chips (e.g. MediaTek MT7663 on MiBox)
+        if (isInternalWirelessOrBluetoothChip(
+                vendorId, productId, interfaceClasses,
+                interfaceSubclasses, interfaceProtocols, productName, interfaceNames
+            )
+        ) {
             return DeviceClassification.IGNORE
         }
         val hasPurePeripheralOnly = interfaceClasses.isNotEmpty() && interfaceClasses.all {

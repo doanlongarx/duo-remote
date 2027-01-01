@@ -76,6 +76,8 @@ class AndroidUsbLinkManager(
         private const val AOA_GET_PROTOCOL = 51
         private const val AOA_SEND_STRING = 52
         private const val AOA_START_ACCESSORY = 53
+        private const val MAX_AUTO_PERMISSION_PROMPTS = 2
+        private const val PERMISSION_PROMPT_COOLDOWN_MS = 15_000L
     }
 
     private val appContext = context.applicationContext
@@ -96,9 +98,40 @@ class AndroidUsbLinkManager(
     private var scanJob: Job? = null
     private var activeSession: ActiveUsbMuxSession? = null
     private val permissionRequestedAt = ConcurrentHashMap<String, Long>()
+    private val permissionAttempts = ConcurrentHashMap<String, Int>()
+    private val deniedDevices = ConcurrentHashMap.newKeySet<String>()
     private val handshakeAttemptedAt = ConcurrentHashMap<String, Long>()
     private val nonAoaDevices = ConcurrentHashMap.newKeySet<String>()
     private val sessionLock = Any()
+
+    private fun deviceKey(dev: UsbDevice): String = "${dev.deviceId}:${dev.vendorId}:${dev.productId}"
+
+    private fun classifyDevice(dev: UsbDevice): UsbFrameCodec.DeviceClassification {
+        val count = dev.interfaceCount
+        val ifClasses = ArrayList<Int>(count)
+        val ifSubclasses = ArrayList<Int>(count)
+        val ifProtocols = ArrayList<Int>(count)
+        val ifNames = ArrayList<String>(count)
+        for (i in 0 until count) {
+            val intf = dev.getInterface(i)
+            ifClasses.add(intf.interfaceClass)
+            ifSubclasses.add(intf.interfaceSubclass)
+            ifProtocols.add(intf.interfaceProtocol)
+            val nm = runCatching { intf.name }.getOrNull()
+            if (!nm.isNullOrBlank()) ifNames.add(nm)
+        }
+        val prodName = runCatching { dev.productName }.getOrNull()
+        return UsbFrameCodec.classifyUsbDevice(
+            vendorId = dev.vendorId,
+            productId = dev.productId,
+            deviceClass = dev.deviceClass,
+            interfaceClasses = ifClasses,
+            interfaceSubclasses = ifSubclasses,
+            interfaceProtocols = ifProtocols,
+            productName = prodName,
+            interfaceNames = ifNames
+        )
+    }
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -109,13 +142,24 @@ class AndroidUsbLinkManager(
                     val dev = getParcelableDevice(intent)
                     val acc = getParcelableAccessory(intent)
                     if (granted) {
+                        if (dev != null) {
+                            val k = deviceKey(dev)
+                            deniedDevices.remove(k)
+                            permissionAttempts.remove("dev:$k")
+                        }
                         DuoLogger.info("network", "USB-C direct permission granted (dev=${dev?.deviceName}, acc=${acc?.model})")
                         executor.execute {
                             if (acc != null) openAccessorySession(acc)
                             else if (dev != null) handleHostUsbDevice(dev)
                         }
                     } else {
-                        DuoLogger.warn("network", "USB-C direct permission denied by user")
+                        if (dev != null) {
+                            deniedDevices.add(deviceKey(dev))
+                        }
+                        if (acc != null) {
+                            deniedDevices.add("acc:${acc.manufacturer}:${acc.model}:${acc.serial}")
+                        }
+                        DuoLogger.warn("network", "USB-C direct permission denied by user (suppressing auto re-prompt until replug)")
                     }
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
@@ -138,6 +182,14 @@ class AndroidUsbLinkManager(
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     val dev = getParcelableDevice(intent)
+                    if (dev != null) {
+                        val k = deviceKey(dev)
+                        deniedDevices.remove(k)
+                        nonAoaDevices.remove(k)
+                        permissionAttempts.remove("dev:$k")
+                        permissionRequestedAt.remove("dev:$k")
+                        handshakeAttemptedAt.remove("hs:$k")
+                    }
                     if (activeSession?.matchesDevice(dev) == true) {
                         DuoLogger.info("network", "USB-C host device detached -> closing direct link")
                         closeActiveSession()
@@ -145,6 +197,12 @@ class AndroidUsbLinkManager(
                 }
                 UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
                     val acc = getParcelableAccessory(intent)
+                    if (acc != null) {
+                        val ak = "acc:${acc.manufacturer}:${acc.model}:${acc.serial}"
+                        deniedDevices.remove(ak)
+                        permissionAttempts.remove(ak)
+                        permissionRequestedAt.remove(ak)
+                    }
                     if (activeSession?.matchesAccessory(acc) == true) {
                         DuoLogger.info("network", "USB-C accessory detached -> closing direct link")
                         closeActiveSession()
@@ -189,11 +247,21 @@ class AndroidUsbLinkManager(
             }
         }
         scanJob = scope.launch(Dispatchers.IO) {
+            // Event-driven via ACTION_USB_DEVICE_ATTACHED / ACTION_USB_ACCESSORY_ATTACHED.
+            // Keep only a gentle, screen-aware fallback poll so we never hammer IUsbManager Binder IPC!
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            var idlePolls = 0
             while (isActive) {
-                if (!isLinkActive) {
-                    runCatching { scanOnce() }
+                val intervalMs = if (idlePolls < 2) 10_000L else 25_000L
+                delay(intervalMs)
+                if (isLinkActive) {
+                    idlePolls = 0
+                    continue
                 }
-                delay(1800L)
+                val screenOn = runCatching { pm?.isInteractive ?: true }.getOrDefault(true)
+                if (!screenOn) continue
+                val foundCandidate = runCatching { scanOnce() }.getOrDefault(false)
+                idlePolls = if (foundCandidate) 0 else (idlePolls + 1).coerceAtMost(10)
             }
         }
         scanNow()
@@ -232,14 +300,16 @@ class AndroidUsbLinkManager(
 
     fun scanNow() {
         if (usbManager == null) return
+        deniedDevices.clear()
+        permissionAttempts.clear()
         executor.execute {
             runCatching { scanOnce() }
         }
     }
 
-    private fun scanOnce() {
-        val mgr = usbManager ?: return
-        if (isLinkActive) return
+    private fun scanOnce(): Boolean {
+        val mgr = usbManager ?: return false
+        if (isLinkActive) return false
 
         // 1. Check Accessory mode first (this Android is peripheral plugged into another DUO Android Host)
         val accessories = runCatching { mgr.accessoryList }.getOrNull()
@@ -247,14 +317,14 @@ class AndroidUsbLinkManager(
             for (acc in accessories) {
                 if (isDuoAccessory(acc)) {
                     tryConnectAccessory(acc)
-                    return
+                    return true
                 }
             }
         }
 
         // 2. Check USB Host mode (this Android sees another Android plugged into its USB-C port)
         val devices = runCatching { mgr.deviceList?.values?.toList() }.getOrNull().orEmpty()
-        if (devices.isEmpty()) return
+        if (devices.isEmpty()) return false
 
         // Prefer devices already switched into AOA mode first!
         val sorted = devices.sortedByDescending {
@@ -262,13 +332,15 @@ class AndroidUsbLinkManager(
                 it.productId in UsbFrameCodec.AOA_PID_MIN..UsbFrameCodec.AOA_PID_MAX
         }
         for (dev in sorted) {
-            val ifClasses = (0 until dev.interfaceCount).map { dev.getInterface(it).interfaceClass }
-            val cls = UsbFrameCodec.classifyUsbDevice(dev.vendorId, dev.productId, dev.deviceClass, ifClasses)
+            val k = deviceKey(dev)
+            if (deniedDevices.contains(k) || nonAoaDevices.contains(k)) continue
+            val cls = classifyDevice(dev)
             if (cls != UsbFrameCodec.DeviceClassification.IGNORE) {
                 handleHostUsbDevice(dev)
-                return
+                return true
             }
         }
+        return false
     }
 
     private fun isDuoAccessory(acc: UsbAccessory): Boolean {
@@ -307,19 +379,30 @@ class AndroidUsbLinkManager(
     private fun handleHostUsbDevice(dev: UsbDevice) {
         val mgr = usbManager ?: return
         if (isLinkActive) return
-        val ifClasses = (0 until dev.interfaceCount).map { dev.getInterface(it).interfaceClass }
-        val cls = UsbFrameCodec.classifyUsbDevice(dev.vendorId, dev.productId, dev.deviceClass, ifClasses)
+        val devKey = deviceKey(dev)
+        if (deniedDevices.contains(devKey) || nonAoaDevices.contains(devKey)) return
+        val cls = classifyDevice(dev)
         if (cls == UsbFrameCodec.DeviceClassification.IGNORE) return
 
         if (!mgr.hasPermission(dev)) {
-            val key = "dev:${dev.deviceId}:${dev.vendorId}:${dev.productId}"
+            val key = "dev:$devKey"
+            val attempts = permissionAttempts[key] ?: 0
+            if (attempts >= MAX_AUTO_PERMISSION_PROMPTS) {
+                deniedDevices.add(devKey)
+                DuoLogger.info(
+                    "network",
+                    "Stopping auto USB permission prompt for ${dev.deviceName} (vid=0x${dev.vendorId.toString(16)} pid=0x${dev.productId.toString(16)}) after $attempts attempts"
+                )
+                return
+            }
             val now = System.currentTimeMillis()
             val prev = permissionRequestedAt[key] ?: 0L
-            if (now - prev < 6000L) return
+            if (now - prev < PERMISSION_PROMPT_COOLDOWN_MS) return
             permissionRequestedAt[key] = now
+            permissionAttempts[key] = attempts + 1
             DuoLogger.info(
                 "network",
-                "Requesting Android USB Host permission for ${dev.deviceName} (vid=0x${dev.vendorId.toString(16)} pid=0x${dev.productId.toString(16)}, mode=$cls)"
+                "Requesting Android USB Host permission for ${dev.deviceName} (vid=0x${dev.vendorId.toString(16)} pid=0x${dev.productId.toString(16)}, mode=$cls, attempt=${attempts + 1}/$MAX_AUTO_PERMISSION_PROMPTS)"
             )
             runCatching { mgr.requestPermission(dev, makePermissionIntent()) }
             return
@@ -329,8 +412,6 @@ class AndroidUsbLinkManager(
             openHostAoaSession(dev)
         } else {
             // Switch peer Android device into AOA Accessory mode (re-enumerates as 0x18D1:0x2D00/0x2D01)
-            val devKey = "${dev.deviceId}:${dev.vendorId}:${dev.productId}"
-            if (nonAoaDevices.contains(devKey)) return
             val key = "hs:$devKey"
             val now = System.currentTimeMillis()
             val prev = handshakeAttemptedAt[key] ?: 0L

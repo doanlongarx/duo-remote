@@ -110,6 +110,37 @@ object NetworkSpeedMonitor {
         return Triple("Offline / Nội bộ", null, null)
     }
 
+    /**
+     * Zero-traffic local RF / link-type inspection (<1ms, no HTTP download/upload).
+     * Used at startup and periodic background refresh so DUO never spikes bandwidth or CPU.
+     */
+    suspend fun inspectQuickLink(context: Context): NetworkSpeedSnapshot = withContext(Dispatchers.IO) {
+        val (linkType, rssiDbm, snrDb) = inspectRfLink(context)
+        val rfScore = when {
+            linkType == "Ethernet / LAN" -> 0.92f
+            rssiDbm != null -> ((rssiDbm + 90.0) / 40.0).coerceIn(0.15, 0.95).toFloat()
+            linkType == "4G / 5G" -> 0.65f
+            else -> 0.25f
+        }
+        val tier = when {
+            rfScore < 0.20f -> 0
+            rfScore < 0.40f -> 1
+            rfScore < 0.60f -> 2
+            rfScore < 0.80f -> 3
+            else -> 4
+        }
+        NetworkSpeedSnapshot(
+            rssiDbm = rssiDbm,
+            snrDb = snrDb,
+            linkType = linkType,
+            score = rfScore,
+            ratingTier = tier,
+            ratingLabel = SPEED_TIER_LABELS[tier],
+            testing = false,
+            testedAtMs = 0L
+        )
+    }
+
     suspend fun runFullTest(context: Context): NetworkSpeedSnapshot = withContext(Dispatchers.IO) {
         val (linkType, rssiDbm, snrDb) = inspectRfLink(context)
 

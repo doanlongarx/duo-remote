@@ -1297,11 +1297,148 @@ class DuoClient(private val context: Context) {
         }
     )
     val authManager = AuthManager(context)
+    private val audioArbitrationLock = Any()
+    private val systemAudioManager: android.media.AudioManager? by lazy {
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+    }
+    private var audioFocusRequest: android.media.AudioFocusRequest? = null
+    @Volatile
+    private var lastOwnAudioClaimMs: Long = 0L
+    @Volatile
+    private var holdsAudioArbitrationClaim: Boolean = false
+    @Volatile
+    private var usbAudioArbRegistered: Boolean = false
+
+    private val audioFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            android.media.AudioManager.AUDIOFOCUS_LOSS,
+            android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                yieldLocalAudioForOtherApp("audioserver_focus_loss", "AUDIOFOCUS_LOSS($focusChange)")
+            }
+            android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                val duckVol = (_state.value.musicVolume * 0.25f).coerceIn(0.05f, 0.3f)
+                sampleSyncEngine.setVolume(duckVol)
+                audioEngine.setVolume(duckVol)
+                runCatching { mediaPlayer?.setVolume(duckVol, duckVol) }
+            }
+            android.media.AudioManager.AUDIOFOCUS_GAIN -> {
+                val fullVol = _state.value.musicVolume.coerceIn(0f, 1f)
+                sampleSyncEngine.setVolume(fullVol)
+                audioEngine.setVolume(fullVol)
+                runCatching { mediaPlayer?.setVolume(fullVol, fullVol) }
+            }
+        }
+    }
+
+    private val usbAudioArbReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            when (action) {
+                com.duo.remote.media.UsbAudioArbitrationProtocol.ACTION_USB_AUDIO_CLAIM -> {
+                    val owner = intent.getStringExtra(com.duo.remote.media.UsbAudioArbitrationProtocol.EXTRA_OWNER_PACKAGE).orEmpty()
+                    val claimTs = intent.getLongExtra(com.duo.remote.media.UsbAudioArbitrationProtocol.EXTRA_TIMESTAMP_MS, 0L)
+                    val reason = intent.getStringExtra(com.duo.remote.media.UsbAudioArbitrationProtocol.EXTRA_REASON).orEmpty()
+                    if (!com.duo.remote.media.UsbAudioArbitrationProtocol.shouldYieldToClaim(
+                            ownPackage = context.packageName,
+                            claimPackage = owner,
+                            claimTimestampMs = claimTs,
+                            lastOwnClaimTimestampMs = lastOwnAudioClaimMs
+                        )
+                    ) {
+                        return
+                    }
+                    yieldLocalAudioForOtherApp(owner, reason.ifBlank { "other_app_claimed_usb" })
+                }
+                com.duo.remote.media.UsbAudioArbitrationProtocol.LEGACY_BRIDGE_ACTION_YIELD -> {
+                    yieldLocalAudioForOtherApp("legacy_usb_app", "ACTION_YIELD_USB")
+                }
+            }
+        }
+    }
+
+    private fun claimSystemAudioForDuo(reason: String) {
+        val now = System.currentTimeMillis()
+        synchronized(audioArbitrationLock) {
+            val needBroadcast = !holdsAudioArbitrationClaim || (now - lastOwnAudioClaimMs >= 1500L)
+            lastOwnAudioClaimMs = now
+            holdsAudioArbitrationClaim = true
+            systemAudioManager?.let { am ->
+                audioFocusRequest = com.duo.remote.media.UsbAudioArbitrationProtocol.requestAudioFocus(am, audioFocusListener)
+            }
+            if (needBroadcast) {
+                com.duo.remote.media.UsbAudioArbitrationProtocol.broadcastClaim(
+                    context = context,
+                    mode = com.duo.remote.media.UsbAudioArbitrationProtocol.MODE_SYSTEM_AUDIO,
+                    reason = reason,
+                    timestampMs = now
+                )
+            }
+        }
+    }
+
+    private fun releaseSystemAudioIfIdle(reason: String) {
+        val mpPlaying = runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
+        val anyActive = _state.value.musicPlaying ||
+            _state.value.liveAudioDirection == "win_to_android" ||
+            sampleSyncEngine.isSessionActive() ||
+            (usingDsdPlayer && dsdPlayer.isPlaying()) ||
+            mpPlaying
+        if (anyActive) return
+        synchronized(audioArbitrationLock) {
+            if (!holdsAudioArbitrationClaim) return
+            holdsAudioArbitrationClaim = false
+            systemAudioManager?.let { am ->
+                com.duo.remote.media.UsbAudioArbitrationProtocol.abandonAudioFocus(am, audioFocusRequest, audioFocusListener)
+            }
+            audioFocusRequest = null
+            com.duo.remote.media.UsbAudioArbitrationProtocol.broadcastRelease(context, reason)
+        }
+    }
+
+    private fun yieldLocalAudioForOtherApp(owner: String, reason: String) {
+        val st = _state.value
+        val wasActive = holdsAudioArbitrationClaim ||
+            st.musicPlaying ||
+            st.liveAudioDirection == "win_to_android" ||
+            sampleSyncEngine.isSessionActive() ||
+            (usingDsdPlayer && dsdPlayer.isPlaying()) ||
+            runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
+        if (!wasActive) return
+
+        DuoLogger.info("audio", "Auto-yielding DUO audio/audioserver to $owner ($reason)")
+        synchronized(audioArbitrationLock) {
+            holdsAudioArbitrationClaim = false
+            systemAudioManager?.let { am ->
+                com.duo.remote.media.UsbAudioArbitrationProtocol.abandonAudioFocus(am, audioFocusRequest, audioFocusListener)
+            }
+            audioFocusRequest = null
+        }
+        runCatching { sampleSyncEngine.stopAll() }
+        runCatching { audioEngine.stopPlayback() }
+        runCatching { if (usingDsdPlayer) dsdPlayer.pause() }
+        runCatching { if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause() }
+        val nextLiveDir = if (st.liveAudioDirection == "win_to_android") "off" else st.liveAudioDirection
+        if (st.musicPlaying || nextLiveDir != st.liveAudioDirection) {
+            _state.value = _state.value.copy(
+                musicPlaying = false,
+                musicAudioLevel = 0f,
+                liveAudioDirection = nextLiveDir
+            )
+            updateSyncWifiLock(false)
+        }
+    }
+
     val audioEngine = LowLatencyAudioEngine().apply {
         onLevel = { lvl ->
             if (_state.value.liveAudioDirection != "off") {
                 _state.value = _state.value.copy(musicAudioLevel = lvl)
             }
+        }
+        onPlaybackStarted = {
+            claimSystemAudioForDuo("duo_live_audio_start")
+        }
+        onPlaybackStopped = {
+            releaseSystemAudioIfIdle("duo_live_audio_stopped")
         }
     }
     val ptpClock = PtpClockEngine()
@@ -1335,6 +1472,13 @@ class DuoClient(private val context: Context) {
             onTrackCompleted = {
                 _state.value = _state.value.copy(musicPlaying = false)
                 updateSyncWifiLock(false)
+                releaseSystemAudioIfIdle("duo_sync_track_completed")
+            },
+            onPlaybackStarted = {
+                claimSystemAudioForDuo("duo_sync_audio_start")
+            },
+            onPlaybackStopped = {
+                releaseSystemAudioIfIdle("duo_sync_audio_stopped")
             }
         )
     }
@@ -2434,14 +2578,28 @@ class DuoClient(private val context: Context) {
         }
         // Pre-warm Intro MP4 page cache + hardware H.264 MediaPlayer in background so the VERY FIRST Intro has zero cold-start lag!
         com.duo.remote.media.IntroPreloader.warmUp(context, delayMs = 900L)
+        runCatching {
+            com.duo.remote.media.UsbAudioArbitrationProtocol.registerClaimReceiver(context.applicationContext, usbAudioArbReceiver)
+            usbAudioArbRegistered = true
+        }
         scope.launch {
+            var lastKey = ""
             _state.collect { st ->
-                syncBackgroundRuntime(st, _transfers.value)
+                val key = "${st.connected}|${st.hostName}|${st.projectMode}|${st.musicPlaying}|${st.liveAudioDirection}|${st.currentTrack?.id}|${st.localSystemVolumePct}|${st.musicPositionMs / 3000}"
+                if (key != lastKey) {
+                    lastKey = key
+                    syncBackgroundRuntime(st, _transfers.value)
+                }
             }
         }
         scope.launch {
+            var lastTxActive = false
             _transfers.collect { list ->
-                syncBackgroundRuntime(_state.value, list)
+                val activeTx = list.any { it.status == "transferring" }
+                if (activeTx != lastTxActive) {
+                    lastTxActive = activeTx
+                    syncBackgroundRuntime(_state.value, list)
+                }
             }
         }
         DuoAccessibilityService.onCustomSlotKeyPressed = { slot -> executeOrLearnCustomSlot(slot) }
@@ -5378,9 +5536,11 @@ class DuoClient(private val context: Context) {
                     if (rem > 1L && rem < 30L) runCatching { Thread.sleep(rem) }
                     else if (rem < -25L) adjustedPosMs = (startPositionMs + abs(rem).toInt()).coerceAtLeast(0)
                 }
+                claimSystemAudioForDuo("duo_dsd_play")
                 val ok = dsdPlayer.startFile(localFile, adjustedPosMs) {
                     _state.value = _state.value.copy(musicPlaying = false)
                     updateSyncWifiLock(false)
+                    releaseSystemAudioIfIdle("duo_dsd_completed")
                 }
                 if (ok) {
                     _state.value = _state.value.copy(
@@ -5421,6 +5581,7 @@ class DuoClient(private val context: Context) {
                         setOnCompletionListener {
                             _state.value = _state.value.copy(musicPlaying = false)
                             updateSyncWifiLock(false)
+                            releaseSystemAudioIfIdle("duo_mediaplayer_completed")
                         }
                     }
 
@@ -5454,6 +5615,7 @@ class DuoClient(private val context: Context) {
                     }
 
                     mediaPlayer = mp
+                    claimSystemAudioForDuo("duo_mediaplayer_start")
                     mp.start()
                     DuoLogger.info("audio", "Sync play started: ${track.title}", "mode=$playMode src=${track.source} pos=${targetPos}ms")
                     _state.value = _state.value.copy(
@@ -5485,7 +5647,9 @@ class DuoClient(private val context: Context) {
             if (dsdPlayer.isPlaying()) {
                 dsdPlayer.pause()
                 _state.value = _state.value.copy(musicPlaying = false, musicAudioLevel = 0f)
+                releaseSystemAudioIfIdle("duo_dsd_paused")
             } else {
+                claimSystemAudioForDuo("duo_dsd_resume")
                 dsdPlayer.resume()
                 _state.value = _state.value.copy(musicPlaying = true)
                 triggerAllSync()
@@ -5503,7 +5667,9 @@ class DuoClient(private val context: Context) {
             if (mp.isPlaying) {
                 mp.pause()
                 _state.value = _state.value.copy(musicPlaying = false, musicAudioLevel = 0f)
+                releaseSystemAudioIfIdle("duo_mediaplayer_paused")
             } else {
+                claimSystemAudioForDuo("duo_mediaplayer_resume")
                 mp.start()
                 _state.value = _state.value.copy(musicPlaying = true)
                 triggerAllSync()
@@ -8163,9 +8329,15 @@ class DuoClient(private val context: Context) {
         hotspotManager.stopHotspotSync()
         wifiDirect.release()
         netMesh.release()
+        if (usbAudioArbRegistered) {
+            runCatching { context.applicationContext.unregisterReceiver(usbAudioArbReceiver) }
+            usbAudioArbRegistered = false
+        }
+        releaseSystemAudioIfIdle("duo_client_release")
         dsdPlayer.stop()
         decoder.release()
         audioEngine.release()
+        sampleSyncEngine.stopAll()
         runCatching { mediaPlayer?.release() }
     }
 }

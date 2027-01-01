@@ -108,6 +108,11 @@ fun inspectMandatoryPermissions(context: Context): PermissionSnapshot {
         prefs.edit().putBoolean("a11y_granted_once", true).apply()
     }
     val a11yEverGranted = prefs.getBoolean("a11y_granted_once", false)
+    if (a11yEverGranted && !enabledInSettings && DuoAccessibilityService.instance == null &&
+        DuoAccessibilityService.hasWriteSecureSettings(context)
+    ) {
+        DuoAccessibilityService.restoreAfterUpgradeIfNeeded(context, fromUpgradeOrBoot = false)
+    }
     // On Huawei HarmonyOS / P60 Pro (MNA-AL00), the OS often delays or unbinds AccessibilityService on cold launch
     // even while the user ALREADY granted it in Settings — treat settings-enabled OR previously granted as authorized
     // so DUO never blocks startup with a repeating Accessibility prompt!

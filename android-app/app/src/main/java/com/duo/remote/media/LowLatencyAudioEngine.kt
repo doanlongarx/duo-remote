@@ -58,6 +58,10 @@ class LowLatencyAudioEngine {
 
     @Volatile
     var onLevel: ((Float) -> Unit)? = null
+    @Volatile
+    var onPlaybackStarted: (() -> Unit)? = null
+    @Volatile
+    var onPlaybackStopped: (() -> Unit)? = null
     private var lastLevelEmitMs = 0L
 
     private val packetsRx = AtomicLong(0L)
@@ -149,7 +153,9 @@ class LowLatencyAudioEngine {
         track.play()
         audioTrack = track
         playbackRunning = true
+        lastPacketAtMs = System.currentTimeMillis()
         lastStatsLogMs = System.currentTimeMillis()
+        runCatching { onPlaybackStarted?.invoke() }
         DuoLogger.info(
             "audio",
             "AudioTrack playback started @ ${sr}Hz",
@@ -167,6 +173,7 @@ class LowLatencyAudioEngine {
                 var toWrite = 0
                 var applyFadeIn = false
                 var doFadeOut = false
+                var idleTimedOut = false
 
                 synchronized(ringLock) {
                     if (priming) {
@@ -174,7 +181,11 @@ class LowLatencyAudioEngine {
                             priming = false
                             needFadeIn = true
                         } else {
-                            runCatching { ringLock.wait(25L) }
+                            if (available == 0 && System.currentTimeMillis() - lastPacketAtMs >= 2500L) {
+                                idleTimedOut = true
+                            } else {
+                                runCatching { ringLock.wait(25L) }
+                            }
                             return@synchronized
                         }
                     }
@@ -212,6 +223,12 @@ class LowLatencyAudioEngine {
                             }
                         }
                     }
+                }
+
+                if (idleTimedOut) {
+                    DuoLogger.info("audio", "LowLatencyAudioEngine idle >2.5s -> releasing AudioTrack for clean audioserver standby")
+                    releaseTrackFromRenderThread()
+                    break
                 }
 
                 val active = audioTrack ?: break
@@ -385,7 +402,29 @@ class LowLatencyAudioEngine {
     }
 
     @Synchronized
+    private fun releaseTrackFromRenderThread() {
+        val wasActive = playbackRunning || audioTrack != null
+        playbackRunning = false
+        synchronized(ringLock) {
+            available = 0
+            readPos = 0
+            writePos = 0
+            priming = true
+            ringLock.notifyAll()
+        }
+        playbackThread = null
+        val t = audioTrack
+        audioTrack = null
+        runCatching { t?.pause() }
+        runCatching { t?.flush() }
+        runCatching { t?.release() }
+        onLevel?.invoke(0f)
+        if (wasActive) runCatching { onPlaybackStopped?.invoke() }
+    }
+
+    @Synchronized
     fun stopPlayback() {
+        val wasActive = playbackRunning || audioTrack != null
         playbackRunning = false
         synchronized(ringLock) {
             available = 0
@@ -401,6 +440,7 @@ class LowLatencyAudioEngine {
         runCatching { audioTrack?.release() }
         audioTrack = null
         onLevel?.invoke(0f)
+        if (wasActive) runCatching { onPlaybackStopped?.invoke() }
     }
 
     @SuppressLint("MissingPermission")
